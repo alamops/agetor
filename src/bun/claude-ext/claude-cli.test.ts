@@ -497,6 +497,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core is about to exit", () => {
       onSpawn: async (id) => void seen.push(id.start === null ? "pid" : "identity"),
     }));
     await until(`${harness.bin}.up`);
+    // Let it be told its identity while it runs: a stub that ends first may have
+    // none to read on a busy machine, which is not what this test is about.
+    for (let i = 0; !seen.includes("identity"); i += 1) {
+      if (i > 500) throw new Error("never told its identity");
+      await Bun.sleep(10);
+    }
     writeFileSync(`${harness.bin}.go`, "");
     expect((await run).ok).toBe(true);
     expect(seen).toEqual(["noted before it started", "pid", "identity"]);
