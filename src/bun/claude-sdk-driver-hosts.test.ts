@@ -168,14 +168,17 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     client.emit("connected", { lastSeq: 1 });
     await until(async () => (await eventsOf(id, "status")).some((e) => e === "reconnected to the agent host"), 5_000, "reconnected status after stability");
     expect((await eventsOf(id, "status")).filter((e) => e === "reconnected to the agent host")).toHaveLength(1);
-    // A repeat disconnect inside the cooldown with no intervening output stays suppressed.
+    // The recovery line cleared the banner, so a disconnect inside the cooldown restores it with no other output.
+    client.emit("disconnected", { reason: "replaced by a newer connection" });
+    await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 2, 5_000, "reconnecting restored after recovery");
+    // While that banner is still showing, a repeat disconnect inside the cooldown stays suppressed.
     client.emit("disconnected", { reason: "replaced by a newer connection" });
     await Bun.sleep(100);
-    expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(1);
+    expect((await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host")).toHaveLength(2);
     // Once intervening run output clears the banner, another disconnect inside the cooldown restores it.
     session.runs[0]!.onChunk("assistant", "progress");
     client.emit("disconnected", { reason: "replaced by a newer connection" });
-    await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 2, 5_000, "reconnecting restored after intervening output");
+    await until(async () => (await eventsOf(id, "status")).filter((e) => e === "reconnecting to the agent host").length === 3, 5_000, "reconnecting restored after intervening output");
     await orchestrator.deleteTask(id);
   }, 60_000);
 

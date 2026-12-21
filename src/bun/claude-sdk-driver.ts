@@ -279,7 +279,7 @@ function withTaskSessionLock<T>(taskId: string, fn: () => Promise<T>): Promise<T
 
 /** A connection must stay up this long before emitting "reconnected". */
 const RECONNECT_STABLE_NOTICE_MS = 2_000;
-/** Minimum gap between repeated "reconnecting" status lines per run when no output arrived in between. */
+/** Minimum gap between repeated "reconnecting" status lines per run while the previous one is still showing. */
 const RECONNECT_STATUS_COOLDOWN_MS = 10_000;
 const RECONNECTING_STATUS_TEXT = "reconnecting to the agent host";
 const RECONNECTED_STATUS_TEXT = "reconnected to the agent host";
@@ -505,7 +505,11 @@ export class SdkSession {
   private settleAfterDispose = false;
   /** Runs with an active "reconnecting" notice waiting for a "reconnected" recovery line. */
   private reconnectingRuns = new Set<string>();
-  /** Per-run timestamp of the last "reconnecting" notice with no intervening output (cleared on output or run removal). */
+  /**
+   * Per-run timestamp of the last "reconnecting" notice while that notice is still the run's latest event, so the
+   * banner is still up. Cleared by any other output, by the "reconnected" recovery line and on run removal, so the
+   * cooldown only ever drops a duplicate of a banner that is already showing.
+   */
   private reconnectNoticeAt = new Map<string, number>();
   private reconnectedTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -683,6 +687,8 @@ export class SdkSession {
             for (const run of this.runs) {
               if (!run.settled && this.reconnectingRuns.has(run.runId)) {
                 run.onChunk("status", RECONNECTED_STATUS_TEXT);
+                // The recovery line clears the RunNotes banner, so the next outage must be able to restore it.
+                this.reconnectNoticeAt.delete(run.runId);
               }
             }
             this.reconnectingRuns.clear();
