@@ -27,7 +27,7 @@ import { query as sdkQuery, type Query, type SDKUserMessage, type SpawnedProcess
 import type { QuotaMeter } from "../../shared/types.ts";
 import { coreSpawn } from "../core-spawn.ts";
 import { parseClaudeUsage } from "../usage/claude-meters.ts";
-import { killOwnChild } from "./process-tree.ts";
+import { endOwnChild, killOwnChild, readProcIdRetry } from "./process-tree.ts";
 
 /** The whole call takes about 2 s; the budget covers a cold start. The core waits a little longer than this. */
 export const CLAUDE_USAGE_TIMEOUT_MS = 20_000;
@@ -94,11 +94,25 @@ function outputFromResponse(response: unknown): ClaudeUsageOutput {
   return { ok: true, source: "sdk", planType, windows, fetchedAtMs: Date.now() };
 }
 
+/** The process `spawnThroughCore` started, with the way to end it and everything it started. */
+export interface OwnSpawnedProcess extends SpawnedProcess {
+  /** Ends `claude` and its descendants through the verified path; resolves when that is done. Called twice, it ends once. */
+  end(): Promise<void>;
+}
+
+export interface SpawnThroughCoreSeams {
+  /** Default `endOwnChild`. */
+  endChild?: typeof endOwnChild;
+}
+
 /**
  * The SDK starts `claude` through this, so it is started like every other child: `coreSpawn`, with its scrubbed
  * environment and the refusal of a real agent CLI under test (S75). The SDK's own spawn has neither.
+ *
+ * Every way it is stopped (the SDK's abort, its `kill`, `end`) ends `claude` with what it started: a server or a shell
+ * it left running would otherwise outlive this short process.
  */
-function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
+export function spawnThroughCore(o: SpawnOptions, seams: SpawnThroughCoreSeams = {}): OwnSpawnedProcess {
   const proc = coreSpawn([o.command, ...o.args], {
     ...(o.cwd ? { cwd: o.cwd } : {}),
     env: o.env as Record<string, string>,
@@ -109,7 +123,22 @@ function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
   const events = new EventEmitter();
   let killed = false;
   void proc.exited.then(() => events.emit("exit", proc.exitCode, proc.signalCode ?? null));
-  o.signal.addEventListener("abort", () => killOwnChild(proc), { once: true });
+  let ending: Promise<void> | null = null;
+  const end = (): Promise<void> =>
+    (ending ??= (async () => {
+      // A `claude` that has exited is reaped, and its pid may be someone else's now: nothing is signalled.
+      if (proc.exitCode !== null || proc.signalCode) return;
+      // Read now and not at the start: while the child runs its pid is its own.
+      const id = await readProcIdRetry(proc.pid);
+      if (id === null || id === "lookup-failed") {
+        if (proc.exitCode === null) killOwnChild(proc);
+        return;
+      }
+      await (seams.endChild ?? endOwnChild)(proc, id);
+    })().catch(() => {
+      if (proc.exitCode === null) killOwnChild(proc);
+    }));
+  o.signal.addEventListener("abort", () => void end(), { once: true });
   const sink = proc.stdin as unknown as { write(d: Uint8Array): number; flush(): number | Promise<number>; end(): number | Promise<number> };
   const stdin = new Writable({
     write(chunk: Buffer, _enc, cb) {
@@ -143,9 +172,10 @@ function spawnThroughCore(o: SpawnOptions): SpawnedProcess {
     },
     kill() {
       killed = true;
-      killOwnChild(proc);
+      void end();
       return true;
     },
+    end,
     on: ((event: string, listener: (...a: unknown[]) => void) => void events.on(event, listener)) as SpawnedProcess["on"],
     once: ((event: string, listener: (...a: unknown[]) => void) => void events.once(event, listener)) as SpawnedProcess["once"],
     off: ((event: string, listener: (...a: unknown[]) => void) => void events.off(event, listener)) as SpawnedProcess["off"],

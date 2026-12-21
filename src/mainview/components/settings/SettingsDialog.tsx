@@ -105,6 +105,8 @@ const THEME_PREFERENCE_ICON: Record<ThemePreference, typeof Monitor> = {
 const NO_USAGE: Record<string, HarnessQuota> = {};
 
 interface Props {
+  /** A new value while the dialog is open raises it above a dialog opened over it (`ui/dialog.tsx` `frontKey`). */
+  frontKey?: unknown;
   open: boolean;
   onClose: () => void;
   /** Whether sent user messages pin to the top of the transcript. */
@@ -334,7 +336,7 @@ export function entryView(
   return initialView();
 }
 
-export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUserMessagesChange, fxAutoResume, onFxAutoResumeChange, onChange, homeDir, dataDir, initialSection, initialAgentProfileId, initialStackHistoryId, onOpenPipelines, usage = NO_USAGE }: Props) {
+export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUserMessagesChange, fxAutoResume, onFxAutoResumeChange, onChange, homeDir, dataDir, initialSection, initialAgentProfileId, initialStackHistoryId, onOpenPipelines, usage = NO_USAGE, frontKey }: Props) {
   const [version, setVersion] = useState<string>("");
   const [payload, setPayload] = useState<HarnessesPayload>({ harnesses: [], statuses: [] });
   const [defaultHarness, setDefaultHarness] = useState<string>("claude-code");
@@ -804,6 +806,7 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
   return (
     <Dialog
       open={open}
+      frontKey={frontKey}
       onClose={() => void leaveSubpage(popOrClose)}
       className="flex max-h-[85vh] w-full max-w-4xl flex-col p-0"
       labelledBy="settings-dialog-title"

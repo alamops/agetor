@@ -708,21 +708,25 @@ async function getCachedVersion(
   harness: Harness,
   binPath: string,
   env: Record<string, string>,
-  opts?: { fallbackToStale?: boolean; fresh?: boolean },
+  opts?: { fallbackToStale?: boolean | "same-binary"; fresh?: boolean },
 ): Promise<string | null> {
   const key = `${harness.id}:${binPath}`;
   const statKey = binStatKey(binPath);
   const envKey = probeEnvKey(env);
-  const hit = versionCache.get(key);
-  const matches = hit?.statKey === statKey && hit.envKey === envKey;
+  const cached = versionCache.get(key);
+  const matches = cached?.statKey === statKey && cached.envKey === envKey;
   // OpenCode uses its last known version to choose compatible flags even after
-  // an upgrade. A Rovo banner proves identity only for the same binary and env.
-  const stale = opts?.fallbackToStale && (harness.kind !== "rovo" || matches) ? hit?.value ?? null : null;
+  // an upgrade. "same-binary" (and any Rovo banner, which proves identity) counts
+  // only for the same file under the same environment: a version another binary
+  // reported, or this one where a version manager's shim picks the program by
+  // the environment, never stands in for this one.
+  const sameOnly = opts?.fallbackToStale === "same-binary" || harness.kind === "rovo";
+  const stale = opts?.fallbackToStale && (matches || !sameOnly) ? cached?.value ?? null : null;
   // `fresh` skips the read (a run-minting gate must judge the CLI installed
   // now, and a version-manager shim can switch versions without its own
   // mtime/size changing) but still refreshes the entry for the polls.
-  if (!opts?.fresh && matches && hit.expiresAt > Date.now()) {
-    return hit.value;
+  if (!opts?.fresh && matches && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
   const flightKey = `${key}:${statKey}:${envKey}`;
   // Ordinary polls share an in-flight probe; a fresh one never joins it (it
@@ -834,6 +838,20 @@ export async function cachedCliVersion(harness: Harness): Promise<string | null>
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
   return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: true });
+}
+
+/**
+ * The version of the account's CLI asked of the binary now, for a check that must fail closed: the launch hold of a Claude
+ * session (`claude-ext/launch-hold.ts`, docs/architecture/claude-extensions.md). It never answers from the cache, because a
+ * version-manager shim runs another program without changing its own size or time on disk; it still refreshes the entry for
+ * the polls. Only a failed probe falls back, and only to a version the same file reported (same mtime and size) under the same
+ * environment: an old version of a replaced binary, or of what a shim ran for another environment, would claim support the
+ * binary about to run may not have.
+ */
+export async function cachedCliVersionOfThisBinary(harness: Harness): Promise<string | null> {
+  const path = resolveBinPath(resolveBin(harness));
+  if (!path) return null;
+  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: "same-binary", fresh: true });
 }
 
 type CommandOutput = { code: number; stdout: string; stderr: string };

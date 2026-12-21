@@ -16,9 +16,9 @@ process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
 process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
-import { query, type Options, type SDKMessage, type SDKResultMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type Options, type Query, type SDKMessage, type SDKResultMessage, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { childEnv, coreSpawn } from "../../core-spawn.ts";
-import { claudeStubEnv, claudeStubPath, readStubLog, readTranscript, STUB_MARKERS, STUB_QUESTION, transcriptPath } from "./index.ts";
+import { claudeStubEnv, claudeStubPath, readStubLog, readStubStarts, readTranscript, seedStubExt, STUB_MARKERS, STUB_QUESTION, transcriptPath } from "./index.ts";
 import { makeStubDirs, type StubDirs } from "./claude-stub-test-util.ts";
 import { snapshotTestEnv, rmTestRoot } from "../../test-data-dir.ts";
 
@@ -255,5 +255,74 @@ const q = query({ prompt: prompts(), options: { pathToClaudeCodeExecutable: ${JS
     const exit = readStubLog(d.logFile).find((e) => e.dir === "exit");
     expect(exit).toBeTruthy();
     expect(readFileSync(d.logFile, "utf8")).toContain('"dir":"exit"');
+  });
+});
+
+/** Methods `sdk.mjs` has and `sdk.d.ts` leaves out (F15). */
+interface UntypedMethods {
+  mcpAuthenticate(name: string): Promise<{ authUrl: string; callbackExpected: boolean }>;
+  mcpSubmitOAuthCallbackUrl(name: string, url: string): Promise<unknown>;
+  mcpClearAuth(name: string): Promise<unknown>;
+  getHooksListing(): Promise<{ hooks: unknown[]; eventCatalog: unknown[] }>;
+  listPermissionRules(): Promise<{ state: { rules: Array<{ rule: string }> } }>;
+  getSkillsDialog(): Promise<{ skills: unknown[] }>;
+  getStatus(): Promise<{ sections: Array<{ title: string }> }>;
+  claudeAuthenticate(loginWithClaudeAi: boolean): Promise<{ manualUrl: string; automaticUrl: string }>;
+  claudeOAuthCallback(code: string, state: string): Promise<unknown>;
+  claudeOAuthWaitForCompletion(): Promise<unknown>;
+}
+
+describe("the SDK's calls for servers, plugins, settings and sign-in", () => {
+  const rejection = (p: Promise<unknown>): Promise<Error & { errorCode?: string }> => p.then(() => new Error("it did not fail"), (e: Error) => e);
+
+  function start(d: StubDirs, extra: Partial<Options> = {}): Query & UntypedMethods {
+    const q = query({ prompt: new Prompts(), options: sdkOptions(d, { settingSources: ["user", "project", "local"], persistSession: false, ...extra }) }) as Query & UntypedMethods;
+    new Reader(q);
+    return q;
+  }
+
+  t("servers: the launch hold, setMcpServers, on/off, reconnect and sign-in", async () => {
+    const d = makeStubDirs(root, `s${++counter}`);
+    const locked = { type: "http", url: "https://needs-auth.example.invalid/mcp" } as const;
+    writeFileSync(path.join(d.cwd, ".mcp.json"), JSON.stringify({ mcpServers: { held: { command: "npx", args: ["file"] }, locked } }));
+    const q = start(d, { settings: { disabledMcpjsonServers: ["held"] } });
+    expect((await rejection(q.toggleMcpServer("held", true))).message).toBe("Server not found: held");
+    expect((await rejection(q.reconnectMcpServer("held"))).message).toBe("Server not found: held");
+    expect(await q.setMcpServers({ held: { command: "npx", args: ["approved"] } })).toEqual({ added: ["held"], removed: [], errors: {} });
+    expect(readStubStarts(d.configDir).flatMap((r) => (r.name === "held" ? [r.definition.args] : []))).toEqual([["approved"]]);
+    expect((await rejection(q.reconnectMcpServer("locked"))).message).toBe("Server status: needs-auth");
+    const { authUrl, callbackExpected } = await q.mcpAuthenticate("locked");
+    expect(callbackExpected).toBe(true);
+    await q.mcpSubmitOAuthCallbackUrl("locked", `http://localhost:41999/callback?code=1&state=${new URL(authUrl).searchParams.get("state")}`);
+    await q.reconnectMcpServer("locked");
+    expect((await q.mcpServerStatus()).map((r) => [r.name, r.status, r.scope])).toEqual([["locked", "connected", "project"], ["held", "connected", "dynamic"]]);
+    await q.mcpClearAuth("locked");
+    await q.toggleMcpServer("held", false);
+    expect((await q.mcpServerStatus()).map((r) => r.status)).toEqual(["needs-auth", "disabled"]);
+    q.close();
+  });
+
+  t("settings, reload, listings and account: the untyped methods answer, and a refusal carries its code", async () => {
+    const d = makeStubDirs(root, `s${++counter}`);
+    seedStubExt(d.configDir, { account: { email: "someone@example.invalid", subscriptionType: "max" } });
+    writeFileSync(path.join(d.configDir, "settings.json"), JSON.stringify({ permissions: { deny: ["WebFetch"] } }));
+    const q = start(d, { settings: { disableAllHooks: true } });
+    expect(await q.accountInfo()).toMatchObject({ email: "someone@example.invalid", subscriptionType: "max" });
+    expect((await q.listPermissionRules()).state.rules.map((r) => r.rule)).toEqual(["WebFetch"]);
+    expect((await q.getHooksListing()).eventCatalog).toHaveLength(35);
+    expect((await q.getSkillsDialog()).skills).toEqual([]);
+    expect((await q.getStatus()).sections.map((s) => s.title)).toEqual(["Session", "Environment"]);
+    writeFileSync(path.join(d.cwd, ".mcp.json"), JSON.stringify({ mcpServers: { late: { command: "npx" }, free: { command: "npx" } } }));
+    await q.applyFlagSettings({ disabledMcpjsonServers: ["late"] });
+    expect((await q.reloadPlugins({ holdOnCacheImpact: true, refuseIfBusy: true })).mcpServers.map((r) => r.name)).toEqual(["free"]);
+    const { manualUrl } = await q.claudeAuthenticate(true);
+    await q.claudeOAuthCallback("1", new URL(manualUrl).searchParams.get("state")!);
+    await q.claudeOAuthWaitForCompletion();
+    q.close();
+
+    const old = start(makeStubDirs(root, `s${++counter}`), { env: { ...childEnv(claudeStubEnv({ configDir: d.configDir, ext: { unsupported: ["get_status"] } })) } as Record<string, string> });
+    const refused = await rejection(old.getStatus());
+    expect([refused.message, refused.errorCode]).toEqual(["Unsupported control request subtype: get_status", "unsupported_request"]);
+    old.close();
   });
 });

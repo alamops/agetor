@@ -202,7 +202,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("switchTaskAccountNow", () => {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
       const result = await orch.switchTaskAccountNow(task.id);
       expect(result.status).toBe("scheduled");
-      await waitFor(() => db.tasks.get(task.id)?.agent === b);
+      // The request goes with the move's last write, after the account has changed.
+      await waitFor(() => db.tasks.get(task.id)?.agent === b && !db.tasks.get(task.id)?.harnessState?.scheduledSwitch);
     } finally {
       delete process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
     }
@@ -663,7 +664,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch is performed when the t
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
       expect((await orch.switchTaskAccountNow(task.id)).status).toBe("scheduled");
-      await waitFor(() => db.tasks.get(task.id)?.agent === b);
+      // The request goes with the move's last write, after the account has changed.
+      await waitFor(() => db.tasks.get(task.id)?.agent === b && !db.tasks.get(task.id)?.harnessState?.scheduledSwitch);
     } finally {
       delete process.env.AGETOR_FAKE_CLAUDE_SESSION_DIED;
       delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;

@@ -9,9 +9,10 @@
  *   the original value (a string of block text for TOML).
  *
  * The directory lives in the data dir, never inside an account root (an agent
- * writes those). Directories are 0700, files 0600, every write is atomic, and
- * an item that is already backed up is never backed up again, so the backup
- * always holds the TRUE original, not a value an earlier mirror wrote. Backups
+ * writes those). Directories are 0700, files 0600 and every write is atomic. A
+ * file or link that is already backed up is not backed up again, so what is
+ * saved is never a value an earlier mirror wrote; of the keys of a merged file
+ * the mirror itself says what is the account's own. Backups
  * can hold secrets (an env value the mirror replaced), which is why they are
  * 0600 and are removed with the account.
  *
@@ -82,7 +83,8 @@ function linkBackupRef(harnessId: string, rel: string): string {
   return `${harnessId}/links/${rel}`;
 }
 
-function keyBackupRef(harnessId: string, file: string): string {
+/** The ref of the saved originals of one merged file's keys (a key row's `backupRef`). */
+export function keyBackupRef(harnessId: string, file: string): string {
   assertSafeId(harnessId);
   assertSafeRelPath(file);
   return `${harnessId}/keys/${encodeURIComponent(file)}.json`;
@@ -125,6 +127,7 @@ function resolveBackupPath(ref: string): string | null {
     try {
       st = lstatSync(dir);
     } catch {
+      // Missing: so is the leaf. A folder that cannot be looked into fails again where the leaf is opened.
       return abs;
     }
     if (st.isSymbolicLink() || !st.isDirectory()) {
@@ -200,16 +203,11 @@ export async function backupFileOriginal(
   return ref;
 }
 
-/** The saved permission bits of a file original, or null. */
+/** The saved permission bits of a file original, or null when there are none. Throws when they cannot be read. */
 export async function readBackupMode(harnessId: string, rel: string): Promise<number | null> {
-  try {
-    const abs = resolveBackupPath(modeRef(harnessId, rel));
-    if (abs === null) return null;
-    const text = (await readBounded(abs, 16)).toString("utf8").trim();
-    return /^[0-7]{1,4}$/.test(text) ? parseInt(text, 8) & 0o777 : null;
-  } catch {
-    return null;
-  }
+  const saved = await readIfThere(modeRef(harnessId, rel), 16);
+  const text = saved?.toString("utf8").trim() ?? "";
+  return /^[0-7]{1,4}$/.test(text) ? parseInt(text, 8) & 0o777 : null;
 }
 
 /** Save a symlink's target as the original of the link at `rel` (see
@@ -229,37 +227,33 @@ export async function backupLinkOriginal(
 }
 
 /**
- * Save `value` as the original of `keyPath` in the merged file `file`. The key
- * file is a JSON object merged by key path; without `force` a key that is
- * already in it keeps its first value (see {@link backupFileOriginal}).
- * Returns the ref of the key file.
+ * Every saved original of the merged file `file`, by key path; none when nothing was ever saved. Throws when the store is there and
+ * cannot be read: taken for empty, the next write would lose every original in it.
  */
-export async function backupKeyOriginal(
-  harnessId: string,
-  file: string,
-  keyPath: string,
-  value: unknown,
-  opts: { force?: boolean } = {},
-): Promise<string> {
-  const ref = keyBackupRef(harnessId, file);
-  const dest = resolveForWrite(ref);
-  const existing = await readKeyFile(dest);
-  if (!opts.force && Object.prototype.hasOwnProperty.call(existing, keyPath)) return ref;
-  const next: Record<string, unknown> = { ...existing };
-  Object.defineProperty(next, keyPath, { value, enumerable: true, writable: true, configurable: true });
-  ensureBackupDir(path.dirname(dest));
-  await atomicWriteFile(dest, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-  return ref;
+export async function readKeyBackups(harnessId: string, file: string): Promise<Record<string, unknown>> {
+  const bytes = await readIfThere(keyBackupRef(harnessId, file), MAX_BACKUP_BYTES);
+  if (bytes === null) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bytes.toString("utf8"));
+  } catch {
+    // Not the parser's message: it can quote a saved value.
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error(`the saved originals of this file (${resolveBackupPath(keyBackupRef(harnessId, file))}) are not valid JSON`);
+  return parsed as Record<string, unknown>;
 }
 
-async function readKeyFile(dest: string | null): Promise<Record<string, unknown>> {
-  if (dest === null || !exists(dest)) return {};
-  try {
-    const parsed = JSON.parse((await readBounded(dest, MAX_BACKUP_BYTES)).toString("utf8"));
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-  } catch {
-    return {};
+/** Make `all` the saved originals of the merged file `file`, in one write; with none left the store goes. Returns its ref. */
+export async function writeKeyBackups(harnessId: string, file: string, all: Readonly<Record<string, unknown>>): Promise<string> {
+  const ref = keyBackupRef(harnessId, file);
+  if (Object.keys(all).length === 0) {
+    await unlinkSafe(ref);
+    return ref;
   }
+  const dest = resolveForWrite(ref);
+  ensureBackupDir(path.dirname(dest));
+  await atomicWriteFile(dest, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600 });
+  return ref;
 }
 
 async function unlinkSafe(ref: string): Promise<void> {
@@ -284,43 +278,30 @@ export async function removeBackupEntry(harnessId: string, scope: "file" | "key"
     } else if (scope === "link") {
       await unlinkSafe(linkBackupRef(harnessId, p));
     } else {
-      const dest = resolveBackupPath(keyBackupRef(harnessId, p));
-      if (dest === null) return;
-      const existing = await readKeyFile(dest);
-      if (!Object.prototype.hasOwnProperty.call(existing, key)) return;
-      const next = { ...existing };
-      delete next[key];
-      if (Object.keys(next).length === 0) await unlink(dest);
-      else await atomicWriteFile(dest, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+      const { [key]: gone, ...rest } = await readKeyBackups(harnessId, p);
+      if (gone !== undefined) await writeKeyBackups(harnessId, p, rest);
     }
   } catch {
-    // Best effort: an orphan is overwritten by the next forced backup.
+    // Best effort: the next copy of that file writes what it saves over an orphan.
   }
 }
 
-/** The bytes of a file or link backup, or null when it does not exist or its
- *  path is not a plain chain. */
-export async function readBackup(ref: string): Promise<Buffer | null> {
+/** The bytes at `ref`, or null when nothing is there (a missing file, or a path that is not a plain chain). Any other failure is
+ *  thrown: an original that cannot be read now is not one that is gone. */
+async function readIfThere(ref: string, maxBytes: number): Promise<Buffer | null> {
+  const abs = resolveBackupPath(ref);
+  if (abs === null) return null;
   try {
-    const abs = resolveBackupPath(ref);
-    if (abs === null) return null;
-    return await readBounded(abs, MAX_BACKUP_BYTES);
-  } catch {
-    return null;
+    return await readBounded(abs, maxBytes);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw err;
   }
 }
 
-/** The saved original of one key, or `{ found: false }`. */
-export async function readKeyBackup(harnessId: string, file: string, keyPath: string): Promise<{ found: true; value: unknown } | { found: false }> {
-  let dest: string | null;
-  try {
-    dest = resolveBackupPath(keyBackupRef(harnessId, file));
-  } catch {
-    return { found: false };
-  }
-  const all = await readKeyFile(dest);
-  if (!Object.prototype.hasOwnProperty.call(all, keyPath)) return { found: false };
-  return { found: true, value: all[keyPath] };
+/** The bytes of a file or link backup, or null when there is none. Throws when it is there and cannot be read. */
+export function readBackup(ref: string): Promise<Buffer | null> {
+  return readIfThere(ref, MAX_BACKUP_BYTES);
 }
 
 /** The ref a link original is stored under (a row's `backupRef` for a link). */

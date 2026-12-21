@@ -8,6 +8,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -20,9 +21,11 @@ import { test as base } from "@playwright/test";
 import { describeLeaks, sweepHostsUnder, type SweepResult } from "../src/test-host-sweep.ts";
 import { E2E_BASE_URL, E2E_VITE_PORT, assertBrowserSafePort, e2eIntEnv } from "../playwright.config";
 import { DICTATION_MODELS } from "../src/shared/dictation.ts";
+import { type StubExtSeed, editJson, editSeed } from "../src/bun/fixtures/claude/ext-state.ts";
 
 export { expect } from "@playwright/test";
 export type { APIRequestContext, Locator, Page } from "@playwright/test";
+export type { StubExtSeed } from "../src/bun/fixtures/claude/ext-state.ts";
 
 /**
  * Worker-scoped headless-backend fixture (docs/plans/e2e-per-worker-backends
@@ -82,6 +85,28 @@ export interface E2EBackend {
    * leaks one on purpose calls this to prove the check and to clean up what it started.
    */
   endHosts: () => Promise<SweepResult>;
+  /**
+   * The account the Claude stub runs on in host mode (`backendEnv: { AGETOR_E2E_AGENT_HOST: "1" }`), and what the stub
+   * knows about MCP servers, connectors, plugins, skills, rules and sign-in (docs/plans/claude-mcp-plugins-parity.md
+   * §5). The seed file's fields and knobs are at the top of `src/bun/fixtures/claude/ext-state.ts`; the stub reads the
+   * file at every call, so a change reaches a running session. Every method throws outside host mode, where no stub
+   * would read it. `e2e/host-e2e-util.ts` has the folder side (`mcpJson`, `initRepo`) and the stub's records.
+   */
+  claude: {
+    /** `CLAUDE_CONFIG_DIR` of the built-in Claude account. */
+    configDir: string;
+    /** Makes `seed` the whole state of an account (default: the built-in one); what the stub had stored is gone. */
+    seed: (seed: StubExtSeed, configDir?: string) => void;
+    /** Changes some of it and keeps the rest, finished sign-ins included. */
+    edit: (change: (seed: StubExtSeed) => void, configDir?: string) => void;
+    /** Changes an account's `.claude.json`: `mcpServers` holds its own servers, `oauthAccount.emailAddress` who it is. */
+    editClaudeJson: (change: (json: Record<string, unknown>) => void, configDir?: string) => void;
+    /** A second account folder that looks used (signed in as `<name>@example.invalid`), for a harness's `home`. */
+    addAccount: (name: string) => string;
+    /** A running session sends this as an MCP server's request (`{ mcp_server_name, message, mode?, url?, … }`), with or
+     *  without a turn. One session takes it, whichever looks first: have only the one you mean running. */
+    ask: (request: { mcp_server_name: string; message: string } & Record<string, unknown>) => void;
+  };
   /** The voice-dictation test seams of this backend (docs/plans/agetor-whisper.md TT4). The backend runs the
    *  stub helper `e2e/dictation-stub-helper.ts` (`AGETOR_DICTATION_BIN`) and downloads speech models from
    *  `modelBase` (`AGETOR_DICTATION_MODEL_BASE`), where the `fakeHuggingFace` fixture plays Hugging Face. */
@@ -535,7 +560,7 @@ function makeSocketBase(): string {
 
 function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; socketBase: string } {
   const home = path.join(dataDir, "home");
-  const claudeConfig = path.join(dataDir, "claude-config");
+  const claudeConfig = claudeConfigDirOf(dataDir);
   const codexHome = path.join(dataDir, "codex-home");
   for (const d of [home, claudeConfig, codexHome]) mkdirSync(d, { recursive: true });
   // An account that has been used: the login pre-flight reads `.claude.json`.
@@ -554,11 +579,62 @@ function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; sock
       CODEX_HOME: codexHome,
       CLAUDE_STUB_LOG: path.join(dataDir, "claude-stub.log"),
       CLAUDE_STUB_STEP_MS: "60",
+      CLAUDE_STUB_EXT_ELICIT_FILE: claudeAskFileOf(dataDir),
       AGETOR_HOST_TMP_BASE: socketBase,
       AGETOR_HOST_STATE_CHECK_MS: "600000",
       AGETOR_HOST_TERM_WAIT_MS: "500",
       AGETOR_HOST_PIPE_DRAIN_MS: "500",
       AGETOR_HOST_EXIT_FLUSH_MS: "500",
+    },
+  };
+}
+
+const claudeConfigDirOf = (dataDir: string): string => path.join(dataDir, "claude-config");
+const claudeAskFileOf = (dataDir: string): string => path.join(dataDir, "claude-ask.json");
+
+/** `E2EBackend.claude` (see its doc). */
+function claudeSeams(dataDir: string, hostMode: boolean): E2EBackend["claude"] {
+  const own = claudeConfigDirOf(dataDir);
+  const needsHostMode = (): void => {
+    if (!hostMode) throw new Error('this backend runs no Claude stub: set backendEnv { AGETOR_E2E_AGENT_HOST: "1" } and use freshBackend');
+  };
+  /** Runs one of the stub's own editors, which write under its lock: a running stub writes the same files (a finished
+   *  sign-in, an on/off). They find the account by CLAUDE_CONFIG_DIR and are synchronous, so nothing else here sees it. */
+  const onAccount = (configDir: string, write: () => void): void => {
+    needsHostMode();
+    if (!existsSync(configDir)) throw new Error(`no such account folder: ${configDir}`);
+    const before = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = configDir;
+    try {
+      write();
+    } finally {
+      if (before === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = before;
+    }
+  };
+  const edit: E2EBackend["claude"]["edit"] = (change, configDir = own) => onAccount(configDir, () => editSeed(change));
+  return {
+    configDir: own,
+    edit,
+    editClaudeJson: (change, configDir = own) => onAccount(configDir, () => editJson(path.join(configDir, ".claude.json"), change)),
+    seed: (seed, configDir) =>
+      edit((now) => {
+        for (const key of Object.keys(now) as Array<keyof StubExtSeed>) delete now[key];
+        Object.assign(now, seed);
+      }, configDir),
+    addAccount: (name) => {
+      needsHostMode();
+      const dir = path.join(dataDir, `claude-config-${name}`);
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: `${name}@example.invalid` } }));
+      return dir;
+    },
+    ask: (request) => {
+      needsHostMode();
+      // Whole at once: the stub takes the file as soon as it is there.
+      const file = claudeAskFileOf(dataDir);
+      writeFileSync(`${file}.tmp`, JSON.stringify(request));
+      renameSync(`${file}.tmp`, file);
     },
   };
 }
@@ -1036,6 +1112,7 @@ async function provisionBackend(
     },
     corePid: () => (child && child.exitCode === null && child.signalCode === null ? child.pid : undefined),
     endHosts: async () => hostLeaks(),
+    claude: claudeSeams(dataDir, hostMode),
     dictation: {
       binDir: dictationStub.dir,
       ctlFile: path.join(dictationStub.dir, "ctl.json"),

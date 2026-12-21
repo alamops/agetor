@@ -19,11 +19,11 @@
  * folded in by `usage/poller.ts` `noteRateLimitEvent` (`usageFromRateLimitEvent`).
  */
 
-import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Harness, HarnessQuota, QuotaMeter } from "../../shared/types.ts";
 import { harnessEnv, resolveBin } from "../agents.ts";
 import { dataDir } from "../db-path.ts";
+import { extProbeCwd } from "../discovery/probe-cwd.ts";
 import { runCapture } from "../discovery/spawn-probe.ts";
 import { claudeJsonDirFor } from "../harness-config-root.ts";
 import { resolveHostCommand } from "../host/entry.ts";
@@ -66,13 +66,6 @@ function snapshot(
   return { harnessId: harness.id, kind: harness.kind, planType: fields.planType ?? null, ...fields };
 }
 
-/** An empty folder for the child to run in, so nothing of a project can be read. */
-function probeCwd(): string {
-  const dir = path.join(dataDir, "discovery", "probe-cwd");
-  mkdirSync(dir, { recursive: true });
-  return dir;
-}
-
 /** One meter from the child's JSON, rebuilt field by field: the child is a process we start, not data we trust. */
 function cleanMeter(raw: unknown): QuotaMeter | null {
   if (!isObject(raw)) return null;
@@ -98,7 +91,7 @@ async function readViaSdk(harness: Harness): Promise<HarnessQuota | null> {
       dataDir,
       id: "usage",
       override: hostCommandOverride,
-      args: ["usage", "--bin", resolveBin(harness), "--cwd", probeCwd()],
+      args: ["usage", "--bin", resolveBin(harness), "--cwd", extProbeCwd()],
     });
     argv = command.argv;
   } catch {

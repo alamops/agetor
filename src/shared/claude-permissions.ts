@@ -25,6 +25,9 @@
  *   Edit(/repo/src/**)              file_path under /repo/src/ recursively
  *   WebFetch                        allow every WebFetch call
  *   WebFetch(domain:api.github.com) URL hostname (case-insensitive)
+ *   mcp__my-server                  every tool of one MCP server
+ *   mcp__my-server__*               the same
+ *   mcp__my-server__get             one tool of one MCP server
  *
  * The legacy `Bash(git:*)` colon-prefix form appears in the binary as
  * `"Bash(npm run:*) - prefix matching (legacy)"` — current syntax is
@@ -41,6 +44,8 @@
 /* No Node-specific imports: this module is shared between the Bun main
  * process and the React webview. Keep it dependency-free so both bundles
  * can include it without runtime breakage. */
+
+import type { RuleBehavior } from "./claude-ext.ts";
 
 export type ApprovalRememberScope =
   | "tool"
@@ -233,7 +238,7 @@ export function derivePermissionEntry(
   toolInput: unknown,
   scope: ApprovalRememberScope,
 ): string | null {
-  if (scope === "tool") return toolName;
+  if (scope === "tool") return validOrNull(toolName);
 
   if (scope === "bash_exact" || scope === "bash_prefix") {
     const command = readString(toolInput, "command");
@@ -241,10 +246,9 @@ export function derivePermissionEntry(
     const trimmed = command.trim();
     if (!trimmed) return null;
     if (scope === "bash_exact") {
-      // A command carrying parens/newlines (`$((…))`, subshells, heredocs)
-      // can't be expressed as a valid `Bash(...)` pattern — claude would
-      // reject it at startup. Skip the exact scope rather than corrupt
-      // settings; the caller still offers prefix / all-Bash scopes.
+      // A command with parentheses or newlines (`$((…))`, subshells, heredocs)
+      // gets no exact rule, see `validOrNull`; the caller still offers the
+      // prefix and all-Bash scopes.
       return validOrNull(`Bash(${trimmed})`);
     }
     const tokens = bashTokens(trimmed);
@@ -257,10 +261,7 @@ export function derivePermissionEntry(
     const filePath = readString(toolInput, "file_path");
     if (filePath === null) return null;
     if (!filePath) return null;
-    // A path carrying parens/newlines can't be expressed as a valid
-    // `Tool(...)` pattern — claude rejects it at startup exactly like a
-    // parenthesised Bash command. Guard every constructed entry, not just
-    // the Bash ones above.
+    // Every constructed entry is guarded, not just the Bash ones above.
     if (scope === "path_exact") return validOrNull(`${toolName}(${filePath})`);
     // path_prefix → dir-recursive glob. Manual lastIndexOf so this module
     // stays Node-import-free (shared with the webview).
@@ -282,11 +283,16 @@ export function derivePermissionEntry(
   return null;
 }
 
-/** Return `entry` only when claude's settings parser would accept it,
- *  else null — so callers never persist a rule that would halt the next
- *  session on a startup recovery dialog. */
+/**
+ * Return `entry` only when claude takes it as an allow rule, else null: claude
+ * ignores a rule it refuses. Stricter than claude for a rule nobody typed: no
+ * parenthesis or newline in the pattern (they would have to be escaped, and a
+ * heredoc makes no readable rule), and no invisible character in an MCP name.
+ */
 function validOrNull(entry: string): string | null {
-  return isValidPermissionEntry(entry) ? entry : null;
+  const raw = parsePermissionEntryRaw(entry);
+  if (!raw || !isValidPermissionEntry(entry)) return null;
+  return raw.pattern === null || (raw.pattern.trim() !== "" && !/[()\r\n]/.test(raw.pattern)) ? entry : null;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -302,7 +308,9 @@ export function matchesPermissionEntry(
   if (!parsed) return false;
   if (parsed.toolName !== toolName) return false;
 
-  // Bare tool name: matches any call to this tool.
+  // Bare tool name: matches any call to this tool. An MCP rule matches only
+  // the tool of exactly that name: `mcp__x` and `mcp__x__*` never answer for
+  // the server's tools here, so the caller asks.
   if (parsed.pattern === null) return true;
 
   // Bash patterns.
@@ -360,13 +368,21 @@ interface ParsedEntry {
   pattern: string | null;
 }
 
+/**
+ * A rule that names an MCP server or its tools. Server names are the user's
+ * own, so unlike a built-in tool's they hold hyphens and dots, and `*` stands
+ * for several. Nothing that could end the name, hide part of it or start a
+ * pattern: no whitespace, parentheses, control or invisible characters.
+ */
+const MCP_RULE = /^mcp__[^\s()\p{C}]+$/u;
+
 function parsePermissionEntryRaw(entry: string): ParsedEntry | null {
   const trimmed = entry.trim();
   if (!trimmed) return null;
   const open = trimmed.indexOf("(");
   if (open === -1) {
     // Bare tool name (e.g. "Bash") — must be a single token.
-    if (/^[A-Za-z_][\w]*$/.test(trimmed)) return { toolName: trimmed, pattern: null };
+    if (/^[A-Za-z_][\w]*$/.test(trimmed) || MCP_RULE.test(trimmed)) return { toolName: trimmed, pattern: null };
     return null;
   }
   if (!trimmed.endsWith(")")) return null;
@@ -376,23 +392,105 @@ function parsePermissionEntryRaw(entry: string): ParsedEntry | null {
   return { toolName, pattern };
 }
 
+export type PermissionRuleCheck = { ok: true } | { ok: false; reason: string };
+
+const refuse = (reason: string): PermissionRuleCheck => ({ ok: false, reason });
+
+/** How many backslashes stand right before `at`. An odd number escapes the character there. */
+function slashesBefore(text: string, at: number): number {
+  let n = 0;
+  while (text[at - 1 - n] === "\\") n += 1;
+  return n;
+}
+
+/** Where `char` stands in `text` with no backslash that escapes it. */
+function unescaped(text: string, char: "(" | ")"): number[] {
+  const at: number[] = [];
+  for (let i = text.indexOf(char); i >= 0; i = text.indexOf(char, i + 1)) if (slashesBefore(text, i) % 2 === 0) at.push(i);
+  return at;
+}
+
+/** How claude takes a rule apart. Parentheses inside the pattern are part of it. */
+type RuleParts = { kind: "bare"; name: string } | { kind: "call"; name: string; pattern: string } | { kind: "malformed" };
+
+function ruleParts(rule: string): RuleParts {
+  const open = unescaped(rule, "(")[0];
+  const close = unescaped(rule, ")").at(-1);
+  if (open === undefined && close === undefined) return { kind: "bare", name: rule };
+  if (open === undefined || close === undefined || close <= open || close !== rule.length - 1 || /[()]/.test(rule.slice(0, open))) return { kind: "malformed" };
+  return { kind: "call", name: rule.slice(0, open), pattern: rule.slice(open + 1, close) };
+}
+
+/** True when some parentheses of `pattern` have a backslash and the others do not pair up. */
+const hasMixedParens = (pattern: string): boolean =>
+  /(?:^|[^\\])\\[()]/.test(pattern) && unescaped(pattern, "(").length !== unescaped(pattern, ")").length;
+
+/** The tools whose pattern claude reads as a path. */
+const PATH_TOOLS: ReadonlySet<string> = new Set(["Read", "Write", "Edit", "Glob", "NotebookRead", "NotebookEdit", "Cd"]);
+
+/** The server an MCP rule names; null for any other rule. */
+function mcpServerOf(name: string): string | null {
+  if (!name.startsWith("mcp__")) return null;
+  const rest = name.slice("mcp__".length);
+  const end = rest.indexOf("__");
+  return (end < 0 ? rest : rest.slice(0, end)) || null;
+}
+
 /**
- * True when `entry` is a permission rule claude's settings parser will
- * actually accept. Claude closes a `Tool(...)` pattern at the first `)` and
- * rejects an empty `()` ("Empty parentheses") — both surface as a startup
- * recovery dialog that blocks the session. So a valid pattern argument must
- * be non-empty and contain no parenthesis or newline. Bare tool names
- * (`Bash`) are always fine.
+ * Whether claude takes `rule` in `permissions.allow`, `.deny` or `.ask`, and why not. Claude leaves a rule it refuses out and
+ * goes on, so a Deny it refuses protects nothing. The answer is claude's own, not a stricter one:
+ * `src/bun/host/claude-permission-rules.test.ts` compares the two. The rule is read as it is written, spaces included.
  *
- * We use this both to refuse emitting bad entries (derivePermissionEntry /
- * proposeAllowRules) and to strip any that earlier versions wrote into a
- * settings.local.json (hook-installer / appendPermissionEntry).
+ * Only an allow rule is held to one thing more: a `*` in a name is taken only after a server's full name. Without `behavior`
+ * the rule has to pass as an allow rule, which passes everywhere.
  */
-export function isValidPermissionEntry(entry: string): boolean {
-  const raw = parsePermissionEntryRaw(entry);
-  if (!raw) return false;
-  if (raw.pattern === null) return true;
-  return raw.pattern.trim() !== "" && !/[()\r\n]/.test(raw.pattern);
+export function checkPermissionRule(rule: string, behavior: RuleBehavior = "allow"): PermissionRuleCheck {
+  if (rule.trim() === "") return refuse("Write a tool's name, or its name with a pattern: Bash(npm test *).");
+  const parts = ruleParts(rule);
+  if (parts.kind === "malformed") {
+    return refuse("The parentheses do not fit. A rule is a tool's name, or its name with one pattern in parentheses at the end: Bash(npm test *).");
+  }
+  const pattern = parts.kind === "call" ? parts.pattern : null;
+  if (pattern === "") return refuse("The parentheses are empty. Write a pattern in them, or the tool's name alone.");
+  // With no name before it, claude takes the whole text for a name.
+  const name = parts.name || rule;
+
+  const server = mcpServerOf(name);
+  if (server !== null && pattern !== null) {
+    return refuse(`A rule for an MCP server has no parentheses. Write mcp__${server} for all its tools, or add a tool's name: mcp__${server}__name.`);
+  }
+  if (behavior === "allow" && name.includes("*") && (server === null || server.includes("*"))) {
+    return refuse("An allow rule can have a * in a name only after a server's full name: mcp__my-server__get_*.");
+  }
+  if (server !== null) return { ok: true };
+  if (!name.includes("_") && name[0] !== name[0]!.toUpperCase()) {
+    return refuse(/^\w+$/.test(name)
+      ? `Tool names start with a capital letter: ${name[0]!.toUpperCase()}${name.slice(1)}.`
+      : "A rule starts with a tool's name, with a capital letter: Bash(npm test *).");
+  }
+  if (pattern === null) return { ok: true };
+  if (hasMixedParens(pattern)) {
+    return refuse(PATH_TOOLS.has(name)
+      ? "Some parentheses have a backslash before them and others do not. Write the path with forward slashes."
+      : "Some parentheses have a backslash before them and others do not. Write a backslash that belongs to a path twice, or put one before both parentheses of a pair.");
+  }
+  if (parts.name === "") return { ok: true };
+  // A lone * stands for the tool without a pattern.
+  if (pattern === "*") return { ok: true };
+  if (name === "WebSearch" && /[*?]/.test(pattern)) return refuse("A WebSearch rule takes exact words, without * or ?.");
+  if (name === "WebFetch" && (!pattern.startsWith("domain:") || pattern.includes("://"))) {
+    return refuse("A WebFetch rule names a site, not an address: WebFetch(domain:example.com).");
+  }
+  if (name === "Bash" && pattern === ":*") return refuse("Write the start of the command before :*, like Bash(npm test:*).");
+  if (PATH_TOOLS.has(name) && pattern.includes(":*")) {
+    return refuse(`Only Bash rules can have :*. Write * or ** for files: ${name}(src/**).`);
+  }
+  return { ok: true };
+}
+
+/** `checkPermissionRule` without the reason. `derivePermissionEntry` writes fewer rules than this takes. */
+export function isValidPermissionEntry(entry: string, behavior?: RuleBehavior): boolean {
+  return checkPermissionRule(entry, behavior).ok;
 }
 
 /**
@@ -408,7 +506,7 @@ export function parsePermissionEntry(entry: string): {
   const raw = parsePermissionEntryRaw(entry);
   if (!raw) return null;
   if (raw.pattern === null) {
-    return { toolName: raw.toolName, scope: "tool", displayPattern: `All ${raw.toolName} calls` };
+    return { toolName: raw.toolName, scope: "tool", displayPattern: mcpDisplay(raw.toolName) ?? `All ${raw.toolName} calls` };
   }
   if (raw.toolName === "Bash") {
     if (raw.pattern.endsWith(" *")) {
@@ -428,6 +526,16 @@ export function parsePermissionEntry(entry: string): {
   }
   // Unknown shape — surface the raw pattern in the manager UI anyway.
   return { toolName: raw.toolName, scope: "tool", displayPattern: raw.pattern };
+}
+
+/** What an MCP rule covers when it is more than one tool; null for one tool
+ *  and for every other rule. */
+function mcpDisplay(rule: string): string | null {
+  const m = /^mcp__(.+?)(?:__(.+))?$/.exec(rule);
+  if (!m) return null;
+  const [, server, tool] = m;
+  if (!server!.includes("*") && (tool === undefined || tool === "*")) return `All tools of the MCP server "${server}"`;
+  return rule.includes("*") ? `All MCP tools named like ${rule}` : null;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -458,6 +566,10 @@ export function proposeAllowRules(
   toolName: string,
   toolInput: unknown,
 ): AllowRuleProposal[] {
+  return proposals(toolName, toolInput).filter((p) => validOrNull(p.entry) !== null);
+}
+
+function proposals(toolName: string, toolInput: unknown): AllowRuleProposal[] {
   const out: AllowRuleProposal[] = [];
 
   if (toolName === "Bash") {
@@ -470,16 +582,10 @@ export function proposeAllowRules(
       const hasWrapper = tokens.length > 0 && BASH_WRAPPERS.has(tokens[0]!);
       if (!hasWrapper) {
         if (tokens.length >= 1) {
-          const entry = `Bash(${tokens[0]} *)`;
-          if (isValidPermissionEntry(entry)) {
-            out.push({ scope: "bash_prefix", variant: "1", entry, label: `All "${tokens[0]} *" commands` });
-          }
+          out.push({ scope: "bash_prefix", variant: "1", entry: `Bash(${tokens[0]} *)`, label: `All "${tokens[0]} *" commands` });
         }
         if (tokens.length >= 2) {
-          const entry = `Bash(${tokens[0]} ${tokens[1]} *)`;
-          if (isValidPermissionEntry(entry)) {
-            out.push({ scope: "bash_prefix", variant: "2", entry, label: `All "${tokens[0]} ${tokens[1]} *" commands` });
-          }
+          out.push({ scope: "bash_prefix", variant: "2", entry: `Bash(${tokens[0]} ${tokens[1]} *)`, label: `All "${tokens[0]} ${tokens[1]} *" commands` });
         }
       }
     }

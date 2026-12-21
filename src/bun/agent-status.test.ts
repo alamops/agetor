@@ -4,7 +4,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { describe, test, expect, afterAll, beforeEach, afterEach, setSystemTime } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentKind, Harness } from "../shared/types.ts";
@@ -17,7 +17,7 @@ import { snapshotTestEnv } from "./test-data-dir.ts";
 // Without this, this file (or whichever file `bun test` loads first) can
 // silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-db-"));
-const { checkHarness, cachedCliVersion, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, installHintsFor, __testing } = await import("./agent-status.ts");
+const { checkHarness, cachedCliVersion, cachedCliVersionOfThisBinary, parseOpencodeAuthList, upgradeHintFor, FX_UPGRADE_NOTICE, INSTALL_HINTS, installHintsFor, __testing } = await import("./agent-status.ts");
 
 function builtin(kind: AgentKind): Harness {
   return { id: kind, kind, label: kind, isBuiltin: true, home: null, bin: null, env: {}, enabled: true };
@@ -1211,6 +1211,54 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     } finally {
       setSystemTime();
     }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("for a check that fails closed, a failed probe of a replaced binary is unknown, never the old binary's version", async () => {
+    const bin = path.join(dir, "replaced");
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    const harness = opencodeHarness(bin, "replaced");
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    // Another binary now, of another size, that does not answer: what the old one said does not stand for it.
+    writeFileSync(bin, "#!/bin/sh\n# an older build that fails its version probe\nexit 1\n", { mode: 0o755 });
+    expect(await cachedCliVersionOfThisBinary(harness)).toBeNull();
+    // The same binary (same size and time on disk) failing once after its entry expired keeps its own answer.
+    const at = new Date(1_700_000_000_000);
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    setSystemTime(new Date(Date.now() + 61_000));
+    try {
+      writeFileSync(bin, "#!/bin/sh\nexit 1\n#####\n", { mode: 0o755 });
+      utimesSync(bin, at, at);
+      expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S23: for the launch hold, a version-manager shim that now runs another claude is asked again, never answered from the cache", async () => {
+    // A shim keeps its own size and time on disk while the program it runs changes: only asking it again tells.
+    const bin = path.join(dir, "shim");
+    const at = new Date(1_700_000_000_000);
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.352\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    const harness = opencodeHarness(bin, "shim");
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.352");
+    writeFileSync(bin, "#!/bin/sh\necho 2.1.300\n", { mode: 0o755 });
+    utimesSync(bin, at, at);
+    expect(await cachedCliVersionOfThisBinary(harness)).toBe("2.1.300");
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S5: for the launch hold, a failed probe under another environment does not get the version the old one reported", async () => {
+    // The shim picks the program by a variable: the file is the same one, and what it runs is not.
+    const bin = path.join(dir, "env-shim");
+    writeFileSync(bin, `#!/bin/sh\n[ "$PICK" = new ] || exit 1\necho 2.1.352\n`, { mode: 0o755 });
+    const harness = opencodeHarness(bin, "env-shim");
+    const with_ = (PICK: string) => ({ ...harness, env: { ...harness.env, PICK } });
+    expect(await cachedCliVersionOfThisBinary(with_("new"))).toBe("2.1.352");
+    expect(await cachedCliVersionOfThisBinary(with_("old"))).toBeNull();
+    // The polls' fallback stays: a v1 OpenCode must not read as unknown.
+    expect(await cachedCliVersion(with_("old"))).toBe("2.1.352");
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("probes OpenCode with OPENCODE_DISABLE_AUTOUPDATE=1 unless the harness env sets it", async () => {

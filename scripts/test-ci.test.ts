@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { discoverTestFiles, EXCLUSIVE_FILES, parseCliArgs, partitionShards, planUnits, watchdogMs, weightOf } from "./test-ci.ts";
+import { discoverTestFiles, EXCLUSIVE_FILES, FILE_WEIGHT_SECONDS, parseCliArgs, partitionShards, planUnits, watchdogMs, weightOf } from "./test-ci.ts";
 import { OPENCODE_SUITE_PARTS } from "../src/bun/opencode-server-test-util.ts";
 import { KINDS as ACP_HOST_KINDS } from "../src/bun/orchestrator-acp-host-test-util.ts";
 
@@ -57,6 +57,12 @@ const BRINGS_AN_AGENT_BUT_STARTS_NO_HOST = [
   "src/bun/orchestrator-boot-lifecycle.test.ts",
   "src/bun/orchestrator-session-harness.test.ts",
 ];
+
+/** Whether `source` runs helper sessions of the extensions manager (a child of the host command) on the Claude stub. */
+const startsExtSessions = (source: string): boolean => /\bmakeSessions\(|"ext-session"/.test(source) && /\bclaudeStubPath\(/.test(source);
+
+/** The integration tests of the extensions manager (docs/plans/claude-mcp-plugins-parity.md §5), by name: each is whole flows on the stub. */
+const CLAUDE_EXT_IT = /^src\/bun\/claude-ext\/it-[^/]+\.test\.ts$|^src\/cli\/commands\/claude-ext\.it\.test\.ts$/;
 
 /** `file` and every `*-test-util.ts` it imports, directly or through another one. */
 function withTestUtils(file: string, seen = new Set<string>()): string[] {
@@ -128,7 +134,11 @@ describe("scripts/test-ci sharding & planning", () => {
     for (const f of Object.keys(NAMES_A_SEAM_BUT_STARTS_NO_HOST)) expect(marked, `${f} no longer names a host seam`).toContain(f);
     const own = discoverTestFiles().filter((f) => !f.endsWith("test-ci.test.ts") && bringsItsOwnAgent(read(f)));
     for (const f of BRINGS_AN_AGENT_BUT_STARTS_NO_HOST) expect(own, `${f} brings no agent any more`).toContain(f);
+    const extSessions = discoverTestFiles().filter((f) => !f.endsWith("test-ci.test.ts") && startsExtSessions(read(f)));
+    expect(extSessions).toContain("src/bun/claude-ext/session.test.ts"); // it names no host seam: only this walk finds it
     const starters = [...new Set([
+      ...extSessions,
+      ...discoverTestFiles().filter((f) => CLAUDE_EXT_IT.test(f)),
       ...marked.filter((f) => !(f in NAMES_A_SEAM_BUT_STARTS_NO_HOST)),
       ...own.filter((f) => !BRINGS_AN_AGENT_BUT_STARTS_NO_HOST.includes(f)),
     ])];
@@ -153,6 +163,11 @@ describe("scripts/test-ci sharding & planning", () => {
     const { parallel, exclusive } = planUnits(discoverTestFiles(), parseCliArgs(["--shard", "1/1", "--unit-timeout-ms", String(limit)]));
     const tight = [...parallel, ...exclusive].filter((u) => u.estimatedS * 3 * 1000 > watchdogMs(u, limit)).map((u) => `${u.label}: ${u.estimatedS} s of ${watchdogMs(u, limit) / 1000} s`);
     expect(tight).toEqual([]);
+  });
+
+  // An unlisted file counts as 0.4 s, so the check above would pass whatever it takes.
+  test("every integration test of the extensions manager has a measured weight", () => {
+    expect(discoverTestFiles().filter((f) => CLAUDE_EXT_IT.test(f) && FILE_WEIGHT_SECONDS[f] === undefined)).toEqual([]);
   });
 
   // The suite is split across entry files (S61): a part no file asks for would silently run nowhere.

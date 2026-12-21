@@ -335,9 +335,13 @@ describe.skipIf(process.platform !== "darwin")("listAgentCapabilities through th
       expect.arrayContaining(["userMcp", "projMcp", "demo", "proj-skill"]),
     );
     // Two load stages (user+project files, then the plugin's files), one tar
-    // each, plus the ~/.claude.json read.
+    // each, plus the ~/.claude.json read and the real paths of the project
+    // and of the home folder (git names real folders, and a home can be
+    // reached through a link: the walk up must stop there). The
+    // `.mcp.json` of every folder above the project rides in the first stage:
+    // a deeper project costs no more children.
     expect(children().filter((c) => c === "/usr/bin/tar")).toHaveLength(2);
-    expect(children().filter((c) => c === "/bin/sh")).toHaveLength(1);
+    expect(children().filter((c) => c === "/bin/sh")).toHaveLength(3);
     // At most one find per (depth, name) per stage — never one per root or plugin.
     expect(children().filter((c) => c === "/usr/bin/find").length).toBeLessThanOrEqual(6);
     expect(

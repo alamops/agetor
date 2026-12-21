@@ -3,6 +3,7 @@ import path from "node:path";
 import { c, errln } from "./output.ts";
 import { findAtTokens, isListedPath, unresolvedAtTokens } from "../shared/at-refs.ts";
 import { buildFileEntries } from "../shared/at-file-filter.ts";
+import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import { discoveryScopesForTask, fileScopesForTask, splitNamedScopePath, type RepoFileScope } from "../shared/file-scope.ts";
 import type { AgetorClient } from "./api-client.ts";
 import type { Task } from "../shared/types.ts";
@@ -182,7 +183,7 @@ export async function verifyTokensViaSearch<T extends { path: string; isDirector
 type ScopeTask = Pick<
   Task,
   "agent" | "workdir" | "worktreePath" | "isolation" | "baseRef" | "branchSource" | "branch"
-> & { repositories?: Task["repositories"]; multiRepo?: boolean };
+> & { id?: string; repositories?: Task["repositories"]; multiRepo?: boolean };
 
 /**
  * The CLI's advisory `@`-reference pre-check for a freshly created, not-yet-
@@ -343,14 +344,18 @@ export async function unresolvedRefsForTask(
 export async function discoveredExtensionNames(
   client: Pick<AgetorClient, "agentDiscovery">,
   task: Pick<Task, "agent" | "workdir" | "worktreePath" | "isolation" | "baseRef" | "branchSource" | "branch"> & {
+    id?: string;
+    multiRepo?: boolean;
     repositories?: Task["repositories"];
   },
 ): Promise<Set<string>> {
+  // A Claude session of a task with several repositories runs at its workspace root: the core reads that root for it.
+  const sessionTask = task.id !== undefined && isMultiRepoTask(task) ? task.id : null;
   const names = new Set<string>();
   const results = await Promise.all(
     discoveryScopesForTask(task).map(async ({ workdir, branch }) => {
       try {
-        return await client.agentDiscovery(task.agent, workdir, branch);
+        return await client.agentDiscovery(task.agent, workdir, branch, sessionTask);
       } catch {
         return null;
       }

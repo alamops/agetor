@@ -8,7 +8,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // is set before db/server import.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Task } from "../shared/types.ts";
@@ -170,6 +170,50 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stacks routes", () => {
     // two temp homes while the whole suite runs in parallel; the assertion is
     // about behavior, not latency.
   }, 60_000);
+
+  // The mirror's own result also holds a plain hash of each account's value it replaced, and any holder of the answer could guess
+  // a short one from it: the routes answer the two fields the window and the CLI show, and nothing else.
+  for (const bearer of ["the app", "the CLI"] as const) {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`what the copy did is answered as "copied" and "warnings" only, also when it replaced an account's own values (${bearer})`, async () => {
+      const { createHash } = await import("node:crypto");
+      const { CLI_TOKEN } = await import("./api-config.ts");
+      const ids = ["a", "b", "c"].map((x) => `api-s15-${x}-${randomUUID().slice(0, 6)}`);
+      const file = (id: string) => path.join(DATA_DIR, "homes", id, "settings.json");
+      const env = (id: string, pin: string) => writeFileSync(file(id), JSON.stringify({ env: { DB_PIN: pin } }));
+      for (const id of ids) {
+        const home = path.join(DATA_DIR, "homes", id);
+        mkdirSync(home, { recursive: true });
+        writeFileSync(path.join(home, ".credentials.json"), "{}");
+        db.harnesses.insert({ id, kind: "claude-code", label: id, home, env: {} } as never);
+      }
+      env(ids[0]!, "9999");
+      env(ids[1]!, "4821");
+      env(ids[2]!, "4821");
+      const ask = (method: string, p: string, body: unknown) => call(method, p, body, bearer === "the app" ? token : CLI_TOKEN);
+      const hashes = ['"4821"', "4821"].map((v) => createHash("sha256").update(v).digest("hex"));
+      let stackId = "";
+      try {
+        const made = await ask("POST", "/harness-stacks", { label: "s15", kind: "claude-code", members: ids.slice(0, 2), mirrorMode: "full" });
+        expect(made.status).toBe(201);
+        stackId = made.body.stack.id as string;
+        const changed = await ask("PATCH", `/harness-stacks/${stackId}`, { members: ids });
+        expect(changed.status).toBe(200);
+        for (const [i, answer] of [made, changed].entries()) {
+          // The copy did replace that account's own value, so there was something to leave out.
+          expect(JSON.parse(readFileSync(file(ids[i + 1]!), "utf8")).env.DB_PIN).toBe("9999");
+          expect(Object.keys(answer.body).sort()).toEqual(["mirror", "stack", "warnings"]);
+          expect(Object.keys(answer.body.mirror).sort()).toEqual(["copied", "warnings"]);
+          expect(answer.body.mirror.copied).toContain(`${ids[i + 1]}:settings.json`);
+          for (const hash of hashes) expect(JSON.stringify(answer.body)).not.toContain(hash);
+        }
+        const renamed = await ask("PATCH", `/harness-stacks/${stackId}`, { label: "s15 renamed" });
+        expect(renamed.body.mirror).toEqual({ copied: [], warnings: [] });
+      } finally {
+        if (stackId) await call("DELETE", `/harness-stacks/${stackId}`);
+        for (const id of ids) db.harnesses.delete(id);
+      }
+    }, 60_000);
+  }
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("validation returns 400 with blockers", async () => {
     const mixed = await call("POST", "/harness-stacks", {

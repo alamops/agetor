@@ -99,6 +99,27 @@ describe("link and form cards", () => {
   });
 });
 
+describe("a form's titled choices", () => {
+  const payload = {
+    requestedSchema: {
+      properties: {
+        plan: { type: "string", title: "Plan", oneOf: [{ const: "p1", title: "Free" }, { const: "p2", title: "Team" }] },
+        areas: { type: "array", title: "Areas", items: { anyOf: [{ const: 1, title: "Sales" }, { const: 2, title: "Support" }] } },
+        region: { type: "string", oneOf: [{ const: "eu", title: "Main" }, { const: "us", title: "Main" }] },
+      },
+    },
+  };
+
+  test("are options, not typed text, and the answer carries the constant", () => {
+    const card = cards.buildFormCard(payload);
+    expect(card.questions.map((q) => [q.options.map((o) => o.label), q.multiSelect, q.allowCustom])).toEqual([
+      [["Free", "Team"], false, false], [["Sales", "Support"], true, false], [["Main (eu)", "Main (us)"], false, false],
+    ]);
+    const res = cards.formAnswer(card, payload, { answers: [{ selected: ["Team"] }, { selected: ["Sales", "Support"] }, { selected: ["Main (us)"] }] });
+    expect(res).toEqual({ ok: true, answer: { action: "accept", content: { plan: "p2", areas: [1, 2], region: "us" } } });
+  });
+});
+
 describe("a form's required fields and list fields (review)", () => {
   const payload = {
     serverName: "db",

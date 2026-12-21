@@ -1,6 +1,6 @@
 import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Blocks, BookText, Bot, ChevronDown, Plug, Puzzle, Sparkles } from "lucide-react";
+import { Blocks, BookText, Bot, ChevronDown, Plug, Puzzle, Settings2, Sparkles } from "lucide-react";
 import type { AvailableExtension } from "@/lib/api";
 import type { SavedPrompt } from "../../../shared/types.ts";
 import { filterPromptsForPicker } from "@/lib/prompt-picker";
@@ -41,6 +41,8 @@ interface Props {
    *  trigger and popover, and no Agents group (those surfaces pick an agent
    *  profile in the Agent section instead). */
   variant?: "toolbar" | "launch";
+  /** Opens the extensions manager. Only a Claude task has one; left out, the popover offers no "Manage" action. */
+  onManage?: () => void;
 }
 
 const KINDS = [
@@ -81,6 +83,7 @@ export function ExtensionPicker({
   disabled,
   onPromptsOpen,
   variant = "toolbar",
+  onManage,
 }: Props) {
   const launch = variant === "launch";
   const kinds = launch ? LAUNCH_KINDS : KINDS;
@@ -88,6 +91,7 @@ export function ExtensionPicker({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -191,9 +195,19 @@ export function ExtensionPicker({
     insertText(row.tag === "ext" ? row.ext.insert : row.prompt.content);
   };
 
+  // Nothing is installed at all, as opposed to nothing that matches the search.
+  const nothingFound = !extensions.some((e) => kinds.some((k) => k.kind === e.kind)) && (savedPrompts?.length ?? 0) === 0;
+  const manage = onManage && (() => {
+    // The manager gives the focus back to what had it, and the popover is gone by then.
+    triggerRef.current?.focus();
+    setOpen(false);
+    onManage();
+  });
+
   return (
     <div ref={rootRef} className={cn("relative min-w-0", launch && "w-full")}>
       <button
+        ref={triggerRef}
         type="button"
         data-testid="extension-picker-trigger"
         disabled={disabled}
@@ -258,13 +272,7 @@ export function ExtensionPicker({
           </div>
           <div ref={listRef} className="max-h-64 overflow-y-auto py-1">
             {grouped.length === 0 ? (
-              <p className="px-3 py-2 text-2xs text-muted-foreground">
-                {!extensions.some((e) => kinds.some((k) => k.kind === e.kind)) && (savedPrompts?.length ?? 0) === 0
-                  ? launch
-                    ? "No MCP servers, skills or plugins found for this project, and no saved prompts."
-                    : "No MCP servers, skills, plugins, or agents found for this project, and no saved prompts."
-                  : "No matches."}
-              </p>
+              <ExtensionPickerEmpty nothingFound={nothingFound} launch={launch} onManage={manage} />
             ) : (
               grouped.map((g, gi) => {
                 // Global index of this group's first item in the flat list, so
@@ -332,8 +340,47 @@ export function ExtensionPicker({
               })
             )}
           </div>
+          {manage && !nothingFound ? (
+            <div className="border-t border-border/60 p-1">
+              <ManageButton onClick={manage} />
+            </div>
+          ) : null}
         </div>
       )}
     </div>
+  );
+}
+
+function ManageButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="extension-picker-manage"
+      onClick={onClick}
+      className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-2xs text-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Settings2 className="size-3 shrink-0 opacity-70" aria-hidden />
+      Manage MCP servers, plugins and skills
+    </button>
+  );
+}
+
+/** The list with no row in it. With nothing installed it offers the manager itself, where something can be added. */
+export function ExtensionPickerEmpty({ nothingFound, launch, onManage }: { nothingFound: boolean; launch: boolean; onManage?: () => void }) {
+  return (
+    <>
+      <p className="px-3 py-2 text-2xs text-muted-foreground">
+        {!nothingFound
+          ? "No matches."
+          : launch
+            ? "No MCP servers, skills or plugins found for this project, and no saved prompts."
+            : "No MCP servers, skills, plugins, or agents found for this project, and no saved prompts."}
+      </p>
+      {nothingFound && onManage ? (
+        <div className="px-1">
+          <ManageButton onClick={onManage} />
+        </div>
+      ) : null}
+    </>
   );
 }

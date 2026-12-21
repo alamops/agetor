@@ -2,6 +2,7 @@
 // runs in), done on behalf of the core: `@`-mention resolution, the
 // `.claude/settings.local.json` cleanup (hook-installer.ts, and the
 // multi-repository workspace-root teardown), the cursor plan-file write, the
+// skill folders the Claude extensions manager installs, the
 // "does the worktree still exist" check and the "is there a `.git` entry"
 // check before a workspace child is cleared (D25).
 //
@@ -16,8 +17,8 @@
 // to probe, or provoke permission prompts for, places it cannot reach on its
 // own. So whenever the disclaim switch is on (`disclaimEnabled()`), every
 // touch runs in a short-lived DISCLAIMED child of Apple system tools
-// (`/bin/sh`, `/usr/bin/stat`, `/bin/realpath`, `/bin/cat`, `/bin/mkdir`,
-// `/bin/mv`, `/bin/rm`, `/bin/rmdir`). That child is responsible for itself, so it has
+// (`/bin/sh`, `/usr/bin/stat`, `/bin/realpath`, `/bin/cat`, `/bin/cp`, `/bin/mkdir`,
+// `/bin/mv`, `/bin/chmod`, `/bin/rm`, `/bin/rmdir`). That child is responsible for itself, so it has
 // exactly the access any self-responsible process has, which is what the
 // agent can already get by running the disclaim helper itself. When disclaim is
 // off or unavailable (non-darwin, no helper, the user turned it off) the same
@@ -42,6 +43,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -54,7 +56,9 @@ import {
   statSync,
   unlinkSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
+import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { disclaimEnabled } from "./disclaim.ts";
@@ -386,10 +390,11 @@ export async function taskDirRealpath(p: string): Promise<string | null> {
 export type TaskDirReadResult =
   | { kind: "ok"; text: string }
   | { kind: "missing" }
-  | { kind: "error"; message: string };
+  /** `folder`: the path is a directory, which a reader may treat as no file at all. */
+  | { kind: "error"; message: string; folder?: true };
 
 /**
- * First line is a token: `M` (no such file), `E` (message follows on line 2),
+ * First line is a token: `M` (no such file), `D` (a directory), `E` (message follows on line 2),
  * or `O` (raw file bytes follow). The size check runs before the read so an
  * oversized file is never streamed; the in-process side still re-checks the
  * received length, because the file can grow between the stat and the read.
@@ -406,6 +411,7 @@ fi
 size=\${out%% *}
 type=\${out#* }
 if [ "$type" = "Symbolic Link" ]; then printf 'M\\n'; exit 0; fi
+if [ "$type" = "Directory" ]; then printf 'D\\n'; exit 0; fi
 if [ "$type" != "Regular File" ]; then
   printf 'E\\nnot a regular file (%s)\\n' "$type"
   exit 0
@@ -417,6 +423,9 @@ fi
 printf 'O\\n'
 exec /bin/cat -- "$1"
 `;
+
+/** A file's text as it is: a plain `TextDecoder` drops a leading byte order mark, which the in-process reader keeps. */
+const keepBom = new TextDecoder("utf-8", { ignoreBOM: true });
 
 function isMissingCode(code: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
@@ -436,6 +445,7 @@ export async function readTaskDirFile(p: string, maxBytes: number): Promise<Task
   if (!disclaimEnabled()) {
     try {
       const st = statSync(p);
+      if (st.isDirectory()) return { kind: "error", message: `not a regular file (Directory): ${p}`, folder: true };
       if (!st.isFile()) return { kind: "error", message: `not a regular file: ${p}` };
       if (st.size > maxBytes) {
         return { kind: "error", message: `file is ${st.size} bytes, over the ${maxBytes} byte limit` };
@@ -463,6 +473,7 @@ export async function readTaskDirFile(p: string, maxBytes: number): Promise<Task
   const token = new TextDecoder().decode(r.stdout.subarray(0, nl));
   const rest = r.stdout.subarray(nl + 1);
   if (token === "M") return { kind: "missing" };
+  if (token === "D") return { kind: "error", message: `not a regular file (Directory): ${p}`, folder: true };
   if (token === "E") {
     return { kind: "error", message: new TextDecoder().decode(rest).replace(/\n$/, "") || `read ${p}: failed` };
   }
@@ -470,7 +481,7 @@ export async function readTaskDirFile(p: string, maxBytes: number): Promise<Task
     if (rest.length > maxBytes) {
       return { kind: "error", message: `file is ${rest.length} bytes, over the ${maxBytes} byte limit` };
     }
-    return { kind: "ok", text: new TextDecoder().decode(rest) };
+    return { kind: "ok", text: keepBom.decode(rest) };
   }
   return { kind: "error", message: `read ${p}: unexpected helper output` };
 }
@@ -479,7 +490,12 @@ export async function readTaskDirFile(p: string, maxBytes: number): Promise<Task
 // atomic write
 // ---------------------------------------------------------------------------
 
-/** `$1` target, `$2` temp file next to it, `$3` parent to create (empty = none). Content on stdin. */
+/**
+ * `$1` target, `$2` temp file next to it, `$3` parent to create (empty = none), `$4` `$5` the `mv` that never moves into a
+ * folder a link points at (`noFollowMove`). Content on stdin. The replaced file's permission bits go to the temp file before it
+ * takes its place, and until then only the user can read it. Only a regular file has bits to keep: for a dangling link macOS
+ * `stat -L` answers with the link's own. A folder, or a link to one, is refused, also when it is put there during the write.
+ */
 const WRITE_SCRIPT = `
 if [ -d "$1" ]; then
   echo "is a directory" >&2
@@ -488,21 +504,57 @@ fi
 if [ -n "$3" ]; then
   /bin/mkdir -p -- "$3" || exit 11
 fi
-if ! /bin/cat > "$2"; then
+mode=
+info=$(/usr/bin/stat -L -f '%Lp %HT' -- "$1" 2>/dev/null) || info=
+case "$info" in *" Regular File") mode=\${info%% *} ;; esac
+if ! ( [ -z "$mode" ] || umask 077; /bin/cat > "$2" ); then
   /bin/rm -f -- "$2"
   exit 12
 fi
-if ! /bin/mv -f -- "$2" "$1"; then
+[ -z "$mode" ] || /bin/chmod "$mode" "$2" 2>/dev/null
+if [ -d "$1" ]; then
+  /bin/rm -f -- "$2"
+  echo "is a directory" >&2
+  exit 14
+fi
+if ! "$4" "$5" -f -- "$2" "$1"; then
   /bin/rm -f -- "$2"
   exit 13
 fi
+if [ -d "$1" ]; then
+  /bin/rm -f -- "$1/\${2##*/}"
+  echo "is a directory" >&2
+  exit 14
+fi
 `;
+
+/** Tests only: the script, to run it with a write that is held open. */
+export const WRITE_SCRIPT_FOR_TESTS = WRITE_SCRIPT;
+
+/**
+ * The `mv` of the write scripts and its flag that keeps it from moving the file into the folder a link at the target points at:
+ * GNU's (and BusyBox's) `-T` on Linux, which also refuses a folder; BSD's `-h` on macOS, which replaces the link itself.
+ */
+export function noFollowMove(platform: NodeJS.Platform = process.platform, exists: (p: string) => boolean = existsSync): [string, string] {
+  if (platform !== "linux") return ["/bin/mv", "-h"];
+  return [exists("/bin/mv") ? "/bin/mv" : "/usr/bin/mv", "-T"];
+}
 
 function isDirectory(p: string): boolean {
   try {
     return statSync(p).isDirectory();
   } catch {
     return false;
+  }
+}
+
+/** The permission bits of the regular file at `p` (symlinks followed), or undefined when there is none or they cannot be read. */
+function modeOf(p: string): number | undefined {
+  try {
+    const st = statSync(p);
+    return st.isFile() ? st.mode & 0o777 : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -514,7 +566,8 @@ function tempNameFor(file: string): string {
  * Write `content` to `p` atomically: the bytes go to a temp file in the same
  * directory, then replace the target with one rename, so a reader never sees a
  * half-written file and a failure leaves no temp file behind. With
- * `mkdirParent` the parent directory is created first (recursively).
+ * `mkdirParent` the parent directory is created first (recursively). The file
+ * keeps the permission bits of the one it replaces; a new one gets the default.
  * Throws an Error with a useful message on any failure.
  */
 export async function writeTaskDirFileAtomic(
@@ -533,7 +586,15 @@ export async function writeTaskDirFileAtomic(
       // temp file INTO it instead of failing), so both paths answer alike.
       if (isDirectory(file)) throw new Error("is a directory");
       if (opts.mkdirParent) mkdirSync(parent, { recursive: true });
-      writeFileSync(tmp, content);
+      const mode = modeOf(file);
+      writeFileSync(tmp, content, mode === undefined ? {} : { mode: mode & 0o600 });
+      if (mode !== undefined) {
+        try {
+          chmodSync(tmp, mode);
+        } catch {
+          // A filesystem without modes: there is nothing to keep.
+        }
+      }
       renameSync(tmp, file);
     } catch (err) {
       try {
@@ -546,12 +607,373 @@ export async function writeTaskDirFileAtomic(
     return;
   }
 
-  const r = await runScript(WRITE_SCRIPT, [file, tmp, opts.mkdirParent ? parent : ""], {
+  const r = await runScript(WRITE_SCRIPT, [file, tmp, opts.mkdirParent ? parent : "", ...noFollowMove()], {
     stdin: Buffer.from(content, "utf8"),
     maxStdout: 1024,
   });
   if (r.completed && r.code === 0) return;
   throw new Error(describeFailure(r, `write ${file}`));
+}
+
+// ---------------------------------------------------------------------------
+// a file of a project's own `.claude` folder
+// ---------------------------------------------------------------------------
+
+/**
+ * `$1` the project folder, `$2` the file's name in its `.claude`, `$3` the operation (`s` check only, `r` read, `w` write, `x`
+ * remove), `$4` the byte limit of a read or the temp file's name of a write, `$5` to `$7` the `stat` that prints a file's mode,
+ * size and type (`claudeDirStat`), `$8` `$9` the `mv` of a write (`noFollowMove`); content on stdin. Answers `M` (nothing there), `L`
+ * (`.claude` or the file is a link, or `.claude` is not `<real folder>/.claude`), `E` and a message, or `O` (and the bytes of a
+ * read). Like the workspace scripts below: the shell steps into the folder and then into `.claude` with `cd -P`, checks that it
+ * stands in exactly the physical folder plus `.claude`, and from there on touches only names relative to where it stands, so a
+ * link swapped in after the check leads nowhere. A missing `.claude` is made by a write, never followed.
+ */
+const CLAUDE_DIR_SCRIPT = `
+cd -P -- "$1" 2>/dev/null || { echo M; exit 0; }
+here=$(pwd -P; echo x); here=\${here%?x}
+if [ -L .claude ]; then echo L; exit 0; fi
+if [ ! -e .claude ]; then
+  [ "$3" = w ] || { echo M; exit 0; }
+  /bin/mkdir -- .claude 2>/dev/null || [ -d .claude ] || { printf 'E\\ncannot make the .claude folder\\n'; exit 0; }
+  if [ -L .claude ]; then echo L; exit 0; fi
+fi
+cd -P -- .claude 2>/dev/null || { printf 'E\\n.claude is not a folder\\n'; exit 0; }
+now=$(pwd -P; echo x); now=\${now%?x}
+[ "$now" = "\${here%/}/.claude" ] || { echo L; exit 0; }
+if [ -L "$2" ]; then echo L; exit 0; fi
+regular() { case "\${1#* * }" in "Regular File"|"regular file"|"regular empty file") return 0 ;; esac; return 1; }
+case "$3" in
+s) echo O ;;
+r)
+  out=$("$5" "$6" "$7" -- "$2" 2>&1) || {
+    case "$out" in *"No such file or directory"*) echo M ;; *) printf 'E\\n%s\\n' "$out" ;; esac
+    exit 0
+  }
+  size=\${out#* }; size=\${size%% *}
+  regular "$out" || { printf 'E\\nnot a regular file\\n'; exit 0; }
+  [ "$size" -le "$4" ] || { printf 'E\\nfile is %s bytes, over the %s byte limit\\n' "$size" "$4"; exit 0; }
+  printf 'O\\n'
+  exec /bin/cat -- "$2"
+  ;;
+w)
+  [ -d "$2" ] && { printf 'E\\nis a directory\\n'; exit 0; }
+  mode=
+  info=$("$5" "$6" "$7" -- "$2" 2>/dev/null) || info=
+  regular "$info" && mode=\${info%% *}
+  if ! ( [ -z "$mode" ] || umask 077; /bin/cat > "$4" ); then /bin/rm -f -- "$4"; printf 'E\\ncannot write\\n'; exit 0; fi
+  [ -z "$mode" ] || /bin/chmod "$mode" "$4" 2>/dev/null
+  # A link or a folder put there since the first check: the move would take the file into what it points at.
+  if [ -L "$2" ]; then /bin/rm -f -- "$4"; echo L; exit 0; fi
+  if [ -d "$2" ]; then /bin/rm -f -- "$4"; printf 'E\\nis a directory\\n'; exit 0; fi
+  "$8" "$9" -f -- "$4" "$2" || { /bin/rm -f -- "$4"; printf 'E\\ncannot replace the file\\n'; exit 0; }
+  # A folder put there after the check took the file in: take it out again.
+  if [ -d "$2" ]; then /bin/rm -f -- "$2/$4"; printf 'E\\nis a directory\\n'; exit 0; fi
+  echo O
+  ;;
+x)
+  if [ -e "$2" ]; then /bin/rm -f -- "$2" || { printf 'E\\ncannot remove the file\\n'; exit 0; }; fi
+  echo O
+  ;;
+esac
+`;
+
+/**
+ * The `stat` of `CLAUDE_DIR_SCRIPT`, printing a file's `<mode> <size> <type>`. Linux has GNU's (or BusyBox's), which takes `-c`;
+ * BSD's `-f` means something else there, and a write would then lose a 0600 file's mode.
+ */
+export function claudeDirStat(platform: NodeJS.Platform = process.platform, exists: (p: string) => boolean = existsSync): [string, string, string] {
+  if (platform !== "linux") return ["/usr/bin/stat", "-f", "%Lp %z %HT"];
+  return [exists("/usr/bin/stat") ? "/usr/bin/stat" : "/bin/stat", "-c", "%a %s %F"];
+}
+
+/** Tests only: the script, to run it with another `stat`. */
+export const CLAUDE_DIR_SCRIPT_FOR_TESTS = CLAUDE_DIR_SCRIPT;
+
+/** What became of an operation on `<folder>/.claude/<name>`; `link`: `.claude` or the file is a symbolic link, and nothing was touched. */
+export type ClaudeDirResult = { kind: "ok"; text: string } | { kind: "missing" } | { kind: "link" } | { kind: "error"; message: string };
+
+function isPlainFileName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+}
+
+/** The in-process twin of the script's checks: the `.claude` folder of `folder`, or why there is none to use. */
+function claudeDirInProcess(folder: string, make: boolean): { dir: string } | ClaudeDirResult {
+  let real: string;
+  try {
+    real = realpathSync.native(folder);
+  } catch (err) {
+    return isMissingCode((err as NodeJS.ErrnoException)?.code) ? { kind: "missing" } : { kind: "error", message: String(err) };
+  }
+  const dir = path.join(real, ".claude");
+  let st = lstatOrNull(dir);
+  if (!st) {
+    if (!make) return { kind: "missing" };
+    try {
+      mkdirSync(dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return { kind: "error", message: "cannot make the .claude folder" };
+    }
+    st = lstatOrNull(dir);
+  }
+  if (st?.isSymbolicLink()) return { kind: "link" };
+  if (!st?.isDirectory()) return { kind: "error", message: ".claude is not a folder" };
+  return { dir };
+}
+
+function lstatOrNull(p: string): Stats | null {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One operation on the file `name` of `folder`'s own `.claude` folder, refused (`link`) when `.claude` or the file is a symbolic
+ * link: an agent's repository can make `.claude` a link to another settings folder, the user's own included. A folder that is
+ * itself reached through a link (`/tmp` on macOS) is fine: it is `.claude` that must be the real folder's own.
+ */
+async function claudeDirOp(folder: string, name: string, op: "s" | "r" | "w" | "x", o: { maxBytes?: number; content?: string } = {}): Promise<ClaudeDirResult> {
+  if (!folder || folder.includes("\0") || !isPlainFileName(name)) return { kind: "error", message: "invalid path" };
+  // A write or a removal runs in a shell that stands in the checked `.claude`, so a link swapped in after the check is never
+  // followed; Node has no `openat`. Windows has no such shell, and a look only reads.
+  const pinned = !IS_WINDOWS && (op === "w" || op === "x");
+  if (!disclaimEnabled() && !pinned) {
+    const at = claudeDirInProcess(folder, op === "w");
+    if (!("dir" in at)) return at;
+    const file = path.join(at.dir, name);
+    const st = lstatOrNull(file);
+    if (st?.isSymbolicLink()) return { kind: "link" };
+    try {
+      if (op === "s") return { kind: "ok", text: "" };
+      if (op === "r") return st ? await readTaskDirFile(file, o.maxBytes ?? 0) : { kind: "missing" };
+      if (op === "w") await writeTaskDirFileAtomic(file, o.content ?? "");
+      else if (st) unlinkSync(file);
+      return { kind: "ok", text: "" };
+    } catch (err) {
+      return { kind: "error", message: err instanceof Error ? err.message : String(err) };
+    }
+  }
+  const extra = op === "r" ? String(o.maxBytes ?? 0) : op === "w" ? tempNameFor(name) : "";
+  const r = await runScript(CLAUDE_DIR_SCRIPT, [path.resolve(folder), name, op, extra, ...claudeDirStat(), ...noFollowMove()], {
+    ...(op === "w" ? { stdin: Buffer.from(o.content ?? "", "utf8") } : {}),
+    maxStdout: op === "r" ? (o.maxBytes ?? 0) + 2 : 4096,
+  });
+  if (r.overflow) return { kind: "error", message: `file is over the ${o.maxBytes} byte limit` };
+  if (!r.completed || r.code !== 0) return { kind: "error", message: describeFailure(r, `${op} ${name}`) };
+  const nl = r.stdout.indexOf(0x0a);
+  const token = new TextDecoder().decode(nl < 0 ? r.stdout : r.stdout.subarray(0, nl));
+  const rest = nl < 0 ? new Uint8Array(0) : r.stdout.subarray(nl + 1);
+  if (token === "M") return { kind: "missing" };
+  if (token === "L") return { kind: "link" };
+  if (token === "E") return { kind: "error", message: new TextDecoder().decode(rest).replace(/\n$/, "") || "failed" };
+  if (token !== "O") return { kind: "error", message: "unexpected helper output" };
+  if (op === "r" && rest.length > (o.maxBytes ?? 0)) return { kind: "error", message: `file is over the ${o.maxBytes} byte limit` };
+  return { kind: "ok", text: op === "r" ? keepBom.decode(rest) : "" };
+}
+
+/** Read `<folder>/.claude/<name>` without following a link at `.claude` or at the file. */
+export function readClaudeDirFile(folder: string, name: string, maxBytes: number): Promise<ClaudeDirResult> {
+  return claudeDirOp(folder, name, "r", { maxBytes });
+}
+
+/** Whether `<folder>/.claude/<name>` can be used without a link: `ok` (whether or not the file is there), `missing` (no `.claude`), `link`, `error`. */
+export function checkClaudeDirFile(folder: string, name: string): Promise<ClaudeDirResult> {
+  return claudeDirOp(folder, name, "s");
+}
+
+/** Write it atomically, making `.claude` when it is missing, keeping the replaced file's permission bits. Never through a link. */
+export function writeClaudeDirFile(folder: string, name: string, content: string): Promise<ClaudeDirResult> {
+  return claudeDirOp(folder, name, "w", { content });
+}
+
+/** Remove it (nothing there is fine). Never through a link. */
+export function removeClaudeDirFile(folder: string, name: string): Promise<ClaudeDirResult> {
+  return claudeDirOp(folder, name, "x");
+}
+
+const OWNERS_SCRIPT = `
+r=$(/usr/bin/stat -L -f %u -- "$1" 2>/dev/null) || { echo N; exit 0; }
+g=$(/usr/bin/stat -f %u -- "$1/.git" 2>/dev/null) || g=-
+c=$(/usr/bin/stat -f %u -- "$1/.claude" 2>/dev/null) || c=-
+echo "Y $r $g $c"
+`;
+
+/**
+ * Who owns a checkout (links followed), its `.git` entry and its `.claude` entry (not followed): what Claude checks before it keeps
+ * a worktree's local settings in the main checkout. `null` for an entry that is not there; null for all when the check failed.
+ */
+export async function taskDirOwners(dir: string): Promise<{ root: number; git: number | null; claude: number | null } | null> {
+  if (!dir || dir.includes("\0")) return null;
+  if (!disclaimEnabled()) {
+    try {
+      const uid = (p: string): number | null => lstatOrNull(p)?.uid ?? null;
+      return { root: statSync(dir).uid, git: uid(path.join(dir, ".git")), claude: uid(path.join(dir, ".claude")) };
+    } catch {
+      return null;
+    }
+  }
+  const r = await runScript(OWNERS_SCRIPT, [path.resolve(dir)], { maxStdout: 128 });
+  if (!r.completed || r.code !== 0) return null;
+  const m = /^Y (\d+) (\d+|-) (\d+|-)\n?$/.exec(new TextDecoder().decode(r.stdout));
+  if (!m) return null;
+  const num = (v: string): number | null => (v === "-" ? null : Number(v));
+  return { root: Number(m[1]), git: num(m[2]!), claude: num(m[3]!) };
+}
+
+// ---------------------------------------------------------------------------
+// copy folders in
+// ---------------------------------------------------------------------------
+
+/**
+ * `$1` the folder to copy from, `$2` the temp folder's name, `$3` how many of the names after `$4` (the project folder) are the
+ * path below it, then the folders to copy. Answers `L <n>` when the n-th part of the path is a link, `X <n>` when the n-th
+ * folder is there already, `O` when all are in place.
+ *
+ * Each step into the path is a `cd -P` from the folder before it, which must end in exactly the folder of that name in it: a link
+ * swapped in between the check and the step leads nowhere, also one to another folder of the project (`.git/hooks`). Everything after that is relative to the folder the shell stands in. The copies are
+ * made one level down in the temp folder, where nothing looks for them, and `mv` (a rename) puts each in place whole: it
+ * refuses a folder that is there by now. `chmod +rX` with no "who" gives what the umask allows, as for any new file.
+ */
+const COPY_TREE_SCRIPT = `
+from=$1
+tmp=$2
+depth=$3
+cd -P -- "$4" || exit 10
+shift 4
+at=\${PWD%/}
+i=0
+while [ "$i" -lt "$depth" ]; do
+  if [ -L "./$1" ]; then echo "L $i"; exit 0; fi
+  [ -d "./$1" ] || /bin/mkdir "./$1" || exit 11
+  cd -P "./$1" || exit 10
+  [ "$PWD" = "$at/$1" ] || { echo "L $i"; exit 0; }
+  at=$PWD
+  shift
+  i=$((i + 1))
+done
+i=0
+for n in "$@"; do
+  if [ -e "./$n" ] || [ -L "./$n" ]; then echo "X $i"; exit 0; fi
+  i=$((i + 1))
+done
+/bin/mkdir -m 700 "./$tmp" || exit 12
+for n in "$@"; do
+  if ! /bin/cp -R "$from/$n" "./$tmp/$n"; then /bin/rm -rf "./$tmp"; exit 13; fi
+done
+/bin/chmod -R +rX "./$tmp"
+i=0
+for n in "$@"; do
+  if ! /bin/mv -f "./$tmp/$n" ./; then
+    j=0
+    for m in "$@"; do
+      [ "$j" -lt "$i" ] || break
+      /bin/rm -rf "./$m"
+      j=$((j + 1))
+    done
+    /bin/rm -rf "./$tmp"
+    if [ -e "./$n" ] || [ -L "./$n" ]; then echo "X $i"; exit 0; fi
+    exit 14
+  fi
+  i=$((i + 1))
+done
+/bin/rm -rf "./$tmp"
+echo O
+`;
+
+/** Tests only: the script, to swap a folder for a link between its check and its step. */
+export const COPY_TREE_SCRIPT_FOR_TESTS = COPY_TREE_SCRIPT;
+
+export type TaskDirCopyResult =
+  | { kind: "ok" }
+  /** Nothing was copied: an entry with this name is there already. */
+  | { kind: "exists"; name: string }
+  /** Nothing was copied: this part of the path is a symbolic link. */
+  | { kind: "link"; path: string };
+
+function isPlainName(name: string): boolean {
+  return name !== "" && name !== "." && name !== ".." && !/[/\\\0]/.test(name);
+}
+
+/** Copies regular files and folders only; `copyFile` keeps "executable" and the umask decides the rest. */
+async function copyFolder(from: string, to: string): Promise<void> {
+  await mkdir(to);
+  for (const e of await readdir(from, { withFileTypes: true })) {
+    const [src, dest] = [path.join(from, e.name), path.join(to, e.name)];
+    if (e.isDirectory()) await copyFolder(src, dest);
+    else if (e.isFile()) {
+      await copyFile(src, dest);
+      chmodSync(dest, ((await stat(src)).mode & 0o111 ? 0o777 : 0o666) & ~process.umask());
+    } else throw new Error(`not a file or a folder: ${src}`);
+  }
+}
+
+async function copyTreeInProcess(from: string, root: string, into: readonly string[], names: readonly string[]): Promise<TaskDirCopyResult> {
+  let at = root;
+  for (const part of into) {
+    at = path.join(at, part);
+    const st = lstatSync(at, { throwIfNoEntry: false });
+    if (st?.isSymbolicLink()) return { kind: "link", path: at };
+    if (!st) mkdirSync(at);
+  }
+  const there = (name: string) => lstatSync(path.join(at, name), { throwIfNoEntry: false }) !== undefined;
+  const taken = names.find(there);
+  if (taken !== undefined) return { kind: "exists", name: taken };
+  const tmp = path.join(at, `.agetor-tmp-${randomUUID()}`);
+  const placed: string[] = [];
+  try {
+    mkdirSync(tmp, { mode: 0o700 });
+    for (const name of names) await copyFolder(path.join(from, name), path.join(tmp, name));
+    for (const name of names) {
+      try {
+        await rename(path.join(tmp, name), path.join(at, name));
+      } catch (err) {
+        for (const done of placed) await rm(path.join(at, done), { recursive: true, force: true });
+        if (there(name)) return { kind: "exists", name };
+        throw err;
+      }
+      placed.push(name);
+    }
+    return { kind: "ok" };
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/**
+ * Copy the folders `names` of `from` into `<root>/<into…>`, whole or not at all. `from` is a folder of Agetor's own that holds
+ * only regular files and folders. The path below `root` is made when it is missing and never followed through a link, so the
+ * copies land in the project itself; an entry that has one of the names already is never touched. The copies get the permissions
+ * a new file gets, executables stay executable. Throws an Error with a useful message when it could not be done.
+ */
+export async function copyTreeIntoTaskDir(a: {
+  from: string;
+  root: string;
+  into: readonly string[];
+  names: readonly string[];
+}): Promise<TaskDirCopyResult> {
+  const from = path.resolve(a.from);
+  if (!a.root || a.root.includes("\0")) throw new Error("copy: invalid path");
+  const root = path.resolve(a.root);
+  const what = `copy into ${path.join(root, ...a.into)}`;
+  if (a.names.length === 0 || ![...a.into, ...a.names].every(isPlainName)) throw new Error("copy: invalid folder name");
+
+  if (!disclaimEnabled()) {
+    try {
+      return await copyTreeInProcess(from, root, a.into, a.names);
+    } catch (err) {
+      throw new Error(`${what}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const args = [from, `.agetor-tmp-${randomUUID()}`, String(a.into.length), root, ...a.into, ...a.names];
+  const r = await runScript(COPY_TREE_SCRIPT, args, { maxStdout: 64 });
+  if (!r.completed || r.code !== 0) throw new Error(describeFailure(r, what));
+  const [token, index] = new TextDecoder().decode(r.stdout).trim().split(" ");
+  if (token === "O") return { kind: "ok" };
+  if (token === "X" && a.names[Number(index)] !== undefined) return { kind: "exists", name: a.names[Number(index)]! };
+  if (token === "L") return { kind: "link", path: path.join(root, ...a.into.slice(0, Number(index) + 1)) };
+  throw new Error(`${what}: unexpected helper output`);
 }
 
 // ---------------------------------------------------------------------------
@@ -581,6 +1003,30 @@ export async function taskDirLexists(p: string): Promise<boolean | null> {
     }
   }
   const r = await runScript(LEXISTS_SCRIPT, [path.resolve(p)], { maxStdout: 16 });
+  if (!r.completed || r.code !== 0) return null;
+  const tok = new TextDecoder().decode(r.stdout).trim();
+  return tok === "Y" ? true : tok === "N" ? false : null;
+}
+
+const IS_SYMLINK_SCRIPT = `
+if [ -L "$1" ]; then echo Y; else echo N; fi
+`;
+
+/**
+ * Whether `p` itself is a symbolic link (a dangling one counts; a link in a
+ * parent folder does not). `null` when the check failed, so a caller about to
+ * replace the file can treat "can't tell" as "leave it alone".
+ */
+export async function taskDirIsSymlink(p: string): Promise<boolean | null> {
+  if (!p || p.includes("\0")) return null;
+  if (!disclaimEnabled()) {
+    try {
+      return lstatSync(p).isSymbolicLink();
+    } catch (err) {
+      return isMissingCode((err as NodeJS.ErrnoException)?.code) ? false : null;
+    }
+  }
+  const r = await runScript(IS_SYMLINK_SCRIPT, [path.resolve(p)], { maxStdout: 16 });
   if (!r.completed || r.code !== 0) return null;
   const tok = new TextDecoder().decode(r.stdout).trim();
   return tok === "Y" ? true : tok === "N" ? false : null;

@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  HOST_COMMAND_TYPES,
   HOST_PROTOCOL,
   SUPPORTED_HOST_PROTOCOLS,
+  encodeHostMessage,
   endpointToString,
+  isClaudeExtOp,
   isHostCommandType,
   isHostId,
   parseEndpoint,
@@ -31,11 +34,26 @@ describe("protocol", () => {
     for (const bad of ["0123456789AB", "0123456789a", "0123456789abc", "../etc/passwd", "", 12, null]) expect(isHostId(bad)).toBe(false);
   });
 
-  test("command types are exactly the nine of the plan", () => {
-    for (const t of ["prompt", "answer", "interrupt", "stop-task", "set-mode", "set-model", "set-effort", "stdin-line", "stop"]) {
-      expect(isHostCommandType(t)).toBe(true);
-    }
+  test("command types are exactly the ten of the plans", () => {
+    expect([...HOST_COMMAND_TYPES]).toEqual(["prompt", "answer", "interrupt", "stop-task", "set-mode", "set-model", "set-effort", "stdin-line", "stop", "request"]);
+    for (const t of HOST_COMMAND_TYPES) expect(isHostCommandType(t)).toBe(true);
     expect(isHostCommandType("kill")).toBe(false);
+  });
+
+  test("a request's op is one this build knows; anything else is not", () => {
+    for (const op of ["capabilities", "status", "login-wait"]) expect(isClaudeExtOp(op)).toBe(true);
+    for (const bad of ["", "from-a-newer-core", "toString", null, 3, ["status"]]) expect(isClaudeExtOp(bad)).toBe(false);
+  });
+
+  test("a reply is one line that parses back, done or not", () => {
+    for (const m of [
+      { t: "reply", id: "r1", ok: true, data: [{ name: "two\nlines" }] },
+      { t: "reply", id: "r1", ok: false, code: "busy", message: "a turn runs" },
+    ] as const) {
+      const frame = encodeHostMessage(m as Parameters<typeof encodeHostMessage>[0]);
+      expect(frame.indexOf("\n")).toBe(frame.length - 1);
+      expect(parseMessage(frame.trim())).toEqual(m as unknown as Record<string, unknown>);
+    }
   });
 
   test("a record frame wraps the log line unchanged and parses back", () => {

@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
+import { buildLinkCard, buildPermissionCard, buildPlanCard } from "../bun/claude-cards.ts";
 import {
   CLAUDE_TRUST_CARD_TITLE,
   CLAUDE_TRUST_LABEL_DONT_TRUST,
   CLAUDE_TRUST_LABEL_TRUST,
+  claudeLinkCardAddress,
+  claudeLinkCardUrl,
   claudeTrustPromptText,
   classifyTmuxChoice,
   isClaudePlanModal,
   isClaudeTrustCard,
   normalizeChoiceLabel,
   type TmuxChoiceClass,
+  webLinkAddress,
 } from "./tmux-choice-class.ts";
 
 // Every row below was seen on Claude's terminal prompts (the retired terminal driver's screens); project names and paths are synthetic.
@@ -183,5 +187,100 @@ describe("the Claude folder-trust card (7.3: the phone answers it with a signed 
   test("the existing labels keep their classes outside the trust card (no change to the table)", () => {
     expect(classifyTmuxChoice("Do you want to proceed?", { label: "Yes" })).toBe("once");
     expect(classifyTmuxChoice("Do you want to proceed?", { label: "No" })).toBe("reject");
+  });
+});
+
+describe("the MCP link card", () => {
+  const url = "https://sign-in.example/start?state=abc";
+
+  test("every card buildLinkCard writes with an http(s) address gives that address", () => {
+    for (const payload of [
+      { url },
+      { serverName: "example", url },
+      { title: "Sign in", message: "Two\nlines, and https://other.example/ in one of them", url },
+      { serverName: "example", message: "Local", url: "http://127.0.0.1:8080/x" },
+    ]) {
+      const card = buildLinkCard(payload);
+      expect(claudeLinkCardUrl(card)).toBe(payload.url);
+      // The phone still refuses both rows ("Answer on your Mac").
+      for (const c of card.choices) expect(classifyTmuxChoice(card.paneText, c)).toBe("unknown");
+    }
+  });
+
+  test("a link card whose address a browser should not open, or that has none", () => {
+    for (const payload of [
+      { serverName: "example", url: "javascript:alert(1)" },
+      { serverName: "example", url: "file:///etc/hosts" },
+      { serverName: "example", url: "https://" },
+      { serverName: "example", url: "https://h.example/a b" },
+      { serverName: "example", message: "No address" },
+      { title: url },
+    ]) expect(claudeLinkCardUrl(buildLinkCard(payload))).toBeNull();
+  });
+
+  test("no other card is one, even with an address as its last line", () => {
+    const trust = { paneText: `${claudeTrustPromptText(["/a/b"])}\n${url}`, choices: [{ label: CLAUDE_TRUST_LABEL_TRUST }, { label: CLAUDE_TRUST_LABEL_DONT_TRUST }] };
+    const plan = buildPlanCard({ input: { plan: "p" } });
+    const permission = buildPermissionCard({ toolName: "WebFetch", input: { url } });
+    expect(permission.paneText.endsWith(url)).toBe(true);
+    const declined = { paneText: `Share this?\n${url}`, choices: [{ label: "Yes" }, { label: "Decline" }] };
+    for (const card of [trust, declined, plan, { ...plan, paneText: `${plan.paneText}\n${url}` }, permission]) expect(claudeLinkCardUrl(card)).toBeNull();
+  });
+});
+
+describe("what a link card opens", () => {
+  const link = (url: string, message?: string) => claudeLinkCardAddress(buildLinkCard({ serverName: "example", ...(message ? { message } : {}), url }));
+
+  // The gate, row by row: what is opened, with the host shown, and what is refused, with its reason.
+  const GATE: [string, { url: string; host: string } | "refused"][] = [
+    ["https://sign-in.example/start?state=abc", { url: "https://sign-in.example/start?state=abc", host: "sign-in.example" }],
+    ["http://127.0.0.1:8080/cb", { url: "http://127.0.0.1:8080/cb", host: "127.0.0.1:8080" }],
+    ["HTTPS://Sign-In.Example/x", { url: "https://sign-in.example/x", host: "sign-in.example" }],
+    // A host in another script is shown as the browser will reach it, in ASCII.
+    ["https://bücher.example/login", { url: "https://xn--bcher-kva.example/login", host: "xn--bcher-kva.example" }],
+    ["https://аccounts.example/", { url: "https://xn--ccounts-1fg.example/", host: "xn--ccounts-1fg.example" }],
+    // The part before the `@` only makes one host look like another.
+    ["https://accounts.example.com@other.example/", "refused"],
+    ["https://user:secret@other.example/", "refused"],
+    ["https://:secret@other.example/", "refused"],
+    ["javascript:alert(1)", "refused"],
+    ["file:///etc/hosts", "refused"],
+    ["data:text/html,hi", "refused"],
+    ["ftp://files.example/x", "refused"],
+    ["https://", "refused"],
+  ];
+
+  test("an address is opened only as http(s), with no user name or password, and its host is said in ASCII", () => {
+    for (const [raw, want] of GATE) {
+      const got = link(raw);
+      if (want === "refused") expect(got).toMatchObject({ refused: expect.any(String) });
+      else expect(got).toEqual(want);
+    }
+  });
+
+  test("a refusal says why and never repeats the address", () => {
+    for (const raw of ["https://user:secret@other.example/", "javascript:alert(1)", "https://"]) {
+      const got = webLinkAddress(raw);
+      expect("refused" in got && got.refused.length > 0).toBe(true);
+      expect(JSON.stringify(got)).not.toContain("secret");
+      expect(JSON.stringify(got)).not.toContain("alert");
+    }
+  });
+
+  test("the server's own words do not change the host: a message that names another one is not the address", () => {
+    expect(link("https://evil.example/x", "Open https://accounts.example.com/ to continue")).toEqual({ url: "https://evil.example/x", host: "evil.example" });
+  });
+
+  test("a card with no address, or another card, is not a link card", () => {
+    expect(claudeLinkCardAddress(buildLinkCard({ serverName: "example", message: "No address" }))).toBeNull();
+    // A message that ends with a colon has no address after it: no refusal, and no link to open.
+    for (const message of ["Continue:", "To go on, press Continue:", "Note:"]) {
+      const card = buildLinkCard({ serverName: "example", message });
+      expect(claudeLinkCardAddress(card)).toBeNull();
+      expect(claudeLinkCardUrl(card)).toBeNull();
+    }
+    // An address that is not a web one still says why it is not opened.
+    expect(claudeLinkCardAddress(buildLinkCard({ serverName: "example", message: "Continue:", url: "mailto:a@b.example" }))).toMatchObject({ refused: expect.any(String) });
+    expect(claudeLinkCardAddress(buildPermissionCard({ toolName: "WebFetch", input: { url: "https://x.example/" } }))).toBeNull();
   });
 });

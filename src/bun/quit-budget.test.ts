@@ -81,4 +81,25 @@ describe("the quit's time budget", () => {
     const sum = waits.reduce((a, b) => a + b, 0) + keepPass + QUIT_TASKS_MAX_MS + QUIT_DRAIN_MAX_MS;
     expect(sum).toBeLessThanOrEqual(QUIT_SEQUENCE_MAX_MS);
   });
+
+  test("an edit of the Claude extensions manager is waited for beside the freeze, the gateway and dictation, so it adds nothing to the cap", async () => {
+    const { QUIT_CLAUDE_EXT_MS, QUIT_DICTATION_MS } = await import("./quit-budget.ts");
+    expect(QUIT_CLAUDE_EXT_MS).toBeLessThanOrEqual(QUIT_FREEZE_WAIT_MS + QUIT_GATEWAY_STOP_MS + QUIT_DICTATION_MS);
+    const src = readFileSync(path.join(import.meta.dir, "index.ts"), "utf8");
+    const start = src.indexOf("effects: async () => {");
+    const effects = src.slice(start, src.indexOf("removeCoreCreds(dataDir);", start));
+    // Started before the freeze's wait, awaited after dictation's and before the tasks.
+    const begins = effects.indexOf("claudeExtSettled(QUIT_CLAUDE_EXT_MS)");
+    expect(begins).toBeGreaterThan(-1);
+    expect(begins).toBeLessThan(effects.indexOf("Bun.sleep(QUIT_FREEZE_WAIT_MS)"));
+    const awaited = effects.indexOf("await extSettled;");
+    expect(awaited).toBeGreaterThan(effects.indexOf("Bun.sleep(QUIT_DICTATION_MS)"));
+    expect(awaited).toBeLessThan(effects.indexOf("agents.apply()"));
+    // The headless core starts it with its shutdown and with a hand-off, by the same bound.
+    const headless = readFileSync(path.join(import.meta.dir, "headless.ts"), "utf8");
+    expect(headless.match(/claudeExtSettled\(QUIT_CLAUDE_EXT_MS\)/g)?.length).toBe(2);
+    // A hand-off starts it before its wait for the launches, which is longer: the port is free as soon as before.
+    const { HANDOFF_LAUNCH_SETTLE_MS } = await import("./daemon-mode.ts");
+    expect(QUIT_CLAUDE_EXT_MS).toBeLessThanOrEqual(HANDOFF_LAUNCH_SETTLE_MS);
+  });
 });

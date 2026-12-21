@@ -41,7 +41,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
-export const STUB_CLAUDE_VERSION = "2.1.339";
+export const STUB_CLAUDE_VERSION = "2.1.350";
 /** What the stub reports when CLAUDE_STUB_CAPS names no `interrupt_receipt_v1`: a claude older than P19's floor. */
 export const STUB_OLD_CLAUDE_VERSION = "2.1.300";
 /** The one capability the stub has: `interrupt` answers with `still_queued` and honours `cancel_queued`. */
@@ -173,11 +173,13 @@ export function controlSuccess(requestId: string, response: Record<string, unkno
   return { type: "control_response", response: { subtype: "success", request_id: requestId, response } };
 }
 
-export function controlError(requestId: string, error: string): Record<string, unknown> {
-  return { type: "control_response", response: { subtype: "error", request_id: requestId, error } };
+/** `code` is what the SDK gives as `errorCode` of the error it throws. */
+export function controlError(requestId: string, error: string, code?: string): Record<string, unknown> {
+  return { type: "control_response", response: { subtype: "error", request_id: requestId, error, ...(code ? { error_code: code } : {}) } };
 }
 
-export function initializeResponse(pending: unknown[], version: string = STUB_CLAUDE_VERSION): Record<string, unknown> {
+export function initializeResponse(pending: unknown[], version: string = STUB_CLAUDE_VERSION, account?: { loggedIn?: boolean }): Record<string, unknown> {
+  const { loggedIn = true, ...signedIn } = account ?? {};
   const out: Record<string, unknown> = {
     commands: [
       { name: "clear", description: "Clear conversation history", argumentHint: "" },
@@ -190,7 +192,7 @@ export function initializeResponse(pending: unknown[], version: string = STUB_CL
       { value: "default", displayName: "Default (stub)", description: "Stub default model" },
       { value: STUB_MODEL, displayName: "Haiku (stub)", description: "Stub model" },
     ],
-    account: {},
+    account: loggedIn ? signedIn : {},
     pending_permission_requests: pending,
     pending_user_dialog_requests: [],
     pending_elicitation_requests: [],
@@ -224,7 +226,7 @@ export function controlCancel(requestId: string): Record<string, unknown> {
   return { type: "control_cancel_request", request_id: requestId };
 }
 
-export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; permissionMode: string; version?: string; capabilities?: string[] }): Record<string, unknown> {
+export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; permissionMode: string; version?: string; capabilities?: string[]; mcpServers?: unknown[] }): Record<string, unknown> {
   const version = o.version ?? STUB_CLAUDE_VERSION;
   const out: Record<string, unknown> = {
     type: "system",
@@ -232,7 +234,7 @@ export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; pe
     cwd: ctx.cwd,
     session_id: ctx.sessionId,
     tools: ["Bash", "Read", "Edit", "AskUserQuestion", "ExitPlanMode"],
-    mcp_servers: [],
+    mcp_servers: o.mcpServers ?? [],
     model: o.model,
     permissionMode: o.permissionMode,
     slash_commands: ["clear", "config"],
