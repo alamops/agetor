@@ -145,10 +145,11 @@ describe("§7.1: launchHost is the only function that starts a host", () => {
         return names.test(c) && spawns.test(c);
       })
       .map((f) => path.relative(SRC, f));
-    expect(both).toEqual([path.join("bun", "host", "launcher.ts")]); // the launcher is found, so the scan sees real code, and it is alone
+    // The launcher is found, so the scan sees real code. The other one starts the short `ext-session` child, checked below.
+    expect(both.sort()).toEqual([path.join("bun", "claude-ext", "session.ts"), path.join("bun", "host", "launcher.ts")]);
   });
 
-  test("only the launcher calls prepareHostRuntime, and resolveHostCommand has one other caller: the short `usage` child (P12), which starts no host", () => {
+  test("only the launcher calls prepareHostRuntime, and resolveHostCommand has two others: the `usage` child (P12) and the extensions manager's `ext-session` child, which start no host", () => {
     const callers = (name: string): string[] =>
       sources(SRC)
         .filter((f) => new RegExp(`\\b${name}\\s*\\(`).test(code(f)))
@@ -157,13 +158,17 @@ describe("§7.1: launchHost is the only function that starts a host", () => {
     // entry.ts and runtime-copy.ts define them
     expect(callers("prepareHostRuntime")).toEqual([path.join("bun", "host", "launcher.ts"), path.join("bun", "host", "runtime-copy.ts")]);
     expect(callers("resolveHostCommand")).toEqual([
+      path.join("bun", "claude-ext", "session.ts"),
       path.join("bun", "host", "entry.ts"),
       path.join("bun", "host", "launcher.ts"),
       path.join("bun", "usage", "claude-usage.ts"),
     ]);
-    // the usage child writes no launch file and no state, and has no key: it is not a host
-    const usage = code(path.join(SRC, "bun", "usage", "claude-usage.ts"));
-    expect(/\.launch|hostPaths|HostLaunch|randomBytes/.test(usage)).toBe(false);
+    // these children get no launch file and no state, and have no key: they are not hosts, and end with the core's pipe
+    for (const [file, mode] of [["usage/claude-usage.ts", "usage"], ["claude-ext/session.ts", "ext-session"]] as const) {
+      const child = code(path.join(SRC, "bun", file));
+      expect(/\.launch\b|hostPaths|HostLaunch\b|randomBytes|detached/.test(child)).toBe(false);
+      expect(child).toMatch(new RegExp(`args: \\["${mode}"`));
+    }
   });
 });
 
@@ -399,6 +404,9 @@ describe("what launchHost reports", () => {
   });
 });
 
+/** Claude options as the launcher passes them on: it reads nothing in them. */
+const CLAUDE = { settings: { disabledMcpjsonServers: ["acme"] } } as unknown as NonNullable<HostLaunch["claude"]>;
+
 describe("one agent per conversation (§7.1)", () => {
   test("two launches for one task at once: one runs, the other is refused as in progress", async () => {
     const dd = makeDataDir("lc-");
@@ -432,7 +440,13 @@ describe("one agent per conversation (§7.1)", () => {
     expect(first.outcome).toBe("launched");
     pids.push(first.pid!);
     if (first.outcome === "launched") pids.push(first.agent.pid);
-    expect(await rejectionOf(launchHost(baseOptions(dd, { taskId: "live-task" })))).toMatchObject({ name: "HostLaunchRefusedError", reason: "host-alive", hostId: first.id });
+    let asked = 0;
+    const claude = async (): Promise<typeof CLAUDE> => {
+      asked += 1;
+      return CLAUDE;
+    };
+    expect(await rejectionOf(launchHost(baseOptions(dd, { taskId: "live-task", claude })))).toMatchObject({ name: "HostLaunchRefusedError", reason: "host-alive", hostId: first.id });
+    expect(asked).toBe(0);
     // another task is not affected
     const other = await launchHost(baseOptions(dd, { taskId: "other-task" }));
     pids.push(other.pid!);
@@ -504,6 +518,68 @@ describe("one agent per conversation (§7.1)", () => {
       expect((await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task" }))).outcome).toBe("launched");
     });
   }
+
+  test.skipIf(unixOnly)("Claude options given as a function are asked for after the wait for an agent that cannot be verified", async () => {
+    const dd = makeDataDir("lunv-");
+    dirs.push(dd);
+    const leftover = coreSpawn(["sleep", "60"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    pids.push(leftover.pid);
+    const system = systemProcessTable();
+    const real = await system.read(leftover.pid);
+    if (real === null || real === "lookup-failed") throw new Error("the leftover is not in the process list");
+    // Its host is gone, and the recorded command line is another one: nothing is signalled, the launch waits for the pid to go.
+    const oldId = newId();
+    const agent = { pid: leftover.pid, start: real.start, cmd: "another-program --not-this-one" };
+    const state: HostState = {
+      v: 1, id: oldId, key: "k".repeat(64), mode: "claude-sdk", endpoint: `unix:${path.join(dd, "old.sock")}`,
+      taskId: "unv-task", runId: "old-run", host: { pid: 2_146_999_000, start: T0, cmd: "gone" }, agent, startedAt: Date.now(), driver: { v: 1 },
+    } as HostState;
+    mkdirSync(path.dirname(hostPaths(dd, oldId).state), { recursive: true, mode: 0o700 });
+    writeFileSync(hostPaths(dd, oldId).state, JSON.stringify(state), { mode: 0o600 });
+    writeRecords(dd, oldId, [{ k: "launched", agent }]);
+    let looked = 0;
+    const table = { ...system, read: async (pid: number) => {
+      if (pid === leftover.pid) looked += 1;
+      return system.read(pid);
+    } };
+    const aliveWhenAsked: boolean[] = [];
+    const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+    const launching = launchHost(baseOptions(dd, { spawn: s.fn, taskId: "unv-task", table, claude: async () => {
+      aliveWhenAsked.push(leftover.exitCode === null && leftover.signalCode === null);
+      return CLAUDE;
+    } }));
+    await waitUntil(() => looked >= 3, 10_000, "the launch to wait for it");
+    expect([aliveWhenAsked, s.calls.length]).toEqual([[], 0]);
+    leftover.kill("SIGKILL");
+    expect((await launching).outcome).toBe("launched");
+    expect(aliveWhenAsked).toEqual([false]);
+    expect((JSON.parse(s.calls[0]!.launchText!) as HostLaunch).claude).toEqual(CLAUDE);
+  }, 30_000);
+
+  test("while they are being worked out only this task is locked; a function that throws leaves nothing behind and releases it", async () => {
+    const dd = makeDataDir("lask-");
+    dirs.push(dd);
+    const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+    const answer = Promise.withResolvers<typeof CLAUDE>();
+    let asked = 0;
+    const claude = (): Promise<typeof CLAUDE> => {
+      asked += 1;
+      return answer.promise;
+    };
+    const slow = launchHost(baseOptions(dd, { spawn: s.fn, taskId: "slow", claude }));
+    await waitUntil(() => asked === 1, 5_000, "the question");
+    expect((await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "other", claude: async () => CLAUDE }))).outcome).toBe("launched");
+    expect(await rejectionOf(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "slow", claude })))).toMatchObject({ reason: "launch-in-progress" });
+    expect([asked, s.calls.length]).toEqual([1, 1]); // a refused launch does not ask
+    const files = readdirSync(path.join(dd, "hosts"));
+
+    answer.reject(new Error("stopped"));
+    expect(await rejectionMessage(slow)).toBe("stopped");
+    expect(s.calls).toHaveLength(1);
+    expect(readdirSync(path.join(dd, "hosts"))).toEqual(files);
+    expect((await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "slow", claude: CLAUDE }))).outcome).toBe("launched");
+    expect((JSON.parse(s.calls[1]!.launchText!) as HostLaunch).claude).toEqual(CLAUDE);
+  });
 
   test.skipIf(unixOnly)("a sibling task's host that is between its .launch and its .json does not refuse a launch: the launch waits for the state file (F-C)", async () => {
     const dd = makeDataDir("lsib-");

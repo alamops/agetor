@@ -377,7 +377,8 @@ export const COMMAND_RUNNING_SETTINGS_KEYS: readonly string[] = [
  * process wrapper, policy and credential helpers) in Claude `settings.json`,
  * and Codex's top-level `notify` (plus its `hooks` and `permissions` tables).
  * Plugins and MCP servers are still mirrored — they are the tools the feature
- * promises. Executing the primary's commands on every backup is the risk the
+ * promises — and so are the switches that say which skills and servers are on
+ * (`skillOverrides`, the per-repository server lists of `.claude.json`). Executing the primary's commands on every backup is the risk the
  * security review calls out, and the per-stack `safe` mode is the opt-out. The
  * backup's own value of an excluded key always survives.
  */

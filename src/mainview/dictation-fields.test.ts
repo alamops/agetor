@@ -14,7 +14,9 @@
 //      on `wrapperClassName`: a dictated field sits in its own `relative` wrapper `div`);
 //   5. every non-literal `dictate` expression is allowlisted by file and exact text;
 //   6. `dictate` is never `undefined`-able: toggling it between `undefined` and a value swaps the bare
-//      element for the wrapper and remounts the field.
+//      element for the wrapper and remounts the field;
+//   7. the extensions manager (`claude-ext/`) renders its text fields through the three wrappers of
+//      `claude-ext/fields.tsx`, which are the manager's only exclusions.
 //
 // The checks are pure functions of a `{ relative path -> source }` map (`analyze`), so the
 // "can it fail" tests at the bottom feed them broken in-memory copies of real sources.
@@ -146,7 +148,8 @@ const NON_LITERAL_DICTATE: readonly NonLiteralSite[] = [
 /** Text `Textarea` / `Input` / `SearchInput` elements (and raw `<input>` / `<textarea>`) that
  *  deliberately have no mic. `hint` is a substring of the element's whitespace-normalised source;
  *  `count` is how many elements it must match. Secrets, numbers, dates, checkboxes and elements
- *  that spread IDENTIFIER_INPUT_PROPS are exempt by their own markers (see `autoExemption`). */
+ *  that spread IDENTIFIER_INPUT_PROPS are exempt by their own markers (see `autoExemption`) and need
+ *  no entry; one that is listed all the same is counted like any other. */
 interface Exclusion {
   file: string;
   tag: string;
@@ -172,7 +175,14 @@ const EXCLUSIONS: readonly Exclusion[] = [
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-dest"', count: 1, reason: "a destination path" },
   { file: "kanban/GitHubDialog.tsx", tag: "Input", hint: "value={row.value}", count: 1, reason: "a workflow dispatch input's value: exact text for a CI job" },
   { file: "kanban/WorktreeOptions.tsx", tag: "Input", hint: 'data-testid="locked-branch"', count: 1, reason: "a locked, read-only branch name" },
+  { file: "claude-ext/fields.tsx", tag: "Input", hint: "type={type}", count: 1, reason: "configuration values" }, // ExtTextField
+  { file: "claude-ext/fields.tsx", tag: "Textarea", hint: "rows={rows}", count: 1, reason: "configuration values" }, // ExtCodeField
+  { file: "claude-ext/fields.tsx", tag: "Input", hint: 'type="password"', count: 1, reason: "configuration values" }, // ExtSecretField
 ];
+
+/** The extensions manager, and its one file that may render a text field. */
+const MANAGER_DIR = "claude-ext/";
+const MANAGER_FIELDS = "claude-ext/fields.tsx";
 
 /** Fields that must never carry a mic, found by file and a substring of the element. The table
  *  above already forbids a new `dictate=` in these files; this names the reason and fails loudly. */
@@ -199,6 +209,7 @@ const NO_DICTATE_FILES: readonly string[] = [
   "settings/GitHubTokensSection.tsx",
   "settings/AntigravitySignInField.tsx",
   "bundle/ImportBundleDialog.tsx",
+  MANAGER_FIELDS,
 ];
 
 /** The shared primitives themselves: they forward `dictate`, so they are not scanned as call sites. */
@@ -529,9 +540,16 @@ export function analyze(files: Readonly<Record<string, string>>): Violation[] {
       const raw = tag.name === "textarea" || tag.name === "input";
       const spot = here(tag);
 
+      // (7) the manager's text fields are the wrappers (a checkbox or a radio is not a text field)
+      if (rel.startsWith(MANAGER_DIR) && rel !== MANAGER_FIELDS) {
+        const type = attrOf(tag, "type");
+        if (!(type?.kind === "string" && (type.value === "checkbox" || type.value === "radio"))) {
+          add("manager-field", spot, `<${tag.name}> in the extensions manager: use ExtTextField (\`type="search"\` for a search box), ExtCodeField or ExtSecretField from ${MANAGER_FIELDS}`);
+        }
+      }
+
       if (dictate === undefined) {
         // (3) reverse check
-        if (autoExemption(tag) !== null) continue;
         const text = norm(tag.text);
         const matching = EXCLUSIONS.filter((e) => e.file === rel && e.tag === tag.name && text.includes(e.hint));
         if (matching.length === 1) {
@@ -539,7 +557,7 @@ export function analyze(files: Readonly<Record<string, string>>): Violation[] {
           exclusionMatches.set(e, (exclusionMatches.get(e) ?? 0) + 1);
         } else if (matching.length > 1) {
           add("reverse", spot, `<${tag.name}> matches ${matching.length} exclusion entries (${matching.map((m) => m.hint).join(" | ")}): make the hints unambiguous`);
-        } else {
+        } else if (autoExemption(tag) === null) {
           add("reverse", spot, `<${tag.name}> has no \`dictate\` prop and is not on the exclusion list: give it \`dictate\` (and update EXPECTED_DICTATE_SITES and §7.5) or add it to EXCLUSIONS with a reason`);
         }
         continue;
@@ -876,6 +894,22 @@ describe("dictation field guard: it fails on a broken tree", () => {
     expect(rules(mutate("kanban/CloneProjectDialog.tsx", (s) => addAttr(s, "Input", 'id="clone-url"', 'dictate="title"'))).has("stale-exclusion")).toBe(true);
   });
 
+  test("the manager's three wrappers: a mic on one, one that is gone, and a text field of its own in a tab", () => {
+    for (const [tagName, hint] of [["Input", "type={type}"], ["Textarea", "rows={rows}"], ["Input", 'type="password"']] as const) {
+      const r = rules(mutate(MANAGER_FIELDS, (s) => addAttr(s, tagName, hint, 'dictate="prose"')));
+      expect({ hint, stale: r.has("stale-exclusion"), forbidden: r.has("forbidden-file") }).toEqual({ hint, stale: true, forbidden: true });
+    }
+    const gone = analyze(mutate(MANAGER_FIELDS, (s) => replaceOnce(s, 'type="password"', 'type="text"')));
+    expect(gone.some((v) => v.rule === "stale-exclusion" && v.message.includes('type="password"'))).toBe(true);
+
+    const tab = (element: string) =>
+      analyze({ ...REAL, "claude-ext/Fake.tsx": `export const F = () => ${element};` }).filter((v) => v.where.startsWith("claude-ext/Fake.tsx")).map((v) => v.rule);
+    // A password or identifier field is exempt by its own markers elsewhere; here it still has to be a wrapper.
+    for (const el of ['<Input type="password" />', "<Input {...IDENTIFIER_INPUT_PROPS} />", '<input type="number" />']) expect({ el, rules: tab(el) }).toEqual({ el, rules: ["manager-field"] });
+    for (const el of ["<Textarea />", "<textarea />", "<SearchInput />"]) expect({ el, rules: tab(el) }).toEqual({ el, rules: ["manager-field", "reverse"] });
+    for (const el of ['<input type="checkbox" />', '<ExtTextField label="Name" />']) expect({ el, rules: tab(el) }).toEqual({ el, rules: [] });
+  });
+
   test("an identifier input dictating as prose, but not as a search box", () => {
     const prose = mutate("kanban/WorktreeOptions.tsx", (s) => addAttr(s, "Input", 'data-testid="branch-name-input"', 'dictate="prose"'));
     expect(rules(prose).has("identifier-prop")).toBe(true);
@@ -992,7 +1026,7 @@ interface TrackedSubmit {
 
 const TRACK = /\b(?:trackComposerSubmit|trackSubmit|(?:submitScope|dialogScope|scope)\.track)\(/;
 const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
-  { file: "kanban/RunPanel.tsx", head: /^ {2}const send = \(\): Promise<void> =>/m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "the send box: the request, the clear and the draft DELETE" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const sendTyped = /m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "the send box (Send, and Enter once a slash command is known to be a message): the request, the clear and the draft DELETE" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const saveForLater = /m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "Save for later: the stash, the clear and the draft DELETE" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const saveEdit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "the backlog row's editor closes after its save" },
   { file: "kanban/RunPanel.tsx", head: /^ {2}const submit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "an ask card's answer resolves the card and its boxes" },
@@ -1062,7 +1096,7 @@ describe("dictation submits: a form that clears after an await holds the words (
 
   test("a submit that stops being tracked fails the table", () => {
     const untrack = (rel: string, from: string, to: string) => trackedSubmitFailures(mutate(rel, (s) => replaceOnce(s, from, to)));
-    expect(untrack("kanban/RunPanel.tsx", "trackComposerSubmit(task.id, sendRef.current, sendNow)", "sendNow([])").join("\n")).toContain("const send = ");
+    expect(untrack("kanban/RunPanel.tsx", "trackComposerSubmit(task.id, sendRef.current, sendNow)", "sendNow([])").join("\n")).toContain("const sendTyped = ");
     expect(untrack("kanban/DiffDialog.tsx", "trackSubmit([composeSinkId, composerRef.current], doSaveNow)", "doSaveNow()").join("\n")).toContain("const doSave = ");
     expect(untrack("kanban/PlanDialog.tsx", "submitScope.track(doApproveNow, submitKeys())", "doApproveNow()").join("\n")).toContain("const doApprove = ");
   });

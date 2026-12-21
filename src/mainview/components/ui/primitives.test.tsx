@@ -4,6 +4,8 @@
 // e2e/launch-keyboard.spec.ts.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
+import { Button } from "./button.tsx";
+import { Switch } from "./switch.tsx";
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "./field.tsx";
 import { Picker } from "./picker.tsx";
 import { SegmentedControl } from "./segmented-control.tsx";
@@ -12,6 +14,32 @@ import { Disclosure } from "./disclosure.tsx";
 import { ResizeHandle } from "./resize-handle.tsx";
 import { Kbd } from "./kbd.tsx";
 import { Dialog, DialogBody, DialogClose, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "./dialog.tsx";
+
+test("a blocked button or switch refuses the press and stays focusable", () => {
+  const button = renderToStaticMarkup(<Button blocked>Save</Button>);
+  const toggle = renderToStaticMarkup(<Switch blocked checked={false} onCheckedChange={() => {}} />);
+  for (const html of [button, toggle]) {
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).not.toContain(' disabled=""');
+  }
+  expect(renderToStaticMarkup(<Button blocked={false}>Save</Button>)).toBe(renderToStaticMarkup(<Button>Save</Button>));
+
+  const pressed: string[] = [];
+  const press = (node: { props: object }): boolean => {
+    let defaultPrevented = false;
+    const event = { preventDefault: () => (defaultPrevented = true), get defaultPrevented() { return defaultPrevented; } };
+    (node.props as { onClick(e: unknown): void }).onClick(event);
+    return defaultPrevented;
+  };
+  const draw = (component: unknown, props: object) => (component as { render(p: object, ref: null): { props: object } }).render(props, null);
+  // A submit button's default is the form's submit.
+  expect(press(draw(Button, { blocked: true, type: "submit", onClick: () => pressed.push("button") }))).toBe(true);
+  press(draw(Switch, { blocked: true, checked: false, onClick: () => pressed.push("click"), onCheckedChange: () => pressed.push("switch") }));
+  expect(pressed).toEqual([]);
+  press(draw(Button, { onClick: () => pressed.push("button") }));
+  press(draw(Switch, { checked: false, onClick: () => pressed.push("click"), onCheckedChange: () => pressed.push("switch") }));
+  expect(pressed).toEqual(["button", "click", "switch"]);
+});
 
 describe("Field", () => {
   test("the label's htmlFor equals the control's id, and the description carries the id the control names", () => {

@@ -1,0 +1,19 @@
+{
+  "name": "reports",
+  "version": "1.0.0",
+  "description": "Options and a hook",
+  "userConfig": {
+    "region": {
+      "type": "string",
+      "title": "Region",
+      "description": "Where the reports are kept",
+      "required": true
+    },
+    "apiToken": {
+      "type": "string",
+      "title": "API token",
+      "description": "Used to read the reports",
+      "sensitive": true
+    }
+  }
+}

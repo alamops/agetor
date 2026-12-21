@@ -1,5 +1,6 @@
 import { writeOnboardingChoice } from "@/lib/onboarding-choice";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import {
@@ -56,6 +57,7 @@ import { UpdateBanner } from "@/components/updater/UpdateBanner";
 import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
+import { ClaudeExtDialog } from "@/components/claude-ext/ClaudeExtDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
 import { AgentProfileFormDialog, type AgentProfileStarter } from "@/components/kanban/AgentProfileFormDialog";
 import type { UpdateSnapshot } from "@/lib/api";
@@ -70,6 +72,7 @@ import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
 import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
+import { publishClaudeExtChanged, setClaudeExtStreamReady } from "@/lib/claude-ext-store";
 import { DictationProvider } from "@/components/dictation/DictationProvider";
 import { applyDictationModelEvent } from "@/lib/dictation/store";
 import { publishBackgroundStatus } from "@/lib/background";
@@ -317,6 +320,9 @@ function AppInner() {
   const [harnessFilter, setHarnessFilter] = useState<string[]>([]);
   const [typeFilter, setTypeFilter] = useState<TaskType[]>([]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Bumped each time Settings is asked for, so a Settings already open beneath another dialog (the Claude extensions manager
+  // opened from it) comes to the front (`ui/dialog.tsx` `frontKey`).
+  const [settingsFront, setSettingsFront] = useState(0);
   // Missing preference intentionally resolves to sticky so existing users
   // retain the last-sent-message reminder until they opt into the standard
   // scrolling chat list in Settings.
@@ -1447,6 +1453,7 @@ function AppInner() {
                 setSettingsInitialAgentId(null);
                 setSettingsInitialStackHistoryId(null);
                 setSettingsOpen(true);
+                setSettingsFront((k) => k + 1);
               },
             },
           });
@@ -1467,6 +1474,12 @@ function AppInner() {
         // A dictation model's download progress: folded into the dictation
         // store the setup panel reads, never a stream of its own.
         applyDictationModelEvent(ev);
+        return;
+      }
+      if (ev.type === "claude_ext_changed") {
+        // Forwarded to the extensions manager's store: the run panel, the
+        // pickers and the manager read it there, with no stream of their own.
+        publishClaudeExtChanged(ev);
         return;
       }
       if (ev.type === "agent_models_changed") {
@@ -1539,7 +1552,7 @@ function AppInner() {
       }
       if (ev.type !== "quit_request") return;
       setQuitRequest(ev);
-    });
+    }, setClaudeExtStreamReady); // The store reads nothing again before this stream is open, and catches up when it comes back.
     return cancel;
   }, [refreshAgents, refreshAgentModels, refreshHarnessModels, openTask, openPipelineAttention]);
 
@@ -2147,6 +2160,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** The app bar's Settings button and the native "Settings…" item: the plain
    *  open, landing on General. */
@@ -2155,6 +2169,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** The Harnesses panel's "Swap history": Settings → Harnesses, on that
    *  stack's history subpage. */
@@ -2163,6 +2178,7 @@ function AppInner() {
     setSettingsInitialAgentId(null);
     setSettingsInitialStackHistoryId(stackId);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   // `profileId` deep-links to that profile's edit subpage; no argument opens
   // the plain Agents list. The `typeof` guard is load-bearing: callers may
@@ -2173,6 +2189,7 @@ function AppInner() {
     setSettingsInitialAgentId(typeof profileId === "string" ? profileId : null);
     setSettingsInitialStackHistoryId(null);
     setSettingsOpen(true);
+    setSettingsFront((k) => k + 1);
   }, []);
   /** Switch the app-level `view` to the full-page pipelines list — the
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
@@ -3348,16 +3365,23 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onOpenSettings={() => {
           closeGithubDialog();
           setSettingsOpen(true);
+          setSettingsFront((k) => k + 1);
         }}
         onOpenPipelines={openPipelinesFromGit}
         onOpenSettingsAgents={openSettingsAgentsFromGit}
       />
+      {/* Portals to the end of <body> itself: it is the top layer over anything, the extensions manager included. */}
       <QuitConfirmDialog request={quitRequest} onClose={() => setQuitRequest(null)} />
-      <ImportSessionsDialog
-        open={importSessionsOpen}
-        onClose={() => setImportSessionsOpen(false)}
-        onImported={() => { void refresh(); }}
-      />
+      {/* A toast's "Review" opens it, also while the extensions manager is open: portaled to the end of <body> when it opens, it
+          comes over the manager, whose form stays as it was underneath. */}
+      {createPortal(
+        <ImportSessionsDialog
+          open={importSessionsOpen}
+          onClose={() => setImportSessionsOpen(false)}
+          onImported={() => { void refresh(); }}
+        />,
+        document.body,
+      )}
       <WorktreesDialog
         open={worktreesOpen}
         onClose={() => setWorktreesOpen(false)}
@@ -3371,8 +3395,11 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           openTask(t);
         }}
       />
-      <SettingsDialog
+      {/* Over the extensions manager when a toast's "Settings" opens it (the manager's form stays underneath), and under the
+          manager when the manager is opened from here: each portals to the end of <body> as it opens. */}
+      {createPortal(<SettingsDialog
         open={settingsOpen}
+        frontKey={settingsFront}
         usage={usage}
         stickyUserMessages={stickyUserMessages}
         onStickyUserMessagesChange={(sticky) => {
@@ -3430,7 +3457,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         initialAgentProfileId={settingsInitialAgentId}
         initialStackHistoryId={settingsInitialStackHistoryId}
         onOpenPipelines={onSettingsOpenPipelines}
-      />
+      />, document.body)}
       <WelcomeDialog
         open={onboardingVisibility.showWelcome || tourReplayOpen}
         variant={onboardingVisibility.showWelcome ? "first-run" : "replay"}
@@ -3451,6 +3478,10 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onClose={() => setOnboardingAgentDialog(null)}
         onSaved={() => void refreshProfiles()}
       />
+      {/* Claude's MCP servers, plugins, skills, permissions, hooks and account.
+          Once for the whole app: `openClaudeExt` opens it from a task or from
+          an account in Settings, above which it shows. */}
+      <ClaudeExtDialog />
     </div>
   );
 }

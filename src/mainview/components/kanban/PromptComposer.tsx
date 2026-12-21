@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Dispatch, ReactNode, RefObject, SetStateAction } from "react";
 import { api, type AvailableCommand, type AvailableExtension } from "@/lib/api";
 import { mergeAgentCapabilities } from "@/lib/agent-capabilities";
+import { useClaudeExtVersion } from "@/lib/claude-ext-store";
 import { Textarea } from "@/components/ui/textarea";
 import type { DictateProp } from "../dictation/DictationMic.tsx";
 import { FieldLabel } from "@/components/ui/field";
@@ -186,6 +187,9 @@ export interface PromptComposerDictation {
  * `textareaWrapperClassName`; the field keeps `textareaClassName`.
  */
 
+/** Several changes of the Claude extensions come together (an action's end and its event); one read is enough for them. */
+const CAPABILITIES_REFRESH_DELAY_MS = 300;
+
 /**
  * Fetches the `/` autocomplete commands and Extensions-picker entries
  * reachable for a given agent, scoped by the SAME `{ dir, ref? }` pair the
@@ -211,15 +215,28 @@ export interface PromptComposerDictation {
  * `opts.awaitReady` gates a multi-repository discovery (one request per
  * repository) on the caller's event stream — see
  * {@link discoverAgentCapabilities}. A single scope never waits.
+ *
+ * `opts.task` is the id of a Claude task with several repositories: its
+ * session runs at the task's workspace root, which the core looks up and
+ * reads with each repository. `opts.multiRepo` says the same of a launch with
+ * several repositories, which has no task yet.
+ *
+ * The lists belong to what they were read for (agent, task, folders, one
+ * repository or several): another one's are not shown while its own are read.
+ *
+ * The lists are read again when the Claude extensions changed
+ * (`useClaudeExtVersion`): a server, plugin or skill was added, removed or
+ * switched. The old ones stay until then, also when that read fails.
  */
 export function useAgentCapabilities(
   agent: string,
   scope: FileScope | FileScope[] | null | undefined,
-  opts?: { enabled?: boolean; awaitReady?: (() => Promise<void>) | null },
+  opts?: { enabled?: boolean; awaitReady?: (() => Promise<void>) | null; task?: string | null; multiRepo?: boolean },
 ): { commands: AvailableCommand[]; extensions: AvailableExtension[] } {
   const enabled = opts?.enabled ?? true;
-  const [commands, setCommands] = useState<AvailableCommand[]>([]);
-  const [extensions, setExtensions] = useState<AvailableExtension[]>([]);
+  const task = opts?.task ?? null;
+  const multiRepo = opts?.multiRepo ?? false;
+  const [read, setRead] = useState<AgentCapabilities>(NO_CAPABILITIES);
   // A fresh closure every parent render in RunPanel (it binds the task id);
   // read through a ref so it never re-arms the effect below.
   const awaitReadyRef = useRef(opts?.awaitReady ?? null);
@@ -229,28 +246,49 @@ export function useAgentCapabilities(
   // there would find nothing from any selected repository.
   const scopes: FileScope[] = !scope ? [] : Array.isArray(scope) ? scope : [scope];
   const scopeKey = scopes.map((s) => `${s.dir}\0${s.ref ?? ""}`).join("\0");
+  const version = useClaudeExtVersion();
+  const askedRef = useRef<{ key: string; version: number } | null>(null);
+  const targets = enabled ? scopes.filter((s) => !!s.dir?.trim()) : [];
+  // What the lists are read for; null reads none.
+  const key = targets.length === 0 ? null : `${agent}\0${task ?? ""}\0${multiRepo}\0${scopeKey}`;
 
   useEffect(() => {
-    const targets = scopes.filter((s) => !!s.dir?.trim());
-    if (!enabled || targets.length === 0) { setCommands([]); setExtensions([]); return; }
+    if (key === null) { askedRef.current = null; setRead(NO_CAPABILITIES); return; }
+    const refresh = askedRef.current?.key === key && askedRef.current.version !== version;
+    askedRef.current = { key, version };
     let cancelled = false;
-    void discoverAgentCapabilities(agent, targets, {
+    const load = () => void discoverAgentCapabilities(agent, targets, {
       awaitReady: awaitReadyRef.current,
       isCurrent: () => !cancelled,
+      task,
+      multiRepo,
     }).then((merged) => {
-      if (cancelled || !merged) return;
-      setCommands(merged.commands);
-      setExtensions(merged.extensions);
+      // A read that failed leaves the lists of the same key, if there are any.
+      if (!cancelled && merged) setRead({ key, commands: merged.commands, extensions: merged.extensions });
     });
-    return () => { cancelled = true; };
-    // Deps are primitives (scopeKey aggregates dir/ref strings), not the
-    // `scope` object, so a fresh-identity scope with equal fields never
-    // refetches.
+    const timer = refresh ? setTimeout(load, CAPABILITIES_REFRESH_DELAY_MS) : null;
+    if (timer === null) load();
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearTimeout(timer);
+    };
+    // `key` is a string made of every input (the `scope` object is not a dep),
+    // so a fresh-identity scope with equal fields never refetches.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agent, scopeKey, enabled]);
+  }, [key, version]);
 
+  const { commands, extensions } = read.key === key ? read : NO_CAPABILITIES;
   return { commands, extensions };
 }
+
+/** Lists, and what they were read for. */
+interface AgentCapabilities {
+  key: string | null;
+  commands: AvailableCommand[];
+  extensions: AvailableExtension[];
+}
+/** One object, so a composer with no lists gets the same empty ones at every render. */
+const NO_CAPABILITIES: AgentCapabilities = { key: null, commands: [], extensions: [] };
 
 /**
  * The request half of {@link useAgentCapabilities}, kept outside the hook so
@@ -263,12 +301,18 @@ export function useAgentCapabilities(
  * discovery per repository; `isCurrent` is re-checked before each request
  * and a superseded call resolves `null` having fetched nothing more. A
  * single scope fetches at once, unchanged.
+ *
+ * A discovery that could not read any scope resolves `null` too: whether the
+ * lists shown until then stay is the hook's to decide. `partial` says that some scopes could not be read: what is not in the
+ * lists may be in theirs.
+ *
+ * `opts.task` and `opts.multiRepo` go with every request (`api.listAgentCapabilities`), and `opts.signal` ends them.
  */
 export async function discoverAgentCapabilities(
   agent: string,
   targets: readonly FileScope[],
-  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean } = {},
-): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[] } | null> {
+  opts: { awaitReady?: (() => Promise<void>) | null; isCurrent?: () => boolean; task?: string | null; multiRepo?: boolean; signal?: AbortSignal } = {},
+): Promise<{ commands: AvailableCommand[]; extensions: AvailableExtension[]; partial: boolean } | null> {
   const isCurrent = opts.isCurrent ?? (() => true);
   const multi = targets.length > 1;
   if (multi && opts.awaitReady) {
@@ -283,16 +327,16 @@ export async function discoverAgentCapabilities(
     !isCurrent()
       ? Promise.resolve(null)
       : api
-        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined })
+        .listAgentCapabilities({ agent, workdir: s.dir.trim(), branch: s.ref?.trim() || undefined, ...(opts.task ? { task: opts.task } : {}), ...(opts.multiRepo ? { multiRepo: true } : {}), ...(opts.signal ? { signal: opts.signal } : {}) })
         .catch(() => null),
   );
   if (!isCurrent()) return null;
+  if (results.every((r) => r === null)) return null;
   // Union in scope order, first occurrence wins (a name declared in two
-  // repositories appears once). A failed scope contributes nothing; an
-  // all-failed discovery still settles to empty lists, exactly like the
-  // single-scope contract. The merge itself is the tested pure helper in
+  // repositories appears once). A failed scope contributes nothing. The
+  // merge itself is the tested pure helper in
   // `src/mainview/lib/agent-capabilities.ts`.
-  return mergeAgentCapabilities(results);
+  return { ...mergeAgentCapabilities(results), partial: results.includes(null) };
 }
 
 /**
@@ -355,6 +399,11 @@ export function usePromptCapture(opts: {
    * `reportSendCapture` → `setSendHint` behavior byte-for-byte.
    */
   onReport?: (message: string | null) => void;
+  /**
+   * Asked when a capture ends: an upload can outlive what the surface showed when it began. On false nothing is put into the
+   * text or the references, and the surface has said what became of the items.
+   */
+  mayLand?: (items: readonly CapturedItem[]) => boolean;
 }): {
   dropHint: string | null;
   clearDropHint: () => void;
@@ -407,12 +456,11 @@ export function usePromptCapture(opts: {
     if (!hasFile) return;
     e.preventDefault();
     setDropHint(null);
-    const result = await captureDroppedOrPastedItems(cd, { kind: "paste" });
-    reportCapture(result);
-    applyCaptured(result.items);
+    handleResult(await captureDroppedOrPastedItems(cd, { kind: "paste" }));
   };
 
   const handleResult = (result: CaptureResult) => {
+    if (opts.mayLand?.(result.items) === false) return;
     reportCapture(result);
     applyCaptured(result.items);
   };
@@ -526,6 +574,8 @@ export interface PromptComposerProps {
    * mount-fetches while this prop is supplied.
    */
   savedPrompts?: { savedPrompts: SavedPrompt[]; reload: () => void };
+  /** Opens the Claude extensions manager from the Extensions picker. Passed for a Claude task only. */
+  onManageExtensions?: () => void;
   rows?: number;
   placeholder?: string;
   /** `null` renders no `<label>` at all (RunPanel's send dock has none —
@@ -660,6 +710,7 @@ export function PromptComposer({
   capture,
   capabilities,
   savedPrompts: savedPromptsProp,
+  onManageExtensions,
   rows = 6,
   placeholder = "What should the agent do? Type / for commands, @ for files.",
   label = "Prompt",
@@ -700,7 +751,8 @@ export function PromptComposer({
   const internalCapabilities = useAgentCapabilities(
     agent,
     multiScopesOrNull(fileScopes) ?? fileScope ?? null,
-    { enabled: !capabilities, awaitReady },
+    // Every surface that lets this composer read starts a task; the run panel, which has one, reads for it and passes the lists.
+    { enabled: !capabilities, awaitReady, multiRepo: multiScopesOrNull(fileScopes) !== null },
   );
   const { commands, extensions } = capabilities ?? internalCapabilities;
   const internalSavedPrompts = useSavedPrompts({ enabled: !savedPromptsProp });
@@ -1204,6 +1256,7 @@ export function PromptComposer({
               textareaRef={ref}
               placement={placement}
               disabled={disabled || !fileScope?.dir?.trim()}
+              onManage={onManageExtensions}
             />
             {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
             {toolbarEnd && <div className="flex justify-end gap-2">{toolbarEnd}</div>}
@@ -1223,6 +1276,7 @@ export function PromptComposer({
               placement={placement}
               align={actions ? "left" : "right"}
               disabled={disabled || !fileScope?.dir?.trim()}
+              onManage={onManageExtensions}
             />
             {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
             {toolbarEnd && <div className="ml-auto flex shrink-0 items-center gap-2">{toolbarEnd}</div>}

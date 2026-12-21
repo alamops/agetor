@@ -677,7 +677,23 @@ subdirectory selections under one root are not serialized against each other.)
   through the one implementation in `src/shared/agent-capabilities.ts`
   (`mergeAgentCapabilities`, first occurrence of a command name / extension
   insert wins); the CLI/TUI `@`-warning exemption unions the extension names
-  of every scope. The non-git workspace root is never a discovery scope.
+  of every scope. The non-git workspace root is never a discovery scope of
+  its own. A Claude task's session runs at that root, though, so for a
+  Claude task with several repositories each request also names the task
+  (`task=<id>`; `capabilitiesTaskOf` in the run panel, `sessionTask` in the
+  CLI's `discovery.ts` and `at-warn.ts`). The core takes the root from the
+  task's row, never from the caller (`sessionRoot`), and answers with what the
+  session loads there (the account's and the root folder's own) plus the
+  repository's project skills, which Claude finds as it works in that folder;
+  a repository's own commands, servers and plugins are not listed. Before
+  there is a task, New Task and the issue dialog send `multiRepo=1` instead and
+  get the same kind of answer, with the data folder standing in for the root. For a
+  CLI-token caller the root is read through the caller's loader too (D24).
+  For Claude, what its own files keep per repository (local MCP servers,
+  `local` and `project` plugins) is looked up under the source repository for
+  each worktree ([prompt-composer.md](prompt-composer.md)). In the
+  [extensions manager](claude-extensions.md) a multi-repository task offers
+  "All my projects" only: its working folder is no repository.
 - **Card** — a worktree icon + repository count ("1 repository" /
   "N repositories", `repositoryCountLabel`) with a hover tooltip naming
   every repository, instead of the single workdir/branch line. Board text

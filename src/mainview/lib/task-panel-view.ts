@@ -3,6 +3,7 @@
  * (docs/architecture/run-panel.md, "Layout"). No DOM and no React, so the rules
  * are unit-tested in `task-panel-view.test.ts`.
  */
+import { escapeCapped } from "../../shared/terminal-text.ts";
 import type { ColumnId, DiffFile, RunStatus, TaskGitStatus } from "../../shared/types.ts";
 
 /** What the header's status pill says. */
@@ -150,4 +151,12 @@ export function interactionAsk(
     case "tmux_prompt":
       return isPlanPrompt(it.paneText) ? "The agent wrote a plan for you to approve" : "The agent needs your answer to continue";
   }
+}
+
+/** What the MCP servers ask between turns, for the same bar: those requests
+ *  have no card. A server's name is the server's own text, so it is escaped. */
+export function extensionAsk(servers: readonly string[]): string {
+  if (servers.length === 0) return "";
+  if (servers.length > 1) return `MCP servers are waiting on ${servers.length} answers from you`;
+  return `The MCP server “${escapeCapped(servers[0]!, 60)}” is waiting on your answer`;
 }

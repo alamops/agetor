@@ -1,5 +1,6 @@
-import { test, expect } from "bun:test";
+import { describe, test, expect } from "bun:test";
 import {
+  checkPermissionRule,
   derivePermissionEntry,
   isReadOnlyBashCommand,
   isValidPermissionEntry,
@@ -379,15 +380,88 @@ test("valid-entry: bare tool name and simple patterns pass", () => {
   expect(isValidPermissionEntry("WebFetch(domain:api.github.com)")).toBe(true);
 });
 
-test("valid-entry: empty parens, parens, or newlines in the pattern fail", () => {
-  expect(isValidPermissionEntry("Bash()")).toBe(false);
-  expect(isValidPermissionEntry("Bash(   )")).toBe(false);
-  expect(isValidPermissionEntry("Bash(echo $((1+1)))")).toBe(false);
-  expect(isValidPermissionEntry("Bash(cat <<'EOF'\nhi\nEOF)")).toBe(false);
-  expect(isValidPermissionEntry("Bash(foo (bar))")).toBe(false);
-  // Unparseable shapes also fail closed.
-  expect(isValidPermissionEntry("")).toBe(false);
-  expect(isValidPermissionEntry("Bash(unclosed")).toBe(false);
+test("valid-entry: MCP rules pass with any server name, as in Claude", () => {
+  for (const rule of [
+    "mcp__github", "mcp__github__get_issue", "mcp__github__*", "mcp__my-server", "mcp__my-server__get",
+    "mcp__my-server__get-*", "mcp__docs.example.com__search", "mcp__plugin_a-b_c__*",
+    // Claude takes these too, and they match nothing; Agetor never writes one (see the derive test below).
+    "mcp__my server", "mcp__a-\u202eb", "my-server__get", "mcp_my-server", "xmcp__my-server",
+  ]) expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, true]);
+  for (const rule of ["mcp__my-server()", "mcp__my-server__get(x)", "mcp__my-server)", "Bash*", "*", "mcp__*"]) {
+    expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, false]);
+  }
+});
+
+test("derive: nothing that could hide or end a name is written as a rule, though Claude would take it", () => {
+  for (const tool of ["mcp__my server", "mcp__my-server__get\tx", "mcp__my-server\nBash", "mcp__a-\u0000b", "mcp__a-\u001b[2Kb", "mcp__a-\u202eb", "mcp__a-\u200bb", "mcp__a-\u00a0b"]) {
+    expect([tool, derivePermissionEntry(tool, {}, "tool")]).toEqual([tool, null]);
+    expect([tool, proposeAllowRules(tool, {})]).toEqual([tool, []]);
+  }
+  expect(derivePermissionEntry("mcp__my-server__get", {}, "tool")).toBe("mcp__my-server__get");
+});
+
+test("parse: an MCP rule says whether it covers a server, several tools or one", () => {
+  const shown = (rule: string) => parsePermissionEntry(rule)?.displayPattern;
+  expect(parsePermissionEntry("mcp__my-server")).toEqual({
+    toolName: "mcp__my-server", scope: "tool", displayPattern: 'All tools of the MCP server "my-server"',
+  });
+  expect(shown("mcp__my-server__*")).toBe('All tools of the MCP server "my-server"');
+  expect(shown("mcp__my-server__get-*")).toBe("All MCP tools named like mcp__my-server__get-*");
+  expect(shown("mcp__*")).toBe("All MCP tools named like mcp__*");
+  expect(shown("mcp__my-server__get")).toBe("All mcp__my-server__get calls");
+});
+
+test("matches: an MCP rule answers for the one tool it names, never for a server's tools", () => {
+  expect(matchesPermissionEntry("mcp__my-server__get", "mcp__my-server__get", {})).toBe(true);
+  for (const rule of ["mcp__my-server", "mcp__my-server__*", "mcp__*", "mcp__my-server__ge", "mcp__my-server__get-*"]) {
+    expect([rule, matchesPermissionEntry(rule, "mcp__my-server__get", {})]).toEqual([rule, false]);
+  }
+  expect(matchesPermissionEntry("mcp__my-server__*", "Bash", { command: "ls" })).toBe(false);
+});
+
+test("valid-entry: parentheses and newlines inside a pattern are the pattern's, as in Claude", () => {
+  for (const rule of ["Bash(echo $((1+1)))", "Bash(cat <<'EOF'\nhi\nEOF)", "Bash(foo (bar))", "Edit(app/(auth)/**)", 'Bash(node -e "f()")']) {
+    expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, true]);
+  }
+  for (const rule of ["Bash()", "", "Bash(unclosed", "Bash(a)b", "Bash(a\\)"]) expect([rule, isValidPermissionEntry(rule)]).toEqual([rule, false]);
+});
+
+describe("checkPermissionRule says why, in words a person can act on", () => {
+  // Every row is one Claude refuses (src/bun/host/claude-permission-rules.test.ts holds Claude's own answers).
+  const ROWS: [string, RegExp][] = [
+    ["", /Write a tool's name/],
+    ["Bash(a", /parentheses do not fit/],
+    ["Bash(rm *) ", /parentheses do not fit/],
+    ["Bash()", /parentheses are empty/],
+    ["mcp__github(delete_*)", /no parentheses\. Write mcp__github for all its tools, or add a tool's name: mcp__github__name/],
+    ["bash(rm *)", /^Tool names start with a capital letter: Bash\.$/],
+    ["my-tool", /starts with a tool's name, with a capital letter/],
+    ["Bash(C:\\tools\\(x86)\\run.exe *)", /Write a backslash that belongs to a path twice/],
+    ["Edit(C:\\a\\(b)\\**)", /forward slashes/],
+    ["WebFetch(https://evil.example/*)", /names a site, not an address: WebFetch\(domain:example\.com\)/],
+    ["WebSearch(a*)", /exact words/],
+    ["Bash(:*)", /start of the command before :\*/],
+    ["Read(src:*)", /Only Bash rules can have :\*\. Write \* or \*\* for files: Read\(src\/\*\*\)/],
+    ["mcp__*", /only after a server's full name/],
+  ];
+  for (const [rule, reason] of ROWS) {
+    test(JSON.stringify(rule), () => {
+      const got = checkPermissionRule(rule);
+      expect(got.ok ? "" : got.reason).toMatch(reason);
+    });
+  }
+  test("a rule that only allow refuses is taken to deny and to ask", () => {
+    for (const rule of ["mcp__*", "*", "Bash*"]) {
+      expect([checkPermissionRule(rule, "deny"), checkPermissionRule(rule, "ask"), checkPermissionRule(rule, "allow").ok]).toEqual([{ ok: true }, { ok: true }, false]);
+    }
+  });
+  test("200k hostile characters are read in linear time", () => {
+    for (const fill of ["\\(", "(", ")", "\\", "a\\)"]) {
+      const started = performance.now();
+      checkPermissionRule(`Bash(${fill.repeat(100_000)})`);
+      expect([fill, performance.now() - started < 1000]).toEqual([fill, true]);
+    }
+  });
 });
 
 test("derive: bash_exact refuses commands with parens or newlines", () => {

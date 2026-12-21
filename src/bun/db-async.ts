@@ -31,6 +31,7 @@ import type { OpArgs, OpName, OpResult } from "./db-core/ops/index.ts";
 import { getDbRpc, type DbRpc } from "./db-rpc.ts";
 import { makeQueuedInputsApi } from "./db-core/ops/queued-inputs.ts";
 import { makeTrustApi } from "./db-core/ops/trust.ts";
+import { makeClaudeExtApi } from "./db-core/ops/claude-ext.ts";
 
 export {
   call,
@@ -168,11 +169,14 @@ export function createDbAsync(getRpc: () => DbRpc, holder: TaskDecorationHolder 
   const callOp = ((name: OpName, args: never) => op(name, args)) as never;
   const queuedInputs = makeQueuedInputsApi<"async">(callOp);
   const trust = makeTrustApi<"async">(callOp);
+  // The Claude extensions ops (docs/plans/claude-mcp-plugins-parity.md, 3.16), the same way.
+  const claudeExt = makeClaudeExtApi<"async">(callOp);
   return {
     holder,
     op,
     queuedInputs,
     trust,
+    claudeExt,
     harnesses: m("harnesses"),
     harnessSessionHandoffs: m("harnessSessionHandoffs"),
     harnessOrphanedCopies: m("harnessOrphanedCopies"),
@@ -220,6 +224,7 @@ export const {
   op,
   queuedInputs,
   trust,
+  claudeExt,
   harnesses,
   harnessSessionHandoffs,
   harnessOrphanedCopies,

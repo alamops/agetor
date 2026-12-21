@@ -205,6 +205,66 @@ describe("parseClaudeExtraArgs and toSdkPermissionMode", () => {
   });
 });
 
+describe("the launch hold (docs/plans/claude-mcp-plugins-parity.md §3.6)", () => {
+  const hold = { settings: {}, strict: false, pending: [] };
+
+  test("with no hold the launch is byte for byte what it was before holds existed", () => {
+    // Both texts were written by the code before `extHold` was added.
+    expect(JSON.stringify(buildClaudeLaunch(base))).toBe(
+      '{"v":1,"permissionMode":"auto","allowDangerouslySkipPermissions":false,"additionalDirectories":[],"extraArgs":{},"allowedTools":[],"settings":{"env":{"BASH_DEFAULT_TIMEOUT_MS":"2147483647","BASH_MAX_TIMEOUT_MS":"2147483647"}},"settingSources":["user","project","local"],"claudeBin":"/usr/local/bin/claude","claudeVersion":"2.1.339","foregroundToBackgroundMs":120000,"unsetEnv":["CLAUDE_CODE_ENTRYPOINT","CLAUDE_CODE_EFFORT_LEVEL"],"sessionId":"11111111-1111-4111-8111-111111111111","model":"claude-opus-5-5","effort":"high"}',
+    );
+    const everything = {
+      ...base,
+      mode: "bypass",
+      effort: null,
+      configDir: null,
+      session: { id: "22222222-2222-4222-8222-222222222222", resume: true },
+      extraDirectories: ["/a"],
+      fast: true,
+      chrome: true,
+      claudeArgs: "--max-turns 2",
+      pipelineMcp: { configPath: "/p/mcp.json", allowedTools: ["mcp__pipeline__delegate"] },
+      firstImages: ["/i.png"],
+    };
+    expect(JSON.stringify(buildClaudeLaunch(everything))).toBe(
+      '{"v":1,"permissionMode":"bypassPermissions","allowDangerouslySkipPermissions":true,"additionalDirectories":["/a"],"extraArgs":{"max-turns":"2","chrome":null,"mcp-config":"/p/mcp.json"},"allowedTools":["mcp__pipeline__delegate"],"settings":{"fastMode":true,"env":{"BASH_DEFAULT_TIMEOUT_MS":"2147483647","BASH_MAX_TIMEOUT_MS":"2147483647"}},"settingSources":["user","project","local"],"claudeBin":"/usr/local/bin/claude","claudeVersion":"2.1.339","foregroundToBackgroundMs":120000,"unsetEnv":["CLAUDE_CODE_ENTRYPOINT","CLAUDE_CONFIG_DIR"],"resume":"22222222-2222-4222-8222-222222222222","model":"claude-opus-5-5","firstImages":["/i.png"]}',
+    );
+  });
+
+  test("both lists go into settings beside what is there, as copies", () => {
+    const settings = { disabledMcpjsonServers: ["docs", "db"], deniedMcpServers: [{ serverName: "claude.ai Example" }] };
+    const l = buildClaudeLaunch({ ...base, fast: true, extHold: { ...hold, settings } });
+    expect(l.settings).toEqual({ fastMode: true, env: { BASH_DEFAULT_TIMEOUT_MS: "2147483647", BASH_MAX_TIMEOUT_MS: "2147483647" }, ...settings });
+    expect(l.extraArgs).toEqual({});
+    expect("extHoldReason" in l).toBe(false);
+    settings.disabledMcpjsonServers.push("later");
+    settings.deniedMcpServers[0]!.serverName = "later";
+    expect(l.settings.disabledMcpjsonServers).toEqual(["docs", "db"]);
+    expect(l.settings.deniedMcpServers).toEqual([{ serverName: "claude.ai Example" }]);
+  });
+
+  test("a strict hold is the bare --strict-mcp-config flag with its reason, beside a pipeline step's own file", () => {
+    const pipelineMcp = { configPath: "/p/mcp.json", allowedTools: [] };
+    for (const reason of ["unreadable", "claude-too-old", "error"] as const) {
+      const l = buildClaudeLaunch({ ...base, pipelineMcp, extHold: { ...hold, strict: true, reason } });
+      expect(l.extraArgs).toEqual({ "mcp-config": "/p/mcp.json", "strict-mcp-config": null });
+      expect(l.extHoldReason).toBe(reason);
+    }
+  });
+
+  test("an AGETOR_CLAUDE_ARGS that already sets the flag is kept as written, strict or not", () => {
+    const claudeArgs = "--strict-mcp-config=true";
+    expect(buildClaudeLaunch({ ...base, claudeArgs, extHold: { ...hold, strict: true, reason: "error" } }).extraArgs).toEqual({ "strict-mcp-config": "true" });
+    expect(buildClaudeLaunch({ ...base, claudeArgs, extHold: hold }).extraArgs).toEqual({ "strict-mcp-config": "true" });
+  });
+
+  test("the hold switched off holds nothing and only says so", () => {
+    const { extHoldReason, ...rest } = buildClaudeLaunch({ ...base, extHold: { ...hold, reason: "switched-off" } });
+    expect(extHoldReason).toBe("switched-off");
+    expect(rest).toEqual(buildClaudeLaunch(base));
+  });
+});
+
 describe("Claude in Chrome follows the user's own default", () => {
   test("on by default: the launch passes --chrome, as the terminal would connect it", () => {
     expect(buildClaudeLaunch({ ...base, chrome: true }).extraArgs).toMatchObject({ chrome: null });

@@ -8,7 +8,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // session, hooks and MCP servers off, `skip_behaviors: true`, and that a missing or rejected call is an answer
 // (`{ok:false}`), never an exception.
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -20,8 +20,10 @@ process.env.CLAUDE_CONFIG_DIR = path.join(root, "claude-config");
 process.env.CODEX_HOME = path.join(root, "codex-home");
 process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
-import { fetchClaudeUsage, runClaudeUsage, type ClaudeUsageOutput } from "./claude-usage.ts";
+import { fetchClaudeUsage, runClaudeUsage, spawnThroughCore, type ClaudeUsageOutput } from "./claude-usage.ts";
 import { snapshotTestEnv, rmTestRoot } from "../test-data-dir.ts";
+import { endVerified, readProcIdRetry } from "./process-tree.ts";
+import type { ProcId } from "./protocol.ts";
 
 afterAll(() => {
   rmTestRoot(root, path.join(root, "data"));
@@ -53,6 +55,15 @@ function pidAlive(pid: number): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Ends a process the test's own script started, read from a file, through the verified path (CLAUDE.md: a test ends only a pid
+ * it started, through the same check): only while its pid, start time and command line are still the ones read at the start.
+ */
+async function endStarted(id: ProcId | null | "lookup-failed"): Promise<void> {
+  if (id === null || id === "lookup-failed" || !pidAlive(id.pid)) return;
+  await endVerified(id, { alone: true, termWaitMs: 500, unverifiedWaitMs: 1_000 });
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("agent-host usage: the SDK's usage call on the installed claude", () => {
@@ -117,6 +128,37 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("agent-host usage: the SDK's usage call on 
     while (pidAlive(pid) && Date.now() < deadline) await Bun.sleep(50);
     expect(pidAlive(pid)).toBe(false);
   });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stopping the claude it started ends what that claude started too", async () => {
+    const dir = path.join(root, `tree-${(counter += 1)}`);
+    mkdirSync(dir, { recursive: true });
+    const script = path.join(dir, "parent.sh");
+    const childFile = path.join(dir, "child");
+    writeFileSync(script, `sleep 300 &\necho $! > "${childFile}.tmp"; mv "${childFile}.tmp" "${childFile}"\nexec sleep 300\n`);
+    for (const how of ["abort", "kill", "end"] as const) {
+      rmSync(childFile, { force: true });
+      const abort = new AbortController();
+      const proc = spawnThroughCore({ command: "/bin/sh", args: [script], cwd: dir, env: { PATH: "/usr/bin:/bin" }, signal: abort.signal });
+      const exited = new Promise<void>((resolve) => proc.once("exit", () => resolve()));
+      const deadline = Date.now() + 10_000;
+      while (!existsSync(childFile) && Date.now() < deadline) await Bun.sleep(20);
+      const child = Number(readFileSync(childFile, "utf8"));
+      // Read while it runs, so the clean-up below ends this process and no other one that took its pid since.
+      const childId = await readProcIdRetry(child);
+      try {
+        expect(pidAlive(child)).toBe(true);
+        if (how === "abort") abort.abort();
+        else if (how === "kill") proc.kill("SIGTERM");
+        else await proc.end();
+        await exited;
+        const gone = Date.now() + 8_000;
+        while (pidAlive(child) && Date.now() < gone) await Bun.sleep(50);
+        expect(pidAlive(child), how).toBe(false);
+      } finally {
+        await endStarted(childId); // the script this test wrote started it
+      }
+    }
+  }, 60_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an SDK with no usage call reads as method-missing (the core then uses the cache), and the session is closed", async () => {
     let closed = 0;

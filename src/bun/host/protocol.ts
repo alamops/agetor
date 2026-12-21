@@ -2,7 +2,10 @@
 // and the wire format of its local socket. One small process per agent owns the
 // agent; its append-only log is the truth and the core is a reader that can come
 // and go. This file is types, constants and pure codecs only: it imports nothing
-// from the core (no db, no API) because the host must never reach either.
+// from the core (no db, no API) because the host must never reach either; the one
+// import is the shared contract of the extensions manager.
+
+import { CLAUDE_EXT_OPS, type ClaudeExtOp, type ClaudeExtOpError, type LaunchHoldReason } from "../../shared/claude-ext.ts";
 
 /** The start of the failure a host records when its launch file is gone before it read it (the core took the launch away). */
 export const HOST_LAUNCH_FILE_UNREADABLE = "could not read the launch file";
@@ -124,8 +127,14 @@ export interface ClaudeLaunch {
    *  Holds the pipeline `mcp-config` file and whatever `AGETOR_CLAUDE_ARGS` parsed to. */
   extraArgs: Record<string, string | null>;
   allowedTools: string[];
-  /** SDK `settings` object. Its `env` layer carries the two command limits. */
-  settings: { fastMode?: boolean; env?: Record<string, string> };
+  /** SDK `settings` object. Its `env` layer carries the two command limits; the last two are the launch hold: project
+   *  servers that wait for approval, and connectors hidden for a plugin's own server. Both add to the user's own lists. */
+  settings: {
+    fastMode?: boolean;
+    env?: Record<string, string>;
+    disabledMcpjsonServers?: string[];
+    deniedMcpServers?: { serverName: string }[];
+  };
   settingSources: Array<"user" | "project" | "local">;
   /** Absolute path of the `claude` the host starts, or null for the SDK's own. */
   claudeBin: string | null;
@@ -139,6 +148,9 @@ export interface ClaudeLaunch {
   firstImages?: string[];
   /** A resumed conversation: the size of its file right before this host was started. The host writes it in its `launched` record. */
   transcriptStart?: number;
+  /** Why the launch hold is not the ordinary one (a strict launch, or the hold switched off). Only reported back, by the
+   *  `capabilities` request; what it does is in `settings` and `extraArgs`. */
+  extHoldReason?: LaunchHoldReason;
 }
 
 /** What the SDK mode reports in an `sdk` record: everything about the session that
@@ -222,6 +234,7 @@ export const HOST_COMMAND_TYPES = [
   "set-effort",
   "stdin-line",
   "stop",
+  "request",
 ] as const;
 export type HostCommandType = (typeof HOST_COMMAND_TYPES)[number];
 
@@ -230,7 +243,7 @@ export type HostCommandType = (typeof HOST_COMMAND_TYPES)[number];
  *  `cmd` record. Commands carry bodies; the log never does. */
 export interface HostCommand {
   id: string;
-  type: HostCommandType;
+  type: Exclude<HostCommandType, "request">;
   msg?: string;
   /** `prompt`: the message text. */
   text?: string;
@@ -243,17 +256,29 @@ export interface HostCommand {
   [extra: string]: unknown;
 }
 
+/** `cmd request`: a question about the live session, answered with a `reply` that carries its id. Not a `HostCommand`: it is
+ *  never logged, acked, remembered or queued behind the commands, because its answer may hold addresses and the log is
+ *  unredacted and replayed. A host from an older build answers `error` with the id. */
+export interface HostRequestCommand {
+  id: string;
+  type: "request";
+  op: ClaudeExtOp;
+  args?: unknown;
+}
+
 /** core -> host */
 export type CoreMessage =
   | { t: "hello"; v: number; key: string; afterSeq: number; probe?: true }
-  | ({ t: "cmd" } & HostCommand);
+  | ({ t: "cmd" } & (HostCommand | HostRequestCommand));
 
 /** host -> core. `ready` answers a good `hello`, so the client knows the key was accepted;
- *  `rec` is one log line, byte for byte. */
+ *  `rec` is one log line, byte for byte; `reply` answers a `request`, and a core that does not know it ignores it. */
 export type HostMessage =
   | { t: "ready"; v: number; lastSeq: number }
   | { t: "ack"; id: string }
   | { t: "record"; rec: HostRecord }
+  | { t: "reply"; id: string; ok: true; data: unknown }
+  | { t: "reply"; id: string; ok: false; code: ClaudeExtOpError; message: string }
   | { t: "error"; id?: string; message: string };
 
 /** Before `hello` a connection may send no more than this per line. */
@@ -295,6 +320,11 @@ export function parseMessage(line: string): Record<string, unknown> | null {
 
 export function isHostCommandType(t: unknown): t is HostCommandType {
   return typeof t === "string" && (HOST_COMMAND_TYPES as readonly string[]).includes(t);
+}
+
+/** Does this build know the op of a `request`? A newer core may send one it does not. */
+export function isClaudeExtOp(op: unknown): op is ClaudeExtOp {
+  return typeof op === "string" && (CLAUDE_EXT_OPS as readonly string[]).includes(op);
 }
 
 // -- claude-sdk commands --------------------------------------------------------------------------------
