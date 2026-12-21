@@ -57,8 +57,8 @@ function run(overrides: Partial<PipelineRunState>): PipelineRunState {
   } as unknown as PipelineRunState;
 }
 
-function record(seq: number, stepId: string, taskId: string | null, human = false) {
-  return { seq, stepId, taskId, startedAt: 0, endedAt: 1, outcome: "succeeded", handoff: null, nextStepIds: [], human: human ? { decision: "approve" } : null };
+function record(seq: number, stepId: string, taskId: string | null, human = false, endedAt: number | null = 1) {
+  return { seq, stepId, taskId, startedAt: 0, endedAt, outcome: "succeeded", handoff: null, nextStepIds: [], human: human ? { decision: "approve" } : null };
 }
 
 describe("existingTaskCandidates", () => {
@@ -100,14 +100,30 @@ describe("pipelineMessageTarget", () => {
   test("the running agent step wins", () => {
     const r = run({
       active: [{ stepId: "build", taskId: "s2", seq: 2 }] as never,
-      history: [record(1, "plan", "s1"), record(2, "build", "s2")] as never,
+      history: [record(1, "plan", "s1"), record(2, "build", "s2", false, null)] as never,
     });
     expect(pipelineMessageTarget(r)).toEqual({ taskId: "s2", stepId: "build", stepName: "Build", running: true });
   });
 
   test("the latest of parallel running steps", () => {
-    const r = run({ active: [{ stepId: "plan", taskId: "s1", seq: 3 }, { stepId: "build", taskId: "s2", seq: 4 }] as never });
+    const r = run({
+      active: [{ stepId: "plan", taskId: "s1", seq: 3 }, { stepId: "build", taskId: "s2", seq: 4 }] as never,
+      history: [record(3, "plan", "s1", false, null), record(4, "build", "s2", false, null)] as never,
+    });
     expect(pipelineMessageTarget(r)?.taskId).toBe("s2");
+  });
+
+  test("a failed execution kept in active for Retry is not running", () => {
+    const r = run({
+      active: [{ stepId: "plan", taskId: "s1", seq: 1 }, { stepId: "build", taskId: "s2", seq: 2 }] as never,
+      history: [record(1, "plan", "s1", false, null), record(2, "build", "s2")] as never,
+    });
+    expect(pipelineMessageTarget(r)).toEqual({ taskId: "s1", stepId: "plan", stepName: "Plan", running: true });
+    const allEnded = run({
+      active: [{ stepId: "build", taskId: "s2", seq: 2 }] as never,
+      history: [record(1, "plan", "s1"), record(2, "build", "s2")] as never,
+    });
+    expect(pipelineMessageTarget(allEnded)).toEqual({ taskId: "s2", stepId: "build", stepName: "Build", running: false });
   });
 
   test("a human step is skipped: the last agent step that ran gets it", () => {
@@ -134,10 +150,14 @@ describe("messageRunId", () => {
 
 describe("taskOnBranch", () => {
   test("a single-repository task of the project on the head branch", () => {
-    expect(taskOnBranch(task({ branch: "feat" }), "/repo", "feat")).toBe(true);
     expect(taskOnBranch(task({ branch: "agetor/x", checkoutBranch: "feat" }), "/repo", "feat")).toBe(true);
-    expect(taskOnBranch(task({ branch: "other" }), "/repo", "feat")).toBe(false);
-    expect(taskOnBranch(task({ branch: "feat", workdir: "/elsewhere" }), "/repo", "feat")).toBe(false);
-    expect(taskOnBranch(task({ branch: "feat", multiRepo: true }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ checkoutBranch: "other" }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ checkoutBranch: "feat", workdir: "/elsewhere" }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ checkoutBranch: "feat", multiRepo: true }), "/repo", "feat")).toBe(false);
+  });
+
+  test("no positive observation (never seen, or detached) is not on the branch", () => {
+    expect(taskOnBranch(task({ branch: "feat", checkoutBranch: null }), "/repo", "feat")).toBe(false);
+    expect(taskOnBranch(task({ branch: "feat" }), "/repo", "feat")).toBe(false);
   });
 });

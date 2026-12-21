@@ -84,7 +84,12 @@ export function pipelineMessageTarget(run: PipelineRunState | null): PipelineMes
   const steps = run.snapshot?.graph.steps ?? [];
   const nameOf = (stepId: string) => steps.find((s) => s.id === stepId)?.name ?? null;
   const agentStep = (stepId: string) => !isHumanStep(steps.find((s) => s.id === stepId));
-  const active = [...run.active].filter((a) => a.taskId && agentStep(a.stepId)).sort((a, b) => b.seq - a.seq)[0];
+  // A failed or stopped execution stays in `active` for Retry, so only one
+  // whose history record hasn't ended is running.
+  const live = (seq: number) => run.history.some((h) => h.seq === seq && h.endedAt == null);
+  const active = [...run.active]
+    .filter((a) => a.taskId && agentStep(a.stepId) && live(a.seq))
+    .sort((a, b) => b.seq - a.seq)[0];
   if (active) return { taskId: active.taskId, stepId: active.stepId, stepName: nameOf(active.stepId), running: true };
   const last = [...run.history]
     .filter((h) => h.taskId != null && !h.human && agentStep(h.stepId))
@@ -105,7 +110,9 @@ export function messageRunId(task: Pick<Task, "runId">, runs: Pick<Run, "id">[])
 /**
  * Whether the task's working directory is a checkout of `headRef`, so the
  * prompt can say it is already on the pull request's branch. A multi-repository
- * task's cwd is the workspace root, never a checkout.
+ * task's cwd is the workspace root, never a checkout. Only a branch observed
+ * checked out counts: `checkoutBranch: null` may be a detached HEAD, so a task
+ * with no positive observation takes the separate-worktree path.
  */
 export function taskOnBranch(
   task: Pick<Task, "branch" | "checkoutBranch" | "workdir" | "multiRepo" | "repositories">,
@@ -114,5 +121,5 @@ export function taskOnBranch(
 ): boolean {
   if (task.multiRepo || (task.repositories ?? []).length > 1) return false;
   if (task.workdir !== projectPath) return false;
-  return (task.checkoutBranch ?? task.branch) === headRef;
+  return task.checkoutBranch === headRef;
 }

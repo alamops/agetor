@@ -28,7 +28,7 @@ import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptCo
 import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
  *  refetch the thread and know where to put the resulting task. */
@@ -78,6 +78,10 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   const [target, setTarget] = useState<LaunchTarget>("new");
   const toExisting = target === "existing";
   const existing = useExistingTaskTarget(open && toExisting, context?.path ?? null, launch.harnesses);
+  // The destination the prompt was last seeded for (a new task's prompt
+  // points at a snapshot file a message doesn't carry).
+  const seedTarget: LaunchTarget = target;
+  const [seededFor, setSeededFor] = useState<LaunchTarget>(seedTarget);
   const confirm = useConfirm();
 
   const [thread, setThread] = useState<GitHubIssueThreadResult | null>(null);
@@ -206,6 +210,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
         ? buildIssueTaskPrompt({ ...thread, snapshotAttached: false }, { existingTaskRepoPath: context.path }).prompt
         : buildIssueTaskPrompt({ ...thread, snapshotAttached: true }).prompt,
     );
+    setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [thread, promptDirty, toExisting]);
 
@@ -251,7 +256,9 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
-  const sendBlockedReason = !prompt.trim() ? "Write a prompt" : existing.blockedReason;
+  const sendBlockedReason = !prompt.trim()
+    ? "Write a prompt"
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
   const canSubmit = !!context && !!thread && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the thread has loaded:
   // while it loads (the prompt is still empty) or after a failed fetch the footer must not ask
@@ -474,11 +481,15 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   />
                 )}
 
+                {promptDirty && seededFor !== seedTarget && (
+                  <StalePromptNotice onRewrite={() => setPromptDirty(false)} disabled={submitting} />
+                )}
+
                 <PromptComposer
                   value={prompt}
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
-                  agent={launch.effectiveAgent}
+                  agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}

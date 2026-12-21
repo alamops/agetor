@@ -52,9 +52,11 @@ export function buildResolveConflictsPrompt(input: ResolveConflictsPromptInput):
     : `You're already on the PR's head branch (\`${headRef}\`). Run \`git fetch origin\` first, then merge \`origin/${baseRef}\` into \`${headRef}\` (the branch currently checked out).`;
 
   const existing = input.existingTask ?? null;
-  const location = !existing || existing.onHeadBranch
+  const location = !existing
     ? checkoutLine
-    : `This PR is new to this conversation: your working directory may be on other work, and may not be a checkout of ${repo} at all (its local clone is \`${existing.repoPath}\`). Don't check anything out over that work, and never stash, reset or discard it. In the ${repo} clone, run \`git fetch origin\`, then do the merge in a separate worktree so nothing in progress is touched: \`git worktree add --detach <new directory> origin/${headRef}\`, and merge \`origin/${baseRef}\` there. Run every command below inside that worktree, and when you are done say where it is and how to push the merge to \`${headRef}\` (\`git push origin HEAD:${shellQuote(headRef)}\` from it).`;
+    : existing.onHeadBranch
+      ? `You're on the PR's head branch (\`${headRef}\`). Run \`git fetch origin\` first and, if \`origin/${headRef}\` is ahead, bring the branch up to date with \`git merge --ff-only origin/${headRef}\` (if the two have diverged, stop and say so). Then merge \`origin/${baseRef}\` into \`${headRef}\` (the branch currently checked out).`
+      : `This PR is new to this conversation: your working directory may be on other work, and may not be a checkout of ${repo} at all (its local clone is \`${existing.repoPath}\`). Don't check anything out over that work, and never stash, reset or discard it. In the ${repo} clone, run \`git fetch origin\`, then do the merge in a separate worktree so nothing in progress is touched: \`git worktree add --detach <new directory> origin/${headRef}\`, and merge \`origin/${baseRef}\` there. Run every command below inside that worktree, and when you are done say where it is and how to push the merge to \`${headRef}\` (\`git push origin HEAD:${shellQuote(headRef)}\` from it).`;
 
   return [
     firstLine,

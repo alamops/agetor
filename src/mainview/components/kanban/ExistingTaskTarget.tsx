@@ -16,6 +16,7 @@ import {
   type PipelineMessageTarget,
 } from "@/lib/existing-task-target";
 import type { Harness, Task } from "../../../shared/types.ts";
+import { findAtTokens } from "../../../shared/at-refs.ts";
 
 /** Where a Git dialog's agent action goes: a new task, or a message to one the user has. */
 export type LaunchTarget = "new" | "existing";
@@ -64,6 +65,36 @@ function harnessKind(harnessId: string, harnesses: Harness[]) {
   return harnesses.find((h) => h.id === harnessId)?.kind ?? "claude-code";
 }
 
+/** How often a picked task's destination is resolved again while the dialog is open. */
+const RESOLVE_REFRESH_MS = 5_000;
+
+const CARD_BLOCKS_SEND = "The agent is waiting for an answer to a question or permission. Answer it in the task first.";
+
+/** The task works in `projectPath` (its workdir, or one of its repositories). */
+function inProject(task: Pick<Task, "workdir" | "repositories">, projectPath: string): boolean {
+  return task.workdir === projectPath || (task.repositories ?? []).some((r) => r.path === projectPath);
+}
+
+/** Where a message to `picked` goes now: its own run, or a pipeline's step agent. */
+async function resolveTarget(picked: Task, harnesses: Harness[]): Promise<ResolvedTarget> {
+  let task: Task = picked;
+  let pipeline: PipelineMessageTarget | null = null;
+  if (isPipelineTask(picked)) {
+    const run = await api.getPipelineRun(picked.id);
+    pipeline = pipelineMessageTarget(run.task.pipelineRun ?? null);
+    const step = pipeline ? run.steps.find((s) => s.id === pipeline!.taskId) : undefined;
+    if (!pipeline || !step) throw new Error("No step of this pipeline has run yet");
+    task = step;
+  }
+  const [runs, pending] = await Promise.all([api.listRuns(task.id), api.listPendingInteractions(task.id)]);
+  const runId = messageRunId(task, runs);
+  if (!runId) throw new Error("This task hasn't run yet");
+  // `cardBlocksSend` (RunPanel.tsx): Claude's host holds a message behind an
+  // open card; every other kind has nowhere to keep it.
+  const blockedReason = pending.length > 0 && harnessKind(task.agent, harnesses) !== "claude-code" ? CARD_BLOCKS_SEND : null;
+  return { picked, task, runId, pipeline, blockedReason };
+}
+
 /**
  * The picker's state: the user's tasks (loaded while `active`), the picked
  * one, and where a message to it goes. `preferredBranch` preselects a task
@@ -105,38 +136,34 @@ export function useExistingTaskTarget(
 
   const picked = candidates.find((t) => t.id === taskId) ?? null;
 
+  // Resolved on pick, then again every few seconds while picked: a card can
+  // open or close, and a pipeline can move to its next step, while the dialog
+  // stays open. A refresh keeps the last answer on screen until it lands.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (!active || !taskId) return;
+    const id = setInterval(() => setTick((n) => n + 1), RESOLVE_REFRESH_MS);
+    return () => clearInterval(id);
+  }, [active, taskId]);
+
   useEffect(() => {
     setResolved(null);
     setResolveError(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, picked?.id]);
+
+  useEffect(() => {
     if (!active || !picked || existingTaskUnavailableReason(picked)) return;
     let cancelled = false;
     setResolving(true);
-    void (async () => {
-      let task: Task = picked;
-      let pipeline: PipelineMessageTarget | null = null;
-      if (isPipelineTask(picked)) {
-        const run = await api.getPipelineRun(picked.id);
-        pipeline = pipelineMessageTarget(run.task.pipelineRun ?? null);
-        const step = pipeline ? run.steps.find((s) => s.id === pipeline!.taskId) : undefined;
-        if (!pipeline || !step) throw new Error("No step of this pipeline has run yet");
-        task = step;
-      }
-      const [runs, pending] = await Promise.all([api.listRuns(task.id), api.listPendingInteractions(task.id)]);
-      const runId = messageRunId(task, runs);
-      if (!runId) throw new Error("This task hasn't run yet");
-      // `cardBlocksSend` (RunPanel.tsx): Claude's host holds a message behind
-      // an open card; every other kind has nowhere to keep it.
-      const blockedReason = pending.length > 0 && harnessKind(task.agent, harnesses) !== "claude-code"
-        ? "The agent is waiting for an answer to a question or permission. Answer it in the task first."
-        : null;
-      if (!cancelled) setResolved({ picked, task, runId, pipeline, blockedReason });
-    })()
+    resolveTarget(picked, harnesses)
+      .then((r) => { if (!cancelled) { setResolved(r); setResolveError(null); } })
       .catch((e) => { if (!cancelled) setResolveError(e instanceof Error ? e.message : String(e)); })
       .finally(() => { if (!cancelled) setResolving(false); });
     return () => { cancelled = true; };
     // `picked` is rebuilt on every reload; its id and column are what matter.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, picked?.id, picked?.column, harnesses]);
+  }, [active, picked?.id, picked?.column, harnesses, tick]);
 
   const reset = () => {
     setTaskId(null);
@@ -145,34 +172,44 @@ export function useExistingTaskTarget(
     setReload((n) => n + 1);
   };
 
-  /** Sends `text` to the resolved task; throws with the server's reason when it isn't delivered. */
-  const send = async (text: string): Promise<string> => {
-    if (!resolved) throw new Error("Pick a task first");
-    const res = await api.sendRunInput(resolved.runId, text);
-    if (!res.delivered) throw new Error(res.reason);
-    return resolved.task.id;
-  };
-
   /**
-   * `send`, after the pipeline confirm when the task is a pipeline (the
-   * message reaches one of its step agents, not the pipeline). Null when the
-   * user declines.
+   * Resolves the destination again right before sending, so a card that
+   * opened or a pipeline that moved on since the last refresh is seen; asks
+   * the pipeline confirm for the step that will actually get the message;
+   * then sends there. Null when the user declines. Throws with the reason
+   * when the message can't go or isn't delivered.
    */
   const sendConfirmed = async (
     text: string,
     confirm: (o: { title: string; description: string; confirmLabel: string }) => Promise<boolean>,
   ): Promise<string | null> => {
-    if (resolved?.pipeline && !(await confirm({ ...pipelineSendConfirm(resolved), confirmLabel: "Send" }))) return null;
-    return send(text);
+    if (!picked) throw new Error("Pick a task first");
+    const fresh = await resolveTarget(picked, harnesses);
+    setResolved(fresh);
+    if (fresh.blockedReason) throw new Error(fresh.blockedReason);
+    if (fresh.pipeline && !(await confirm({ ...pipelineSendConfirm(fresh), confirmLabel: "Send" }))) return null;
+    const res = await api.sendRunInput(fresh.runId, text);
+    if (!res.delivered) throw new Error(res.reason);
+    return fresh.task.id;
+  };
+
+  /**
+   * `@` tokens and attached references are listed from the PR's project, but
+   * the server resolves them in the destination's directory. In a task of
+   * another project they would name other files (or none), so they block.
+   */
+  const referencesBlockedReason = (prompt: string, referenceCount: number): string | null => {
+    const dest = resolved?.task;
+    if (!dest || !projectPath || inProject(dest, projectPath)) return null;
+    if (referenceCount === 0 && findAtTokens(prompt).length === 0) return null;
+    return "File references point at this project's files, but the task works in another project. Remove them, or pick a task of this project.";
   };
 
   const blockedReason = !taskId
     ? "Pick a task to send this to"
     : picked && existingTaskUnavailableReason(picked)
       ? existingTaskUnavailableReason(picked)
-      : resolving
-        ? "Checking the task…"
-        : resolveError ?? resolved?.blockedReason ?? (resolved ? null : "Checking the task…");
+      : resolveError ?? resolved?.blockedReason ?? (resolved ? null : "Checking the task…");
 
   return {
     tasks,
@@ -187,8 +224,8 @@ export function useExistingTaskTarget(
     blockedReason,
     reset,
     retry: () => setReload((n) => n + 1),
-    send,
     sendConfirmed,
+    referencesBlockedReason,
   };
 }
 
@@ -287,5 +324,23 @@ export function ExistingTaskPicker({ state, projectPath, disabled }: { state: Ex
         <Notice tone="danger" icon={<AlertCircle className="size-3.5" />}>{state.resolveError}</Notice>
       )}
     </div>
+  );
+}
+
+/**
+ * Shown while an edited prompt was seeded for another destination (a new
+ * task, or a task in another place): its instructions about where the code is
+ * may not hold there. Rewrite reseeds it for the current one.
+ */
+export function StalePromptNotice({ onRewrite, disabled }: { onRewrite: () => void; disabled?: boolean }) {
+  return (
+    <Notice
+      tone="warning"
+      icon={<AlertCircle className="size-3.5" />}
+      data-testid="stale-prompt"
+      action={<button type="button" className="underline" onClick={onRewrite} disabled={disabled}>Rewrite the prompt</button>}
+    >
+      You edited this prompt for a different destination, so what it says about where the code is may be wrong here.
+    </Notice>
   );
 }

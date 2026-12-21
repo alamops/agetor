@@ -169,6 +169,11 @@ function headFetchCommand(pull: PullAgentPull): string | null {
 function existingTaskParagraph(pull: PullAgentPull, purpose: PullAgentPurpose, existing: ExistingTaskCheckout): string {
   const abbrev = pullAbbrev(pull.provider);
   const shaNote = pull.headSha ? ` Its head commit was \`${pull.headSha}\` when this message was written.` : "";
+  if (existing.onHeadBranch && !pull.crossRepo && !purposeChangesCode(purpose)) {
+    // The checkout may hold commits that were never pushed: read what the
+    // PR holds, without moving the branch.
+    return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`, but it may hold commits the ${abbrev} doesn't. Run \`git fetch origin\` and read the ${abbrev} as it is on the remote, without changing the checkout: its changes are \`git diff origin/${pull.baseRef}...origin/${pull.headRef}\`, and \`git log origin/${pull.baseRef}..origin/${pull.headRef}\` lists its commits.${shaNote}`;
+  }
   if (existing.onHeadBranch && !pull.crossRepo) {
     return `Your working directory is on the ${abbrev}'s head branch \`${pull.headRef}\`. Run \`git fetch origin\` first and, if \`origin/${pull.headRef}\` is ahead, bring the branch up to date with \`git merge --ff-only origin/${pull.headRef}\` (if the two have diverged, stop and say so).${shaNote} The ${abbrev}'s changes are \`git diff origin/${pull.baseRef}...HEAD\`, and \`git log origin/${pull.baseRef}..HEAD\` lists its commits.`;
   }

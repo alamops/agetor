@@ -131,7 +131,9 @@ test("an existing task off the head branch merges in a separate worktree", () =>
   expect(p).not.toContain("You're already on the PR's head branch");
 });
 
-test("an existing task on the head branch keeps the original wording", () => {
-  expect(buildResolveConflictsPrompt(input({ existingTask: { onHeadBranch: true, repoPath: "/src/w" } })))
-    .toBe(buildResolveConflictsPrompt(input()));
+test("an existing task on the head branch fast-forwards before merging", () => {
+  const p = buildResolveConflictsPrompt(input({ existingTask: { onHeadBranch: true, repoPath: "/src/w" } }));
+  expect(p).toContain("git merge --ff-only origin/");
+  expect(p).toContain("stop and say so");
+  expect(p).not.toContain("git worktree add");
 });

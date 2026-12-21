@@ -31,7 +31,7 @@ import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { taskOnBranch } from "@/lib/existing-task-target";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 export interface PullAgentTaskContext {
   purpose: PullAgentPurpose;
@@ -120,6 +120,10 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
     context && !context.pull.crossRepo ? context.pull.headRef : null,
   );
   const existingOnHead = !!context && !!existing.resolved && taskOnBranch(existing.resolved.task, context.path, context.pull.headRef);
+  // The destination the prompt was last seeded for: an edited prompt keeps
+  // its text when the destination changes, with a notice to rewrite it.
+  const seedTarget = toExisting ? `existing:${existingOnHead}` : "new";
+  const [seededFor, setSeededFor] = useState(seedTarget);
   const confirm = useConfirm();
   const uid = useId();
 
@@ -181,6 +185,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
       post,
       existingTask: toExisting ? { onHeadBranch: existingOnHead, repoPath: context.path } : null,
     }));
+    setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, key, post, promptDirty, toExisting, existingOnHead]);
 
@@ -204,7 +209,9 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
-  const sendBlockedReason = !prompt.trim() ? "Write a prompt" : existing.blockedReason;
+  const sendBlockedReason = !prompt.trim()
+    ? "Write a prompt"
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
   const canSubmit = !!context && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   const formShown = !launch.loading && !launch.loadError && !!context;
   const footerReason = formShown
@@ -437,11 +444,15 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
                   </div>
                 )}
 
+                {promptDirty && seededFor !== seedTarget && (
+                  <StalePromptNotice onRewrite={() => setPromptDirty(false)} disabled={submitting} />
+                )}
+
                 <PromptComposer
                   value={prompt}
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
-                  agent={launch.effectiveAgent}
+                  agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}

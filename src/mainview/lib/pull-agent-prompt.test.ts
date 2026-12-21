@@ -258,4 +258,11 @@ describe("buildPullAgentPrompt for an existing task", () => {
     expect(p).toContain("git merge --ff-only origin/feature/resize");
     expect(p).not.toContain("git worktree add");
   });
+
+  test("a review on the head branch reads the remote head, never local commits", () => {
+    const p = buildPullAgentPrompt({ purpose: "review", pull: base, post: false, existingTask: { onHeadBranch: true, repoPath: "/src/w" } });
+    expect(p).toContain("git diff origin/main...origin/feature/resize");
+    expect(p).not.toContain("git merge --ff-only");
+    expect(p).not.toContain("...HEAD");
+  });
 });

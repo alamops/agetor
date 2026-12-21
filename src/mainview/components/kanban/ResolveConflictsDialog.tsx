@@ -17,7 +17,7 @@ import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { taskOnBranch } from "@/lib/existing-task-target";
 import { appendReferences } from "../../../shared/refs.ts";
-import { ExistingTaskPicker, LaunchTargetSwitch, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
+import { ExistingTaskPicker, LaunchTargetSwitch, StalePromptNotice, useExistingTaskTarget, type LaunchTarget } from "./ExistingTaskTarget";
 
 export interface ResolveConflictsContext {
   path: string;
@@ -61,6 +61,10 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
   const toExisting = target === "existing";
   const existing = useExistingTaskTarget(open && toExisting, context?.path ?? null, launch.harnesses, context?.headRef ?? null);
   const existingOnHead = !!context && !!existing.resolved && taskOnBranch(existing.resolved.task, context.path, context.headRef);
+  // The destination the prompt was last seeded for: an edited prompt keeps
+  // its text when the destination changes, with a notice to rewrite it.
+  const seedTarget = toExisting ? `existing:${existingOnHead}` : "new";
+  const [seededFor, setSeededFor] = useState(seedTarget);
   const confirm = useConfirm();
 
   const [prompt, setPrompt] = useState("");
@@ -113,6 +117,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
       ...context,
       existingTask: toExisting ? { onHeadBranch: existingOnHead, repoPath: context.path } : null,
     }));
+    setSeededFor(seedTarget);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, context, promptDirty, toExisting, existingOnHead]);
 
@@ -144,7 +149,9 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
   });
-  const sendBlockedReason = !prompt.trim() ? "Write a prompt" : existing.blockedReason;
+  const sendBlockedReason = !prompt.trim()
+    ? "Write a prompt"
+    : existing.blockedReason ?? existing.referencesBlockedReason(prompt, references.length);
   const canSubmit = !!context && !submitting && (toExisting ? !sendBlockedReason : gate.canRun);
   // The gate's reason is about the form, which is only on screen once the harnesses have loaded
   // and the PR still has a resolve context: while they load, after a failed fetch, or once the
@@ -312,11 +319,15 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
                   )}
                 </Notice>
 
+                {promptDirty && seededFor !== seedTarget && (
+                  <StalePromptNotice onRewrite={() => setPromptDirty(false)} disabled={submitting} />
+                )}
+
                 <PromptComposer
                   value={prompt}
                   extensionPickerVariant="launch"
                   onChange={(v) => { setPrompt(v); setPromptDirty(true); }}
-                  agent={launch.effectiveAgent}
+                  agent={toExisting ? (existing.resolved?.task.agent ?? launch.effectiveAgent) : launch.effectiveAgent}
                   references={references}
                   onReferencesChange={setReferences}
                   setReferences={setReferences}
