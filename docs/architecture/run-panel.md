@@ -42,6 +42,15 @@ On the server side the replay no longer hides a rewrite: a live frame at or belo
 
 **Task details editor.** `TaskDetails`'s Prompt heading (Details tab) carries an **Edit** button (`task-details-edit`) for any task `canEditTaskDetails` accepts; it opens the same `EditTaskDialog` as the card's `Edit details…` menu entry (title, prompt and type). Only changed fields are PATCHed, so every other setting is untouched; on success the panel merges the returned `title`, `prompt`, `taskType` and `updatedAt` through `onTaskFieldsChanged`, and the read-only prompt view updates without waiting for the 2 s poll. `detailsEditorTaskId` is keyed by the open task's id and has a `[task.id]` reset line (and closes itself if the task becomes live or archived), because `RunPanelBody`/`TaskDetails` are not remounted on a task switch.
 
+## Following the newest message
+
+The transcript follows its newest message until the user scrolls up, and a new message costs the same however long the thread is. Four rules hold that, pinned by `e2e/long-thread-scroll.spec.ts`:
+
+- **A scroll event alone never ends the auto-scroll.** Pinning the log queues a scroll event that arrives a frame later; content that grew (or a log that shrank) in between used to read as "the user scrolled away", and history still loading then landed below a view stuck near the top. `followsBottom` (`lib/follow-bottom.ts`) ends it only when `scrollTop` also moved up from `followTopRef`, the position of the last pin or scroll event. Any new code that pins the log writes `followTopRef` too; code that empties the transcript sets it to 0.
+- **The headerless section keeps its React key.** With sticky user messages on, rows before the first user message shown share a section with no header. Its first row changes on every trim of the live window and every "Load earlier" page, so its key is carried over from the last render (`stickySectionKeys`, `lib/sticky-sections.ts`). Keyed by that first row, a single turn past `EVENTS_WINDOW_MAX` (3000) rebuilt the whole transcript for every message: about 1.1 s each in WebKit, against about 55 ms.
+- **The live window is trimmed in steps** of `EVENTS_TRIM_SLACK` (300) rows past the cap, because a trim moves the index of every row left (`eventWindowKeepCount`, `lib/event-window.ts`). Trimmed rows leave `loadedDbIdsRef`, so "Load earlier" can bring them back.
+- **A batch that touches only another stream keeps `displayedEvents` identical** (`sameItems`), so a busy subagent does not rebuild the Main transcript.
+
 ## Harness stacks
 
 The task header shows the active account with its position (`2/3`; no

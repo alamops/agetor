@@ -45,6 +45,13 @@ describe("eventWindowKeepCount", () => {
     expect(eventWindowKeepCount(max * 20, false, max)).toBe(max);
   });
 
+  test("slack: a bottom-pinned window trims once per `slack` rows, back to max", () => {
+    expect(eventWindowKeepCount(max + 1, true, max, 30)).toBeNull();
+    expect(eventWindowKeepCount(max + 30, true, max, 30)).toBeNull();
+    expect(eventWindowKeepCount(max + 31, true, max, 30)).toBe(max);
+    expect(eventWindowKeepCount(max * 2 + 1, false, max, 30)).toBe(max);
+  });
+
   test("production wiring: EVENTS_WINDOW_MAX sanity check", () => {
     // Exercise the real constant so the production relationship (front-trim
     // engages once the live window exceeds EVENTS_WINDOW_MAX, and mid-history

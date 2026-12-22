@@ -53,7 +53,8 @@ import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
-import { eventWindowKeepCount } from "@/lib/event-window";
+import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
+import { followsBottom, sameItems } from "@/lib/follow-bottom";
 import { appendQuote } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
@@ -132,7 +133,7 @@ import {
 } from "../../../shared/harness-stack.ts";
 import { harnessStackBannerView } from "@/lib/harness-stack-banner";
 import { agentSwitchPatch } from "@/lib/agent-switch";
-import { groupStickySections, type StickyItem } from "@/lib/sticky-sections";
+import { groupStickySections, stickySectionKeys, type StickyItem } from "@/lib/sticky-sections";
 import { stackPickerOptions, stackPositionFor } from "@/lib/stack-badge";
 import { switchAccountFailureToast, taskPatchFailureToast } from "@/lib/task-patch-failure";
 import { iconForRef, refBasename } from "@/lib/file-icons";
@@ -1484,6 +1485,9 @@ function RunPanelBody({
   // true, so a user who scrolls up to read history isn't yanked back down on
   // every streamed chunk.
   const nearBottomRef = useRef(true);
+  /** `scrollTop` as of the last pin or scroll event. A scroll event only ends
+   *  the auto-scroll when the view moved up from here (`followsBottom`). */
+  const followTopRef = useRef(0);
   // Timestamp (performance.now()) until which the ResizeObserver pin effect
   // below must not force-scroll. Armed on every pointerdown inside the log
   // (capture phase, see `onPointerDownCapture` on the scroll container) so a
@@ -1632,6 +1636,7 @@ function RunPanelBody({
     setSearchQuery("");
     setActiveMatchId(null);
     nearBottomRef.current = true;
+    followTopRef.current = 0;
     setRuns([]);
     setRunsLoaded(false);
     // Resolve any waiters a still-tearing-down previous task's git-status/
@@ -1938,9 +1943,13 @@ function RunPanelBody({
           ? foldToolUseRevisions([...eventsRef.current, ...batch])
           : [...eventsRef.current, ...batch];
         let next = merged;
-        const keep = eventWindowKeepCount(merged.length, nearBottomRef.current, EVENTS_WINDOW_MAX);
+        const keep = eventWindowKeepCount(merged.length, nearBottomRef.current, EVENTS_WINDOW_MAX, EVENTS_TRIM_SLACK);
         if (keep != null) {
           next = merged.slice(merged.length - keep);
+          // The dropped rows are no longer held: "Load earlier" must bring them back, not skip them as already loaded.
+          for (const dropped of merged.slice(0, merged.length - keep)) {
+            if (dropped.dbId != null) loadedDbIdsRef.current.delete(dropped.dbId);
+          }
           const front = next[0];
           const newEarliestId = front?.dbId ?? null;
           setEarliestId(newEarliestId);
@@ -2138,6 +2147,7 @@ function RunPanelBody({
           setRebuildEpoch((n) => n + 1);
           setActiveMatchId(null);
           nearBottomRef.current = true;
+          followTopRef.current = 0;
           setStreamGapNotice(true);
         } else if (kind === "fresh") {
           // Never move the cursor FORWARD on a reconnect: a fresh
@@ -2594,7 +2604,9 @@ function RunPanelBody({
   useLayoutEffect(() => {
     if (!nearBottomRef.current) return;
     const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    followTopRef.current = el.scrollTop;
   }, [events, rebuilt, interactions.length, activeStream]);
 
   useEffect(() => {
@@ -2614,6 +2626,7 @@ function RunPanelBody({
       if (!nearBottomRef.current) return;
       if (prevDist >= NEAR_BOTTOM_PX) return;
       el.scrollTop = el.scrollHeight;
+      followTopRef.current = el.scrollTop;
     });
     ro.observe(el);      // viewport shrink: SubagentTabs / terminals mounting above
     ro.observe(content); // content growth: replay flushes, markdown, "Show more" toggles
@@ -2800,7 +2813,7 @@ function RunPanelBody({
   // `dropHiddenToolEvents` runs here for the same reason: an internal tool
   // call (and its answer) must vanish from the index space search matches
   // against, not just from the rendered blocks.
-  const displayedEvents = useMemo(() => {
+  const nextDisplayedEvents = useMemo(() => {
     if (activeStream !== "main")
       return collapseRepeatedStatusChips(dropHiddenToolEvents(subagentEventsById.get(activeStream) ?? []));
     if (!rebuilt || !rebuiltRunIds) return collapseRepeatedStatusChips(dropHiddenToolEvents(mainEvents));
@@ -2809,6 +2822,13 @@ function RunPanelBody({
       dropHiddenToolEvents([...others, ...rebuilt.events].sort((a, b) => a.ts - b.ts)),
     );
   }, [activeStream, subagentEventsById, mainEvents, rebuilt, rebuiltRunIds]);
+  // A batch that only touched another stream (a busy subagent, while Main is
+  // shown) keeps the previous array, so the transcript is not rebuilt for it.
+  const displayedEventsRef = useRef<RunEvent[]>([]);
+  const displayedEvents = sameItems(displayedEventsRef.current, nextDisplayedEvents)
+    ? displayedEventsRef.current
+    : nextDisplayedEvents;
+  displayedEventsRef.current = displayedEvents;
 
   /** The current to-do list for whichever stream is selected. Claude re-emits
    *  the whole TodoWrite list on every change, so this is a latest-wins scan
@@ -5924,7 +5944,15 @@ function RunPanelBody({
         onScroll={(e) => {
           const el = e.currentTarget;
           const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          nearBottomRef.current = fromBottom < NEAR_BOTTOM_PX;
+          nearBottomRef.current = followsBottom({
+            following: nearBottomRef.current,
+            fromBottom,
+            scrollTop: el.scrollTop,
+            lastScrollTop: followTopRef.current,
+            nearBottomPx: NEAR_BOTTOM_PX,
+            userResize: performance.now() < pinSuppressUntilRef.current,
+          });
+          followTopRef.current = el.scrollTop;
           // Only a change re-renders: scroll events fire per frame.
           const farUp = fromBottom > JUMP_LATEST_PX;
           setShowJumpLatest((cur) => (cur === farUp ? cur : farUp));
@@ -7853,6 +7881,9 @@ const RunEventList = memo(function RunEventList({
     return slots;
   }, [normalised, sortedInteractions]);
 
+  /** Section key of each row in the last render (`groupStickySections`). */
+  const sectionKeysRef = useRef<ReadonlyMap<string, string>>(new Map());
+
   // Render either turn-grouped sections with a sticky user-message header or
   // one flat, normally scrolling block list. Settings defaults to the former
   // because keeping the last sent message visible is useful while
@@ -8068,7 +8099,9 @@ const RunEventList = memo(function RunEventList({
       const sections = groupStickySections(
         items,
         (interactionByIndex.get(normalised.length) ?? []).map(renderInteraction),
+        sectionKeysRef.current,
       );
+      sectionKeysRef.current = stickySectionKeys(items, sections);
       return sections.map((section, index) => (
         <section key={section.key || `section-${index}`} className="flex flex-col gap-4">
           {section.header}
