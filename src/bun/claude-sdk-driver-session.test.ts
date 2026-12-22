@@ -460,6 +460,33 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     await t.orchestrator.deleteTask(t.taskId);
   });
 
+  test("of several messages Claude runs together only the last is in the transcript: the host's `read` event delivers the others", async () => {
+    const t = await sendingMessages("run-batch", ["the first message", "two", "three"]);
+    const [m1, m2, m3] = t.ids as [string, string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "read", msgs: [m1] } } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "read", msgs: [m2, m3] } } as never);
+    await waitFor(() => (db.query("SELECT count(*) AS n FROM queued_inputs WHERE task_id = ? AND state = 'delivered'").get(t.taskId) as { n: number }).n === 3, "all three delivered");
+    expect(await t.orchestrator.queuedInputViews(t.taskId)).toEqual([]);
+    expect(t.entry.settled).toBe(false);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("a folded message the host refuses after its sender stopped waiting goes back to the queue, and no longer holds the run", async () => {
+    const { queuedInputs } = await import("./db-async.ts");
+    const { moveToTray } = await import("./queued-inputs.ts");
+    const t = await sendingMessages("run-refused", ["the first message", "refused"]);
+    const [m1, m2] = t.ids as [string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [m1], ok: true } as never);
+    expect(t.entry.settled).toBe(false); // the unread follow-up holds the run
+    t.s.followLateFold(t.entry, m2, Promise.reject(new Error("the command could not be recorded")));
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(0);
+    expect((await queuedInputs.get(m2))?.state).toBe("queued");
+    await moveToTray(t.taskId, { hostMayRead: false });
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
   test("a message delivered from its line that Stop then lists as unread goes back to the tray", async () => {
     const { queuedInputs, tasks } = await import("./db-async.ts");
     const t = await sendingMessages("run-read-stop", ["taken, then cancelled"]);

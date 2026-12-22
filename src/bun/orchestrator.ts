@@ -16755,12 +16755,11 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   if (foldRunId !== null) {
     const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
     if (!next) return "again";
-    let folded: { runId: string } | null = null;
+    let folded: { runId: string; acked: boolean } | null = null;
     try {
       folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next), typed: next.typed && !next.hidden });
     } catch (err) {
-      // The host did not answer in time: the message waits (it may have taken it: its id is the command id, so a
-      // second send is the same command).
+      // The host refused the message (it recorded nothing of it), or is gone: it waits again.
       console.warn(`[agetor] the agent host did not take message ${next.id}:`, err);
       await requeue(next.id, { front: true }).catch(() => undefined);
       return "held";
@@ -16770,7 +16769,8 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       return "again";
     }
     await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
-    return { runId: folded.runId, delivered: true };
+    // Not answered yet: the messages behind it go once the host answers (`followLateFold`).
+    return { runId: folded.runId, delivered: true, ...(folded.acked ? {} : { pending: true as const }) };
   }
 
   // M10: a run boot is still following has no session to fold into and must get no second run: the message waits for it.
@@ -16869,7 +16869,7 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string;
       // The host has not answered yet (busy, a big replay, the connection down): that ends nothing (§7.8, P21). The run
       // stays registered and the message stays `sending` for it; the client sends the command again after every
       // reconnect and the host takes it once. Only a refusal or a host verified gone starts the run again, later.
-      void sent.settled.catch(async (err: unknown) => {
+      void sent.settled.then(() => pumpTaskQueueSoon(taskId), async (err: unknown) => {
         if (!live.isOpen()) return; // a Stop, a delete or the run's own end got there first
         await startAgainAfterRefusal(err, false).catch((e: unknown) => console.warn(`[agetor] starting run ${newRunId} again failed:`, e));
       });

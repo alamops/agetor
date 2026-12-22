@@ -603,7 +603,8 @@ export class SdkSession {
   }
 
   /**
-   * Claude's transcript shows it read one of our messages (P10: the transcript decides): it is `delivered` now, so the
+   * Claude read one of our messages: a line of its transcript shows it, or the host's `read` event says so (of several
+   * messages Claude runs together as one turn the transcript names only the last). It is `delivered` now, so the
    * queue stops showing it as "Sending" while Claude works on it. A message the host's Stop listed as unread stays as it is.
    */
   private onMessageRead(id: string): void {
@@ -1536,6 +1537,9 @@ export class SdkSession {
         this.wakeupCount = ev.count;
         this.noteHold();
         return;
+      case "read":
+        for (const id of ev.msgs) this.onMessageRead(id);
+        return;
       case "stop":
         this.stopUnread = ev.unread;
         this.stopSeen = true;
@@ -1796,6 +1800,24 @@ export class SdkSession {
         this.noteTurn();
       }
     }
+  }
+
+  /**
+   * The host had not answered a folded message when its sender stopped waiting. The message stays `sending` on the run,
+   * whose turn may already carry it: put back in the queue, it would start a run of its own with an id the host has
+   * taken, which no turn ever answers. When the answer comes, what waits behind it goes; a refusal puts it back.
+   */
+  followLateFold(run: RunEntry, msg: string, settled: Promise<void>): void {
+    void settled.then(
+      () => this.kick(),
+      (e: unknown) => {
+        // A host that is over is `exit`'s or `onGone`'s to settle, with every message of the run.
+        if (this.disposed || this.ended || run.settled || e instanceof HostGoneError) return;
+        console.warn(`[claude-sdk-driver] the agent host did not take message ${msg}:`, e);
+        (run.unconfirmed ??= []).push(msg);
+        this.chain = this.chain.then(() => this.sweepNeverSent()).catch((err: unknown) => console.warn(`[claude-sdk-driver] putting message ${msg} back failed:`, err));
+      },
+    );
   }
 
   /** The message that started the run never reached this host: the same command goes to it, and it takes one id once. */
@@ -2615,23 +2637,26 @@ export async function answerParkedAsk(taskId: string, id: string, answer: unknow
   }
 }
 
-/** Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). */
-export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[]; typed?: boolean }): Promise<{ runId: string } | null> {
+/**
+ * Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). `acked`
+ * is false when the host has not answered within the wait: the message is the run's all the same (`followLateFold`), and
+ * the messages behind it wait until the host answers. Rejects when the host refused it.
+ */
+export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[]; typed?: boolean }): Promise<{ runId: string; acked: boolean } | null> {
   const s = liveSdkSession(taskId);
   const run = s?.currentRun();
   // Stop came between the gate and here: the caller puts the message back, and the gate holds it.
   if (!s || !run || s.gate() === "stopping") return null;
   run.msgIds.add(a.msg);
   try {
-    // Not answered within the wait: the message goes back to waiting (the caller holds the queue), and the same command, which the
-    // client keeps and the host dedupes on its id, is what the next try sends. The host is not touched.
+    // Not answered within the wait: the client keeps the command and sends it again after every reconnect; the host is not touched.
     const sent = await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images, typed: a.typed });
-    if (!sent.acked) throw new Error("the agent host did not answer in time");
+    if (!sent.acked) s.followLateFold(run, a.msg, sent.settled);
+    return { runId: run.runId, acked: sent.acked };
   } catch (e) {
     run.msgIds.delete(a.msg);
     throw e;
   }
-  return { runId: run.runId };
 }
 
 /**

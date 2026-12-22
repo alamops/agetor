@@ -125,6 +125,9 @@
  *   CLAUDE_STUB_NEWFILE_DELAY_MS  how long after `/clear` the NEW session file
  *                          appears (default 0). The `/clear` command lines are
  *                          written to the OLD file either way.
+ *   CLAUDE_STUB_BATCH=1    messages waiting when a turn starts run as ONE turn, as claude 2.1.354 does: one `user` line with
+ *                          the LAST message's uuid and every text, `command_lifecycle` `started` for each, and all their
+ *                          uuids on the `result`. Off, each message is a turn of its own.
  *   CLAUDE_STUB_STRICT_ARGV=1  an unknown flag exits 2, as claude does
  *   CLAUDE_STUB_EXT_*      see ext-state.ts
  *
@@ -314,6 +317,8 @@ function setState(state: "idle" | "running" | "requires_action"): void {
 // ---------------------------------------------------------------------------
 
 interface QMsg {
+  /** The uuids of every message this one stands for (`CLAUDE_STUB_BATCH`). */
+  batch?: string[];
   uuid: string;
   text: string;
   priority: P.MessagePriority;
@@ -432,9 +437,23 @@ function exitAfterEof(): void {
   eofTimer = setTimeout(() => exitNow(0, "stdin-eof"), eofLingerMs);
 }
 
+const batching = process.env.CLAUDE_STUB_BATCH === "1";
+
 function pump(): void {
+  // A moment for messages sent close together to be waiting together.
+  if (batching) setTimeout(pumpNow, 60);
+  else pumpNow();
+}
+
+function pumpNow(): void {
   if (turn) return;
-  const next = queue.shift();
+  let next = queue.shift();
+  if (batching && next?.ours) {
+    const batch = [next, ...queue.filter((m) => m.ours)];
+    queue = queue.filter((m) => !m.ours);
+    for (const m of batch) send({ type: "command_lifecycle", command_uuid: m.uuid, state: "started", uuid: randomUUID(), session_id: sessionId });
+    next = { ...batch.at(-1)!, text: batch.map((m) => m.text).join("\n"), batch: batch.map((m) => m.uuid) };
+  }
   if (!next) {
     if (closing && inbox.length === 0) exitAfterEof();
     return;
@@ -846,7 +865,7 @@ async function runTurn(first: QMsg): Promise<void> {
   const t: Turn = {
     abort: new AbortController(),
     first,
-    uuids: first.ours ? [first.uuid] : [],
+    uuids: first.batch ?? (first.ours ? [first.uuid] : []),
     texts: [first.text],
     blocked: null,
     messages: 0,

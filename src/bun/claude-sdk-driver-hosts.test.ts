@@ -49,6 +49,61 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     await orchestrator.deleteTask(id);
   }, 90_000);
 
+  // One message: put back in the queue it started a run no turn ever answered. Two: the second waited behind it.
+  test.each([[["late one"]], [["late one", "late two"]]])("messages sent into a working turn that the host answers late stay with their run and are read: %j", async (texts) => {
+    const id = await newTask("s1f", "first __stub_sleep_3500__");
+    const seenBefore = readStubLog(STUB_LOG).length;
+    const runId = await start(id);
+    const hostPid = await hostPidOfRun(runId);
+    await until(async () => readStubLog(STUB_LOG).slice(seenBefore).some((r) => JSON.stringify(r).includes("first __stub_sleep_3500__")), 10_000, "the turn to start");
+    // Connected: before that a message waits in the queue and is not sent at all.
+    await until(async () => driver.sdkSendGate(id) === "ok", 10_000, "the core to reach the host");
+    driver.__setSendTimeoutForTest(400);
+    try {
+      process.kill(hostPid, "SIGSTOP");
+      for (const text of texts) expect((await orchestrator.sendInput(runId, text)).delivered).toBe(true);
+      await Bun.sleep(900); // the wait for the first one is over
+      expect((await messagesOf(id)).find((m) => m.raw === "late one")!.state).toBe("sending");
+    } finally {
+      process.kill(hostPid, "SIGCONT");
+      driver.__setSendTimeoutForTest(15_000);
+    }
+    await until(async () => (await messagesOf(id)).filter((m) => m.raw.startsWith("late")).every((m) => m.state === "delivered"), 15_000, "both messages to be read");
+    await waitColumn(id, "review");
+    const events = (await eventsOf(id)).join("\n");
+    for (const text of texts) expect(events).toContain(text);
+    expect((await runs.listForTask(id)).every((r) => r.status === "succeeded")).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("messages Claude runs together as one turn all leave the queue when that turn starts, not when it ends", async () => {
+    const hold = path.join(ROOT, "batch-hold");
+    process.env.CLAUDE_STUB_BATCH = "1";
+    process.env.CLAUDE_STUB_READ_HOLD_FILE = hold;
+    try {
+      const id = await newTask("batch", "first __stub_sleep_1200__");
+      const runId = await start(id);
+      const hostId = await hostIdOf(runId);
+      await until(async () => readStubLog(STUB_LOG).some((r) => JSON.stringify(r).includes("first __stub_sleep_1200__")), 10_000, "the turn to start");
+      await Bun.sleep(200); // the first message was read
+      writeFileSync(hold, "");
+      for (const text of ["two", "three", "four __stub_sleep_4000__"]) expect((await orchestrator.sendInput(runId, text)).delivered).toBe(true);
+      const turns = () => readRecords(DATA, hostId).filter((r) => r.k === "turn").length;
+      await until(async () => turns() === 1, 10_000, "the first turn to end");
+      rmSync(hold);
+      // Claude's transcript names only the last message of the three.
+      await until(async () => (await messagesOf(id)).every((m) => m.state === "delivered"), 3_000, "the three messages to leave the queue");
+      expect(turns()).toBe(1); // their turn is still working
+      await waitColumn(id, "review");
+      expect(turns()).toBe(2);
+      await orchestrator.deleteTask(id);
+    } finally {
+      rmSync(hold, { force: true });
+      delete process.env.CLAUDE_STUB_BATCH;
+      delete process.env.CLAUDE_STUB_READ_HOLD_FILE;
+    }
+  }, 60_000);
+
   test("a `dropped` record for a message the agent never read starts the run again through a new host with the same message, once", async () => {
     process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
     try {
