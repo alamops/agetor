@@ -10,6 +10,7 @@ import {
   getDictationPhase,
   isDictationActive,
   registerTaskSink,
+  trackDraftWrite,
   type DictationTarget,
 } from "./controller.ts";
 import {
@@ -1613,6 +1614,50 @@ describe("a click on Send while dictating", () => {
     await flush();
     rig.win.runTimers();
     expect(send.clicks).toBe(0);
+    rig.off();
+  });
+
+  test("a click while the words wait for a draft write is still held: one press, after they are placed", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    let release = (): void => undefined;
+    trackDraftWrite(f as unknown as Element, new Promise<void>((r) => (release = r)));
+    __setDictationApiForTests({
+      getDictation: async () => status,
+      warmDictation: async () => undefined,
+      detectDictationLanguage: async () => ({ language: null }),
+      transcribeDictation: async () => ({ text: "hello", language: null, noSpeech: false }),
+      cancelDictationTranscribe: async () => undefined,
+    } as unknown as DictationApi);
+    const send = new SendButton([f]);
+    rig.win.fire("click", { target: send });
+    await flush();
+    expect(phase()).toBe("idle"); // the words are not in the field yet
+    expect(rig.win.fire("click", { target: send }).prevented).toBe(true);
+    rig.win.runTimers();
+    expect(send.clicks).toBe(0);
+    release();
+    await flush();
+    rig.win.runTimers();
+    expect(send.clicks).toBe(1);
+    // Settled: the next click is the button's own.
+    expect(rig.win.fire("click", { target: send }).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("an earlier recording that ends without its words does not drop a later recording's submit", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    const send = new SendButton([f]);
+    rig.win.fire("click", { target: send });
+    rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false, target: f }));
+    // Before the first submit has settled: a new recording, and its own Send.
+    rig.win.fire("keydown", keyEv());
+    expect(phase()).toBe("starting");
+    rig.win.fire("click", { target: send });
+    await flush();
+    rig.win.runTimers();
+    expect(send.clicks).toBe(1);
     rig.off();
   });
 

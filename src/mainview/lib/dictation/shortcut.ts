@@ -43,8 +43,10 @@
  *
  * A click on a button marked `data-dictation-submit` (Send, Save for later, Run task) while its box is being dictated into
  * finishes the dictation first, as Enter in the box does: the recording stops, the final words go in, then the button is
- * clicked again. The box and the button must share the nearest `data-dictation-scope` around the button. The same install also tracks open IME compositions
- * (`composition.ts`), which the controller waits out before it writes a transcript into a field (R6-S3).
+ * clicked again. The box and the button must share the nearest `data-dictation-scope` around the button.
+ *
+ * The same install also tracks open IME compositions (`composition.ts`), which the controller waits out before it writes a
+ * transcript into a field (R6-S3).
  */
 import type { DictationFieldKind } from "../../../shared/dictation.ts";
 import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
@@ -286,31 +288,43 @@ export function installDictationShortcut(
     startDictation(target, "keys", e.timeStamp);
   };
 
-  // The submit button to press once the words are in, from the click that was held back until it is pressed again.
-  let heldSubmit: HTMLElement | null = null;
+  // The submits held back until their words are in, by dictated field. An entry outlives the session: the recording state goes
+  // idle before the words are placed (they can wait for a draft write), and a click in that gap must not send without them.
+  const heldSubmits = new Map<Element, { button: HTMLElement; task: string | undefined }>();
+  let replaying = false;
 
   const onClick = (e: MouseEvent): void => {
+    if (replaying) return;
     const button = (e.target as Element | null)?.closest?.("[data-dictation-submit]") as HTMLElement | null | undefined;
-    if (!button) return;
-    const field = getDictationSnapshot().recording.targetEl;
-    if (!field || !button.closest("[data-dictation-scope]")?.contains(field)) return;
+    const scope = button?.closest("[data-dictation-scope]");
+    if (!button || !scope) return;
+    const recording = getDictationSnapshot().recording.targetEl;
+    const field = [recording, ...heldSubmits.keys()].find((el) => el && scope.contains(el));
+    if (!field) return;
     const task = shownTask(field);
     const done = finishDictationForSubmit(field);
-    if (!done) return;
+    const earlier = heldSubmits.get(field);
+    if (!done && (!earlier || earlier.task !== task)) return;
     e.preventDefault();
     e.stopPropagation();
-    // A second click while the words are on their way is the same submit, not another one; the last button pressed wins.
-    const waiting = heldSubmit !== null;
-    heldSubmit = button;
-    if (waiting) return;
+    if (!done) {
+      // The words are being placed: the same submit, not another one. The last button pressed wins.
+      if (earlier) earlier.button = button;
+      return;
+    }
+    // A later click takes over from the one before it, so an earlier recording that fails does not drop a later one's submit.
+    const held = { button, task };
+    heldSubmits.set(field, held);
     void done.then((ok) => {
       // A macrotask later, so React has committed the words (and enabled the button they enable).
       win.setTimeout(() => {
-        const press = heldSubmit;
-        heldSubmit = null;
+        if (heldSubmits.get(field) !== held) return;
+        heldSubmits.delete(field);
         // The run panel's one composer may show another task by now: its Send is not the one that was pressed.
-        if (!ok || !press?.isConnected || !field.isConnected || shownTask(field) !== task) return;
-        press.click();
+        if (!ok || !held.button.isConnected || !field.isConnected || shownTask(field) !== held.task) return;
+        // The button's own click: a recording started since is not this submit's to stop.
+        replaying = true;
+        try { held.button.click(); } finally { replaying = false; }
       }, 0);
     });
   };
@@ -343,7 +357,7 @@ export function installDictationShortcut(
     win.removeEventListener("click", onClick, true);
     win.removeEventListener("blur", onBlur);
     stopComposition();
-    heldSubmit = null;
+    heldSubmits.clear();
     keysHeld = false;
     dHeld = false;
     spaceHeld = false;
