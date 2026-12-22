@@ -411,7 +411,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
        *  while still giving e2e a stable node to find the whole dialog by and the
        *  shortcut a scope to listen on. Dialog's own props don't forward
        *  arbitrary data-* attributes onto the panel. */}
-      <div ref={contentRef} data-testid="issue-task-dialog" className="contents">
+      <div ref={contentRef} data-dictation-scope="" data-testid="issue-task-dialog" className="contents">
         <DialogHeader>
           <div className="min-w-0">
             <DialogTitle id="create-task-from-issue-dialog-title" className="flex items-center gap-2">

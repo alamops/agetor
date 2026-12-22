@@ -18,7 +18,7 @@
  *                                 judged on their difference, not on when the main thread got to them)
  *   stopDictation()               stop and transcribe (cancels while still starting)
  *   cancelDictation(reason)       'escape' | 'closed': drop the recording, nothing inserted
- *   finishDictationForSubmit(el)  Enter in the session's field: stop, place the final text, then answer whether the
+ *   finishDictationForSubmit(el)  Enter in the session's field, or a click on its Send: stop, place the final text, then answer whether the
  *                                 Enter may do what it does (send); null when no session of this field is running
  *                                 (a session also cancels itself, with a notice, when dictation is switched off or its field stops taking dictation)
  *   notifyWindowBlur()            window lost focus: applies the hold rule, tap mode continues
@@ -642,8 +642,8 @@ function liveTick(s: Session, now: number): void {
 }
 
 /**
- * Enter in the session's field while a recording runs (or is being transcribed): stop, put the final words in the field,
- * and answer whether the Enter may now do what it does (send the message). Answers null when no session of `el` is running,
+ * Enter in the session's field, or a click on its Send button, while a recording runs (or is being transcribed): stop, put the
+ * final words in the field, and answer whether the Enter or the click may now do what it does (send the message). Answers null when no session of `el` is running,
  * and false when the words did not land in the field (a failure kept for Try again, an Escape, the field gone), so a send
  * never goes out without the words the user just spoke. While still starting there is nothing to wait for: it cancels and
  * answers true.

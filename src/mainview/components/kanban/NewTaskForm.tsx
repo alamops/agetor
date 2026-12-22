@@ -437,6 +437,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     <aside
       ref={asideRef}
       data-testid="new-task-panel"
+      data-dictation-scope=""
       onDragOver={onAsideDragOver}
       onDragLeave={onAsideDragLeave}
       onDrop={onAsideDrop}

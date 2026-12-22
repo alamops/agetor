@@ -269,7 +269,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onSe
        *  while still giving e2e a stable node to find the whole dialog by and the
        *  shortcut a scope to listen on. Dialog's own props don't forward
        *  arbitrary data-* attributes onto the panel. */}
-      <div ref={contentRef} data-testid="resolve-conflicts-dialog" className="contents">
+      <div ref={contentRef} data-dictation-scope="" data-testid="resolve-conflicts-dialog" className="contents">
         <DialogHeader>
           <div className="min-w-0">
             <DialogTitle id="resolve-conflicts-dialog-title" className="flex items-center gap-2">

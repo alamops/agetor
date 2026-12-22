@@ -342,7 +342,7 @@ export function PullAgentTaskDialog({ open, onClose, context, onCreated, onSent,
       labelledBy="pull-agent-dialog-title"
       className="flex max-h-[calc(100vh-2rem)] w-full max-w-4xl flex-col p-0 md:h-[min(40rem,calc(100vh-2rem))]"
     >
-      <div ref={contentRef} data-testid="pull-agent-dialog" data-purpose={purpose} className="contents">
+      <div ref={contentRef} data-dictation-scope="" data-testid="pull-agent-dialog" data-purpose={purpose} className="contents">
         <DialogHeader>
           <div className="min-w-0">
             <DialogTitle id="pull-agent-dialog-title" className="flex items-center gap-2">

@@ -1529,6 +1529,103 @@ describe("Enter while dictating", () => {
   });
 });
 
+describe("a click on Send while dictating", () => {
+  /** A Send button whose nearest scope holds `fields`. */
+  class SendButton {
+    isConnected = true;
+    clicks = 0;
+    constructor(
+      private readonly fields: Field[],
+      private readonly marked = true,
+    ) {}
+    closest(sel: string): unknown {
+      if (sel === "[data-dictation-submit]") return this.marked ? this : null;
+      if (sel === "[data-dictation-scope]") return { contains: (x: unknown) => this.fields.includes(x as Field) };
+      return null;
+    }
+    click(): void {
+      this.clicks++;
+    }
+  }
+
+  async function record(f: Field): Promise<Rig> {
+    const rig = install(f);
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(100);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(phase()).toBe("recording");
+    return rig;
+  }
+
+  const answerNoSpeech = (): void => {
+    __setDictationApiForTests({
+      getDictation: async () => status,
+      warmDictation: async () => undefined,
+      detectDictationLanguage: async () => ({ language: null }),
+      transcribeDictation: async () => ({ text: "", language: null, noSpeech: true }),
+      cancelDictationTranscribe: async () => undefined,
+    } as unknown as DictationApi);
+  };
+
+  test("the recording stops, and the button is pressed once when the words are in, however often it was clicked", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    answerNoSpeech();
+    const send = new SendButton([f]);
+    const ev = rig.win.fire("click", { target: send });
+    expect([ev.prevented, ev.stopped]).toEqual([true, true]);
+    expect(phase()).toBe("transcribing");
+    expect(caps[0]!.released).toBe(true);
+    expect(rig.win.fire("click", { target: send }).prevented).toBe(true);
+    await flush();
+    expect(phase()).toBe("idle");
+    expect(send.clicks).toBe(0);
+    rig.win.runTimers();
+    expect(send.clicks).toBe(1);
+    // With no session left the click is the button's own.
+    expect(rig.win.fire("click", { target: send }).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("an Escape while the words are on their way means nothing is sent, and the next click works", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    const send = new SendButton([f]);
+    rig.win.fire("click", { target: send });
+    rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false, target: f }));
+    await flush();
+    rig.win.runTimers();
+    expect(send.clicks).toBe(0);
+    expect(rig.win.fire("click", { target: send }).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("the composer moved to another task during the wait: its Send is not pressed", async () => {
+    const f = new Field();
+    f.dataset["dictationTask"] = "a";
+    const rig = await record(f);
+    answerNoSpeech();
+    const send = new SendButton([f]);
+    rig.win.fire("click", { target: send });
+    f.dataset["dictationTask"] = "b";
+    await flush();
+    rig.win.runTimers();
+    expect(send.clicks).toBe(0);
+    rig.off();
+  });
+
+  test("a button that is not marked, and one beside another box, leave the recording running", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    expect(rig.win.fire("click", { target: new SendButton([f], false) }).prevented).toBe(false);
+    expect(rig.win.fire("click", { target: new SendButton([new Field()]) }).prevented).toBe(false);
+    expect(phase()).toBe("recording");
+    rig.off();
+  });
+});
+
 describe("Space toggles voice mode in an empty dictation field", () => {
   const space = (o: Record<string, unknown> = {}) => keyEv({ key: " ", code: "Space", metaKey: false, ...o });
 
