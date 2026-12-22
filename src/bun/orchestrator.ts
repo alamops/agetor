@@ -16755,7 +16755,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   if (foldRunId !== null) {
     const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
     if (!next) return "again";
-    let folded: { runId: string; acked: boolean } | null = null;
+    let folded: Awaited<ReturnType<typeof foldIntoSdkRun>> = null;
     try {
       folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next), typed: next.typed && !next.hidden });
     } catch (err) {
@@ -16768,9 +16768,16 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       await requeue(next.id, { front: true }).catch(() => undefined); // the run ended meanwhile
       return "again";
     }
-    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
-    // Not answered yet: the messages behind it go once the host answers (`sdkSendGate`).
-    return { runId: folded.runId, delivered: true, ...(folded.acked ? {} : { pending: true as const }) };
+    const { runId, acked, settled } = folded;
+    const echo = () => saveAndEmit({ runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
+    if (acked) {
+      await echo();
+      return { runId, delivered: true };
+    }
+    // Not answered yet: the messages behind it go once the host answers (`sdkSendGate`). Its bubble is written then too: a
+    // refused message is sent again, maybe by another run, which writes its own.
+    void settled.then(echo).catch(() => undefined);
+    return { runId, delivered: true, pending: true };
   }
 
   // M10: a run boot is still following has no session to fold into and must get no second run: the message waits for it.

@@ -450,8 +450,8 @@ function pumpNow(): void {
   let next = queue.shift();
   const joins = (m: QMsg): boolean => m.ours && !m.text.trim().startsWith("/"); // a slash command runs by itself
   if (batching && next && joins(next)) {
-    const batch = [next, ...queue.filter(joins)];
-    queue = queue.filter((m) => !joins(m));
+    const end = queue.findIndex((m) => !joins(m));
+    const batch = [next, ...queue.splice(0, end === -1 ? queue.length : end)];
     for (const m of batch) send({ type: "command_lifecycle", command_uuid: m.uuid, state: "started", uuid: randomUUID(), session_id: sessionId });
     next = { ...batch.at(-1)!, text: batch.map((m) => m.text).join("\n"), batch: batch.map((m) => m.uuid) };
   }

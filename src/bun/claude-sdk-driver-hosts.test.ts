@@ -66,6 +66,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
       expect((await messagesOf(id)).find((m) => m.raw === "late one")!.state).toBe("sending");
       // One sent while the host still owes an answer waits: it must not overtake a message the host may refuse.
       for (const text of texts.slice(1)) expect((await messagesOf(id)).find((m) => m.raw === text)!.state).toBe("queued");
+      expect((await eventsOf(id)).join("\n")).not.toContain("late"); // its bubble is written when the host takes it
     } finally {
       process.kill(hostPid, "SIGCONT");
       driver.__setSendTimeoutForTest(15_000);
@@ -74,6 +75,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     await waitColumn(id, "review");
     const events = (await eventsOf(id)).join("\n");
     for (const text of texts) expect(events).toContain(text);
+    expect((await eventsOf(id, "user")).filter((l) => l.includes("late one"))).toHaveLength(1);
     expect((await runs.listForTask(id)).every((r) => r.status === "succeeded")).toBe(true);
     await orchestrator.deleteTask(id);
   }, 60_000);
