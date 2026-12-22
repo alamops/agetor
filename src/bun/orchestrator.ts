@@ -16769,7 +16769,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       return "again";
     }
     await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
-    // Not answered yet: the messages behind it go once the host answers (`followLateFold`).
+    // Not answered yet: the messages behind it go once the host answers (`sdkSendGate`).
     return { runId: folded.runId, delivered: true, ...(folded.acked ? {} : { pending: true as const }) };
   }
 
@@ -16869,7 +16869,7 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string;
       // The host has not answered yet (busy, a big replay, the connection down): that ends nothing (§7.8, P21). The run
       // stays registered and the message stays `sending` for it; the client sends the command again after every
       // reconnect and the host takes it once. Only a refusal or a host verified gone starts the run again, later.
-      void sent.settled.then(() => pumpTaskQueueSoon(taskId), async (err: unknown) => {
+      void sent.settled.catch(async (err: unknown) => {
         if (!live.isOpen()) return; // a Stop, a delete or the run's own end got there first
         await startAgainAfterRefusal(err, false).catch((e: unknown) => console.warn(`[agetor] starting run ${newRunId} again failed:`, e));
       });

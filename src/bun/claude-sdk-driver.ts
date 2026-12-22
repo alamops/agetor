@@ -1030,7 +1030,7 @@ export class SdkSession {
   }
 
   /** What holds a new message back, if anything: Stop is ending the host, the connection is down, or a card of this host is open (§7.4). */
-  gate(): "ok" | "stopping" | "reconnecting" | "card" {
+  gate(): "ok" | "stopping" | "reconnecting" | "card" | "unanswered" {
     if (this.disposed) return "ok";
     // A stopped run whose messages are still being put away holds the queue even after the host has ended: a new host must not
     // be handed a message that settlement is about to move.
@@ -1038,6 +1038,7 @@ export class SdkSession {
     if (this.stopping) return "stopping"; // the host only ends now: the message goes to the next one
     if (!this.client.connected) return "reconnecting";
     for (const info of hostCards.values()) if (info.session === this) return "card";
+    if (this.lateAnswers > 0) return "unanswered"; // a message is with the host, not acknowledged: the ones behind it keep their order
     return "ok";
   }
 
@@ -1179,6 +1180,9 @@ export class SdkSession {
     return undefined;
   }
 
+  /** Messages the host had not acknowledged when their sender stopped waiting, and still has not. */
+  private lateAnswers = 0;
+
   // -- commands ------------------------------------------------------------------------------------------------------------
 
   /**
@@ -1201,6 +1205,11 @@ export class SdkSession {
     });
     try {
       const outcome = await Promise.race([sending.then(() => "acked" as const), waited]);
+      if (outcome !== "acked") {
+        this.lateAnswers += 1;
+        const answered = (): void => void (this.lateAnswers -= 1);
+        void sending.then(answered, answered).then(() => sending).then(() => this.kick(), () => undefined);
+      }
       return { acked: outcome === "acked", settled: sending };
     } finally {
       clearTimeout(timer);
@@ -1805,17 +1814,18 @@ export class SdkSession {
   /**
    * The host had not answered a folded message when its sender stopped waiting. The message stays `sending` on the run,
    * whose turn may already carry it: put back in the queue, it would start a run of its own with an id the host has
-   * taken, which no turn ever answers. When the answer comes, what waits behind it goes; a refusal puts it back.
+   * taken, which no turn ever answers. A refusal puts it back.
    */
   followLateFold(run: RunEntry, msg: string, settled: Promise<void>): void {
-    void settled.then(
-      () => this.kick(),
+    void settled.catch(
       (e: unknown) => {
         // A host that is over is `exit`'s or `onGone`'s to settle, with every message of the run.
         if (this.disposed || this.ended || run.settled || e instanceof HostGoneError) return;
         console.warn(`[claude-sdk-driver] the agent host did not take message ${msg}:`, e);
         (run.unconfirmed ??= []).push(msg);
-        this.chain = this.chain.then(() => this.sweepNeverSent()).catch((err: unknown) => console.warn(`[claude-sdk-driver] putting message ${msg} back failed:`, err));
+        this.chain = this.chain.then(() => this.sweepNeverSent()).then(() => {
+          if (!run.settled) this.kick(); // a run that ended with this sends the queue itself
+        }).catch((err: unknown) => console.warn(`[claude-sdk-driver] putting message ${msg} back failed:`, err));
       },
     );
   }
@@ -2512,9 +2522,10 @@ export function liveSdkSession(taskId: string): SdkSession | null {
 /**
  * What holds a message of this task back (§7.4): "reconnecting" (the host can't be told apart from gone: the message
  * stays in the queue), "card" (a question, permission or plan is open: the message waits for the answer), "stopping" (Stop
- * is ending the host: the message waits for the next one), or "ok".
+ * is ending the host: the message waits for the next one), "unanswered" (the host has not acknowledged an earlier message
+ * yet), or "ok".
  */
-export function sdkSendGate(taskId: string): "ok" | "stopping" | "reconnecting" | "card" {
+export function sdkSendGate(taskId: string): "ok" | "stopping" | "reconnecting" | "card" | "unanswered" {
   return sessions.get(taskId)?.gate() ?? "ok";
 }
 

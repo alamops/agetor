@@ -64,6 +64,8 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
       for (const text of texts) expect((await orchestrator.sendInput(runId, text)).delivered).toBe(true);
       await Bun.sleep(900); // the wait for the first one is over
       expect((await messagesOf(id)).find((m) => m.raw === "late one")!.state).toBe("sending");
+      // One sent while the host still owes an answer waits: it must not overtake a message the host may refuse.
+      for (const text of texts.slice(1)) expect((await messagesOf(id)).find((m) => m.raw === text)!.state).toBe("queued");
     } finally {
       process.kill(hostPid, "SIGCONT");
       driver.__setSendTimeoutForTest(15_000);
@@ -85,7 +87,7 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
       const runId = await start(id);
       const hostId = await hostIdOf(runId);
       await until(async () => readStubLog(STUB_LOG).some((r) => JSON.stringify(r).includes("first __stub_sleep_1200__")), 10_000, "the turn to start");
-      await Bun.sleep(200); // the first message was read
+      await until(async () => (await messagesOf(id))[0]?.state === "delivered", 10_000, "the first message to be read");
       writeFileSync(hold, "");
       for (const text of ["two", "three", "four __stub_sleep_4000__"]) expect((await orchestrator.sendInput(runId, text)).delivered).toBe(true);
       const turns = () => readRecords(DATA, hostId).filter((r) => r.k === "turn").length;
