@@ -15,7 +15,7 @@ export function followsBottom(s: {
   /** Distance from the bottom now. */
   fromBottom: number;
   scrollTop: number;
-  /** `scrollTop` as of the last pin or scroll event. */
+  /** The position to compare with (`nextFollowTop`). */
   lastScrollTop: number;
   nearBottomPx: number;
   /** The user just pressed something in the log (a "Show more"): its growth is theirs, and is not followed. */
@@ -24,6 +24,23 @@ export function followsBottom(s: {
   if (s.fromBottom < s.nearBottomPx) return true;
   // 1 px: WebKit and Chromium round fractional offsets differently between a write and its event.
   return s.following && !s.userResize && s.scrollTop >= s.lastScrollTop - 1;
+}
+
+/**
+ * The position the next scroll event is compared with. While the log still
+ * follows from far above the bottom, a small move up does not lower it: moves of
+ * a pixel at a time would otherwise each pass as rounding, and a reader who
+ * scrolls up slowly would never stop the auto-scroll.
+ */
+export function nextFollowTop(s: {
+  /** The log follows after this event (`followsBottom`). */
+  following: boolean;
+  fromBottom: number;
+  scrollTop: number;
+  lastScrollTop: number;
+  nearBottomPx: number;
+}): number {
+  return s.following && s.fromBottom >= s.nearBottomPx ? Math.max(s.scrollTop, s.lastScrollTop) : s.scrollTop;
 }
 
 /** Same items in the same order (by identity). */

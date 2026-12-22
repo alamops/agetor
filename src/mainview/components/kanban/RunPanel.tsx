@@ -54,7 +54,7 @@ import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
 import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
-import { followsBottom, sameItems } from "@/lib/follow-bottom";
+import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
 import { appendQuote } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
@@ -1485,8 +1485,8 @@ function RunPanelBody({
   // true, so a user who scrolls up to read history isn't yanked back down on
   // every streamed chunk.
   const nearBottomRef = useRef(true);
-  /** `scrollTop` as of the last pin or scroll event. A scroll event only ends
-   *  the auto-scroll when the view moved up from here (`followsBottom`). */
+  /** Where the last pin or scroll event left the view (`nextFollowTop`). A scroll
+   *  event only ends the auto-scroll when the view moved up from here (`followsBottom`). */
   const followTopRef = useRef(0);
   // Timestamp (performance.now()) until which the ResizeObserver pin effect
   // below must not force-scroll. Armed on every pointerdown inside the log
@@ -5949,15 +5949,19 @@ function RunPanelBody({
         onScroll={(e) => {
           const el = e.currentTarget;
           const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-          nearBottomRef.current = followsBottom({
-            following: nearBottomRef.current,
+          const at = {
             fromBottom,
             scrollTop: el.scrollTop,
             lastScrollTop: followTopRef.current,
             nearBottomPx: NEAR_BOTTOM_PX,
+          };
+          const following = followsBottom({
+            ...at,
+            following: nearBottomRef.current,
             userResize: performance.now() < pinSuppressUntilRef.current,
           });
-          followTopRef.current = el.scrollTop;
+          nearBottomRef.current = following;
+          followTopRef.current = nextFollowTop({ ...at, following });
           // Only a change re-renders: scroll events fire per frame.
           const farUp = fromBottom > JUMP_LATEST_PX;
           setShowJumpLatest((cur) => (cur === farUp ? cur : farUp));
