@@ -460,6 +460,79 @@ describe.skipIf(WINDOWS_SKIP)("a message Claude has read leaves the queue before
     await t.orchestrator.deleteTask(t.taskId);
   });
 
+  test("of several messages Claude runs together only the last is in the transcript: the host's `read` event delivers the others", async () => {
+    const t = await sendingMessages("run-batch", ["the first message", "two", "three"]);
+    const [m1, m2, m3] = t.ids as [string, string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "read", msgs: [m1] } } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "sdk", ev: { ev: "read", msgs: [m2, m3] } } as never);
+    await waitFor(() => (db.query("SELECT count(*) AS n FROM queued_inputs WHERE task_id = ? AND state = 'delivered'").get(t.taskId) as { n: number }).n === 3, "all three delivered");
+    expect(await t.orchestrator.queuedInputViews(t.taskId)).toEqual([]);
+    expect(t.entry.settled).toBe(false);
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("a folded message the host refuses after its sender stopped waiting goes back to the queue, and no longer holds the run", async () => {
+    const { queuedInputs } = await import("./db-async.ts");
+    const { moveToTray } = await import("./queued-inputs.ts");
+    const t = await sendingMessages("run-refused", ["the first message", "refused"]);
+    const [m1, m2] = t.ids as [string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), k: "turn", uuids: [m1], ok: true } as never);
+    expect(t.entry.settled).toBe(false); // the unread follow-up holds the run
+    t.s.followLateFold(t.entry, m2, Promise.reject(new Error("the command could not be recorded")));
+    await waitFor(() => t.code() !== undefined, "the run's end");
+    expect(t.code()).toBe(0);
+    expect((await queuedInputs.get(m2))?.state).toBe("queued");
+    await moveToTray(t.taskId, { hostMayRead: false });
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
+  test("the messages behind a late one wait until the host takes it or, refused, until it is back in the queue, also when putting it back fails at first", async () => {
+    const { queuedInputs } = await import("./db-async.ts");
+    const { moveToTray } = await import("./queued-inputs.ts");
+    const t = await sendingMessages("run-late-gate", ["the first message", "late, taken", "late, refused"]);
+    const [m1, m2, m3] = t.ids as [string, string, string];
+    await t.s.__injectRecordForTest({ seq: (seq += 1), at: Date.now(), ...cmd(m1) } as never);
+    const answers: Array<{ take: () => void; refuse: (e: Error) => void }> = [];
+    let kicks = 0;
+    const s = t.s as unknown as { send: () => Promise<void>; drainQueue: () => void; client: object };
+    s.send = () => new Promise<void>((take, refuse) => answers.push({ take, refuse }));
+    s.drainQueue = () => void (kicks += 1);
+    Object.defineProperty(s.client, "connected", { value: true, configurable: true });
+    const requeueOnce = queuedInputs.requeue;
+    driver.__setSendTimeoutForTest(20);
+    try {
+      expect(t.s.gate()).toBe("ok");
+      expect((await t.s.sendPrompt(t.entry, { msg: m2, text: "late, taken" })).acked).toBe(false);
+      expect(t.s.gate()).toBe("unanswered");
+      answers[0]!.take();
+      await waitFor(() => kicks === 1, "the queue to move after the answer");
+      expect(t.s.gate()).toBe("ok");
+
+      const refused = await t.s.sendPrompt(t.entry, { msg: m3, text: "late, refused" });
+      t.s.followLateFold(t.entry, m3, refused.settled);
+      let failed = 0;
+      queuedInputs.requeue = (async () => {
+        failed += 1;
+        throw new Error("the database is busy");
+      }) as typeof requeueOnce;
+      answers[1]!.refuse(new Error("the command could not be recorded"));
+      await waitFor(() => failed > 0, "the first try to put it back");
+      expect(t.s.gate()).toBe("unanswered"); // still `sending`: a newer message must not overtake it
+      expect(kicks).toBe(1);
+      queuedInputs.requeue = requeueOnce;
+      await waitFor(() => kicks === 2, "the queue to move once it is back");
+      expect(t.s.gate()).toBe("ok");
+      expect((await queuedInputs.get(m3))?.state).toBe("queued");
+      expect(t.entry.settled).toBe(false);
+    } finally {
+      queuedInputs.requeue = requeueOnce;
+      driver.__setSendTimeoutForTest(15_000);
+    }
+    await moveToTray(t.taskId, { hostMayRead: false });
+    await t.orchestrator.deleteTask(t.taskId);
+  });
+
   test("a message delivered from its line that Stop then lists as unread goes back to the tray", async () => {
     const { queuedInputs, tasks } = await import("./db-async.ts");
     const t = await sendingMessages("run-read-stop", ["taken, then cancelled"]);

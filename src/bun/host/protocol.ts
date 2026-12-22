@@ -181,6 +181,8 @@ export type ClaudeControlEvent =
       tasksStopped: string[];
       unread: string[];
     }
+  /** Claude took these messages of ours (by id) into a turn. Its transcript names only the last one of several it runs together. */
+  | { ev: "read"; msgs: string[] }
   /** A `prompt` that was not sent to Claude because the session was ending or over: the core sends it again, to a new session. */
   | { ev: "dropped"; msg: string; reason: "stopping" | "ended" }
   | { ev: "mode"; mode: string }

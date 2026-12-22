@@ -715,8 +715,8 @@ describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process
       child,
       [
         'import { appendFileSync, writeFileSync } from "node:fs";',
-        "writeFileSync(process.argv[3]!, String(process.pid));",
         'process.on("SIGINT", () => { appendFileSync(process.argv[2]!, "child-int\\n"); process.exit(0); });',
+        "writeFileSync(process.argv[3]!, String(process.pid)); // last: the test stops the group once this file is there",
         "setInterval(() => {}, 1000);",
         "",
       ].join("\n"),
