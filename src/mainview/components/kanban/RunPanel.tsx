@@ -1546,7 +1546,8 @@ function RunPanelBody({
   /** Generation of the transcript window "Load earlier" pages extend.
    *  Bumped whenever the window is thrown away and rebuilt — a task switch
    *  (the reset effect below) and a `snapshotRequired` reconnect (the SSE
-   *  `replay_meta` handler), which keeps the same task id. A page fetched
+   *  `replay_meta` handler), which keeps the same task id — and whenever the
+   *  live window's front is trimmed. A page fetched
    *  under an older generation must never be applied: its rows sit before
    *  the OLD window's front, so prepending them onto the fresh window (and
    *  taking its `earliestId`) would leave a hole paging can never fill.
@@ -1954,6 +1955,10 @@ function RunPanelBody({
           const newEarliestId = front?.dbId ?? null;
           setEarliestId(newEarliestId);
           setHasMoreEarlier(newEarliestId != null);
+          // A "Load earlier" page still in flight ends where the old front was:
+          // prepending it would leave the rows dropped here unreachable.
+          historyGenRef.current++;
+          setLoadingEarlier(false);
         }
         eventsRef.current = next;
         setEvents(next);

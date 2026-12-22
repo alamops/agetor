@@ -22,6 +22,9 @@ import { gotoApp } from "./helpers";
 interface StreamWindow extends Window {
   /** Send `count` more assistant rows on the open stream. */
   __push: (count: number) => void;
+  /** When set, "Load earlier" answers wait for it. */
+  __pageHold?: Promise<void>;
+  __releasePage?: () => void;
 }
 
 async function createTask(backend: E2EBackend, title: string): Promise<string> {
@@ -63,7 +66,7 @@ async function openLongTask(page: Page, backend: E2EBackend, replay: number) {
           start(controller) {
             stream = controller;
             id = 0;
-            const meta = JSON.stringify({ earliestId: 1, hasMore: false });
+            const meta = JSON.stringify({ earliestId: 1, hasMore: true });
             controller.enqueue(encoder.encode(`event: replay_meta\ndata: ${meta}\n\n${row("user", "the question")}`));
             w.__push(replay);
           },
@@ -76,6 +79,7 @@ async function openLongTask(page: Page, backend: E2EBackend, replay: number) {
       }
       if (path === `/tasks/${taskId}/events/page`) {
         const beforeId = Number(new URL(url, location.href).searchParams.get("beforeId"));
+        await w.__pageHold;
         const events = Array.from({ length: 100 }, (_, i) => beforeId - 100 + i).map((rowId) => (
           { id: rowId, runId: "run-1", taskId, stream: "assistant", data: `reply ${rowId - 1}`, ts: startedAt + rowId, subagentId: null }
         ));
@@ -132,6 +136,32 @@ test.describe("a long thread", () => {
     await log.getByRole("button", { name: "Load earlier messages" }).click();
     await expect(log.getByText(`reply ${front - 1}`, { exact: true })).toHaveCount(1);
     expect(await kept!.evaluate((el) => el.isConnected), "after loading earlier messages").toBe(true);
+  });
+
+  test("a Load earlier page in flight while the front is trimmed is dropped, leaving no gap", async ({ page, backend }) => {
+    test.setTimeout(90_000);
+    const opened = await openLongTask(page, backend, 2999);
+    taskId = opened.taskId;
+    const { log } = opened;
+    await page.evaluate(() => {
+      const w = window as unknown as StreamWindow;
+      w.__pageHold = new Promise((resolve) => { w.__releasePage = resolve; });
+    });
+    // Dispatched, not clicked: a real click scrolls the log up to the button.
+    await log.getByRole("button", { name: "Load earlier messages" }).dispatchEvent("click");
+    await expect(log.getByRole("button", { name: "Loading…" })).toHaveCount(1);
+
+    await push(page, 400);
+    await expect(log.getByText("the question", { exact: true })).toHaveCount(0);
+    await page.evaluate(() => (window as unknown as StreamWindow).__releasePage!());
+    await page.waitForTimeout(300);
+    // The page ended right before the first row ever loaded.
+    await expect(log.getByText("reply -1", { exact: true })).toHaveCount(0);
+
+    // The next page continues from the trimmed front.
+    const front = Number((await log.getByText(/^reply \d+$/).first().textContent())!.slice("reply ".length));
+    await log.getByRole("button", { name: "Load earlier messages" }).dispatchEvent("click");
+    await expect(log.getByText(`reply ${front - 1}`, { exact: true })).toHaveCount(1);
   });
 
   test("content growing before the pin's scroll event does not stop the auto-scroll", async ({ page, backend }) => {
