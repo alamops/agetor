@@ -15,11 +15,18 @@
 // reader is mid-history, without letting the window grow forever.
 
 /**
+ * How far past the cap a bottom-pinned window grows before it is trimmed back.
+ * A trim shifts the position of every remaining row, so the whole transcript
+ * re-renders; without slack a task at the cap paid that on every new message.
+ */
+export const EVENTS_TRIM_SLACK = 300;
+
+/**
  * Decides how many of the newest events to keep on this flush, or whether to
  * skip trimming entirely.
  *
  * Returns `null` (don't trim — keep everything) when either:
- *  - `length` hasn't exceeded `max` yet, so there's nothing to trim; or
+ *  - `length` hasn't exceeded `max` by more than `slack` yet; or
  *  - the user is NOT near the bottom (mid-history) AND `length` is still
  *    under `max * 2` — deferring the trim so content already on screen (or
  *    just above it) doesn't vanish out from under a reader. This is a
@@ -33,8 +40,8 @@
  * trimming content that's already scrolled out of view above a bottom-pinned
  * reader is invisible to them.
  */
-export function eventWindowKeepCount(length: number, nearBottom: boolean, max: number): number | null {
-  if (length <= max) return null;
+export function eventWindowKeepCount(length: number, nearBottom: boolean, max: number, slack = 0): number | null {
+  if (length <= max + slack) return null;
   if (!nearBottom && length <= max * 2) return null;
   return max;
 }
