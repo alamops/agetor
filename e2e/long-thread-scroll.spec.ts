@@ -186,6 +186,26 @@ test.describe("a long thread", () => {
       .toBeLessThan(5);
   });
 
+  test("a reader who scrolls up one pixel at a time is not pulled back", async ({ page, backend }) => {
+    const opened = await openLongTask(page, backend, 200);
+    taskId = opened.taskId;
+    const { log } = opened;
+
+    // One pixel per scroll event, past the 80 px that count as the bottom.
+    const before = await log.evaluate(async (el) => {
+      for (let i = 0; i < 120; i++) {
+        const scrolled = new Promise((resolve) => el.addEventListener("scroll", resolve, { once: true }));
+        el.scrollTop -= 1;
+        await scrolled;
+      }
+      return el.scrollTop;
+    });
+    await push(page, 50);
+    await expect(log.getByText("reply 250", { exact: true })).toHaveCount(1);
+    await page.waitForTimeout(300);
+    expect(await log.evaluate((el) => el.scrollTop)).toBe(before);
+  });
+
   test("a reader who scrolled up stays where they are", async ({ page, backend }) => {
     const opened = await openLongTask(page, backend, 200);
     taskId = opened.taskId;

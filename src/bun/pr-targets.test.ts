@@ -320,6 +320,9 @@ describe("input safety and process rules", () => {
       const shimDir = path.join(scratch, "bin");
       mkdirSync(shimDir);
       symlinkSync("/usr/bin/git", path.join(shimDir, "git"));
+      // /usr/bin/git is an xcrun shim: its first lookup took over 5 s on a loaded CI runner, and `pullTargets`
+      // kills a git that takes that long. Do that lookup here, before the calls under test.
+      expect(await Bun.spawn(["/usr/bin/git", "--version"], { stdout: "ignore" }).exited).toBe(0);
       const disclaimLog = path.join(scratch, "disclaim.log");
       const helperLog = path.join(scratch, "helper.log");
       const disclaimBin = path.join(scratch, "disclaim-stub");
@@ -356,5 +359,6 @@ describe("input safety and process rules", () => {
         else process.env.AGETOR_GIT_HELPER_BIN = savedHelper;
       }
     },
+    30_000,
   );
 });
