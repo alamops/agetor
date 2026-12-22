@@ -205,6 +205,7 @@ import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
 import { isDictationActive, registerSink, registerTaskSink, releaseDictation, startDictation, trackDraftWrite } from "@/lib/dictation/controller";
+import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
 import { collapseRepeatedStatusChips } from "@/lib/status-collapse";
@@ -3874,6 +3875,11 @@ function RunPanelBody({
   // MCP/skills/plugins) alive across those remounts instead of refiring
   // them every time.
   const sendRef = useRef<HTMLTextAreaElement>(null);
+  // Send works on an empty box while a message is being dictated into it: the click stops the recording, and the words go in
+  // before it sends (`data-dictation-submit`, docs/architecture/dictation.md).
+  const dictatingMessage = useDictationSelector(
+    ({ recording }) => recording.targetEl !== null && recording.targetEl === sendRef.current && recording.taskId === task.id,
+  );
   // "Chat about it" affordance for a plan modal — same `requestAnimationFrame`
   // + focus idiom as `MessageHistoryPicker`'s insert-and-focus above. No
   // caret placement needed here (unlike the picker) since we're not inserting
@@ -6274,6 +6280,7 @@ function RunPanelBody({
           onDragOver={onSendDragOver}
           onDragLeave={onSendDragLeave}
           onDrop={onSendDrop}
+          data-dictation-scope=""
         >
           <PromptComposer
             value={input}
@@ -6329,6 +6336,7 @@ function RunPanelBody({
                   <Button
                     size="sm"
                     variant="ghost"
+                    data-dictation-submit=""
                     onClick={() => void saveForLater()}
                     disabled={sending || backlogBusy}
                     title="Save this message to the backlog to send later — without sending it now."
@@ -6490,8 +6498,9 @@ function RunPanelBody({
                   : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button
+                  data-dictation-submit=""
                   onClick={() => void send()}
-                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0)))}
+                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0 && !dictatingMessage)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >

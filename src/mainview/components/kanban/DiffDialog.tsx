@@ -845,7 +845,7 @@ export function DiffDialog({ open, task, initialRepo = null, onClose }: Props) {
       </div>
 
       {(composerVisible || hint) && (
-        <div className="shrink-0 border-t border-border/60 p-3">
+        <div data-dictation-scope="" className="shrink-0 border-t border-border/60 p-3">
           {composerVisible ? (
             <>
               <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
@@ -918,6 +918,7 @@ export function DiffDialog({ open, task, initialRepo = null, onClose }: Props) {
                 </Button>
                 <Button
                   size="sm"
+                  data-dictation-submit=""
                   onClick={() => void doSend()}
                   disabled={!canSend}
                   title={

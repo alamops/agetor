@@ -39,8 +39,14 @@
  * Space in the field of the running session while it starts or records stops it (starting cancels, recording stops and
  * transcribes). Both are `preventDefault`ed, and the auto-repeats of a Space acted on are swallowed until it is released,
  * so no space lands in the field. A field with text in it, a Space with any modifier, an IME's Space, a Space while
- * transcribing and a Space in another field are typed as usual. The same install also tracks open IME compositions
- * (`composition.ts`), which the controller waits out before it writes a transcript into a field (R6-S3).
+ * transcribing and a Space in another field are typed as usual.
+ *
+ * A click on a button marked `data-dictation-submit` (Send, Save for later, Run task) while its box is being dictated into
+ * finishes the dictation first, as Enter in the box does: the recording stops, the final words go in, then the button is
+ * clicked again. The box and the button must share the nearest `data-dictation-scope` around the button.
+ *
+ * The same install also tracks open IME compositions (`composition.ts`), which the controller waits out before it writes a
+ * transcript into a field (R6-S3).
  */
 import type { DictationFieldKind } from "../../../shared/dictation.ts";
 import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
@@ -124,6 +130,11 @@ function replayEnter(field: HTMLTextAreaElement | HTMLInputElement, init: Keyboa
       try { form?.requestSubmit(); } catch { /* no submit button the form accepts */ }
     }
   }, 0);
+}
+
+/** The task a composer shows, or undefined for a field that belongs to no task. */
+function shownTask(field: Element): string | undefined {
+  return (field as HTMLElement).dataset?.["dictationTask"];
 }
 
 /** The chord's keys, ignoring the repeat flag (a repeat is not a press, but it must not leak). */
@@ -277,6 +288,47 @@ export function installDictationShortcut(
     startDictation(target, "keys", e.timeStamp);
   };
 
+  // The submits held back until their words are in, by dictated field. An entry outlives the session: the recording state goes
+  // idle before the words are placed (they can wait for a draft write), and a click in that gap must not send without them.
+  const heldSubmits = new Map<Element, { button: HTMLElement; task: string | undefined }>();
+  let replaying = false;
+
+  const onClick = (e: MouseEvent): void => {
+    if (replaying) return;
+    const button = (e.target as Element | null)?.closest?.("[data-dictation-submit]") as HTMLElement | null | undefined;
+    const scope = button?.closest("[data-dictation-scope]");
+    if (!button || !scope) return;
+    const recording = getDictationSnapshot().recording.targetEl;
+    const field = [recording, ...heldSubmits.keys()].find((el) => el && scope.contains(el));
+    if (!field) return;
+    const task = shownTask(field);
+    const done = finishDictationForSubmit(field);
+    const earlier = heldSubmits.get(field);
+    if (!done && (!earlier || earlier.task !== task)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (!done) {
+      // The words are being placed: the same submit, not another one. The last button pressed wins.
+      if (earlier) earlier.button = button;
+      return;
+    }
+    // A later click takes over from the one before it, so an earlier recording that fails does not drop a later one's submit.
+    const held = { button, task };
+    heldSubmits.set(field, held);
+    void done.then((ok) => {
+      // A macrotask later, so React has committed the words (and enabled the button they enable).
+      win.setTimeout(() => {
+        if (heldSubmits.get(field) !== held) return;
+        heldSubmits.delete(field);
+        // The run panel's one composer may show another task by now: its Send is not the one that was pressed.
+        if (!ok || !held.button.isConnected || !field.isConnected || shownTask(field) !== held.task) return;
+        // The button's own click: a recording started since is not this submit's to stop.
+        replaying = true;
+        try { held.button.click(); } finally { replaying = false; }
+      }, 0);
+    });
+  };
+
   const onKeyUp = (e: KeyboardEvent): void => {
     if (isLetterD(e)) dHeld = false;
     if (e.key === " ") spaceHeld = false;
@@ -295,14 +347,17 @@ export function installDictationShortcut(
 
   win.addEventListener("keydown", onKeyDown, true);
   win.addEventListener("keyup", onKeyUp, true);
+  win.addEventListener("click", onClick, true);
   win.addEventListener("blur", onBlur);
   // The controller waits for an open IME composition before it writes into the field (R6-S3).
   const stopComposition = trackComposition(win);
   return () => {
     win.removeEventListener("keydown", onKeyDown, true);
     win.removeEventListener("keyup", onKeyUp, true);
+    win.removeEventListener("click", onClick, true);
     win.removeEventListener("blur", onBlur);
     stopComposition();
+    heldSubmits.clear();
     keysHeld = false;
     dHeld = false;
     spaceHeld = false;

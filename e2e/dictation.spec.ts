@@ -6,7 +6,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, openSettingsGeneral } from "./helpers";
+import { gotoApp, openSettingsGeneral, registerGitProject, selectProject } from "./helpers";
 import { expandLaunch, harnessPicker, newTaskPanel } from "./launch-helpers";
 import { startGitHubStub, type GitHubStub } from "./github-stub";
 import { DICTATION_MODELS, type DictationModelId } from "../src/shared/dictation.ts";
@@ -1171,6 +1171,58 @@ test.describe("delivery to a task", () => {
     await expect(field).toHaveValue(`> ${reply}\n\nwhy does this fail`, { timeout: CONVERGE });
     await expect(pillOf(field)).toHaveCount(0);
     await expectMicReleased(page);
+  });
+
+  test("Send while recording: the recording stops and the message goes out once, with the dictated words, and the box is left empty", async ({ page, request, backend }) => {
+    const title = `dictation-send-${randomUUID().slice(0, 8)}`;
+    const taskId = await createTask(request, backend, title);
+    await startTaskRest(backend, taskId);
+    setHelper(backend, { text: "please add a test", ms: 600 });
+    await openApp(page, backend);
+    await openTask(page, title);
+    await expect(page.getByText(`fake response to: ${title}`)).toBeVisible({ timeout: CONVERGE });
+    const field = sendField(page);
+    const send = runPanel(page).getByRole("button", { name: "Send", exact: true });
+    await expect(send).toBeDisabled(); // nothing typed
+    const sent: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && /\/runs\/[^/]+\/input$/.test(new URL(r.url()).pathname)) sent.push(r.postData() ?? "");
+    });
+
+    await startTap(field);
+    await expect(send).toBeEnabled();
+    await page.waitForTimeout(700);
+    await send.click();
+    await expectMicReleased(page);
+    await expect.poll(() => sent.length, { timeout: CONVERGE }).toBe(1);
+    expect(sent[0]?.toLowerCase()).toContain("please add a test");
+    await expect(field).toHaveValue("", { timeout: CONVERGE });
+    await expect(pillOf(field)).toHaveCount(0);
+    await page.waitForTimeout(600); // nothing arrives late: no second send, no words left in the box
+    expect(sent.length).toBe(1);
+    await expect(field).toHaveValue("");
+    await expect(send).toBeDisabled();
+  });
+
+  test("Add to backlog while recording: the new task's prompt holds the dictated words", async ({ page, request, backend }) => {
+    const words = `spoken ${randomUUID().slice(0, 8)}`;
+    setHelper(backend, { text: words, ms: 600 });
+    const project = `dictation-launch-${randomUUID().slice(0, 8)}`;
+    await registerGitProject(backend, project);
+    await openApp(page, backend);
+    await selectProject(page, newTaskPanel(page), project);
+    const field = promptField(page);
+    await newTaskPanel(page).getByPlaceholder(/Short description/).fill("dictated launch");
+    await field.fill("Typed first.");
+    const before = await taskCount(request, backend);
+    await startTap(field);
+    await page.waitForTimeout(700);
+    await newTaskPanel(page).getByTestId("launch-backlog").click();
+    await expectMicReleased(page);
+    await expect.poll(() => taskCount(request, backend), { timeout: CONVERGE }).toBe(before + 1);
+    await expect(field).toHaveValue("", { timeout: CONVERGE });
+    const res = await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) });
+    expect(JSON.stringify(await res.json())).toContain(words);
   });
 
   test("Quote with voice is not offered while dictation is off", async ({ page, request, backend }) => {
