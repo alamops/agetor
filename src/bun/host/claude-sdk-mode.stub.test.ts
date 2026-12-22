@@ -34,6 +34,10 @@ type Case = Awaited<ReturnType<typeof startClaudeCase>>;
 
 const turns = (c: Case) => c.of("turn");
 const waitTurns = (c: Case, n: number, ms = 12_000) => waitUntil(() => turns(c).length >= n && turns(c), ms, `${n} turn record(s)`);
+/** The host's own record that Claude read `msg`. The stub logs a line before it writes it, so its log can be ahead of the host, and a Stop
+ *  sent in that gap rightly finds the message still unread and does not interrupt. */
+const waitRead = (c: Case, msg: string, ms = 12_000) =>
+  waitUntil(() => c.sdkEvents("read").some((e) => (e.msgs as string[]).includes(msg)), ms, `the host to see ${msg} read`);
 const waitSdk = (c: Case, ev: string, ms = 12_000) => waitUntil(() => c.sdkEvents(ev)[0], ms, `sdk ${ev}`);
 
 /** The user lines of a session file whose text mentions `needle`. */
@@ -450,7 +454,7 @@ describe("Stop follows P19, one test for each of its three cases", () => {
     const c = await startClaudeCase({ root: ROOT, name: "stop", claudeVersion: version, stub: { readDelayMs: 900 } });
     const m1 = uuid();
     await c.send("prompt", { msg: m1, text: HANG });
-    await waitUntil(() => c.stubOut().some((m) => m.type === "assistant"), 12_000, "the first turn to start");
+    await waitRead(c, m1);
     const m2 = uuid();
     await c.send("prompt", { msg: m2, text: "SECOND-MSG-TEXT" });
     return { c, m1, m2 };
@@ -486,8 +490,9 @@ describe("Stop follows P19, one test for each of its three cases", () => {
   for (const version of [null, "2.1.338"]) {
     t(`case 2, claude ${version ?? "of unknown version"} with nothing unread: a plain interrupt(), then close`, async () => {
       const c = await startClaudeCase({ root: ROOT, name: "stop2", claudeVersion: version });
-      await c.send("prompt", { msg: uuid(), text: HANG });
-      await waitUntil(() => c.stubOut().some((m) => m.type === "assistant"));
+      const msg = uuid();
+      await c.send("prompt", { msg, text: HANG });
+      await waitRead(c, msg);
       await c.send("stop");
       await c.host.done;
       expect(interrupts(c)).toEqual([{ subtype: "interrupt" }]); // no cancel_queued
@@ -510,8 +515,9 @@ describe("Stop follows P19, one test for each of its three cases", () => {
 
   t("the interrupt command ends the session the same way as stop", async () => {
     const c = await startClaudeCase({ root: ROOT, name: "intr", claudeVersion: "2.1.339" });
-    await c.send("prompt", { msg: uuid(), text: HANG });
-    await waitUntil(() => c.stubOut().some((m) => m.type === "assistant"));
+    const msg = uuid();
+    await c.send("prompt", { msg, text: HANG });
+    await waitRead(c, msg);
     await c.send("interrupt");
     await c.host.done;
     expect(stopEvent(c)).toMatchObject({ reason: "interrupt", interrupt: "cancel-queued" });

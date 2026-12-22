@@ -54,8 +54,10 @@ function policySource(): string {
   return src.slice(a, b);
 }
 
+const END_OF_LIST = "end of list";
 let driverBin: string | null = null;
-/** Compiles the policy region with a tiny driver once: `driver <word>...` prints the suppressed token strings, one per line, quoted. */
+/** Compiles the policy region with a tiny driver once: `driver <out file> <word>...` writes the suppressed token strings to the file, one
+ *  per line, in brackets, then END_OF_LIST. */
 function driver(): string {
   if (driverBin) return driverBin;
   if (CLANG === null) throw new Error("no clang++ (install the Xcode command line tools)");
@@ -73,14 +75,15 @@ function driver(): string {
       policySource(),
       "}",
       "int main(int argc, char ** argv) {",
-      "  if (argc == 2 && std::string(argv[1]) == \"--segment-start\") {",
-      '    for (const auto & t : segment_start_tokens()) printf("[%s]\\n", t.c_str());',
-      "    return 0;",
-      "  }",
+      "  if (argc < 2) return 2;",
+      '  FILE * out = fopen(argv[1], "w");',
+      "  if (!out) return 3;",
       "  std::vector<std::string> words;",
-      "  for (int i = 1; i < argc; i++) words.push_back(argv[i]);",
-      '  for (const auto & t : suppressed_nst_tokens(words)) printf("[%s]\\n", t.c_str());',
-      "  return 0;",
+      "  for (int i = 2; i < argc; i++) words.push_back(argv[i]);",
+      '  const bool start = words.size() == 1 && words[0] == "--segment-start";',
+      '  for (const auto & t : start ? segment_start_tokens() : suppressed_nst_tokens(words)) fprintf(out, "[%s]\\n", t.c_str());',
+      `  fputs("${END_OF_LIST}\\n", out);`,
+      "  return fclose(out) == 0 ? 0 : 4;",
       "}",
       "",
     ].join("\n"),
@@ -92,27 +95,25 @@ function driver(): string {
   return out;
 }
 
-/** The tokens the decoder may never START a segment with, whatever the accepted words are (R6-S1). */
-function segmentStartTokens(): string[] {
-  const r = Bun.spawnSync([driver(), "--segment-start"], { stdout: "pipe", stderr: "pipe" }); // spawn-exempt(test): runs the compiled policy
-  if (r.exitCode !== 0) throw new Error(`the driver failed: ${r.stderr.toString()}`);
-  return r.stdout
-    .toString()
-    .split("\n")
-    .filter((l) => l.length > 0)
-    .map((l) => l.slice(1, -1));
+let driverRuns = 0;
+/** Runs the driver and returns the whole list it wrote. The list goes through a file, not stdout: in CI on a Mac a run
+ *  that exited 0 once gave a list without `/`, which the policy can't do, so part of its output was most likely lost. A list without its
+ *  last line is an error of its own. */
+function runDriver(args: string[]): string[] {
+  const bin = driver();
+  const file = path.join(path.dirname(bin), `list-${(driverRuns += 1)}.txt`);
+  const r = Bun.spawnSync([bin, file, ...args], { stdout: "ignore", stderr: "pipe" }); // spawn-exempt(test): runs the compiled policy
+  if (r.exitCode !== 0) throw new Error(`the driver failed (exit ${r.exitCode}, signal ${r.signalCode ?? "none"}): ${r.stderr.toString()}`);
+  const lines = readFileSync(file, "utf8").split("\n").filter((l) => l.length > 0);
+  if (lines.pop() !== END_OF_LIST) throw new Error(`the driver's list is incomplete (${lines.length} lines read)`);
+  return lines.map((l) => l.slice(1, -1));
 }
 
+/** The tokens the decoder may never START a segment with, whatever the accepted words are (R6-S1). */
+const segmentStartTokens = (): string[] => runDriver(["--segment-start"]);
+
 /** What the helper suppresses when `words` are the accepted prompt words, as an array of token strings. */
-function suppressedFor(words: string[]): string[] {
-  const r = Bun.spawnSync([driver(), ...words], { stdout: "pipe", stderr: "pipe" }); // spawn-exempt(test): runs the compiled policy
-  if (r.exitCode !== 0) throw new Error(`the driver failed: ${r.stderr.toString()}`);
-  return r.stdout
-    .toString()
-    .split("\n")
-    .filter((l) => l.length > 0)
-    .map((l) => l.slice(1, -1));
-}
+const suppressedFor = (words: string[]): string[] => runDriver(words);
 
 /** whisper.cpp's own set, read from the vendored source the helper is built against: each `non_speech_tokens` entry and its
  * leading-space form, then ` -` and ` '`. */
