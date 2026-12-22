@@ -238,6 +238,11 @@ interface RunEntry {
   openedAt: number | null;
   /** The messages a run re-attached at boot carried then, until `sweepNeverSent` has asked which of them the host received. */
   unconfirmed: string[] | null;
+  /**
+   * Messages the host had not acknowledged when their sender stopped waiting. One leaves when the host takes it or, after a
+   * refusal, once it is back in the queue: until then the ones behind it wait (`gate`).
+   */
+  late: Set<string>;
   /** The last `turn` that left the run open for a message it had not read (rule 4). */
   held: Extract<HostRecord, { k: "turn" }> | null;
   /** Where this run's session id is saved (`/clear` gives the conversation a new one). */
@@ -603,7 +608,8 @@ export class SdkSession {
   }
 
   /**
-   * Claude's transcript shows it read one of our messages (P10: the transcript decides): it is `delivered` now, so the
+   * Claude read one of our messages: a line of its transcript shows it, or the host's `read` event says so (of several
+   * messages Claude runs together as one turn the transcript names only the last). It is `delivered` now, so the
    * queue stops showing it as "Sending" while Claude works on it. A message the host's Stop listed as unread stays as it is.
    */
   private onMessageRead(id: string): void {
@@ -1029,7 +1035,7 @@ export class SdkSession {
   }
 
   /** What holds a new message back, if anything: Stop is ending the host, the connection is down, or a card of this host is open (§7.4). */
-  gate(): "ok" | "stopping" | "reconnecting" | "card" {
+  gate(): "ok" | "stopping" | "reconnecting" | "card" | "unanswered" {
     if (this.disposed) return "ok";
     // A stopped run whose messages are still being put away holds the queue even after the host has ended: a new host must not
     // be handed a message that settlement is about to move.
@@ -1037,6 +1043,7 @@ export class SdkSession {
     if (this.stopping) return "stopping"; // the host only ends now: the message goes to the next one
     if (!this.client.connected) return "reconnecting";
     for (const info of hostCards.values()) if (info.session === this) return "card";
+    if (this.runs.some((r) => r.late.size > 0)) return "unanswered"; // a message is with the host, not acknowledged: the ones behind it keep their order
     return "ok";
   }
 
@@ -1087,6 +1094,7 @@ export class SdkSession {
       read: new Set(),
       openedAt: a.openedAt ?? null,
       unconfirmed: a.bootReplay === true ? [...(a.msgIds ?? [])] : null,
+      late: new Set(),
       held: null,
       onSessionId: a.onSessionId ?? null,
       slot: null,
@@ -1186,8 +1194,9 @@ export class SdkSession {
    * replaying a big log, the connection down) is not an end of anything: it resolves with `acked: false`, the message
    * stays waiting, and `settled` is the command itself, which the client sends again after every reconnect and the host
    * dedupes on its id. The caller stops waiting for it; no clock ends the host (§7.8, P21).
+   * `run` is the run that carries the message: it holds back the ones behind it meanwhile (`late`).
    */
-  async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[]; typed?: boolean }): Promise<{ acked: boolean; settled: Promise<void> }> {
+  async sendPrompt(run: RunEntry, a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[]; typed?: boolean }): Promise<{ acked: boolean; settled: Promise<void> }> {
     this.ownMessageIds.add(a.msg);
     // The images of a message are the image files its references block names; the host reads each without following links and the
     // path stays in the text, so a file it cannot attach changes nothing (§3.6).
@@ -1200,6 +1209,16 @@ export class SdkSession {
     });
     try {
       const outcome = await Promise.race([sending.then(() => "acked" as const), waited]);
+      if (outcome !== "acked") {
+        run.late.add(a.msg);
+        void sending.then(
+          () => {
+            run.late.delete(a.msg);
+            this.kick();
+          },
+          () => undefined, // refused: `settled`'s to handle, which puts the message back or ends the run
+        );
+      }
       return { acked: outcome === "acked", settled: sending };
     } finally {
       clearTimeout(timer);
@@ -1536,6 +1555,9 @@ export class SdkSession {
         this.wakeupCount = ev.count;
         this.noteHold();
         return;
+      case "read":
+        for (const id of ev.msgs) this.onMessageRead(id);
+        return;
       case "stop":
         this.stopUnread = ev.unread;
         this.stopSeen = true;
@@ -1756,9 +1778,13 @@ export class SdkSession {
       run.unconfirmed = null;
       if (!carried || run.settled || run.stopRequested) continue; // a stopped run's unread messages go to the tray
       let released = false;
+      let answered = false;
       // Newest first: each goes to the front, so they keep their order.
       for (const m of carried.reverse()) {
-        if (this.cmdMsgs.has(m) || run.read.has(m)) continue;
+        if (this.cmdMsgs.has(m) || run.read.has(m)) {
+          answered = run.late.delete(m) || answered;
+          continue;
+        }
         let row: Awaited<ReturnType<typeof queuedInputs.get>>;
         try {
           row = await queuedInputs.get(m).catch(() => queuedInputs.get(m)); // a busy database is asked once more
@@ -1788,6 +1814,7 @@ export class SdkSession {
           run.msgIds.delete(m);
         }
         released = true;
+        answered = run.late.delete(m) || answered;
       }
       if (released && run.held && [...run.msgIds].every((m) => m === run.firstMsg || run.read.has(m))) {
         await this.finishTurn(run, run.held);
@@ -1795,14 +1822,32 @@ export class SdkSession {
         this.noteIdle();
         this.noteTurn();
       }
+      if (answered && !run.settled) this.kick(); // a run that ended here sends the queue itself
     }
+  }
+
+  /**
+   * The host had not answered a folded message when its sender stopped waiting. The message stays `sending` on the run,
+   * whose turn may already carry it: put back in the queue, it would start a run of its own with an id the host has
+   * taken, which no turn ever answers. A refusal puts it back.
+   */
+  followLateFold(run: RunEntry, msg: string, settled: Promise<void>): void {
+    void settled.catch(
+      (e: unknown) => {
+        // A host that is over is `exit`'s or `onGone`'s to settle, with every message of the run.
+        if (this.disposed || this.ended || run.settled || e instanceof HostGoneError) return;
+        console.warn(`[claude-sdk-driver] the agent host did not take message ${msg}:`, e);
+        (run.unconfirmed ??= []).push(msg);
+        this.chain = this.chain.then(() => this.sweepNeverSent()).catch((err: unknown) => console.warn(`[claude-sdk-driver] putting message ${msg} back failed:`, err));
+      },
+    );
   }
 
   /** The message that started the run never reached this host: the same command goes to it, and it takes one id once. */
   private sendAgain(run: RunEntry, row: { id: string; raw: string; expanded: string; hidden: boolean; typed?: boolean }): void {
     // What the orchestrator sends for this row (`turnLineOf`).
     const text = row.hidden ? wrapHarnessStackContinuation(neutralizeHarnessStackContinuationTags(row.raw)) : row.expanded;
-    void this.sendPrompt({ msg: row.id, text, typed: row.typed === true && !row.hidden })
+    void this.sendPrompt(run, { msg: row.id, text, typed: row.typed === true && !row.hidden })
       .then((sent) => sent.settled)
       .catch(async (e: unknown) => {
         // A host that is over is `exit`'s or `onGone`'s to settle, where rule 7 starts the message again.
@@ -2490,9 +2535,10 @@ export function liveSdkSession(taskId: string): SdkSession | null {
 /**
  * What holds a message of this task back (§7.4): "reconnecting" (the host can't be told apart from gone: the message
  * stays in the queue), "card" (a question, permission or plan is open: the message waits for the answer), "stopping" (Stop
- * is ending the host: the message waits for the next one), or "ok".
+ * is ending the host: the message waits for the next one), "unanswered" (the host has not acknowledged an earlier message
+ * yet), or "ok".
  */
-export function sdkSendGate(taskId: string): "ok" | "stopping" | "reconnecting" | "card" {
+export function sdkSendGate(taskId: string): "ok" | "stopping" | "reconnecting" | "card" | "unanswered" {
   return sessions.get(taskId)?.gate() ?? "ok";
 }
 
@@ -2615,23 +2661,26 @@ export async function answerParkedAsk(taskId: string, id: string, answer: unknow
   }
 }
 
-/** Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). */
-export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[]; typed?: boolean }): Promise<{ runId: string } | null> {
+/**
+ * Fold a message into the run that is working: the host passes it to Claude, which reads it at its next step (F5). `acked`
+ * is false when the host has not answered within the wait: the message is the run's all the same (`followLateFold`), and
+ * the messages behind it wait until the host answers (`settled`). Rejects when the host refused it.
+ */
+export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: string; images?: string[]; typed?: boolean }): Promise<{ runId: string; acked: boolean; settled: Promise<void> } | null> {
   const s = liveSdkSession(taskId);
   const run = s?.currentRun();
   // Stop came between the gate and here: the caller puts the message back, and the gate holds it.
   if (!s || !run || s.gate() === "stopping") return null;
   run.msgIds.add(a.msg);
   try {
-    // Not answered within the wait: the message goes back to waiting (the caller holds the queue), and the same command, which the
-    // client keeps and the host dedupes on its id, is what the next try sends. The host is not touched.
-    const sent = await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images, typed: a.typed });
-    if (!sent.acked) throw new Error("the agent host did not answer in time");
+    // Not answered within the wait: the client keeps the command and sends it again after every reconnect; the host is not touched.
+    const sent = await s.sendPrompt(run, { msg: a.msg, text: a.text, images: a.images, typed: a.typed });
+    if (!sent.acked) s.followLateFold(run, a.msg, sent.settled);
+    return { runId: run.runId, ...sent };
   } catch (e) {
     run.msgIds.delete(a.msg);
     throw e;
   }
-  return { runId: run.runId };
 }
 
 /**
@@ -2657,7 +2706,7 @@ export function startRunOnLiveHost(
   return {
     agent,
     hostId: s.hostId,
-    deliver: () => s.sendPrompt({ msg: a.msg, text: a.text, images: a.images, typed: a.typed }),
+    deliver: () => s.sendPrompt(entry, { msg: a.msg, text: a.text, images: a.images, typed: a.typed }),
     abandon: async () => {
       await s.abandonRun(entry);
     },

@@ -279,6 +279,8 @@ class ClaudeSdkSession {
   /** Ids of our messages sent to Claude, and which of them it has not yet covered with a turn. */
   private readonly sent = new Set<string>();
   private readonly consumed = new Set<string>();
+  /** Ids of our messages a `read` event was written for. */
+  private readonly readNoted = new Set<string>();
   /** `sawRunning`: a `running` state was seen after the push. An id pushed while idle that never sees one was ignored (F4). */
   private readonly outstanding = new Map<string, { sawRunning: boolean }>();
 
@@ -477,6 +479,12 @@ class ClaudeSdkSession {
       case "auth_status":
         if (str(msg.error)) this.noteAuth("error", str(msg.error));
         return;
+      case "command_lifecycle": {
+        // Not in the SDK's types. `started`: Claude took the message off its queue, to start a turn or into the running one.
+        const id = str(msg.command_uuid);
+        if (id && str(msg.state) === "started") this.noteRead([id]);
+        return;
+      }
       case "assistant":
         return this.onAssistant(msg);
       case "result":
@@ -514,8 +522,20 @@ class ClaudeSdkSession {
     }
   }
 
+  /** Tell the core, once per message, which of ours Claude has read. Says nothing about `outstanding`: what Stop lists as unread does not change. */
+  private noteRead(ids: string[]): void {
+    const msgs = ids.filter((id) => this.sent.has(id) && !this.readNoted.has(id));
+    if (msgs.length === 0) return;
+    for (const id of msgs) this.readNoted.add(id);
+    this.sdkEvent({ ev: "read", msgs });
+  }
+
   private onAssistant(msg: Rec): void {
-    if (msg.parent_tool_use_id === null || msg.parent_tool_use_id === undefined) this.consume(strList(msg.user_message_uuids));
+    if (msg.parent_tool_use_id === null || msg.parent_tool_use_id === undefined) {
+      const ids = strList(msg.user_message_uuids);
+      this.consume(ids);
+      this.noteRead(ids);
+    }
     const err = str(msg.error);
     if (err && AUTH_ERRORS.has(err)) this.noteAuth("required", err);
     const content = isRec(msg.message) && Array.isArray(msg.message.content) ? msg.message.content : [];

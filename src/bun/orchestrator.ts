@@ -16755,12 +16755,11 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   if (foldRunId !== null) {
     const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
     if (!next) return "again";
-    let folded: { runId: string } | null = null;
+    let folded: Awaited<ReturnType<typeof foldIntoSdkRun>> = null;
     try {
       folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next), typed: next.typed && !next.hidden });
     } catch (err) {
-      // The host did not answer in time: the message waits (it may have taken it: its id is the command id, so a
-      // second send is the same command).
+      // The host refused the message (it recorded nothing of it), or is gone: it waits again.
       console.warn(`[agetor] the agent host did not take message ${next.id}:`, err);
       await requeue(next.id, { front: true }).catch(() => undefined);
       return "held";
@@ -16769,8 +16768,16 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       await requeue(next.id, { front: true }).catch(() => undefined); // the run ended meanwhile
       return "again";
     }
-    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
-    return { runId: folded.runId, delivered: true };
+    const { runId, acked, settled } = folded;
+    const echo = () => saveAndEmit({ runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
+    if (acked) {
+      await echo();
+      return { runId, delivered: true };
+    }
+    // Not answered yet: the messages behind it go once the host answers (`sdkSendGate`). Its bubble is written then too: a
+    // refused message is sent again, maybe by another run, which writes its own.
+    void settled.then(echo).catch(() => undefined);
+    return { runId, delivered: true, pending: true };
   }
 
   // M10: a run boot is still following has no session to fold into and must get no second run: the message waits for it.

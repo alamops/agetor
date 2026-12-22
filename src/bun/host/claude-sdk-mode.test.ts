@@ -559,6 +559,23 @@ describe("isBusy is false only with nothing running, open, listed, scheduled or 
     await s.h.stop();
   });
 
+  test("`read` names each of our messages once, when Claude takes it: from `command_lifecycle`, or from the reply's ids where that is missing", async () => {
+    const s = setup();
+    s.q.feed(init());
+    for (const m of ["m-1", "m-2", "m-3"]) void s.h.command({ type: "prompt", id: `c-${m}`, msg: m, text: "hi" } as never);
+    const life = (id: string, st: string): Rec => ({ type: "command_lifecycle", command_uuid: id, state: st });
+    s.q.feed(life("m-1", "queued"));
+    s.q.feed(life("m-1", "started"));
+    s.q.feed(life("not-ours", "started"));
+    s.q.feed({ type: "assistant", parent_tool_use_id: "sub", message: { content: [] }, user_message_uuids: ["m-3"] }); // a subagent's
+    s.q.feed({ type: "assistant", parent_tool_use_id: null, message: { content: [] }, user_message_uuids: ["m-1", "m-2"] });
+    s.q.feed(life("m-2", "completed"));
+    s.q.feed(state("idle"));
+    await waitUntil(() => s.sdk("state").length > 0);
+    expect(s.sdk("read").map((e) => e.msgs)).toEqual([["m-1"], ["m-2"]]);
+    await s.h.stop();
+  });
+
   test("an ambient background task does not keep the host busy; one of ours does", async () => {
     const s = setup();
     s.q.feed(init());
