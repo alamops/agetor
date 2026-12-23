@@ -78,13 +78,13 @@ A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on
 | Harness | Binary | How Agetor drives it | Default model | Install |
 | --- | --- | --- | --- | --- |
 | **Claude Code** | `claude` | The Claude Agent SDK driving your installed `claude` in an agent host, one per task (it uses your own login and subscription); output comes from Claude's own JSONL transcript | Opus 5.5 | `npm i -g @anthropic-ai/claude-code` |
-| **Codex** <sup>experimental</sup> | `codex` | `codex exec --json` for each turn in an agent host; the conversation resumes by thread id | GPT-6.1 Sol | `npm i -g @openai/codex` |
-| **Cursor** <sup>experimental</sup> | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) in an agent host; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
-| **Gemini CLI** <sup>experimental</sup> | `gemini` | `stream-json` headless mode for each turn in an agent host; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
+| **Codex** | `codex` | `codex exec --json` for each turn in an agent host; the conversation resumes by thread id | GPT-6.1 Sol | `npm i -g @openai/codex` |
+| **Cursor** | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) in an agent host; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
+| **Gemini CLI** | `gemini` | `stream-json` headless mode for each turn in an agent host; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
 | **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
-| **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
+| **Antigravity** | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
 | **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn in an agent host, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
-| **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
+| **OpenCode** | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
 | **Rovo CLI** <sup>experimental</sup> | `rovo` | `rovo acp` in an agent host for each turn, with [permission cards and session loading](#rovo-cli-notes) | Rovo CLI’s configured model | [Install the standalone CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) and run `rovo login` |
 
 Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity, OpenCode and Rovo CLI turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and, when available, its sign-in status, and give an install hint if it isn't.
@@ -566,7 +566,7 @@ The type checker catches most of the tables, and the dispatch functions end in a
 
 ## Roadmap
 
-- Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI from experimental to stable.
+- Graduating fx, GitHub Copilot and Rovo CLI from experimental to stable.
 - More harnesses as new agent CLIs mature.
 
 Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).

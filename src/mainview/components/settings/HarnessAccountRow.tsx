@@ -20,7 +20,7 @@ import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInFie
  *  everywhere a harness/template kind is shown. Remove a kind from this list
  *  when it graduates to stable. The label is display only: nothing in the core
  *  or the CLI reads it. */
-const EXPERIMENTAL_KINDS: readonly AgentKind[] = ["codex", "cursor", "gemini", "antigravity", "fx", "opencode", "copilot", "rovo"];
+const EXPERIMENTAL_KINDS: readonly AgentKind[] = ["fx", "copilot", "rovo"];
 
 export function isExperimentalKind(kind: AgentKind): boolean {
   return EXPERIMENTAL_KINDS.includes(kind);
