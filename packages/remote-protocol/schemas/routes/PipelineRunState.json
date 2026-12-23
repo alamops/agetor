@@ -435,6 +435,10 @@
             "string",
             "null"
           ]
+        },
+        "carried": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [
@@ -568,11 +572,34 @@
             "string",
             "null"
           ]
+        },
+        "sendBack": {
+          "$ref": "#/definitions/PipelineSendBack"
         }
       },
       "required": [
         "stepId",
         "arrivals"
+      ],
+      "additionalProperties": false
+    },
+    "PipelineSendBack": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "enum": [
+            "user",
+            "orchestrator"
+          ]
+        }
+      },
+      "required": [
+        "message",
+        "by"
       ],
       "additionalProperties": false
     },
@@ -644,6 +671,16 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "sendBack": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/PipelineSendBack"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "responseKind": {
