@@ -59,13 +59,35 @@ const task = (workdir: string, over: Partial<Task> = {}): Task => ({
 }) as Task;
 
 /** Another program's worktree of `repo`, as it is in the middle of `git worktree add`. `finish` is the rest of the add. */
-function halfMadeWorktree(repo: string): { finish: () => void } {
+function halfMadeWorktree(repo: string): { finish: () => void; finishInShell: string } {
   git(["worktree", "add", "-q", "-b", "other", path.join(ROOT, `other-${(seq += 1)}`)], repo);
   const id = git(["-C", path.join(ROOT, `other-${seq}`), "rev-parse", "--path-format=absolute", "--git-dir"], repo);
   const file = path.join(id, "commondir");
   const whole = readFileSync(file);
   writeFileSync(file, "");
-  return { finish: () => writeFileSync(file, whole) };
+  return { finish: () => writeFileSync(file, whole), finishInShell: `echo "${whole.toString().trim()}" > "${file}"` };
+}
+
+/** Runs the shell line `then` once, after the first `git worktree add` of `during` lost the race and before its leftover branch is deleted. */
+async function afterFirstLostTry<T>(then: string, during: () => Promise<T>): Promise<T> {
+  const bin = path.join(ROOT, `bin-${(seq += 1)}`);
+  mkdirSync(bin);
+  const done = path.join(bin, "done");
+  writeFileSync(path.join(bin, "git"), `#!/bin/sh
+REAL="${REAL_GIT}"
+if [ "$1 $2" = "update-ref -d" ] && mkdir "${done}" 2>/dev/null; then ${then}; fi
+exec "$REAL" "$@"
+`);
+  chmodSync(path.join(bin, "git"), 0o755);
+  const before = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${before}`;
+  try {
+    const result = await during();
+    expect(existsSync(done)).toBe(true);
+    return result;
+  } finally {
+    process.env.PATH = before;
+  }
 }
 
 /** Finishes that add while the retries of `during` are waiting. */
@@ -82,7 +104,7 @@ test("git's words for the race are recognized in any language and with either sl
   expect(isWorktreeRaceError("fatal: failed to read .git/worktrees/1c09-a8/commondir: Undefined error: 0")).toBe(true);
   expect(isWorktreeRaceError("Preparing worktree (new branch 'x')\nfatal: falha ao ler worktrees/a/commondir: Success")).toBe(true);
   expect(isWorktreeRaceError("fatal: failed to read C:\\r\\.git\\worktrees\\a\\commondir: No error")).toBe(true);
-  expect(isWorktreeRaceError("fatal: a branch named 'worktrees/commondir' already exists")).toBe(false);
+  expect(isWorktreeRaceError("fatal: a branch named 'worktrees/a/commondir' already exists")).toBe(false);
   expect(isWorktreeRaceError("fatal: '/x/worktrees/a' already exists")).toBe(false);
 });
 
@@ -97,21 +119,31 @@ describe("while another program is adding a worktree", () => {
     expect(git(["branch", "--list", "task/*"], repo).split("\n")).toHaveLength(1);
   });
 
-  test("a branch another program made meanwhile under that name is not taken over", async () => {
+  // The stand-in is a shell script.
+  test.skipIf(IS_WINDOWS)("a branch another program moved meanwhile under that name stays as it is, and the task takes the next free name", async () => {
     const repo = makeRepo();
     const base = git(["rev-parse", "HEAD"], repo);
+    const theirs = git(["commit-tree", "-p", base, "-m", "theirs", `${base}^{tree}`], repo);
     const half = halfMadeWorktree(repo);
     const t = task(repo, { baseRef: base });
-    // The failed add leaves the branch behind; moving it is what someone else's branch of that name looks like.
-    const moved = (async () => {
-      while (!existsSync(path.join(repo, ".git", "refs", "heads", ...t.branch!.split("/")))) await Bun.sleep(1);
-      const theirs = git(["commit-tree", "-p", base, "-m", "theirs", `${base}^{tree}`], repo);
-      git(["update-ref", `refs/heads/${t.branch}`, theirs], repo);
-      half.finish();
-    })();
-    const made = await wt.prepareWorkdir(t);
-    await moved;
-    expect("error" in made && isWorktreeRaceError(made.error)).toBe(true);
+    const made = await afterFirstLostTry(`"$REAL" update-ref "refs/heads/${t.branch}" ${theirs}; ${half.finishInShell}`, () => wt.prepareWorkdir(t));
+    if ("error" in made) throw new Error(made.error);
+    expect(made.branch).toBe(`${t.branch}-2`);
+    expect(git(["rev-parse", "HEAD"], made.cwd)).toBe(base);
+    expect(git(["rev-parse", t.branch!], repo)).toBe(theirs);
+  });
+
+  test.skipIf(IS_WINDOWS)("a HEAD that moves between two tries does not cost the task its name", async () => {
+    const repo = makeRepo();
+    const base = git(["rev-parse", "HEAD"], repo);
+    const second = git(["commit-tree", "-p", base, "-m", "second", `${base}^{tree}`], repo);
+    const half = halfMadeWorktree(repo);
+    const t = task(repo);
+    const made = await afterFirstLostTry(`"$REAL" update-ref refs/heads/main ${second}; ${half.finishInShell}`, () => wt.prepareWorkdir(t));
+    if ("error" in made) throw new Error(made.error);
+    expect(git(["rev-parse", "HEAD"], repo)).toBe(second);
+    expect(made.branch).toBe(t.branch);
+    expect(git(["rev-parse", "HEAD"], made.cwd)).toBe(base);
   });
 
   test("the branch of a deleted task is really deleted", async () => {
@@ -134,8 +166,10 @@ describe("while another program is adding a worktree", () => {
     const repo = makeRepo();
     halfMadeWorktree(repo);
     const started = performance.now();
-    const made = await wt.prepareWorkdir(task(repo));
+    const t = task(repo);
+    const made = await wt.prepareWorkdir(t);
     expect("error" in made && isWorktreeRaceError(made.error)).toBe(true);
+    expect(existsSync(path.join(repo, ".git", "refs", "heads", ...t.branch!.split("/")))).toBe(false);
     expect(performance.now() - started).toBeGreaterThanOrEqual(WORKTREE_RACE_WAITS_MS.reduce((a, b) => a + b, 0) - 5);
   });
 });

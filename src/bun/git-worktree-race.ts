@@ -9,8 +9,11 @@
  * same repository at any time, so the commands that can hit it are also run again.
  */
 
-/** The path alone: the words around it are in the user's language. A worktree's folder name never holds a slash. */
-const COMMONDIR = /worktrees[\\/][^\\/\n]+[\\/]commondir\b/;
+/**
+ * The path and the colon before the system's reason: the words around them are in the user's language. A worktree's folder name
+ * never holds a slash, and a branch name never a colon, so a message about a branch called `worktrees/a/commondir` is not this.
+ */
+const COMMONDIR = /worktrees[\\/][^\\/\n]+[\\/]commondir: /;
 
 /** Whether git failed only because another git command was adding or removing a worktree. */
 export function isWorktreeRaceError(stderr: string): boolean {

@@ -1757,7 +1757,7 @@ async function materializeRepoWorktree(
     if (branchExists) {
       created = await git(["worktree", "add", wt, branch], root);
     } else if (branchSource === "existing") {
-      created = await addWorktreeOnNewBranch(root, wt, branch, `origin/${branch}`, ["--track"]);
+      created = await addWorktreeOnNewBranch(root, wt, branch, `origin/${branch}`, { track: true });
     } else {
       // A re-attach (the task materialized before) whose branch was deleted by
       // hand: the branch comes back fresh from base, without the previous
@@ -1972,33 +1972,31 @@ async function withRepoWorktreeLock<T>(root: string, fn: () => Promise<T>): Prom
 /**
  * `git worktree add -b <branch> <wt> <start>`, run again when it lost the race
  * `git-worktree-race.ts` describes. Git creates the branch before it reads the
- * other worktrees, so the failed run can leave it behind and the same command
- * would then say the name is taken: the next run attaches to it instead, but
- * only while it still points at `start`, so another program's branch of that
- * name is never taken over.
+ * other worktrees, so a run that lost can leave it behind, and the next one
+ * would then say the name is taken. That leftover is deleted first, by a
+ * compare-and-delete: a branch another program has moved in the meantime stays,
+ * and the name counts as taken, as it would without a race.
  */
 async function addWorktreeOnNewBranch(
   root: string,
   wt: string,
   branch: string,
   start: string,
-  flags: string[] = [],
+  opts: { track?: boolean } = {},
 ): Promise<GitResult> {
-  let args = ["worktree", "add", ...flags, "-b", branch, wt, start];
-  let failed: GitResult | null = null;
+  // Resolved once, so a HEAD that moves between two runs changes neither where
+  // the branch starts nor what the leftover is compared with.
+  const resolved = await git(["rev-parse", "--verify", "--quiet", `${start}^{commit}`], root, 5_000);
+  const sha = resolved.ok ? resolved.stdout : null;
+  // `--track` needs the remote branch's name, not its commit.
+  const args = opts.track
+    ? ["worktree", "add", "--track", "-b", branch, wt, start]
+    : ["worktree", "add", "-b", branch, wt, sha ?? start];
   return retryWorktreeRace(async () => {
-    if (failed) {
-      const [tip, from] = await Promise.all([
-        git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], root, 5_000),
-        git(["rev-parse", "--verify", "--quiet", `${start}^{commit}`], root, 5_000),
-      ]);
-      if (tip.ok) {
-        if (tip.stdout !== from.stdout) return failed;
-        args = ["worktree", "add", wt, branch];
-      }
-    }
     const res = await gitOnce(args, root);
-    if (!res.ok && isWorktreeRaceError(res.stderr)) failed = res;
+    if (sha && isWorktreeRaceError(raceStderr(res))) {
+      await git(["update-ref", "-d", `refs/heads/${branch}`, sha], root, 5_000);
+    }
     return res;
   }, raceStderr);
 }
