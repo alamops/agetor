@@ -59,13 +59,13 @@ const task = (workdir: string, over: Partial<Task> = {}): Task => ({
 }) as Task;
 
 /** Another program's worktree of `repo`, as it is in the middle of `git worktree add`. `finish` is the rest of the add. */
-function halfMadeWorktree(repo: string): { finish: () => void; finishInShell: string } {
+function halfMadeWorktree(repo: string): { file: string; finish: () => void; finishInShell: string } {
   git(["worktree", "add", "-q", "-b", "other", path.join(ROOT, `other-${(seq += 1)}`)], repo);
   const id = git(["-C", path.join(ROOT, `other-${seq}`), "rev-parse", "--path-format=absolute", "--git-dir"], repo);
   const file = path.join(id, "commondir");
   const whole = readFileSync(file);
   writeFileSync(file, "");
-  return { finish: () => writeFileSync(file, whole), finishInShell: `echo "${whole.toString().trim()}" > "${file}"` };
+  return { file, finish: () => writeFileSync(file, whole), finishInShell: `echo "${whole.toString().trim()}" > "${file}"` };
 }
 
 /** Runs the shell line `then` once, after the first `git worktree add` of `during` lost the race and before its leftover branch is deleted. */
@@ -144,6 +144,23 @@ describe("while another program is adding a worktree", () => {
     expect(git(["rev-parse", "HEAD"], repo)).toBe(second);
     expect(made.branch).toBe(t.branch);
     expect(git(["rev-parse", "HEAD"], made.cwd)).toBe(base);
+  });
+
+  // The hook is a shell script.
+  test.skipIf(IS_WINDOWS)("a finished checkout whose post-checkout hook lost the race keeps its branch", async () => {
+    const repo = makeRepo();
+    const hook = path.join(repo, ".git", "hooks", "post-checkout");
+    mkdirSync(path.dirname(hook), { recursive: true });
+    // The add itself must not lose it: the hook empties the file, as another add starting just then would.
+    const half = halfMadeWorktree(repo);
+    half.finish();
+    writeFileSync(hook, `#!/bin/sh\n: > "${half.file}"\n"${REAL_GIT}" worktree list >/dev/null || exit 1\n`);
+    chmodSync(hook, 0o755);
+    const t = task(repo);
+    const made = await wt.prepareWorkdir(t);
+    half.finish();
+    expect("error" in made && isWorktreeRaceError(made.error)).toBe(true);
+    expect(git(["branch", "--list", "--format=%(refname:short)", t.branch!], repo)).toBe(t.branch!);
   });
 
   test("the branch of a deleted task is really deleted", async () => {

@@ -1992,13 +1992,17 @@ async function addWorktreeOnNewBranch(
   const args = opts.track
     ? ["worktree", "add", "--track", "-b", branch, wt, start]
     : ["worktree", "add", "-b", branch, wt, sha ?? start];
+  // A checkout that is there means git was done, and its `post-checkout` hook
+  // is what failed: the branch is in use, and there is nothing to run again.
+  let checkedOut = false;
   return retryWorktreeRace(async () => {
     const res = await gitOnce(args, root);
-    if (sha && isWorktreeRaceError(raceStderr(res))) {
-      await git(["update-ref", "-d", `refs/heads/${branch}`, sha], root, 5_000);
+    if (isWorktreeRaceError(raceStderr(res))) {
+      checkedOut = await hasGitEntry(wt);
+      if (sha && !checkedOut) await git(["update-ref", "-d", `refs/heads/${branch}`, sha], root, 5_000);
     }
     return res;
-  }, raceStderr);
+  }, (res) => (checkedOut ? "" : raceStderr(res)));
 }
 
 /**
