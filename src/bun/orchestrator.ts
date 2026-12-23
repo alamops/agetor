@@ -9813,10 +9813,10 @@ export type SendInputResult =
 
 /**
  * `SendInputResult.busy` — set ONLY by an idle-only send (`opts.onlyIfIdle`
- * or `opts.verbatim` on {@link sendInput}) that was refused because the task
+ * `opts.verbatim` or `opts.onlyKind` on {@link sendInput}) that was refused because the task
  * still had a live run (or, for claude, a turn in flight / queued / awaiting a
- * continuation's content), or, verbatim only, because an account switch would
- * have held it. A busy refusal has no side effects: no run row, no `user` event,
+ * continuation's content), or, verbatim and `onlyKind` only, because an account
+ * switch would have held it. A busy refusal has no side effects: no run row, no `user` event,
  * no queue entry, no steer, no backlog stash, no un-archive. The pipeline
  * runner asks for this for its handoff reminder (a reminder sent into a
  * working session is folded into a turn that would have produced the handoff
@@ -10030,7 +10030,8 @@ export interface SendInputOptions {
   typed?: boolean;
   /**
    * Refuse unless the task is still on this kind of agent. For a message only that agent can make sense of: an answer
-   * to its question, or the approval of its plan. Any other message goes to whatever agent the task is on.
+   * to its question, or the approval of its plan. Any other message goes to whatever agent the task is on. It implies
+   * `onlyIfIdle`, and an account move does not hold it either: a message that waits follows the task to its next agent.
    */
   onlyKind?: Exclude<AgentKind, "claude-code">;
 }
@@ -10053,7 +10054,7 @@ async function sendInputWith(
   internal: SendInputInternal,
 ): Promise<SendInputResult> {
   const verbatim = opts.verbatim === true;
-  const onlyIfIdle = opts.onlyIfIdle === true || verbatim;
+  const onlyIfIdle = opts.onlyIfIdle === true || verbatim || opts.onlyKind !== undefined;
   const run = await runs.get(runId);
   if (!run) return { delivered: false, reason: "run not found" };
   const task = await tasks.get(run.taskId);
@@ -10191,7 +10192,7 @@ async function sendInputInner(
   // retried once the switch settles (review S3).
   if (switchNowTaskIds.has(row.task_id)) {
     // A held message is delivered, or stashed, as a typed one.
-    if (verbatim) return idleOnlyBusyResult();
+    if (verbatim || onlyKind !== undefined) return idleOnlyBusyResult();
     // The claim belongs to "Switch to next account" (idle or at turn end):
     // hold the message like a swap window does and deliver it after the move
     // (a pipeline handoff reminder must not be refused and block its step).
@@ -10218,7 +10219,7 @@ async function sendInputInner(
   // Writing one here too (on the OLD/displaced run) duplicated the message
   // once the drain sent it on the successor.
   if (swapWindowTaskIds.has(row.task_id)) {
-    if (verbatim) return idleOnlyBusyResult();
+    if (verbatim || onlyKind !== undefined) return idleOnlyBusyResult();
     const heldRunId = (await tasks.get(row.task_id))?.runId ?? task.runId;
     if (!heldRunId) return { delivered: false, reason: "the task is starting" };
     // Only agetor's own hidden remainder can arrive here wrapped (the S1

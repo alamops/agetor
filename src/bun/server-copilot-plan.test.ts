@@ -416,6 +416,22 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not deliv
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plan is not approved on a task that moved to another agent, and is once the task is back", async () => {
+  const { id, workdir, task } = await newPlannedTask({ mode: "plan" });
+  const planId = task.plans[0]!.id;
+  tasks.update(id, { agent: "cursor" });
+  const refused = await approve(id, planId);
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toContain("GitHub Copilot wrote this plan");
+  expect(tasks.get(id)).toMatchObject({ mode: "plan", plans: [{ status: "pending" }] });
+  expect(runs.listForTask(id)).toHaveLength(1);
+  expect(readdirSync(workdir)).not.toContain(".cursor");
+  tasks.update(id, { agent: "copilot" });
+  expect((await approve(id, planId)).status).toBe(200);
+  expect(tasks.get(id)!.plans[0]!.status).toBe("approved");
+  await deleteWhenSettled(id);
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a concurrent approve of the same plan is refused and the approval is sent once", async () => {
   const { id, task } = await newPlannedTask();
   const plan = task.plans[0]!;

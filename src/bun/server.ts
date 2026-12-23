@@ -8688,8 +8688,11 @@ export function startApiServer(
               // The task may have moved to another agent since. The answer is
               // Cursor's alone, so it waits for the task to come back, and a
               // Skip closes the card with nobody to tell.
-              const asked = pending.delivery === "restart-followup" ? await tasks.get(pending.taskId) : null;
-              const askerGone = asked !== null && (await harnesses.getByIdOrKind(asked.agent))?.kind !== "cursor";
+              const cursorLeft = async (): Promise<boolean> => {
+                const asked = await tasks.get(pending.taskId);
+                return asked !== null && (await harnesses.getByIdOrKind(asked.agent))?.kind !== "cursor";
+              };
+              const askerGone = pending.delivery === "restart-followup" && await cursorLeft();
               if (askerGone && body.skip !== true) {
                 return json(
                   { error: "Cursor asked this, and the task is on another agent now. Switch it back to Cursor to answer, or skip the question." },
@@ -8702,13 +8705,15 @@ export function startApiServer(
                 // card to the follow-up, and then a skipped write would
                 // report a message that was never sent. A follow-up sends
                 // first. A card that is still live completes the RPC now.
-                if (pending.delivery === "restart-followup" && !askerGone) {
-                  const refused = await sendRestart(CURSOR_ASK_SKIP_FOLLOWUP);
-                  if (refused) return refused;
+                if (pending.delivery === "restart-followup") {
+                  const refused = askerGone ? null : await sendRestart(CURSOR_ASK_SKIP_FOLLOWUP);
+                  // The task can also leave Cursor while the send is under way, which refuses it.
+                  const left = askerGone || (refused !== null && await cursorLeft());
+                  if (refused && !left) return refused;
+                  if (left) recordResult(CURSOR_ASK_SKIP_FOLLOWUP);
                   const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
-                  return json({ ok, delivery: "message" as const }, { headers: corsHeaders(req) });
+                  return json({ ok, ...(left ? {} : { delivery: "message" as const }) }, { headers: corsHeaders(req) });
                 }
-                if (askerGone) recordResult(CURSOR_ASK_SKIP_FOLLOWUP);
                 const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
                 return json({ ok }, { headers: corsHeaders(req) });
               }
@@ -9267,8 +9272,18 @@ export function startApiServer(
             // user's repo): the effective plan always rides inline in the
             // approval message and the plan record keeps `filePath: null`.
             // Cursor keeps its `.cursor/plans/*.plan.md` file, unchanged.
-            const isCopilot = (await harnesses.getByIdOrKind(task.agent))?.kind === "copilot";
+            const taskKind = (await harnesses.getByIdOrKind(task.agent))?.kind;
+            const isCopilot = taskKind === "copilot";
             const agentLabel = isCopilot ? "GitHub Copilot" : "cursor";
+            // The approval refers to a plan only its writer has in its conversation. Checked before the plan file is written.
+            const plannedBy = await runs.get(plan.runId);
+            const writer = plannedBy ? await harnesses.getByIdOrKind(plannedBy.agent) : null;
+            if (writer && writer.kind !== taskKind) {
+              return json(
+                { error: `${writer.label} wrote this plan, and the task is on another agent now. Switch it back to approve the plan.` },
+                { status: 409, headers: corsHeaders(req) },
+              );
+            }
             let relPath: string | null = null;
             let message: string;
             if (isCopilot) {

@@ -175,6 +175,25 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a message after the task moved to another 
     }, 60_000);
   }
 
+  test("a message meant for one kind of agent does not wait behind a running turn", async () => {
+    const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
+    const { queuedInputs, runs } = await import("./db.ts");
+    const created = await createTask({ title: "busy", prompt: "hello", agent: "codex", workdir: DATA_DIR, isolation: "none", model: "fake-model", effort: "low" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    try {
+      const started = await startTask(id);
+      if ("error" in started) throw new Error(started.error);
+      expect(runs.get(started.runId)?.status).toBe("running");
+      expect(await sendInput(started.runId, "the answer", { onlyKind: "codex" })).toMatchObject({ delivered: false, busy: true });
+      expect(queuedInputs.list(id).some((m) => m.raw === "the answer")).toBe(false);
+      await lastSettled(id);
+      expect(runs.listForTask(id)).toHaveLength(1);
+    } finally {
+      await deleteTask(id).catch(() => {});
+    }
+  }, 60_000);
+
   test("a message meant for one kind of agent is refused once the task has left it", async () => {
     const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
     const { tasks } = await import("./db.ts");

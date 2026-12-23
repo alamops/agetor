@@ -648,6 +648,47 @@ test("a restart follow-up on a task that moved to another agent is not answered 
   expect(runs.eventsForTask("t-moved").map((e) => e.stream)).toEqual(["tool_result"]);
 });
 
+// The switch lands after each read of the task that a Skip makes, in turn.
+test("a skip closes the card whenever the task leaves Cursor during it", async () => {
+  const { __testing, registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
+  const { queuedInputs, tasks } = await import("./db.ts");
+  __testing.reset();
+  const realGet = tasks.get;
+  let silent = 0;
+  for (let nth = 1; nth <= 12; nth += 1) {
+    const id = `t-skip-race-${nth}`;
+    await seedCursorTask(id, `run-skip-race-${nth}`);
+    const registered = registerCursorAskQuestions({
+      taskId: id,
+      runId: `run-skip-race-${nth}`,
+      toolCallId: `call-skip-race-${nth}`,
+      delivery: "restart-followup",
+      questions: [{ id: "q1", prompt: "Which?", options: [{ id: "a", label: "Alpha" }] }],
+    });
+    let reads = 0;
+    tasks.get = ((taskId: string) => {
+      const task = realGet.call(tasks, taskId);
+      if (taskId === id && (reads += 1) === nth) tasks.update(id, { agent: "opencode" });
+      return task;
+    }) as typeof tasks.get;
+    try {
+      const res = await fetch(url(`/ask-questions/${registered.id}/answer`), {
+        method: "POST", headers: authHeaders(), body: JSON.stringify({ skip: true }),
+      });
+      const body = (await res.json()) as { ok?: boolean; delivery?: string };
+      expect({ nth, status: res.status, ok: body.ok }).toEqual({ nth, status: 200, ok: true });
+      expect(listPendingForTask(id)).toHaveLength(0);
+      if (body.delivery === undefined) {
+        silent += 1;
+        expect(queuedInputs.list(id)).toHaveLength(0);
+      }
+    } finally {
+      tasks.get = realGet;
+    }
+  }
+  expect(silent).toBeGreaterThan(1);
+});
+
 test("a second submit while the restart follow-up is in flight is 409", async () => {
   const { __testing, registerCursorAskQuestions } = await import("./interactions.ts");
   __testing.reset();
