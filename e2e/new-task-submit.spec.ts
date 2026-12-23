@@ -110,7 +110,7 @@ test.describe("New Task panel submit", () => {
     await gotoApp(page, freshBackend.bootBase);
     const panel = newTaskPanel(page);
     await expect(runTaskButton(panel)).toBeDisabled();
-    await expect(panel.getByTestId("launch-run-blocked-reason")).toContainText("Add a title, a prompt and a project");
+    await expect(panel.getByTestId("launch-run-blocked-reason")).toContainText("Add a title, a prompt and a repo or folder");
     await expect(backlogButton(panel)).toBeDisabled();
   });
 });

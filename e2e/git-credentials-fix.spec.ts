@@ -60,7 +60,7 @@ for (const theme of ["light", "dark"] as const) {
     await gotoApp(page, backend.bootBase);
     await page.getByRole("button", { name: "Git", exact: true }).click();
     const git = page.getByRole("dialog").first();
-    const projectSelect = git.getByRole("combobox", { name: "Project" });
+    const projectSelect = git.getByRole("combobox", { name: "Repository" });
     await expect(projectSelect).toBeVisible({ timeout: CONVERGE });
     if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir! });
 

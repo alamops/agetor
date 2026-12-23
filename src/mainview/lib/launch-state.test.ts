@@ -219,14 +219,14 @@ describe("launchGate", () => {
   test("the reason names only what is missing", () => {
     expect(launchGate({ ...ok, title: " " }).runBlockedReason).toBe("Add a title");
     expect(launchGate({ ...ok, prompt: "" }).runBlockedReason).toBe("Add a prompt");
-    expect(launchGate({ ...ok, reposCount: 0 }).runBlockedReason).toBe("Add a project");
+    expect(launchGate({ ...ok, reposCount: 0 }).runBlockedReason).toBe("Add a repo or folder");
     expect(launchGate({ ...ok, title: "", prompt: "" }).runBlockedReason).toBe("Add a title and a prompt");
-    expect(launchGate({ ...ok, title: "", prompt: "", reposCount: 0 }).runBlockedReason).toBe("Add a title, a prompt and a project");
+    expect(launchGate({ ...ok, title: "", prompt: "", reposCount: 0 }).runBlockedReason).toBe("Add a title, a prompt and a repo or folder");
   });
   test("the dialogs don't need a title", () => {
     expect(launchGate({ ...ok, title: "", requireTitle: false }).canRun).toBe(true);
     expect(launchGate({ ...ok, title: "", requireTitle: false, prompt: "" }).runBlockedReason).toBe("Add a prompt");
-    expect(launchGate({ ...ok, title: "", requireTitle: false, prompt: "", reposCount: 0 }).runBlockedReason).toBe("Add a prompt and a project");
+    expect(launchGate({ ...ok, title: "", requireTitle: false, prompt: "", reposCount: 0 }).runBlockedReason).toBe("Add a prompt and a repo or folder");
   });
   test("an invalid worktree or an oversize prompt blocks both", () => {
     expect(launchGate({ ...ok, worktreeValid: false })).toMatchObject({ canRun: false, canBacklog: false });

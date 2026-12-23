@@ -214,7 +214,7 @@ async function openGitDialog(page: Page): Promise<Locator> {
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
 
-  const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
   await expect(projectSelect).toBeVisible();
   if ((await projectSelect.inputValue()) !== projectDir) {
     await projectSelect.selectOption({ value: projectDir });
@@ -234,7 +234,7 @@ async function openResolveConflictsDialog(page: Page): Promise<Locator> {
   const gitDialog = page.getByRole("dialog");
   await expect(gitDialog).toBeVisible();
 
-  const projectSelect = gitDialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = gitDialog.getByRole("combobox", { name: "Repository" });
   const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agetor", exact: true });
   await expect(projectSelect.or(resolveButton).first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -788,7 +788,7 @@ test.describe("Resolve with Agetor dialog", () => {
     await page.getByRole("button", { name: "Git", exact: true }).click();
     const gitDialog = page.getByRole("dialog");
     await expect(gitDialog).toBeVisible();
-    const projectSelect = gitDialog.getByRole("combobox", { name: "Project" });
+    const projectSelect = gitDialog.getByRole("combobox", { name: "Repository" });
     await expect(projectSelect).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir });
     await gitDialog.getByRole("button", { name: `#${PR_NUMBER} ${PR_TITLE}` }).click();

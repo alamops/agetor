@@ -169,7 +169,7 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     // "All harnesses" is the MultiSearchSelect trigger's empty-state label
     // (KanbanFilters.tsx) — a plain <button>, not inside the New Task panel,
     // so no extra scoping is needed. The New Task panel's own placeholder
-    // "Search projects…" is the Select Projects dialog's own search box; the
+    // "Search repos and folders…" is the Select Projects dialog's own search box; the
     // Kanban filter bar has a repo filter with the same placeholder, which is
     // why this spec never asserts on that placeholder unscoped.
     const harnessTrigger = page.getByRole("button", { name: "All harnesses", exact: true });

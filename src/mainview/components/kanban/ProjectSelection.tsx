@@ -98,7 +98,7 @@ export function SelectProjectsButton({ label, onClick, locked = false, disabled 
       title={
         locked
           ? "The PR's repository is fixed for this task."
-          : "Pick one or more projects and the branch each one starts from (with Pull and Fetch)."
+          : "Pick one or more repos or folders and the branch each one starts from (with Pull and Fetch)."
       }
       className={cn(
         "flex h-9 w-full items-center gap-2 rounded-md border border-input bg-background px-3 py-1 text-left text-sm shadow-sm",

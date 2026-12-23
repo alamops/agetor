@@ -71,7 +71,7 @@ interface Props {
 
 const STEP_LABEL: Record<OnboardingStepId, string> = {
   harness: "Connect a coding agent",
-  project: "Add a project",
+  project: "Add a repository or folder",
   agent: "Create an agent",
   task: "Create your first task",
   run: "Run it and review",
@@ -409,7 +409,7 @@ function ProjectDetail({
       </ul>
       <Button size="sm" variant={done ? "outline" : "default"} onClick={() => onFocusNewTask("project")}>
         {done ? <Plus className="size-3.5" /> : <FolderGit2 className="size-3.5" />}
-        {done ? "Add another project…" : "Choose a project…"}
+        {done ? "Add another repo or folder…" : "Choose a repo or folder…"}
       </Button>
     </div>
   );
@@ -475,7 +475,7 @@ function TaskDetail({ done, onFocusNewTask }: { done: boolean; onFocusNewTask: P
       {done && <DoneNote>Your first task is on the board.</DoneNote>}
       <ol className="space-y-1.5 text-xs text-muted-foreground">
         <li><span className="font-medium text-foreground">Title and prompt</span>: what you want done, as you'd ask a colleague.</li>
-        <li><span className="font-medium text-foreground">Project</span>: where the agent works.</li>
+        <li><span className="font-medium text-foreground">Repos and folders</span>: where the agent works.</li>
         <li><span className="font-medium text-foreground">Agent or harness</span>: who does it, with which model.</li>
       </ol>
       <div className="space-y-1.5">
@@ -641,7 +641,7 @@ function CompleteDetail({
         <div>
           <h3 className="text-base font-semibold text-foreground">You're all set</h3>
           <p className="text-xs text-muted-foreground">
-            Your agents, projects and pipeline are ready. Here is what else Agetor can do.
+            Your agents, repositories and pipeline are ready. Here is what else Agetor can do.
           </p>
         </div>
       </div>
@@ -668,7 +668,7 @@ function CompleteDetail({
 
 const STEP_LEAD: Record<OnboardingStepId, string> = {
   harness: "Agetor drives the coding CLIs you already use. You need at least one installed and signed in.",
-  project: "A project is a folder, usually a git repository, where your agents do the work.",
+  project: "Your agents work in a folder, usually a git repository. A task can use more than one.",
   agent: "An agent is a reusable teammate: a harness, a model and standing instructions. Pick it for any task, or chain several in a pipeline.",
   task: "A task is a card on the board. Write it in the New task panel on the left.",
   run: "Run a task and follow it across the board while the agent works.",

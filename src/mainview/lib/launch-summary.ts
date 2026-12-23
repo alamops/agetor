@@ -12,9 +12,9 @@ export function workspaceSummary(i: {
   /** The branch the task will work on (isolated tasks only). */
   branch: string;
 }): string {
-  if (i.projectLabels.length === 0) return "No project selected";
+  if (i.projectLabels.length === 0) return "No repo or folder selected";
   const parts: string[] = [];
-  parts.push(i.projectLabels.length === 1 ? i.projectLabels[0]! : `${i.projectLabels.length} projects`);
+  parts.push(i.projectLabels.length === 1 ? i.projectLabels[0]! : `${i.projectLabels.length} repos and folders`);
   const ref = i.baseRefs[0]?.trim();
   if (i.projectLabels.length === 1) parts.push(ref ? ref : "current branch");
   parts.push(i.isolate ? "isolated" : "in place");

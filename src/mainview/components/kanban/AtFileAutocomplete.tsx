@@ -418,7 +418,7 @@ export function AtFileAutocomplete({ entries, truncated, value, onChange, textar
     >
       {errorOpen && (
         <p role="status" data-testid="at-file-error" className="px-3 py-2 text-[11px] text-warning">
-          Couldn't list this project's files — @ suggestions unavailable
+          Couldn't list this folder's files — @ suggestions unavailable
           {error ? <span className="block truncate text-[10px] text-muted-foreground">{error}</span> : null}
         </p>
       )}

@@ -23,7 +23,7 @@ const disabled = (tag: string): boolean => /\sdisabled(=""|\s|>)/.test(tag);
 
 describe("SelectProjectsButton", () => {
   test("labels the zero / one / many selection the same way the picker always has", () => {
-    expect(html({ label: projectSelectionLabel([]), onClick: () => {} })).toContain("Select projects…");
+    expect(html({ label: projectSelectionLabel([]), onClick: () => {} })).toContain("Select repos and folders…");
     expect(html({ label: projectSelectionLabel([{ path: "/repos/frontend", root: "/repos/frontend" }]), onClick: () => {} }))
       .toContain("frontend");
     expect(
@@ -34,7 +34,7 @@ describe("SelectProjectsButton", () => {
         ]),
         onClick: () => {},
       }),
-    ).toContain("2 projects selected");
+    ).toContain("2 repos and folders selected");
   });
 
   test("is a full-width button that opens a dialog and advertises the per-project branch pickers", () => {
@@ -47,7 +47,7 @@ describe("SelectProjectsButton", () => {
     // The single control is the only selection surface, so it must span the
     // form and hint at the Branch/Pull/Fetch row every project gets.
     expect(tag).toContain("w-full");
-    expect(markup).toContain("Pick one or more projects and the branch each one starts from (with Pull and Fetch).");
+    expect(markup).toContain("Pick one or more repos or folders and the branch each one starts from (with Pull and Fetch).");
     expect(markup).toContain("lucide-folder-open");
     expect(markup).toContain("lucide-chevron-down");
     expect(markup).toContain(">api<");

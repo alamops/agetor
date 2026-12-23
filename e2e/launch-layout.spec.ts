@@ -103,7 +103,7 @@ test.describe("New Task panel layout", () => {
     // Every field is reachable by its label (a real <label for> / aria-labelledby, not a sibling).
     await expect(panel.getByLabel("Title", { exact: true })).toHaveCount(1);
     await expect(panel.getByLabel("Prompt", { exact: true })).toHaveCount(1);
-    await expect(panel.getByLabel("Projects", { exact: true })).toHaveCount(1);
+    await expect(panel.getByLabel("Repos and folders", { exact: true })).toHaveCount(1);
     await expect(panel.getByLabel("Isolate (worktree)", { exact: true })).toHaveCount(1);
     await expect(panel.getByRole("radiogroup", { name: "Type" })).toHaveCount(1);
     await openMore(panel);

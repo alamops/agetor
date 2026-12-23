@@ -78,7 +78,7 @@ describe("WorktreeOptions — live", () => {
 
   test("no selection shows the prompt label and the select-a-project hint", () => {
     const markup = live([]);
-    expect(markup).toContain(">Select projects…<");
+    expect(markup).toContain(">Select repos and folders…<");
     expect(markup).toContain('data-testid="select-projects-empty"');
     expect(markup).not.toContain('data-testid="branch-row-');
     // With nothing selected there is no branch row, but the historical
@@ -92,10 +92,10 @@ describe("WorktreeOptions — live", () => {
     const markup = live([repo("/repos/api")]);
     expect(markup).toContain('data-testid="branch-row-api"');
     expect(markup).toContain("Branch · api");
-    expect(markup).not.toContain("projects selected");
+    expect(markup).not.toContain("repos and folders selected");
     expect(openingTag(markup, "isolate-toggle")).toContain('aria-checked="true"');
     expect(disabled(openingTag(markup, "isolate-toggle"))).toBe(false);
-    expect(markup).not.toContain("Always on when more than one project is selected.");
+    expect(markup).not.toContain("Always on when more than one repository is selected.");
     expect(markup).toContain('data-testid="branch-name-input"');
   });
 
@@ -103,7 +103,7 @@ describe("WorktreeOptions — live", () => {
     // The raw toggle is false for one render after 2+ is first selected; the
     // checkbox must read `effectiveIsolate` (forced), never the raw toggle.
     const markup = live([repo("/repos/api"), repo("/repos/web")], { isolate: false, forceIsolate: true });
-    expect(markup).toContain(">2 projects selected<");
+    expect(markup).toContain(">2 repos and folders selected<");
     expect(markup).toContain('data-testid="branch-row-api"');
     expect(markup).toContain('data-testid="branch-row-web"');
     expect(markup).toContain("Branch · api");
@@ -111,7 +111,7 @@ describe("WorktreeOptions — live", () => {
     const isolate = openingTag(markup, "isolate-toggle");
     expect(isolate).toContain('aria-checked="true"');
     expect(disabled(isolate)).toBe(true);
-    expect(markup).toContain("Always on when more than one project is selected.");
+    expect(markup).toContain("Always on when more than one repository is selected.");
     // The note is the switch's accessible description, not just text beside it.
     const noteId = /aria-describedby="([^"]+)"/.exec(isolate)?.[1];
     expect(noteId).toBeDefined();
@@ -207,9 +207,9 @@ describe("WorktreeOptions — locked (PR-conflict dialog)", () => {
     expect(markup.slice(markup.indexOf(`<p id="${describedBy}"`))).toContain("PR head branch — checked out as-is.");
   });
 
-  test("falls back to the generic Project label when no path is carried", () => {
+  test("falls back to the generic Repository label when no path is carried", () => {
     const markup = renderToStaticMarkup(<WorktreeOptions locked={{ branch: "main" }} />);
-    expect(markup).toContain(">Project<");
+    expect(markup).toContain(">Repository<");
   });
 });
 

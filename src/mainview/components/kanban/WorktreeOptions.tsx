@@ -249,7 +249,7 @@ const isolateTitle =
   + "on the same repo don't collide. No-op when the workdir isn't a git repo.";
 
 const forcedIsolateTitle =
-  "Two or more projects always use worktree isolation: each project gets its own worktree and branch.";
+  "Two or more repositories always use worktree isolation: each one gets its own worktree and branch.";
 
 type Props =
   | {
@@ -288,10 +288,10 @@ function LockedWorktreeOptions({ branch, projectPath, description }: { branch: s
   return (
     <div data-testid="worktree-options-locked" className="space-y-3">
       <Field controlId={`${uid}-projects`}>
-        <FieldLabel>Projects</FieldLabel>
+        <FieldLabel>Repos and folders</FieldLabel>
         <SelectProjectsButton
           id={`${uid}-projects`}
-          label={projectPath ? projectDisplayName(projectPath) : "Project"}
+          label={projectPath ? projectDisplayName(projectPath) : "Repository"}
           onClick={() => {}}
           locked
         />
@@ -413,7 +413,7 @@ function LiveWorktreeOptions({
             "pr-10 font-mono text-xs",
             !branchValidation.ok && "border-danger focus-visible:ring-danger",
           )}
-          title="Git branch the worktree will use. Live-resolved from this project's nomenclature (title, type, project name); edit to override, or use the settings button to change the pattern."
+          title="Git branch the worktree will use. Live-resolved from this repository's nomenclature (title, type, repository name); edit to override, or use the settings button to change the pattern."
         />
         <Button
           type="button"
@@ -421,7 +421,7 @@ function LiveWorktreeOptions({
           size="sm"
           onClick={() => setBranchSettingsOpen(true)}
           disabled={!workdir.trim()}
-          title="Branch naming settings for this project"
+          title="Branch naming settings for this repository"
           aria-label="Configure branch naming"
           className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 px-0 text-muted-foreground"
         >
@@ -448,7 +448,7 @@ function LiveWorktreeOptions({
       )}
       {repos.length > 1 ? (
         <FieldDescription>
-          This name is used in every project, with a `-N` fallback where it is already taken.
+          This name is used in every repository, with a `-N` fallback where it is already taken.
         </FieldDescription>
       ) : null}
     </Field>
@@ -457,7 +457,7 @@ function LiveWorktreeOptions({
   return (
     <div data-testid="worktree-options" className="space-y-3">
       <Field controlId={`${uid}-projects`}>
-        <FieldLabel>Projects</FieldLabel>
+        <FieldLabel>Repos and folders</FieldLabel>
         <SelectProjectsButton
           id={`${uid}-projects`}
           label={projectSelectionLabel(repos)}
@@ -475,7 +475,7 @@ function LiveWorktreeOptions({
 
       {repos.length === 0 ? (
         <p data-testid="select-projects-empty" className="text-2xs text-muted-foreground">
-          Select a project to choose its branch and worktree options.
+          Select a repo or folder to choose its branch and worktree options.
         </p>
       ) : (
         // Read-only summary of what the dialog saved: one line per project
@@ -486,7 +486,7 @@ function LiveWorktreeOptions({
           type="button"
           data-testid="selected-branches"
           onClick={() => setSelectOpen(true)}
-          title="Change the branch for each project in Select projects"
+          title="Change the branch of each one in Select repos and folders"
           className="group flex w-full items-center gap-2 rounded-md border border-input bg-background px-3 py-1.5 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className="min-w-0 flex-1 space-y-1">
@@ -502,7 +502,7 @@ function LiveWorktreeOptions({
                       "flex min-w-0 max-w-[60%] shrink-0 items-center gap-1 font-mono",
                       !ref && "text-muted-foreground",
                     )}
-                    title={ref ?? "The project's current branch when the task starts"}
+                    title={ref ?? "The repository's current branch when the task starts"}
                   >
                     <GitBranch className="size-3 shrink-0" aria-hidden />
                     <span className="truncate">{ref ?? "current branch"}</span>
@@ -520,7 +520,7 @@ function LiveWorktreeOptions({
         disabled={forceIsolate}
         onChange={setIsolate}
         title={forceIsolate ? forcedIsolateTitle : isolateTitle}
-        note={forceIsolate ? "Always on when more than one project is selected." : null}
+        note={forceIsolate ? "Always on when more than one repository is selected." : null}
       />
 
       {branchNameField ? (renderBranchName ? renderBranchName(branchNameField) : branchNameField) : null}

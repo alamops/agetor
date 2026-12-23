@@ -47,7 +47,7 @@ export const BASE_REF_TITLE =
 
 /** Branch picker tooltip when the single project runs with Isolate off. */
 export const BASE_REF_OFF_TITLE =
-  "Isolation is off — the value is recorded but the agent will run directly in the project workdir.";
+  "Isolation is off — the value is recorded but the agent will run directly in the folder itself.";
 
 /**
  * The combined project picker behind the full-width Select Projects button.
@@ -282,10 +282,10 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
         <DialogHeader>
           <div className="min-w-0">
             <DialogTitle id="select-projects-dialog-title" className="flex items-center gap-2">
-              <FolderGit2 className="size-4" aria-hidden /> Select projects
+              <FolderGit2 className="size-4" aria-hidden /> Select repos and folders
             </DialogTitle>
             <DialogDescription>
-              Pick one or more projects and the branch each one starts from. Two or more use worktree
+              Pick one or more repos or folders and the branch each one starts from. Two or more use worktree
               isolation.
             </DialogDescription>
           </div>
@@ -301,8 +301,8 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
           testId="select-projects-search"
           value={query}
           onValueChange={setQuery}
-          placeholder="Search projects…"
-          aria-label="Search projects"
+          placeholder="Search repos and folders…"
+          aria-label="Search repos and folders"
           dictate="search"
         />
 
@@ -312,7 +312,7 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
               <p className="py-6 text-center text-xs text-muted-foreground">No matches.</p>
             ) : (
               <div className="py-6 text-center text-xs text-muted-foreground">
-                <p>No projects yet.</p>
+                <p>No repos or folders yet.</p>
                 <Button
                   size="sm"
                   variant="outline"
@@ -399,7 +399,7 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
         ) : null}
 
         {draft.length === 0 ? (
-          <p className="text-xs text-warning">Select at least one project.</p>
+          <p className="text-xs text-warning">Select at least one repo or folder.</p>
         ) : null}
 
         <div className="flex items-center justify-between gap-2">

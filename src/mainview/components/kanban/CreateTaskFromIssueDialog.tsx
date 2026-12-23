@@ -200,7 +200,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
       .then((result) => {
         if (cancelled) return;
         if (!sameIssueUrl(result.item.htmlUrl, context.url)) {
-          setThreadError("That issue belongs to a different repository than this project.");
+          setThreadError("That issue belongs to a different repository than the one selected.");
           return;
         }
         setThread(result);
@@ -461,7 +461,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   <p>
                     {wt.effectiveIsolate
                       ? "Creates a task on a fresh branch in its own worktree."
-                      : "Runs the agent directly in the project checkout — it commits onto your current branch, in your working tree."}{" "}
+                      : "Runs the agent directly in the repository checkout — it commits onto your current branch, in your working tree."}{" "}
                     {thread.commentsError ? (
                       "The issue is embedded in the prompt (comments couldn't be fetched) and saved as a referenced snapshot file."
                     ) : (

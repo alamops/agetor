@@ -28,7 +28,7 @@ import { uniqueRepoSlugs } from "../src/shared/multi-repo.ts";
  * Scenarios:
  *  a. one project: non-current base ref rides the single-repository payload
  *     (`workdir` + top-level `baseRef`), no multi flag;
- *  b. two projects: `2 projects selected`, Isolate checked+disabled, each
+ *  b. two projects: `2 repos and folders selected`, Isolate checked+disabled, each
  *     project's own non-current ref lands in `repositories[].baseRef`;
  *  c. a repo plus its own subdirectory dedupes to one project (button label,
  *     Isolate editable, single-repository task);
@@ -338,7 +338,7 @@ test("two projects: count label, forced Isolate, per-project refs in repositorie
   await form.getByTestId("prompt-textarea").fill("two projects please");
 
   await chooseProjects(page, form, [repoA, repoB]);
-  await expect(form.getByTestId("select-projects-button")).toContainText("2 projects selected");
+  await expect(form.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
   await expect(form.locator('[data-testid^="branch-row-"]')).toHaveCount(2);
 
   // The form only summarizes: no branch picker, Pull or Fetch lives there.
@@ -412,7 +412,7 @@ test("unchecking and rechecking a project inside one dialog keeps its base ref",
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden({ timeout: CONVERGE_TIMEOUT });
 
-  await expect(form.getByTestId("select-projects-button")).toContainText("2 projects selected");
+  await expect(form.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
   await expect(branchRow(form, slugFor(repoB))).toContainText(BRANCH);
 
   await form.getByRole("button", { name: "Run task", exact: true }).click();
@@ -464,7 +464,7 @@ test("unchecking Isolate, going multi, then collapsing keeps it checked", async 
 
   // 2+ projects force isolation: checked and disabled.
   await chooseProjects(page, form, [repoA, repoB]);
-  await expect(form.getByTestId("select-projects-button")).toContainText("2 projects selected");
+  await expect(form.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
   await expect(isolate).toBeChecked();
   await expect(isolate).toBeDisabled();
 
@@ -475,7 +475,7 @@ test("unchecking Isolate, going multi, then collapsing keeps it checked", async 
   await expect(dialog).toBeHidden();
 
   await expect(form.getByTestId("select-projects-button")).toContainText(path.basename(repoA));
-  await expect(form.getByTestId("select-projects-button")).not.toContainText("projects selected");
+  await expect(form.getByTestId("select-projects-button")).not.toContainText("repos and folders selected");
   await expect(form.locator('[data-testid^="branch-row-"]')).toHaveCount(1);
 
   // The forced state is gone but the toggle stays checked (owner decision),
@@ -498,7 +498,7 @@ test("a repo plus its own subdirectory dedupes to one project", async ({ page, r
   // Save resolves both paths' git root and keeps the first selected path.
   await chooseProjects(page, form, [repoA, repoChild]);
   await expect(form.getByTestId("select-projects-button")).toContainText(path.basename(repoA));
-  await expect(form.getByTestId("select-projects-button")).not.toContainText("projects selected");
+  await expect(form.getByTestId("select-projects-button")).not.toContainText("repos and folders selected");
   await expect(form.locator('[data-testid^="branch-row-"]')).toHaveCount(1);
   await expect(form.getByTestId("isolate-toggle")).toBeEnabled();
 
@@ -523,7 +523,7 @@ test("projects sharing a basename keep distinct labeled rows and test ids", asyn
   expect(slugA).toBe("api");
   expect(slugB).toBe("api-2");
 
-  await expect(form.getByTestId("select-projects-button")).toContainText("2 projects selected");
+  await expect(form.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
   // Rows are labelled with the project name, disambiguated by its parent
   // when two names collide — never by the sanitized workspace slug alone.
   await expect(branchRow(form, slugA!)).toContainText(`Branch · ${path.basename(path.dirname(repoDupA))}/api`);
@@ -573,7 +573,7 @@ test("Cancel discards the draft and reopening reseeds from the saved selection",
   await expect(dialog).toBeHidden();
 
   await expect(form.getByTestId("select-projects-button")).toContainText(path.basename(repoA));
-  await expect(form.getByTestId("select-projects-button")).not.toContainText("projects selected");
+  await expect(form.getByTestId("select-projects-button")).not.toContainText("repos and folders selected");
   await expect(form.locator('[data-testid^="branch-row-"]')).toHaveCount(1);
 
   // Reopening reseeds from the saved value, not the abandoned draft.
@@ -624,7 +624,7 @@ test("Add folder opens at the current selection and selects what it adds", async
   await expect(dialog.getByLabel(`Select ${added}`, { exact: true })).toBeChecked();
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden({ timeout: CONVERGE_TIMEOUT });
-  await expect(form.getByTestId("select-projects-button")).toContainText("2 projects selected");
+  await expect(form.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
   await expect(branchRow(form, slugFor(added))).toBeVisible();
 });
 
@@ -678,7 +678,7 @@ test("a zero draft disables Save and shows the hint", async ({ page, backend }) 
     if (await box.isChecked()) await box.uncheck();
   }
 
-  await expect(dialog.getByText("Select at least one project.")).toBeVisible();
+  await expect(dialog.getByText("Select at least one repo or folder.")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 });
 
@@ -767,7 +767,7 @@ test("with no project selected the form cannot create a task", async ({ page, fr
   await form.getByPlaceholder("Short description").fill("no project selected");
   await form.getByTestId("prompt-textarea").fill("this must not be submittable");
 
-  await expect(form.getByTestId("select-projects-button")).toContainText("Select projects…");
+  await expect(form.getByTestId("select-projects-button")).toContainText("Select repos and folders…");
   await expect(form.getByTestId("select-projects-empty")).toBeVisible();
   await expect(form.getByRole("button", { name: "Add to backlog", exact: true })).toBeDisabled();
   await expect(form.getByRole("button", { name: "Run task", exact: true })).toBeDisabled();
