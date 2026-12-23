@@ -400,12 +400,22 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an additional-account copilot harness passes t
 test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not delivered reverts the flip and leaves the plan pending", async () => {
   const { id, task } = await newPlannedTask({ mode: "plan" });
   const plan = task.plans[0]!;
-  // A core that is handing over refuses every send, here after the route already
-  // flipped the mode.
+  // A core that is handing over refuses every send.
   const { __resetLaunchFreezeForTest, freezeLaunches } = await import("./orchestrator.ts");
+  // Auto is never written for it: a turn starting meanwhile would run with it.
+  const realUpdate = tasks.update;
+  const modes: unknown[] = [];
+  tasks.update = ((taskId: string, patch: Partial<Task>) => {
+    if (taskId === id && "mode" in patch) modes.push(patch.mode);
+    return realUpdate.call(tasks, taskId, patch);
+  }) as typeof tasks.update;
   await freezeLaunches();
-  const res = await approve(id, plan.id).finally(__resetLaunchFreezeForTest);
+  const res = await approve(id, plan.id).finally(() => {
+    __resetLaunchFreezeForTest();
+    tasks.update = realUpdate;
+  });
   expect(res.status).toBe(409);
+  expect(modes).toEqual([]);
   expect(((await res.json()) as { error: string }).error).toContain("approval message not delivered");
 
   const after = tasks.get(id)!;
@@ -414,6 +424,40 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not deliv
   expect(runs.eventsForTask(id).some((e) => e.data === FLIP_STATUS)).toBe(false);
 
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plan is not approved on a task that moved to another agent, and is once the task is back", async () => {
+  const { id, workdir, task } = await newPlannedTask({ mode: "plan" });
+  const planId = task.plans[0]!.id;
+  tasks.update(id, { agent: "cursor" });
+  const refused = await approve(id, planId);
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toContain("GitHub Copilot wrote this plan");
+  expect(tasks.get(id)).toMatchObject({ mode: "plan", plans: [{ status: "pending" }] });
+  expect(runs.listForTask(id)).toHaveLength(1);
+  expect(readdirSync(workdir)).not.toContain(".cursor");
+  tasks.update(id, { agent: "copilot" });
+  expect((await approve(id, planId)).status).toBe(200);
+  expect(tasks.get(id)!.plans[0]!.status).toBe("approved");
+  await deleteWhenSettled(id);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("the agent that wrote a plan is known after its harness is deleted, and a writer nobody knows is refused", async () => {
+  const { id, task } = await newPlannedTask({ mode: "plan" });
+  const planId = task.plans[0]!.id;
+  const session = runs.get(task.runId!)!.copilotSessionId;
+  expect(session).toBeTruthy();
+  const writtenBy = (agent: string, copilotSessionId: string | null) =>
+    db.run(`UPDATE runs SET agent = ?, copilot_session_id = ? WHERE id = ?`, [agent, copilotSessionId, task.runId!]);
+  writtenBy("copilot-deleted", null);
+  expect((await approve(id, planId)).status).toBe(409);
+  writtenBy("copilot-deleted", session!);
+  tasks.update(id, { agent: "cursor" });
+  expect((await approve(id, planId)).status).toBe(409);
+  expect(tasks.get(id)).toMatchObject({ mode: "plan", plans: [{ status: "pending" }] });
+  tasks.update(id, { agent: "copilot" });
+  expect((await approve(id, planId)).status).toBe(200);
+  await deleteWhenSettled(id);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a concurrent approve of the same plan is refused and the approval is sent once", async () => {
