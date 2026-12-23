@@ -10030,10 +10030,12 @@ async function sendInputWith(
   const onlyIfIdle = opts.onlyIfIdle === true || verbatim;
   const run = await runs.get(runId);
   if (!run) return { delivered: false, reason: "run not found" };
-  const row = { task_id: run.taskId, agent: run.agent };
-
-  const task = await tasks.get(row.task_id);
+  const task = await tasks.get(run.taskId);
   if (!task) return { delivered: false, reason: "task not found" };
+  // A message goes to the agent the task is on NOW. The run it names is the last one, and after a switch that run still
+  // belongs to the old agent: sent down that agent's path, the turn has the wrong driver hooks and its session id lands in
+  // the wrong column, so the next message starts from nothing. Only a turn that is still going keeps its own agent.
+  const row = { task_id: run.taskId, agent: runIsLive(run.id) ? run.agent : task.agent };
   if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
   // Only agetor's own swap sends may produce the hidden continuation value;
   // every follow-up path (webview, CLI, tray, ask-card answers) funnels here
