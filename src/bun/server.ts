@@ -9185,9 +9185,9 @@ export function startApiServer(
 
       // Approve-route ordering: claim (`approvalsInFlight`) → checks (task /
       // kind / plan-pending / runId / worktree-presence, all read from ONE
-      // fresh `task` snapshot) → write (plan file to disk) → flip (an unbound
-      // plan-mode task to auto; reverted if the send below doesn't deliver)
-      // → send (the approval message into the live session) → persist (`server.approvePlan`,
+      // fresh `task` snapshot, and the plan's writer) → write (plan file to disk)
+      // → send (the approval message; its run flips an unbound plan-mode task to
+      // auto, reverted if it isn't delivered) → persist (`server.approvePlan`,
       // one worker transaction that re-reads `plans`) → release the claim
       // in `finally`. See the finding-by-finding notes below for why each
       // step is where it is.
@@ -9276,11 +9276,13 @@ export function startApiServer(
             const isCopilot = taskKind === "copilot";
             const agentLabel = isCopilot ? "GitHub Copilot" : "cursor";
             // The approval refers to a plan only its writer has in its conversation. Checked before the plan file is written.
+            // The run's session says which agent it was once the harness is deleted; a writer nothing names is refused.
             const plannedBy = await runs.get(plan.runId);
             const writer = plannedBy ? await harnesses.getByIdOrKind(plannedBy.agent) : null;
-            if (writer && writer.kind !== taskKind) {
+            const writerKind = writer?.kind ?? (plannedBy?.copilotSessionId ? "copilot" : plannedBy?.cursorSessionId ? "cursor" : null);
+            if (writerKind !== taskKind) {
               return json(
-                { error: `${writer.label} wrote this plan, and the task is on another agent now. Switch it back to approve the plan.` },
+                { error: `${writer?.label ?? "Another agent"} wrote this plan, and the task is on a different one now. Switch it back to approve the plan.` },
                 { status: 409, headers: corsHeaders(req) },
               );
             }
@@ -9319,6 +9321,9 @@ export function startApiServer(
             // `tasks.update`, never the PATCH route. A profile-bound task
             // keeps Plan — its mode belongs to the agent profile (PATCH 409s
             // it) — and gets a warning instead. Plan §3.3 (Q1 = a).
+            // `sendInput` writes it together with the run the approval starts
+            // (`approvesPlan`): written here, another turn that started first
+            // would run in Auto even though the approval is then refused.
             const flipToAuto = planApprovalFlipsToAuto(task);
             const boundPlanWarning =
               task.mode === "plan" && !flipToAuto
@@ -9333,18 +9338,16 @@ export function startApiServer(
               message += `\n\n--- Approved plan ---\n\n${content}`;
             }
 
-            // Undo the flip when the approval never reached the agent: the
-            // plan stays pending, so the task must stay in the mode it was
-            // in. Only reverted while the mode is still the `auto` this
-            // request wrote — a concurrent edit wins.
+            // Undo the flip when the approval's run ended before the agent got
+            // it: the plan stays pending, so the task must stay in the mode it
+            // was in. Only while the mode is still `auto`: a concurrent edit wins.
             const revertFlip = async () => {
               if (flipToAuto) await dbOp("server.revertModeIfAuto", [task.id, task.mode]);
             };
-            if (flipToAuto) await tasks.update(task.id, { mode: "auto" });
             let sendResult: Awaited<ReturnType<typeof sendInput>>;
             try {
               // Only to the agent that wrote the plan: a switch since the check above must not hand it to another.
-              sendResult = await sendInput(task.runId, message, { onlyKind: isCopilot ? "copilot" : "cursor" });
+              sendResult = await sendInput(task.runId, message, { onlyKind: isCopilot ? "copilot" : "cursor", approvesPlan: true });
             } catch (err) {
               await revertFlip();
               throw err;

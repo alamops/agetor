@@ -417,6 +417,7 @@ import { antigravityAcpModeId, antigravityDefaultMode, antigravitySignInClass } 
 import type { QueuedInput } from "./queued-inputs.ts";
 import { bootSweep, claimForRun, clearQueue, dismiss as dismissUncertain, enqueueEchoed, enqueueMessage, enqueueSending, listForTask, markDelivered, markSending, moveToTray, moveWaitingToTray, releaseHold, removeQueued, reorderQueue, requeue, revokeDelivery, sendAgain, startRunForMessage, waitingTurns, withTaskQueue } from "./queued-inputs.ts";
 import { STOP_ALL_WAIT_MS } from "./quit-budget.ts";
+import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import type { RunStartWrite, StaleRunningRun } from "./db-core/ops/orchestrator-ops.ts";
 import {
   SENT_FILES_DELIVERED_RE,
@@ -10034,6 +10035,12 @@ export interface SendInputOptions {
    * `onlyIfIdle`, and an account move does not hold it either: a message that waits follows the task to its next agent.
    */
   onlyKind?: Exclude<AgentKind, "claude-code">;
+  /**
+   * The message approves a plan of a Cursor or GitHub Copilot task. A task in Plan mode with no profile switches to Auto in the
+   * write that creates the turn's run (`planApprovalFlipsToAuto`), so a refused approval, or another turn that starts
+   * first, never sees Auto.
+   */
+  approvesPlan?: boolean;
 }
 
 /**
@@ -10090,7 +10097,7 @@ async function sendInputWith(
   // tray item was saved with, which is what the re-stash dedupes against.
   const rawLine = line;
   const sendStartedAt = Date.now();
-  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim, typed: opts.typed === true && !verbatim, onlyKind: opts.onlyKind }).catch(
+  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim, typed: opts.typed === true && !verbatim, onlyKind: opts.onlyKind, approvesPlan: opts.approvesPlan === true }).catch(
     (err): SendInputResult => ({
       delivered: false,
       reason: err instanceof Error ? err.message : String(err),
@@ -10156,7 +10163,7 @@ async function sendInputInner(
   row: { task_id: string; agent: string },
   task: Task,
   line: string,
-  { onlyIfIdle, verbatim, typed, onlyKind }: { onlyIfIdle: boolean; verbatim: boolean; typed: boolean; onlyKind: AgentKind | undefined },
+  { onlyIfIdle, verbatim, typed, onlyKind, approvesPlan }: { onlyIfIdle: boolean; verbatim: boolean; typed: boolean; onlyKind: AgentKind | undefined; approvesPlan: boolean },
 ): Promise<SendInputResult> {
   // The claim column, not the JSON blob. Migration 070 (and 078 for
   // OpenCode) leaves a duplicate's losing row with the provenance set and
@@ -10424,11 +10431,11 @@ async function sendInputInner(
     switch (kind) {
       case "codex": return await sendCodexTurn(row.task_id, line, rawLine, onlyIfIdle, onlyKind);
       case "cursor":
-      case "rovo": return await sendQueuedAcpTurn(row.task_id, line, rawLine, kind, onlyIfIdle, onlyKind);
+      case "rovo": return await sendQueuedAcpTurn(row.task_id, line, rawLine, kind, onlyIfIdle, onlyKind, approvesPlan);
       case "gemini": return await sendGeminiTurn(row.task_id, line, onlyIfIdle, onlyKind);
       case "antigravity": return await sendAntigravityTurn(row.task_id, line, onlyIfIdle, onlyKind);
       case "opencode": return await sendOpencodeTurn(row.task_id, line, onlyIfIdle, onlyKind);
-      case "copilot": return await sendCopilotTurn(row.task_id, line, rawLine, onlyIfIdle, onlyKind);
+      case "copilot": return await sendCopilotTurn(row.task_id, line, rawLine, onlyIfIdle, onlyKind, approvesPlan);
       case "fx": return await sendFxTurn(row.task_id, line, onlyIfIdle, onlyKind);
       default: return undefined;
     }
@@ -10470,11 +10477,11 @@ async function startOneshotTurnRun(
   /**
    * `message`: a message that was saved already starts this run (one that waited behind a turn, a steer a turn did not
    * take, a send that waited for an earlier session). `hidden`: the turn has no text of its own (an fx continue-recovery
-   * turn), so its message is not shown.
+   * turn), so its message is not shown. `toAuto`: the task switches to Auto with this run (an approved plan).
    */
-  extra: { message?: string; hidden?: boolean } = {},
+  extra: { message?: string; hidden?: boolean; toAuto?: boolean } = {},
 ): Promise<{ messageId: string | null } | null> {
-  const write: RunStartWrite = { taskId: task.id, taskPatch: { column: "running", runId: run.id }, run };
+  const write: RunStartWrite = { taskId: task.id, taskPatch: { column: "running", runId: run.id, ...(extra.toAuto ? { mode: "auto" } : {}) }, run };
   if (extra.message) {
     // A freeze, an archive or a delete that landed while the spawn awaited gets no new run: the message stays queued.
     if (await sdkSendWindowRefusal(task.id) !== null) return null;
@@ -10488,7 +10495,7 @@ async function startOneshotTurnRun(
   }
   if (!hostBacked || harness === null) {
     await runs.insert(run);
-    await tasks.update(task.id, { column: "running", runId: run.id });
+    await tasks.update(task.id, write.taskPatch);
     return { messageId: null };
   }
   const row = await enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line, ...(extra.hidden ? { hidden: true } : {}) });
@@ -10850,6 +10857,7 @@ async function sendQueuedAcpTurn(
   kind: "cursor" | "rovo",
   onlyIfIdle = false,
   onlyKind?: AgentKind,
+  approvesPlan = false,
 ): Promise<string | IdleOnlyBusy | TurnDecline | null> {
   // One read, then the idle-only check and the busy/idle decision with
   // nothing awaited in between (see `sendCodexTurn`).
@@ -10863,7 +10871,7 @@ async function sendQueuedAcpTurn(
   if (task.runId && runIsLive(task.runId)) {
     return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, rawLine);
   }
-  return spawnQueuedAcpTurnNow(task, taskId, line, rawLine, kind);
+  return spawnQueuedAcpTurnNow(task, taskId, line, rawLine, kind, undefined, approvesPlan && planApprovalFlipsToAuto(task));
 }
 
 /**
@@ -10873,7 +10881,7 @@ async function sendQueuedAcpTurn(
  * `session/load`.
  */
 async function spawnQueuedAcpTurnNow(
-  task: Task, taskId: string, line: string, rawLine: string, kind: "cursor" | "rovo", queued?: QueuedTurn,
+  task: Task, taskId: string, line: string, rawLine: string, kind: "cursor" | "rovo", queued?: QueuedTurn, toAuto = false,
 ): Promise<string | TurnDecline | null> {
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
@@ -10881,6 +10889,7 @@ async function spawnQueuedAcpTurnNow(
   // unambiguous: other paths return a run id or a decline reason.
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
+  if (toAuto) task = { ...task, mode: "auto" };
   try {
     const priorSessionId = await lastSessionIdForTask(task, kind === "rovo" ? "rovo_session_id" : "cursor_session_id");
     const cwd = task.worktreePath ?? task.workdir;
@@ -10909,7 +10918,7 @@ async function spawnQueuedAcpTurnNow(
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: null,
-    }, hostBacked, queued ? { message: queued.id } : {});
+    }, hostBacked, { ...(queued ? { message: queued.id } : {}), toAuto });
     if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
@@ -11780,6 +11789,7 @@ async function sendCopilotTurn(
   rawLine: string = line,
   onlyIfIdle = false,
   onlyKind?: AgentKind,
+  approvesPlan = false,
 ): Promise<string | CopilotTurnDecline | IdleOnlyBusy | null> {
   // One read, then the idle-only check and the busy/idle decision with
   // nothing awaited in between (see `sendCodexTurn`).
@@ -11793,7 +11803,7 @@ async function sendCopilotTurn(
   if (task.runId && runIsLive(task.runId)) {
     return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, rawLine);
   }
-  return spawnCopilotTurnNow(task, taskId, line, rawLine);
+  return spawnCopilotTurnNow(task, taskId, line, rawLine, undefined, approvesPlan && planApprovalFlipsToAuto(task));
 }
 
 /** Most-recent copilot session id the task has on THIS harness (a different
@@ -11866,11 +11876,12 @@ async function resolveCopilotResume(taskId: string, harness: Harness): Promise<{
  * the run row — the model is PATCH-able between turns — and returns a
  * `CopilotTurnDecline` with nothing written on a refusal.
  */
-async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, rawText?: string, queued?: QueuedTurn): Promise<string | CopilotTurnDecline | null> {
+async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, rawText?: string, queued?: QueuedTurn, toAuto = false): Promise<string | CopilotTurnDecline | null> {
   const rawLine = rawText ?? line;
   // Claim the unified "starting" slot — see `spawnCodexTurnNow`.
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
+  if (toAuto) task = { ...task, mode: "auto" };
   try {
     const cwd = task.worktreePath ?? task.workdir;
     const harness = await resolveHarness(task.agent);
@@ -11907,7 +11918,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
       // this turn starts fresh — `onSessionId` fills in the minted uuid.
       copilotSessionId: priorSessionId,
     };
-    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked, queued ? { message: queued.id } : {});
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked, { ...(queued ? { message: queued.id } : {}), toAuto });
     if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
