@@ -1,5 +1,5 @@
 import path from "node:path";
-import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type DelegationHelper, type DelegationRound, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineStepRecord, type SentFileEntry, type Task, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
+import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type DelegationHelper, type DelegationRound, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineSendBack, type PipelineStepRecord, type SentFileEntry, type Task, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
 import { isSpeed, speedFromFast } from "../../shared/speed.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { firstPrUrl, legacyTaskPrs, parseTaskPrs } from "../../shared/task-prs.ts";
@@ -479,6 +479,14 @@ export const sanitizeActiveStep = (raw: unknown): PipelineActiveStep | null => {
   return { stepId, taskId, seq };
 };
 
+export const sanitizeSendBack = (raw: unknown): PipelineSendBack | null => {
+  if (!isPlainObject(raw)) return null;
+  const { message, by } = raw;
+  if (typeof message !== "string" || !message) return null;
+  // An unknown author must never read as the user.
+  return { message: message.slice(0, PIPELINE_LIMITS.handoffField), by: by === "user" ? "user" : "orchestrator" };
+};
+
 export const sanitizeJoinArrival = (raw: unknown): PipelineJoinArrival | null => {
   if (!isPlainObject(raw)) return null;
   const { fromStepId, seq } = raw as Record<string, unknown>;
@@ -496,6 +504,7 @@ export const sanitizeJoinArrival = (raw: unknown): PipelineJoinArrival | null =>
     seq,
     handoff: sanitizeStoredHandoff((raw as Record<string, unknown>).handoff),
     ...(comment !== null ? { comment } : {}),
+    ...(raw.carried === true ? { carried: true as const } : {}),
   };
 };
 
@@ -533,12 +542,14 @@ export const sanitizeBlockPending = (raw: unknown): PipelinePendingLaunch | null
   const humanFeedback = typeof rec.humanFeedback === "string" && rec.humanFeedback.length > 0
     ? rec.humanFeedback.slice(0, PIPELINE_LIMITS.handoffField)
     : undefined;
+  const sendBack = sanitizeSendBack(rec.sendBack);
   return {
     stepId,
     arrivals,
     ...(returnToStepId !== undefined ? { returnToStepId } : {}),
     ...(rec.returned === true ? { returned: true } : {}),
     ...(humanFeedback !== undefined ? { humanFeedback } : {}),
+    ...(sendBack ? { sendBack } : {}),
   };
 };
 
@@ -716,6 +727,7 @@ export const sanitizeStepRecord = (raw: unknown): PipelineStepRecord | null => {
     ? rec.delegations.map(sanitizeDelegationRound).filter((r): r is DelegationRound => r !== null)
     : [];
 
+  const sendBack = sanitizeSendBack(rec.sendBack);
   return {
     seq, stepId, taskId: taskId as string | null, startedAt, endedAt, outcome,
     handoff: sanitizeStoredHandoff(rec.handoff),
@@ -733,6 +745,7 @@ export const sanitizeStepRecord = (raw: unknown): PipelineStepRecord | null => {
     stoppedRunId: typeof rec.stoppedRunId === "string" ? rec.stoppedRunId : null,
     // Absent, not `[]`, for an execution that never delegated.
     ...(delegations.length > 0 ? { delegations } : {}),
+    ...(sendBack ? { sendBack } : {}),
   };
 };
 

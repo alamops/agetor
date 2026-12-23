@@ -115,10 +115,10 @@ describe("WorktreeOptions — live", () => {
     // The note is the switch's accessible description, not just text beside it.
     const noteId = /aria-describedby="([^"]+)"/.exec(isolate)?.[1];
     expect(noteId).toBeDefined();
-    expect(markup).toMatch(new RegExp(`<p id="${noteId}"[^>]*>Always on when more than one project is selected\\.`));
+    expect(markup).toMatch(new RegExp(`<p id="${noteId}"[^>]*>Always on when more than one repository is selected\\.`));
     // The shared branch name is used in every repository, with the server's
     // `-N` fallback where one already exists.
-    expect(markup).toContain("This name is used in every project");
+    expect(markup).toContain("This name is used in every repository");
   });
 
   test("isolate off hides the branch-name field but keeps every project's line", () => {

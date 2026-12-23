@@ -1218,6 +1218,18 @@ export interface PipelineJoinArrival {
    *  folded into {@link handoff} (which is agent output and fenced as
    *  untrusted). Absent/null when the human accepted without a comment. */
   comment?: string | null;
+  /** Copied from the finished round when the run was sent back to a step (see
+   *  {@link PipelineSendBack}): this source will not run again. A join that
+   *  holds nothing else was never reached, so it is not incomplete. */
+  carried?: true;
+}
+
+/** Why a finished pipeline runs again from one of its steps: the message that
+ *  sent it back and who wrote it. The step's prompt names the author, because
+ *  only the user's own words carry the user's authority. */
+export interface PipelineSendBack {
+  message: string;
+  by: "user" | "orchestrator";
 }
 
 /** One pending human gate on a {@link PipelineRunState}: the run has reached
@@ -1250,6 +1262,8 @@ export interface PipelinePendingLaunch {
   /** Return only: the owner's comment, rendered as trusted
    *  `## Human review feedback`. */
   humanFeedback?: string | null;
+  /** Set when a finished run was sent back to this step. */
+  sendBack?: PipelineSendBack;
 }
 
 /** A single blocked pipeline execution (or a run-level block whose
@@ -1405,6 +1419,9 @@ export interface PipelineStepRecord {
    *  execution was launched/resumed by a human Return; `settleStepRun`
    *  resolves this edge unconditionally instead of the handoff's `next`. */
   returnToStepId?: string | null;
+  /** Set on the execution that a finished run was sent back to: what was
+   *  asked and by whom. Optional/additive. */
+  sendBack?: PipelineSendBack | null;
   /** How this execution's final response classified — see {@link
    *  StepResponseKind}. Optional/additive: absent on a record written before
    *  this field existed, and never set for an execution still awaiting
