@@ -400,11 +400,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an additional-account copilot harness passes t
 test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not delivered reverts the flip and leaves the plan pending", async () => {
   const { id, task } = await newPlannedTask({ mode: "plan" });
   const plan = task.plans[0]!;
-  // A run row naming a harness that doesn't resolve makes `sendInput` refuse
-  // after the route already flipped the mode.
-  db.run(`UPDATE runs SET agent = 'synthetic-missing-harness' WHERE id = ?`, [task.runId!]);
-
-  const res = await approve(id, plan.id);
+  // A core that is handing over refuses every send, here after the route already
+  // flipped the mode.
+  const { __resetLaunchFreezeForTest, freezeLaunches } = await import("./orchestrator.ts");
+  await freezeLaunches();
+  const res = await approve(id, plan.id).finally(__resetLaunchFreezeForTest);
   expect(res.status).toBe(409);
   expect(((await res.json()) as { error: string }).error).toContain("approval message not delivered");
 
