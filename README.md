@@ -184,8 +184,8 @@ The app is signed and notarized by Apple and updates itself. It needs **macOS 14
 
 ### Desktop app (Windows 11, x64)
 
-1. Download **[Agetor-win-x64.zip](https://github.com/alamops/agetor/releases/latest/download/Agetor-win-x64.zip)** from the latest release.
-2. Unzip it and run **Agetor-Setup.exe** (the installer is unsigned; SmartScreen may ask you to confirm).
+1. Download **[Agetor.exe](https://github.com/alamops/agetor/releases/latest/download/Agetor.exe)** from the latest release.
+2. Run it. It installs Agetor and opens it (the installer is unsigned; SmartScreen may ask you to confirm).
 3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
 
 Agent hosts, terminals, prompt cards and reconnect-on-restart work the same as on macOS, with no multiplexer to install. On Windows a host runs from a copy of the runtime in your data folder, so an in-app update isn't held up by a running agent. The tray icon reopens the window (or quits) when it is closed while tasks run. If you are updating from v1.2.4, run the new installer instead of updating in the app.
@@ -566,7 +566,6 @@ The type checker catches most of the tables, and the dispatch functions end in a
 
 ## Roadmap
 
-- Linux builds. The target is configured in `electrobun.config.ts` but not yet built or tested.
 - Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI from experimental to stable.
 - More harnesses as new agent CLIs mature.
 
