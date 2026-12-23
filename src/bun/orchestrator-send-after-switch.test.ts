@@ -133,6 +133,48 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a message after the task moved to another 
     }
   }, 60_000);
 
+  // Claude's messages wait in the task's queue, so a switch sends them to the new agent. `back`: it then returns to Claude.
+  for (const back of [false, true]) {
+    test(`a switch while a message is in Claude's queue starts it on the agent the task is on${back ? ", also after a second switch" : ""}`, async () => {
+      const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
+      const { queuedInputs, runs, tasks } = await import("./db.ts");
+      const created = await createTask({ title: "queue race", prompt: "hello", agent: "claude-code", workdir: DATA_DIR, isolation: "none", model: "fake-model", effort: "low" });
+      if ("error" in created) throw new Error(created.error);
+      const id = created.task.id;
+      const agents = new Set<string>();
+      try {
+        const started = await startTask(id);
+        if ("error" in started) throw new Error(started.error);
+        for (let steps = 0; steps < 120; steps += 1) {
+          tasks.update(id, { agent: "claude-code" });
+          const last = await lastSettled(id);
+          const sending = sendInput(last.id, "carry on");
+          for (let i = 0; i < steps; i += 1) await Promise.resolve();
+          tasks.update(id, { agent: "gemini" });
+          if (back) {
+            for (let i = 0; i < 8; i += 1) await Promise.resolve();
+            tasks.update(id, { agent: "claude-code" });
+          }
+          const sent = await sending;
+          const end = Date.now() + 2_000;
+          while (queuedInputs.list(id).some((m) => m.state === "queued")) {
+            if (Date.now() > end) throw new Error(`the message still waits (switch at ${steps})`);
+            await Bun.sleep(1);
+          }
+          const now = await lastSettled(id);
+          if (sent.delivered) expect({ steps, started: now.id !== last.id }).toEqual({ steps, started: true });
+          agents.add(now.agent);
+        }
+        if (!back) expect([...agents].sort()).toEqual(["claude-code", "gemini"]);
+        for (const run of runs.listForTask(id)) {
+          for (const kind of KINDS) if (kind !== run.agent) expect({ agent: run.agent, kind, id: run[SESSION[kind]] ?? null }).toEqual({ agent: run.agent, kind, id: null });
+        }
+      } finally {
+        await deleteTask(id).catch(() => {});
+      }
+    }, 60_000);
+  }
+
   test("a message meant for one kind of agent is refused once the task has left it", async () => {
     const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
     const { tasks } = await import("./db.ts");

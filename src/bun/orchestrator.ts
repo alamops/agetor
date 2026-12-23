@@ -7925,7 +7925,8 @@ const taskPumps = new Map<string, Promise<unknown>>();
  * Start what waits in the task's queue when the task is ready for its next turn. One pump per task at a time: the queue
  * is sent in order. `ourId` is the message a Claude caller is waiting on. Claude's turns fold into a live run, start on the
  * live host or on a new one (`pumpSdkQueueOnce`); every other kind starts one turn of its own from the head message
- * (`pumpTurnQueueOnce`). A freeze, archive or delete that lands in the pump's awaits refuses the new run
+ * (`pumpTurnQueueOnce`). Each pump checks the kind again on the read it launches from, and hands the queue back here when
+ * the task has moved to the other's. A freeze, archive or delete that lands in the pump's awaits refuses the new run
  * (`sdkSendWindowRefusal`) and the message stays queued.
  */
 function pumpTaskQueue(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
@@ -7973,7 +7974,11 @@ async function pumpTurnQueueOnce(taskId: string): Promise<void> {
       return;
     }
     const harness = await resolveHarness(task.agent);
-    if (!harness || !QUEUED_TURN_KINDS.has(harness.kind)) return;
+    if (!harness) return;
+    if (!QUEUED_TURN_KINDS.has(harness.kind)) {
+      pumpTaskQueueSoon(taskId); // moved to Claude since `pumpTaskQueue` chose this pump: the next one chooses again
+      return;
+    }
     if (!readyForNextTurn(task)) return;
     // A freeze, archive or delete that landed in the awaits above gets no new run.
     if (await sdkSendWindowRefusal(taskId) !== null) return;
@@ -10027,7 +10032,7 @@ export interface SendInputOptions {
    * Refuse unless the task is still on this kind of agent. For a message only that agent can make sense of: an answer
    * to its question, or the approval of its plan. Any other message goes to whatever agent the task is on.
    */
-  onlyKind?: AgentKind;
+  onlyKind?: Exclude<AgentKind, "claude-code">;
 }
 
 /**
@@ -16708,6 +16713,13 @@ async function pumpSdkQueueOnce(taskId: string, ourId?: string): Promise<ClaudeT
     if (deletingTaskIds.has(taskId)) break;
     const task = await tasks.get(taskId);
     if (!task || task.archivedAt != null) break;
+    // The turn runs the agent of this read and its session is saved as Claude's, so a task that left Claude since
+    // `pumpTaskQueue` chose this pump goes to the other one, which starts the message on the agent the task is on now.
+    const kind = (await resolveHarness(task.agent))?.kind;
+    if (kind !== undefined && QUEUED_TURN_KINDS.has(kind)) {
+      pumpTaskQueueSoon(taskId);
+      break;
+    }
     const head = (await listForTask(taskId)).find((m) => m.state === "queued" && m.source === "turn");
     if (!head) break;
     // §7.4: the connection is down (can't tell from gone: the message stays) or a card is open (it waits for the answer).
