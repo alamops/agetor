@@ -811,7 +811,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("elicitation (question forms)", () => {
     expect(await r.agent.done).toBe(1);
     await waitFor(() => elicitReply(r));
     expect(elicitReply(r)!.result).toEqual({ action: "cancel" });
-    // Replied before the cancel notification, and only once.
+    // Replied before the cancel notification, which the stub logs a moment later, and only once.
+    await waitFor(() => r.log.calls().some((c) => c.method === "session/cancel"));
     const methods = r.log.calls().map((c) => c.method);
     expect(methods.filter((m) => m === "client-reply:elicitation/create")).toHaveLength(1);
     expect(methods).toContain("session/cancel");
