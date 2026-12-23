@@ -334,6 +334,18 @@ A step waiting on helpers has no live run of its own, yet Stop finds it and the 
 
 **Tests**: `src/bun/pipeline-runner-delegation.test.ts`, `pipeline-mcp.test.ts`, `db-pipeline-helpers.test.ts`, `pipeline-delegation.integration.test.ts`, `server-pipeline-mcp.test.ts`, `pipeline-mcp-registration.test.ts`, `orchestrator-pipeline-mcp.test.ts`, `e2e/pipelines-delegation.spec.ts`; fake markers in [testing-seams.md](testing-seams.md).
 
+## Sending a finished run back, and pipelines that were never saved
+
+Both exist for the v2 orchestrator. No route, screen or command reaches them yet.
+
+**Send back** (`sendBackPipeline(parentId, {stepId, message, by})`, `pipeline-runner.ts`): a `done` run goes on from an agent step. It is refused for an archived task, an unknown or human step, an empty message, and while a step is still live. History stays and the launch carries the last handoff.
+
+- The step's prompt gets a `## What to change now` section (`composeStepPrompt`). `by` names the author: `"user"`, or `"orchestrator"`, which the text calls another agent. A stored value that is neither reads as `"orchestrator"` (`sanitizeSendBack`), so an agent's text is never taken for the user's.
+- **Joins.** Only what is reachable from the step runs again (`reachableStepIds`), so a later `join: "all"` step would wait forever for a branch that does not. `carriedJoins` seeds those arrivals with the branch's last result, marked `carried`. A join that holds only carried arrivals is not `join-incomplete`.
+- **Step cap.** `stepCount` and `capExtensions` start again, so each round gets the whole cap.
+
+**Never saved** (`createTask`'s internal `customPipeline: {name, graph, maxSteps}`): the snapshot is frozen at create instead of at the first Run, with `pipelineId` `custom:<uuid>`, which no `pipelines` row has. Restart uses that frozen copy again. A step that nothing leads to is refused here, because `validatePipelineGraph` does not check for one.
+
 ## 11. Human steps (pause / review gates)
 
 A pipeline step may be a **human gate**: `PipelineStep.type: "human"` (missing

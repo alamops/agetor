@@ -448,7 +448,7 @@ export function WorktreesDialog({ open, onClose, tasks, projects, onOpenTask, ho
             {...IDENTIFIER_INPUT_PROPS}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, branch, project, path…"
+            placeholder="Search title, branch, repository, path…"
             className="pl-8"
             dictate="search"
           />
@@ -457,8 +457,8 @@ export function WorktreesDialog({ open, onClose, tasks, projects, onOpenTask, ho
           values={projectFilter}
           onChange={setProjectFilter}
           items={projectItems}
-          emptyLabel="All projects"
-          placeholder="Search projects…"
+          emptyLabel="All repositories"
+          placeholder="Search repositories…"
           className="w-48"
         />
         <MultiSearchSelect
@@ -486,7 +486,7 @@ export function WorktreesDialog({ open, onClose, tasks, projects, onOpenTask, ho
           title="Sort field"
         >
           <option value="updated">Updated</option>
-          <option value="project">Project</option>
+          <option value="project">Repository</option>
           <option value="status">Status</option>
           <option value="branch">Branch</option>
         </Select>

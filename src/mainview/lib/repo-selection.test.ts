@@ -133,14 +133,14 @@ describe("issueProjectPath", () => {
 
 describe("project selection label", () => {
   test("zero selection prompts, one shows the project's name, 2+ shows the count", () => {
-    expect(projectSelectionLabel([])).toBe("Select projects…");
+    expect(projectSelectionLabel([])).toBe("Select repos and folders…");
     expect(projectSelectionLabel([{ path: "/repos/frontend", root: "/repos/frontend" }])).toBe("frontend");
     expect(
       projectSelectionLabel([
         { path: "/repos/frontend", root: "/repos/frontend" },
         { path: "/repos/backend", root: "/repos/backend" },
       ]),
-    ).toBe("2 projects selected");
+    ).toBe("2 repos and folders selected");
   });
 
   test("the count is post-dedupe: subdirectories of one repository read as one project", () => {
@@ -159,7 +159,7 @@ describe("project selection label", () => {
         { path: "/r/b", root: "/r/b" },
         { path: "/r/c", root: "/r/c" },
       ]),
-    ).toBe("3 projects selected");
+    ).toBe("3 repos and folders selected");
   });
 
   test("unknown roots are never silently collapsed", () => {
@@ -168,7 +168,7 @@ describe("project selection label", () => {
         { path: "/a", root: null },
         { path: "/b", root: null },
       ]),
-    ).toBe("2 projects selected");
+    ).toBe("2 repos and folders selected");
   });
 });
 

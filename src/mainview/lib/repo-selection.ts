@@ -63,9 +63,9 @@ export function projectDisplayName(path: string): string {
  *  dedupe, so two subdirectories of one repository read as one project. */
 export function projectSelectionLabel(entries: readonly Pick<RepoSelection, "path" | "root">[]): string {
   const kept = dedupeSelections(entries);
-  if (kept.length === 0) return "Select projects…";
+  if (kept.length === 0) return "Select repos and folders…";
   if (kept.length === 1) return projectDisplayName(kept[0]!.path);
-  return `${kept.length} projects selected`;
+  return `${kept.length} repos and folders selected`;
 }
 
 /** One row label per path, in order: the raw basename, or — when two

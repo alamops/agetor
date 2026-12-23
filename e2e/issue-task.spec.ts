@@ -313,7 +313,7 @@ async function openGitDialog(page: Page): Promise<Locator> {
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
 
-  const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
   await expect(projectSelect).toBeVisible();
   if ((await projectSelect.inputValue()) !== projectDir) {
     await projectSelect.selectOption({ value: projectDir });
@@ -343,7 +343,7 @@ async function openIssueTaskDialog(page: Page): Promise<Locator> {
   // detail — no Project combobox to drive. Wait for EITHER the list view's
   // combobox or the detail's "Work with Agetor" button, then navigate only in
   // the list case.
-  const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
   const workButton = dialog.getByTestId("issue-work-with-agetor");
   await expect(projectSelect.or(workButton).first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -753,7 +753,7 @@ test.describe("task from a Git issue", () => {
     // full-width Select Projects button New Task uses is the only surface.
     await expect(issueTaskDialog.getByRole("button", { name: "Manage", exact: true })).toHaveCount(0);
     await issueTaskDialog.getByTestId("select-projects-button").click();
-    const reposDialog = page.getByRole("dialog", { name: "Select projects" });
+    const reposDialog = page.getByRole("dialog", { name: "Select repos and folders" });
     await expect(reposDialog).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
     // The issue's own repository is pinned by `lockedPath`: it starts
@@ -768,7 +768,7 @@ test.describe("task from a Git issue", () => {
     await reposDialog.getByLabel(`Select ${extraRepoDir}`, { exact: true }).check();
     await reposDialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(reposDialog).toBeHidden({ timeout: CONVERGE_TIMEOUT });
-    await expect(issueTaskDialog.getByTestId("select-projects-button")).toContainText("2 projects selected");
+    await expect(issueTaskDialog.getByTestId("select-projects-button")).toContainText("2 repos and folders selected");
     // Two projects force (and disable) worktree isolation.
     await expect(issueTaskDialog.getByTestId("isolate-toggle")).toBeChecked();
     await expect(issueTaskDialog.getByTestId("isolate-toggle")).toBeDisabled();
@@ -813,7 +813,7 @@ test.describe("task from a Git issue", () => {
     await isolateToggle.uncheck();
 
     await expect(
-      issueTaskDialog.getByText(/Runs the agent directly in the project checkout/),
+      issueTaskDialog.getByText(/Runs the agent directly in the repository checkout/),
     ).toBeVisible();
     await expect(worktreeOptions.getByTestId("branch-name-input")).toHaveCount(0);
 

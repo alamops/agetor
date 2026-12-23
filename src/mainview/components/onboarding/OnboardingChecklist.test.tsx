@@ -74,7 +74,7 @@ describe("OnboardingChecklist (setup guide)", () => {
     expect(html).toContain("Learn the workflow");
     expect(html).toContain("Go further");
     expect(html).toContain('data-testid="onboarding-detail-project"');
-    expect(html).toContain("Choose a project…");
+    expect(html).toContain("Choose a repo or folder…");
     expect(html).toContain("1 of 6 done");
   });
 

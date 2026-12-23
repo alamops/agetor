@@ -93,7 +93,7 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { delegationChannelFor, PIPELINE_MCP_SERVER_NAME, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { delegationChannelFor, PIPELINE_MCP_SERVER_NAME, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
 import { stepTokenFor } from "./pipeline-mcp.ts";
 import {
   codexConfigDefinesPipelineServer,
@@ -155,6 +155,7 @@ import {
 import {
   cascadePipelineArchive,
   cascadePipelineDelete,
+  buildSnapshot,
   initialPipelineRunState,
   restorePipelineGateColumn,
   startPipelineRun,
@@ -349,6 +350,8 @@ import type {
   FxRecoveryPayload,
   GlobalEvent,
   Pipeline,
+  PipelineGraph,
+  PipelineRunSnapshot,
   Run,
   RunEvent,
   RunStatus,
@@ -364,7 +367,7 @@ import type {
   WorktreeTeardownResult,
   ArchiveUncommittedChanges,
 } from "../shared/types.ts";
-import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, WORKTREE_STALE_AFTER_MS } from "../shared/types.ts";
+import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, PIPELINE_LIMITS, WORKTREE_STALE_AFTER_MS } from "../shared/types.ts";
 import { claudeExtCloseForTask, claudeExtSessionIdle, claudeExtTaskChanged } from "./claude-ext/index.ts";
 import {
   attachIdleSdkHost,
@@ -10030,10 +10033,12 @@ async function sendInputWith(
   const onlyIfIdle = opts.onlyIfIdle === true || verbatim;
   const run = await runs.get(runId);
   if (!run) return { delivered: false, reason: "run not found" };
-  const row = { task_id: run.taskId, agent: run.agent };
-
-  const task = await tasks.get(row.task_id);
+  const task = await tasks.get(run.taskId);
   if (!task) return { delivered: false, reason: "task not found" };
+  // A message goes to the agent the task is on NOW. The run it names is the last one, and after a switch that run still
+  // belongs to the old agent: sent down that agent's path, the turn has the wrong driver hooks and its session id lands in
+  // the wrong column, so the next message starts from nothing. Only a turn that is still going keeps its own agent.
+  const row = { task_id: run.taskId, agent: runIsLive(run.id) ? run.agent : task.agent };
   if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
   // Only agetor's own swap sends may produce the hidden continuation value;
   // every follow-up path (webview, CLI, tray, ask-card answers) funnels here
@@ -13703,7 +13708,18 @@ export interface CreateTaskInternal {
   createdByCli?: boolean;
   /** The prompt text the person typed (migration 104), recorded in the same INSERT. Ignored for an issue-seeded task. */
   typedPrompt?: string;
+  /**
+   * Steps for this one task, with no saved pipeline behind them. The task runs
+   * from a snapshot frozen here, exactly as a task does whose saved pipeline
+   * was deleted, so Restart runs the same steps again. Not reachable from a
+   * route: the caller decides who may compose steps. Excludes `pipelineId`
+   * and `agentProfileId`.
+   */
+  customPipeline?: { name: string; graph: PipelineGraph; maxSteps?: number };
 }
+
+/** Marks a `pipelineId` that names no saved pipeline. */
+const CUSTOM_PIPELINE_ID_PREFIX = "custom:";
 
 /**
  * The kind-default effort id for `model` — "kind default if offered, else
@@ -13959,12 +13975,25 @@ export async function createTask(
   // pipeline id (or a step with no resolvable agent) fails the create
   // outright, the same way a bad `agentProfileId` already does.
   let pipeline: Pipeline | null = null;
+  let customSnapshot: PipelineRunSnapshot | null = null;
   const requestedPipelineId = input.pipelineId?.trim();
-  if (requestedPipelineId) {
+  const custom = internal.customPipeline;
+  if (requestedPipelineId && custom) return { error: "a task can't bind both a saved pipeline and its own steps" };
+  if (requestedPipelineId || custom) {
     if (input.agentProfileId?.trim()) {
       return { error: "a task can't bind both a pipeline and an agent" };
     }
-    pipeline = await pipelines.get(requestedPipelineId);
+    pipeline = custom
+      ? {
+          id: `${CUSTOM_PIPELINE_ID_PREFIX}${randomUUID()}`,
+          name: custom.name.trim().slice(0, PIPELINE_LIMITS.name) || input.title,
+          description: "",
+          graph: custom.graph,
+          maxSteps: Math.max(1, Math.min(PIPELINE_LIMITS.maxStepsMax, Math.trunc(custom.maxSteps ?? PIPELINE_LIMITS.maxStepsDefault))),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        }
+      : await pipelines.get(requestedPipelineId!);
     if (!pipeline) return { error: "unknown pipeline" };
     // Validate the stored graph here too (the table's read path returns a
     // hand-edited/corrupted graph unmodified when it is only shape-safe) —
@@ -13982,6 +14011,16 @@ export async function createTask(
       if (!await agentProfiles.get(step.agentProfileId)) {
         return { error: `agent for step "${step.name}" no longer exists` };
       }
+    }
+    if (custom) {
+      // The editor shows a step nothing leads to; here nobody would see that
+      // it never runs.
+      const reached = reachableStepIds(pipeline.graph, start.id);
+      const lost = pipeline.graph.steps.find((s) => !reached.has(s.id));
+      if (lost) return { error: `nothing leads to step "${lost.name}"` };
+      const built = await buildSnapshot(pipeline.graph, pipeline.maxSteps, Date.now());
+      if ("error" in built) return { error: built.error };
+      customSnapshot = built.snapshot;
     }
   }
 
@@ -14277,7 +14316,7 @@ export async function createTask(
     // runner's own `launchStep`, never by `createTask`). `pipelineRun`
     // starts idle (`snapshot: null`) until the first Run.
     pipelineId: pipeline?.id ?? null,
-    pipelineRun: pipeline ? initialPipelineRunState(pipeline) : null,
+    pipelineRun: pipeline ? { ...initialPipelineRunState(pipeline), snapshot: customSnapshot } : null,
     pipelineParentId: null,
     pipelineStepId: null,
     references: input.references ?? [],

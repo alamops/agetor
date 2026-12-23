@@ -136,14 +136,14 @@ function slides(readyHarnessLabels: string[]): Slide[] {
           <Concept icon={<SquareTerminal className="size-4" />} name="Harness" tone="bg-info/10 text-info">
             A coding CLI and its account, like Claude Code or Codex. Agetor drives it for you.
           </Concept>
-          <Concept icon={<FolderGit2 className="size-4" />} name="Project" tone="bg-success/10 text-success">
-            A folder, usually a git repository, where agents do the work.
+          <Concept icon={<FolderGit2 className="size-4" />} name="Repository or folder" tone="bg-success/10 text-success">
+            Where agents do the work. Usually a git repository.
           </Concept>
           <Concept icon={<Bot className="size-4" />} name="Agent" tone="bg-primary/10 text-primary">
             A reusable teammate: a harness, a model and standing instructions, like "Reviewer".
           </Concept>
           <Concept icon={<StickyNote className="size-4" />} name="Task" tone="bg-warning/10 text-warning">
-            A card on the board: what to do, in which project, run by which agent.
+            A card on the board: what to do, in which repository, run by which agent.
           </Concept>
           <Concept icon={<Workflow className="size-4" />} name="Pipeline" tone="bg-danger/10 text-danger">
             Agents in sequence, each handing its result to the next: plan, build, review.
@@ -198,7 +198,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
                   : "Install or sign in to Claude Code, Codex, Cursor…",
               done: readyHarnessLabels.length > 0,
             },
-            { label: "Add a project", note: "Pick a folder or clone a repository" },
+            { label: "Add a repository or folder", note: "Pick a folder or clone a repository" },
             { label: "Create an agent", note: "Start from an idea like Reviewer or Planner" },
             { label: "Run your first task", note: "And watch it move across the board" },
             { label: "Build a pipeline", note: "Chain your agents into one flow" },

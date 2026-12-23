@@ -26,7 +26,7 @@ describe("the empty list", () => {
 
   test("with nothing installed it offers the manager, where something can be added", () => {
     const html = empty(true, () => {});
-    expect(html).toContain("No MCP servers, skills, plugins, or agents found for this project, and no saved prompts.");
+    expect(html).toContain("No MCP servers, skills, plugins, or agents found for this folder, and no saved prompts.");
     expect(html).toContain('data-testid="extension-picker-manage"');
   });
   test("with no match, or with no manager for this surface, it offers nothing", () => {

@@ -307,7 +307,7 @@ export function ExistingTaskPicker({ state, projectPath, disabled }: { state: Ex
       label: t.title || "Untitled task",
       hint: unavailable ? `${where} — ${unavailable}` : where,
       disabled: !!unavailable,
-      group: sameProject ? "This project" : "Other projects",
+      group: sameProject ? "This repository" : "Other repositories",
       searchText: existingTaskSearchText(t),
       dataAttrs: { "data-task-id": t.id },
     };

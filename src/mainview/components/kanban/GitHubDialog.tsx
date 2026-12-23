@@ -605,7 +605,7 @@ const AGGREGATE_PROJECT_PATH = "__agetor_all_repositories__";
 // Shared tooltip for the repo-scoped toolbar buttons (labels/milestones/
 // notifications) and the new-PR/new-issue composers, all disabled in
 // aggregate mode since they need a single concrete repo.
-const AGGREGATE_DISABLED_TITLE = "Select a single project — not available across all repositories";
+const AGGREGATE_DISABLED_TITLE = "Select a single repository — not available across all repositories";
 
 // Human titles for the manager-panel header (back-chevron subpage treatment),
 // keyed by `GitHubPanelKind`.
@@ -3829,11 +3829,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
               // switching project under it would show the old project's item
               // and drop the new project's draft.
               disabled={newPullSubmitting || newIssueSubmitting}
-              title={newPullSubmitting || newIssueSubmitting ? "Wait for the create to finish" : "Project"}
-              aria-label="Project"
+              title={newPullSubmitting || newIssueSubmitting ? "Wait for the create to finish" : "Repository"}
+              aria-label="Repository"
               className="h-8 text-xs"
             >
-              {projectOptions.length === 0 && <option value="">No projects</option>}
+              {projectOptions.length === 0 && <option value="">No repositories</option>}
               {projectOptions.map((p) => (
                 <option key={p.path} value={p.path}>
                   {p.label}

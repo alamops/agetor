@@ -5437,7 +5437,7 @@ function RunPanelBody({
               openFolderUnavailable
                 ?? (task.worktreePath
                   ? `Open the worktree in your file manager: ${task.worktreePath}`
-                  : `Open the project workdir in your file manager: ${task.workdir}`)
+                  : `Open the working folder in your file manager: ${task.workdir}`)
             }
           >
             <Button
@@ -10463,7 +10463,7 @@ function TaskDetails({
               </>
             )}
 
-            <dt className="text-muted-foreground">Project</dt>
+            <dt className="text-muted-foreground">Repository or folder</dt>
             <dd className="min-w-0 truncate font-mono" title={task.workdir}>
               {abbreviateHome(task.workdir, homeDir)}
             </dd>

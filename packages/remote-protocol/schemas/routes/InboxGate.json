@@ -58,6 +58,10 @@
             "string",
             "null"
           ]
+        },
+        "carried": {
+          "type": "boolean",
+          "const": true
         }
       },
       "required": [

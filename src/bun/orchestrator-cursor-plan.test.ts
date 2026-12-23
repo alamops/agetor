@@ -486,11 +486,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not deliv
   const { id } = await newCursorTask({ mode: "plan" });
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
-  // A run row naming a harness that doesn't resolve makes `sendInput` refuse
-  // (`unknown agent kind`) after the route already flipped the mode.
-  db.run(`UPDATE runs SET agent = 'synthetic-missing-harness' WHERE id = ?`, [task.runId!]);
-
-  const res = await call(`/tasks/${id}/plans/${plan.id}/approve`, { method: "POST" });
+  // A core that is handing over refuses every send, here after the route already
+  // flipped the mode.
+  const { __resetLaunchFreezeForTest, freezeLaunches } = await import("./orchestrator.ts");
+  await freezeLaunches();
+  const res = await call(`/tasks/${id}/plans/${plan.id}/approve`, { method: "POST" }).finally(__resetLaunchFreezeForTest);
   expect(res.status).toBe(409);
   const body = (await res.json()) as { error: string };
   expect(body.error).toContain("approval message not delivered");

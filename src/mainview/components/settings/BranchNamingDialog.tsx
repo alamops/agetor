@@ -103,7 +103,7 @@ export function BranchNamingDialog({ open, onClose, projectPath, projectName, ac
           <DialogTitle id="branch-naming-title">Branch naming</DialogTitle>
           <DialogDescription>
             <span className="block truncate" title={projectPath}>
-              {projectName || projectPath || "No project selected"}
+              {projectName || projectPath || "No repository selected"}
             </span>
           </DialogDescription>
         </div>

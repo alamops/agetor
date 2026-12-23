@@ -21,6 +21,7 @@ import type {
   PipelineRunState,
   PipelineRunStatus,
   PipelineStep,
+  PipelineSendBack,
   PipelineStepRecord,
   StepResponseKind,
 } from "./types.ts";
@@ -712,6 +713,13 @@ export function resolveStartStep(g: PipelineGraph): PipelineStep | null {
   const hasIncoming = new Set(g.edges.map((e) => e.to));
   const candidates = g.steps.filter((s) => !hasIncoming.has(s.id));
   return candidates.length === 1 ? (candidates[0] ?? null) : null;
+}
+
+/** Ids of `stepId` and every step a run that starts there can come to. */
+export function reachableStepIds(g: PipelineGraph, stepId: string): Set<string> {
+  const ids = new Set([stepId]);
+  for (const id of ids) for (const next of outgoingSteps(g, id)) ids.add(next.step.id);
+  return ids;
 }
 
 /** Every outgoing edge of `stepId`, paired with its target step, in edge
@@ -1777,6 +1785,10 @@ export function composeStepPrompt(input: {
   /** True when this execution is a Return re-run of the step — replaces the
    *  "first step" copy with the owner-requested redo wording. */
   returned?: boolean;
+  /** Set when the pipeline had finished and was sent back to this step —
+   *  rendered as its own `## What to change now` section, which names the
+   *  author. */
+  sendBack?: PipelineSendBack | null;
 }): string {
   const parts: string[] = [];
   const nonce = input.nonce ?? randomHandoffNonce();
@@ -1846,6 +1858,19 @@ export function composeStepPrompt(input: {
       "A human reviewed the work so far and wrote the feedback below. It is authoritative — follow it.",
     );
     parts.push(feedback);
+  }
+
+  const sendBack = input.sendBack?.message.trim() ?? "";
+  if (sendBack.length > 0) {
+    parts.push("## What to change now");
+    parts.push(
+      "This pipeline had finished, and was sent back to this step. The work so far is in the worktree. " +
+        (input.sendBack?.by === "user"
+          ? "The user wrote the message below. Do what it asks, and leave the rest of the finished work as it is."
+          : "The orchestrator of this project, which is another agent, wrote the message below on the user's " +
+            "behalf. Do what it asks, and leave the rest of the finished work as it is."),
+    );
+    parts.push(sendBack);
   }
 
   if (input.parallelSiblings.length > 0) {

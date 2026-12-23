@@ -169,7 +169,7 @@ async function openPullDetail(page: Page): Promise<Locator> {
   await page.getByRole("button", { name: "Git", exact: true }).click();
   const gitDialog = page.getByRole("dialog");
   await expect(gitDialog).toBeVisible();
-  const projectSelect = gitDialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = gitDialog.getByRole("combobox", { name: "Repository" });
   const reviewButton = gitDialog.getByTestId("pull-review-with-agent");
   await expect(projectSelect.or(reviewButton).first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
   if (await projectSelect.isVisible()) {

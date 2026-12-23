@@ -161,7 +161,7 @@ export function KanbanFilters({
         onChange={onRepoFilterChange}
         items={repoItems}
         emptyLabel="All repos"
-        placeholder="Search projects…"
+        placeholder="Search repos and folders…"
         leadingIcon={<Folder className="size-3.5" />}
         className="w-56 max-w-full"
       />

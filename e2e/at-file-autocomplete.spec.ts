@@ -826,7 +826,7 @@ test.describe("@ file references", () => {
     await page.keyboard.type("@x");
     const notice = panel.getByTestId("at-file-error");
     await expect(notice).toBeVisible({ timeout: CONVERGE_TIMEOUT });
-    await expect(notice).toContainText("Couldn't list this project's files");
+    await expect(notice).toContainText("Couldn't list this folder's files");
     // The unresolved warning stays suppressed on a failed listing — the
     // notice is the one signal, never a bogus "won't resolve".
     await expect(panel.getByTestId("at-unresolved-warning")).toBeHidden();
@@ -847,7 +847,7 @@ test.describe("@ file references", () => {
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
 
-    const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+    const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
     await expect(projectSelect).toBeVisible();
     if ((await projectSelect.inputValue()) !== projectDir) {
       await projectSelect.selectOption({ value: projectDir });

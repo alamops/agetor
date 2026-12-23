@@ -12,7 +12,7 @@ Onboarding is webview-only: no route, no migration. It reads state the board alr
   | Group | Step | Done when | Actions |
   |---|---|---|---|
   | Set up | Connect a coding agent (`harness`) | an enabled harness is available and not logged out | per-harness rows sorted ready → sign in → off → not installed, with the login or install command (Copy, Open Terminal), Turn on…, Check again (asks `GET /harnesses?fresh=1`, which re-probes sign-in past the cache; fresh requests run one sweep at a time, and one arriving mid-sweep gets the next sweep), Manage harnesses… |
-  | Set up | Add a project (`project`) | a project is registered | Choose a project… (the New task panel's Select projects, which also clones) |
+  | Set up | Add a repository or folder (`project`) | a project is registered | Choose a repo or folder… (the New task panel's Select repos and folders, which also clones) |
   | Learn the workflow | Create an agent (`agent`, Recommended) | an agent profile exists | three starters (Implementer, Reviewer, Planner) or Start from scratch, each opening the New agent dialog |
   | Learn the workflow | Create your first task (`task`) | a task exists | Create your first task (focuses Title) |
   | Learn the workflow | Run it and review (`run`) | a task is running, in review or done (Blocked does not count: a card can be dragged there without running) | the card's path and the task panel's tabs, explained |

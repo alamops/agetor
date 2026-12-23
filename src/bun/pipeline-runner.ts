@@ -106,6 +106,7 @@ import {
   randomHandoffNonce,
   renderHandoffFile,
   resolveNextSteps,
+  reachableStepIds,
   resolveStartStep,
   stepNameById,
   validatePipelineGraph,
@@ -133,6 +134,7 @@ import type {
   PipelineGraph,
   PipelineJoinArrival,
   PipelinePendingLaunch,
+  PipelineSendBack,
   PipelineRunSnapshot,
   PipelineRunState,
   PipelineRunStatus,
@@ -282,7 +284,9 @@ function checkJoinIncomplete(run: PipelineRunState): void {
   if (run.active.length > 0 || pendingHumanSteps(run).length > 0 || !run.snapshot) return;
   const graph = run.snapshot.graph;
   for (const [stepId, joinState] of Object.entries(run.joins)) {
-    if (joinState.arrivals.length === 0) continue;
+    // Nothing but arrivals carried over from a finished round: the run took
+    // another path and never came to this join.
+    if (joinState.arrivals.every((a) => a.carried)) continue;
     if (run.blocked.some((b) => b.stepId === stepId && b.kind === "join-incomplete")) continue;
     const stepName = stepNameById(graph, stepId);
     const incoming = incomingSteps(graph, stepId);
@@ -1013,7 +1017,7 @@ function reasonMessage(reason: string | undefined, stepName: string): string {
  * caller runs that validation, since it also needs to decide what to do
  * with an invalid stored graph before ever reaching this far.
  */
-async function buildSnapshot(
+export async function buildSnapshot(
   graph: PipelineGraph,
   maxSteps: number,
   now: number,
@@ -1194,6 +1198,7 @@ type LaunchOptions = {
   returnToStepId?: string;
   returned?: boolean;
   humanFeedback?: string | null;
+  sendBack?: PipelineSendBack;
 };
 
 /** `PreviousArrival` → the persisted join/pending-block shape, keeping the
@@ -1228,6 +1233,7 @@ function pendingLaunch(stepId: string, previous: PreviousArrival[], opts?: Launc
     ...(opts?.returnToStepId ? { returnToStepId: opts.returnToStepId } : {}),
     ...(opts?.returned ? { returned: true } : {}),
     ...(opts?.humanFeedback ? { humanFeedback: opts.humanFeedback } : {}),
+    ...(opts?.sendBack ? { sendBack: opts.sendBack } : {}),
   };
 }
 
@@ -1498,6 +1504,7 @@ async function launchStep(
     parallelSiblings,
     humanFeedback: [feedback.join("\n\n"), opts?.humanFeedback?.trim() ?? ""].filter((s) => s.length > 0).join("\n\n") || null,
     returned: opts?.returned === true || opts?.returnToStepId != null,
+    sendBack: opts?.sendBack ?? null,
   };
   // M10: step tasks carry the parent's own references plus every handoff
   // file this launch just wrote.
@@ -1579,6 +1586,7 @@ async function launchStep(
     handoff: null,
     nextStepIds: [],
     ...(opts?.returnToStepId ? { returnToStepId: opts.returnToStepId } : {}),
+    ...(opts?.sendBack ? { sendBack: opts.sendBack } : {}),
   });
   await persist(parent.id, run);
 
@@ -1842,6 +1850,7 @@ async function retryPendingBlocks(
     if (pending.returnToStepId) launchOpts.returnToStepId = pending.returnToStepId;
     if (pending.returned) launchOpts.returned = true;
     if (pending.humanFeedback) launchOpts.humanFeedback = pending.humanFeedback;
+    if (pending.sendBack) launchOpts.sendBack = pending.sendBack;
     // Minor 15: `parent` here was already freshly refreshed once by this
     // call's sole caller, `performPipelineRetry` — skip `launchStep`'s own
     // redundant per-call refresh. Minor 7: go through `launchTarget`, not
@@ -2364,6 +2373,96 @@ export async function advancePipeline(
     }
 
     checkJoinIncomplete(run);
+    await persist(parentId, run);
+    return { task: (await tasks.get(parentId))! };
+  });
+}
+
+/**
+ * The arrivals a sent-back run still needs at its joins. A `join: "all"` step
+ * after `fromStepId` waits for every incoming source, but a source outside the
+ * part that runs again never arrives, so its last finished result is carried
+ * over from the round before. A source that never finished is left out: the
+ * join then blocks as incomplete, which is true.
+ */
+function carriedJoins(run: PipelineRunState, graph: PipelineGraph, fromStepId: string): PipelineRunState["joins"] {
+  const again = reachableStepIds(graph, fromStepId);
+  const joins: PipelineRunState["joins"] = {};
+  for (const step of graph.steps) {
+    if (step.id === fromStepId || step.join !== "all" || !again.has(step.id)) continue;
+    const arrivals: PipelineJoinArrival[] = [];
+    for (const source of new Set(incomingSteps(graph, step.id).map((i) => i.step.id))) {
+      if (again.has(source)) continue;
+      const last = run.history.findLast(
+        (h) => h.stepId === source && (h.outcome === "succeeded" || h.outcome === "advanced-manually"),
+      );
+      if (last) arrivals.push({ fromStepId: source, seq: last.seq, handoff: last.handoff, carried: true });
+    }
+    if (arrivals.length > 0) joins[step.id] = { arrivals };
+  }
+  return joins;
+}
+
+/**
+ * Run a FINISHED pipeline again from one of its steps, with a message saying
+ * what to change. The run goes on in the same worktree with the same frozen
+ * snapshot, and its history is kept: the step gets a new execution that reads
+ * the last handoff and the message, and the run follows its edges from there.
+ * Unlike Restart, nothing finished is discarded.
+ *
+ * Only for a `done` run: a blocked or stopped one has Retry and Advance, and
+ * one waiting for a human step has that step's Accept and Return. The step cap
+ * counts from here again, because it guards against a loop and a person or an
+ * orchestrator asked for this round.
+ */
+export async function sendBackPipeline(
+  parentId: string,
+  input: { stepId: string; message: string; by: PipelineSendBack["by"] },
+): Promise<{ task: Task } | { error: string; status: 400 | 404 | 409 }> {
+  return runExclusive(parentId, async () => {
+    if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON, status: 409 as const };
+    const parent = await tasks.get(parentId);
+    if (!parent || !parent.pipelineId) return { error: "not a pipeline task", status: 404 as const };
+    if (tombstonedPipelineParents.has(parentId)) {
+      return { error: "pipeline task no longer exists", status: 404 as const };
+    }
+    if (parent.archivedAt != null) {
+      return { error: "pipeline task is archived — unarchive it first", status: 409 as const };
+    }
+    const run = parent.pipelineRun;
+    if (!run?.snapshot) return { error: "pipeline has never run", status: 409 as const };
+    if (run.status !== "done") return { error: "pipeline has not finished", status: 409 as const };
+
+    const graph = run.snapshot.graph;
+    const step = graph.steps.find((s) => s.id === input.stepId);
+    if (!step) return { error: `unknown step id "${input.stepId}"`, status: 400 as const };
+    if (isHumanStep(step)) return { error: "a human step can't be sent work", status: 400 as const };
+    const message = normalizeHumanComment(input.message);
+    if ("error" in message) return { error: message.error, status: 400 as const };
+    if (!message.value) return { error: "say what the step should change", status: 400 as const };
+
+    // A finished step's session still answers follow-ups, and one of those may
+    // be writing in the worktree this round is about to use.
+    for (const child of await tasks.stepsForParent(parentId)) {
+      if (child.archivedAt == null && await isAnyRunOfTaskLive(child.id)) {
+        return { error: `${hiddenTaskNoun(child)} "${child.title}" is still running — wait or stop it first`, status: 409 as const };
+      }
+    }
+
+    const refreshed = await refreshParentWorktree(parent, run);
+    if ("error" in refreshed) return { error: refreshed.error, status: 409 as const };
+
+    const last = run.history.findLast((h) => h.handoff !== null);
+    run.joins = carriedJoins(run, graph, step.id);
+    run.stepCount = 0;
+    run.capExtensions = undefined;
+    await launchTarget(
+      refreshed.parent,
+      run,
+      step,
+      last ? [{ stepId: last.stepId, seq: last.seq, handoff: last.handoff }] : [],
+      { sendBack: { message: message.value, by: input.by }, skipWorktreeRefresh: true },
+    );
     await persist(parentId, run);
     return { task: (await tasks.get(parentId))! };
   });

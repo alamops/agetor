@@ -56,7 +56,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByRole("button", { name: "Git", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+    const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
     await expect(projectSelect).toBeVisible({ timeout: CONVERGE });
     if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir! });
     await expect(dialog.getByText("Add offline sync for the task queue").first()).toBeVisible({ timeout: CONVERGE });

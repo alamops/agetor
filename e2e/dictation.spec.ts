@@ -1861,7 +1861,7 @@ test.describe("words that land while a form submits", () => {
       await openApp(page, backend);
       await page.getByRole("button", { name: "Git", exact: true }).click();
       const dialog = page.getByRole("dialog");
-      const sel = dialog.getByRole("combobox", { name: "Project" });
+      const sel = dialog.getByRole("combobox", { name: "Repository" });
       await expect(sel).toBeVisible();
       await sel.selectOption({ value: project.path ?? dir });
       await dialog.getByRole("button", { name: "Issues", exact: true }).click();

@@ -415,7 +415,7 @@ test("create via the real UI: Select Projects sends both repos and start materia
   // selection is deterministic across the shared worker backend.
   await chooseProjects(page, form, [repoA, repoB, repoSibling]);
   const button = form.getByTestId("select-projects-button");
-  await expect(button).toContainText("2 projects selected");
+  await expect(button).toContainText("2 repos and folders selected");
   const dialog = selectProjectsDialog(page);
 
   // Each project's base ref is picked in its own branch picker inside the

@@ -519,7 +519,7 @@ function escapeRegExp(value: string): string {
 /** The Select Projects dialog (New Task, issue dialog). The accessible name is
  *  the dialog's own title, so both surfaces resolve the same way. */
 export function selectProjectsDialog(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Select projects" });
+  return page.getByRole("dialog", { name: "Select repos and folders" });
 }
 
 /** Opens the full-width Select Projects control inside `scope` and waits for

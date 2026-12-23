@@ -528,7 +528,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
                 <h2 className="text-sm font-semibold">New task</h2>
                 <InfoTip
                   label="How these fields fit together"
-                  text="A task is a unit of agent work. Type, Title and Prompt say what to do. Project, Branch and Isolate say where — with Isolate on, work happens on a fresh branch in a separate worktree, so your checkout stays clean. Pipeline, Agent, Harness, Model and Effort pick which agent runs it; Mode (under More options) starts in Code. Defaults are sensible — a title, a prompt and a project are enough to start."
+                  text="A task is a unit of agent work. Type, Title and Prompt say what to do. Repos and folders, Branch and Isolate say where — with Isolate on, work happens on a fresh branch in a separate worktree, so your checkout stays clean. Pipeline, Agent, Harness, Model and Effort pick which agent runs it; Mode (under More options) starts in Code. Defaults are sensible — a title, a prompt and a repository or folder are enough to start."
                 />
               </div>
             </div>

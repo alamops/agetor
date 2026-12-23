@@ -295,7 +295,7 @@ export function launchGate(i: LaunchGateInput): LaunchGate {
     const needs: string[] = [];
     if (i.requireTitle && !i.title.trim()) needs.push("a title");
     if (!i.prompt.trim()) needs.push("a prompt");
-    if (i.reposCount === 0) needs.push("a project");
+    if (i.reposCount === 0) needs.push("a repo or folder");
     const reason = `Add ${needs.length > 1 ? `${needs.slice(0, -1).join(", ")} and ${needs[needs.length - 1]}` : needs[0]}`;
     return { canRun: false, canBacklog: false, runBlockedReason: reason };
   }

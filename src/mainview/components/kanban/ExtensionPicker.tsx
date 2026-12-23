@@ -373,8 +373,8 @@ export function ExtensionPickerEmpty({ nothingFound, launch, onManage }: { nothi
         {!nothingFound
           ? "No matches."
           : launch
-            ? "No MCP servers, skills or plugins found for this project, and no saved prompts."
-            : "No MCP servers, skills, plugins, or agents found for this project, and no saved prompts."}
+            ? "No MCP servers, skills or plugins found for this folder, and no saved prompts."
+            : "No MCP servers, skills, plugins, or agents found for this folder, and no saved prompts."}
       </p>
       {nothingFound && onManage ? (
         <div className="px-1">

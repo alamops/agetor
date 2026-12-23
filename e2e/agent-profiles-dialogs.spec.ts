@@ -291,7 +291,7 @@ async function openGitDialog(page: Page, tab: "Issues" | "Pulls"): Promise<Locat
   const dialog = page.getByRole("dialog");
   await expect(dialog).toBeVisible();
 
-  const projectSelect = dialog.getByRole("combobox", { name: "Project" });
+  const projectSelect = dialog.getByRole("combobox", { name: "Repository" });
   await expect(projectSelect).toBeVisible();
   if ((await projectSelect.inputValue()) !== projectDir) {
     await projectSelect.selectOption({ value: projectDir });

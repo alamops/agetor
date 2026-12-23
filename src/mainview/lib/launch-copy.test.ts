@@ -44,8 +44,8 @@ describe("launch-summary", () => {
       "agetor · current branch · isolated · fix/7c5261",
     );
     expect(workspaceSummary({ projectLabels: ["a"], baseRefs: ["main"], isolate: false, branch: "" })).toBe("a · main · in place");
-    expect(workspaceSummary({ projectLabels: ["a", "b"], baseRefs: [], isolate: true, branch: "" })).toBe("2 projects · isolated");
-    expect(workspaceSummary({ projectLabels: [], baseRefs: [], isolate: true, branch: "" })).toBe("No project selected");
+    expect(workspaceSummary({ projectLabels: ["a", "b"], baseRefs: [], isolate: true, branch: "" })).toBe("2 repos and folders · isolated");
+    expect(workspaceSummary({ projectLabels: [], baseRefs: [], isolate: true, branch: "" })).toBe("No repo or folder selected");
   });
   test("agentSummary", () => {
     expect(agentSummary({ harnessLabel: "Claude Code", modelLabel: "Opus 5.5", effortLabel: "High", primary: "code" })).toBe(
