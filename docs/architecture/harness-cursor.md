@@ -33,6 +33,7 @@ A run on a host keeps the blocked RPC alive in its child while the core is away,
 A live Skip completes the blocked RPC and does not report a message delivery.
 If the child exits while that Skip is waiting, the card is already a `"child-exit"` follow-up, so the route sends the skip sentence before it writes `skipped` and only then reports `delivery: "message"`.
 A refused send is 400 with no `delivery` field and the card stays registered.
+When the task is on another agent by then, the answer is not sent there: Submit is 409 and the card stays, for when the task is back on Cursor; Skip closes the card and sends nothing.
 Neither message names Agetor.
 Stop, archive, and delete cancel the run and persist `cancelled`; they do not send `skipped`.
 Fake seam: `__agetor_fake_cursor_ask__` (optional `:2` for two cards at once) is checked before the plan and stream markers.

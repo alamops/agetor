@@ -8661,40 +8661,54 @@ export function startApiServer(
               // outcome before sendInput consumes the card when the send is
               // refused, and resolveCursorAsk will not reopen a row that
               // already has an outcome.
+              // The dead child never emits tool_call_update completed, so
+              // the tool block would keep "Cursor is waiting" after this
+              // answer. Record the result only once the message is in.
+              const recordResult = (text: string): void => {
+                if (!pending.toolCallId) return;
+                recordCursorAskToolResult({
+                  taskId: pending.taskId,
+                  runId: pending.runId,
+                  toolCallId: pending.toolCallId,
+                  content: text,
+                });
+              };
               const sendRestart = async (text: string): Promise<Response | null> => {
                 if (pending.delivery !== "restart-followup") return null;
-                const sent = await sendInput(pending.runId, text);
+                const sent = await sendInput(pending.runId, text, { onlyKind: "cursor" });
                 if (!sent.delivered) {
                   return json(
                     { error: sent.reason || "could not send the answer" },
                     { status: 400, headers: corsHeaders(req) },
                   );
                 }
-                // The dead child never emits tool_call_update completed, so
-                // the tool block would keep "Cursor is waiting" after this
-                // answer. Record the result only once the message is in.
-                if (pending.toolCallId) {
-                  recordCursorAskToolResult({
-                    taskId: pending.taskId,
-                    runId: pending.runId,
-                    toolCallId: pending.toolCallId,
-                    content: text,
-                  });
-                }
+                recordResult(text);
                 return null;
               };
+              // The task may have moved to another agent since. The answer is
+              // Cursor's alone, so it waits for the task to come back, and a
+              // Skip closes the card with nobody to tell.
+              const asked = pending.delivery === "restart-followup" ? await tasks.get(pending.taskId) : null;
+              const askerGone = asked !== null && (await harnesses.getByIdOrKind(asked.agent))?.kind !== "cursor";
+              if (askerGone && body.skip !== true) {
+                return json(
+                  { error: "Cursor asked this, and the task is on another agent now. Switch it back to Cursor to answer, or skip the question." },
+                  { status: 409, headers: corsHeaders(req) },
+                );
+              }
               if (body.skip === true) {
                 // Read delivery after the hold, and do not await on the live
                 // branch. Awaiting a no-op lets the child exit, flip this
                 // card to the follow-up, and then a skipped write would
                 // report a message that was never sent. A follow-up sends
                 // first. A card that is still live completes the RPC now.
-                if (pending.delivery === "restart-followup") {
+                if (pending.delivery === "restart-followup" && !askerGone) {
                   const refused = await sendRestart(CURSOR_ASK_SKIP_FOLLOWUP);
                   if (refused) return refused;
                   const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
                   return json({ ok, delivery: "message" as const }, { headers: corsHeaders(req) });
                 }
+                if (askerGone) recordResult(CURSOR_ASK_SKIP_FOLLOWUP);
                 const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
                 return json({ ok }, { headers: corsHeaders(req) });
               }
@@ -9314,7 +9328,8 @@ export function startApiServer(
             if (flipToAuto) await tasks.update(task.id, { mode: "auto" });
             let sendResult: Awaited<ReturnType<typeof sendInput>>;
             try {
-              sendResult = await sendInput(task.runId, message);
+              // Only to the agent that wrote the plan: a switch since the check above must not hand it to another.
+              sendResult = await sendInput(task.runId, message, { onlyKind: isCopilot ? "copilot" : "cursor" });
             } catch (err) {
               await revertFlip();
               throw err;

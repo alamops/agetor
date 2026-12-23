@@ -30,8 +30,9 @@ let restoreHarnesses: () => void = () => {};
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [key, value] of ENV) process.env[key] = value;
-  await import("./db.ts");
+  const { harnesses } = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
+  harnesses.setEnabled("codex", true); // off until its CLI is found
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
@@ -67,7 +68,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a message after the task moved to another 
     if ("error" in created) throw new Error(created.error);
     const id = created.task.id;
     try {
-      await startTask(id);
+      const started = await startTask(id);
+      if ("error" in started) throw new Error(started.error);
       await lastSettled(id);
       for (const agent of [...KINDS.slice(1), KINDS[0]]) {
         const before = tasks.get(id)!;
@@ -88,6 +90,65 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a message after the task moved to another 
         expect(second.id).not.toBe(first.id);
         expect({ agent, session: second[SESSION[agent]] }).toEqual({ agent, session });
       }
+    } finally {
+      await deleteTask(id).catch(() => {});
+    }
+  }, 60_000);
+
+  // The switch lands at every point of a send in turn: a little later each time.
+  test("a switch in the middle of a send never saves the new agent's session as the old one's", async () => {
+    const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const created = await createTask({ title: "racing", prompt: "hello", agent: "codex", workdir: DATA_DIR, isolation: "none", model: "fake-model", effort: "low" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    let refused = 0;
+    try {
+      const started = await startTask(id);
+      if ("error" in started) throw new Error(started.error);
+      for (let steps = 0; steps < 40; steps += 1) {
+        for (const onlyKind of [undefined, "codex"] as const) {
+          tasks.update(id, { agent: "codex" });
+          const last = await lastSettled(id);
+          const sending = sendInput(last.id, "carry on", { onlyKind });
+          for (let i = 0; i < steps; i += 1) await Promise.resolve();
+          tasks.update(id, { agent: "gemini" });
+          const sent = await sending;
+          const now = await lastSettled(id);
+          if (!sent.delivered) {
+            refused += 1;
+            expect(sent.reason).toContain("moved to another agent");
+            expect(now.id).toBe(last.id);
+          } else if (onlyKind) {
+            expect({ steps, agent: now.agent }).toEqual({ steps, agent: onlyKind });
+          }
+        }
+      }
+      expect(refused).toBeGreaterThan(0);
+      for (const run of runs.listForTask(id)) {
+        for (const kind of KINDS) if (kind !== run.agent) expect({ agent: run.agent, kind, id: run[SESSION[kind]] ?? null }).toEqual({ agent: run.agent, kind, id: null });
+      }
+    } finally {
+      await deleteTask(id).catch(() => {});
+    }
+  }, 60_000);
+
+  test("a message meant for one kind of agent is refused once the task has left it", async () => {
+    const { createTask, deleteTask, sendInput, startTask } = await import("./orchestrator.ts");
+    const { tasks } = await import("./db.ts");
+    const created = await createTask({ title: "bound", prompt: "hello", agent: "codex", workdir: DATA_DIR, isolation: "none", model: "fake-model", effort: "low" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    try {
+      const started = await startTask(id);
+      if ("error" in started) throw new Error(started.error);
+      const last = await lastSettled(id);
+      tasks.update(id, { agent: "gemini" });
+      expect(await sendInput(last.id, "the answer", { onlyKind: "codex" })).toMatchObject({ delivered: false });
+      expect((await lastSettled(id)).id).toBe(last.id);
+      tasks.update(id, { agent: "codex" });
+      expect(await sendInput(last.id, "the answer", { onlyKind: "codex" })).toMatchObject({ delivered: true });
+      expect((await lastSettled(id)).agent).toBe("codex");
     } finally {
       await deleteTask(id).catch(() => {});
     }

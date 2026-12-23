@@ -614,6 +614,40 @@ test("a restart follow-up with a note whose send is refused stays open and write
   expect(row?.outcome ?? null).toBeNull();
 });
 
+test("a restart follow-up on a task that moved to another agent is not answered there, and a skip closes it silently", async () => {
+  const { __testing, registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
+  const { runs, tasks, listOpenCursorAsks } = await import("./db.ts");
+  __testing.reset();
+  await seedCursorTask("t-moved", "run-moved");
+  tasks.update("t-moved", { agent: "opencode" });
+  const registered = registerCursorAskQuestions({
+    taskId: "t-moved",
+    runId: "run-moved",
+    toolCallId: "call-moved",
+    delivery: "restart-followup",
+    questions: [{ id: "q1", prompt: "Which?", options: [{ id: "a", label: "Alpha" }] }],
+  });
+  const answer = (body: unknown) => fetch(url(`/ask-questions/${registered.id}/answer`), {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(body),
+  });
+  const isOpen = () => listOpenCursorAsks().some((row) => row.toolCallId === "call-moved");
+
+  const refused = await answer({ answers: [{ selected: ["Alpha"] }] });
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toContain("Switch it back to Cursor");
+  expect(listPendingForTask("t-moved")).toHaveLength(1);
+  expect(isOpen()).toBe(true);
+
+  const skipped = await answer({ skip: true });
+  expect(await skipped.json()).toEqual({ ok: true });
+  expect(listPendingForTask("t-moved")).toHaveLength(0);
+  expect(isOpen()).toBe(false);
+  expect(runs.listForTask("t-moved").map((r) => r.id)).toEqual(["run-moved"]);
+  expect(runs.eventsForTask("t-moved").map((e) => e.stream)).toEqual(["tool_result"]);
+});
+
 test("a second submit while the restart follow-up is in flight is 409", async () => {
   const { __testing, registerCursorAskQuestions } = await import("./interactions.ts");
   __testing.reset();
