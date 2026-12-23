@@ -16,11 +16,14 @@ import type { AntigravitySignInClass } from "../../../shared/antigravity-gate.ts
 import { antigravityClassOf } from "@/lib/antigravity-ui";
 import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInField";
 
-/** Kinds still marked "experimental" in the UI — surfaced with the warning
- *  badge everywhere a harness/template kind is shown. Extend this list (not
- *  the individual call sites) as a kind graduates out of experimental. */
+/** Kinds still marked "experimental" in the UI, with the warning badge
+ *  everywhere a harness/template kind is shown. Remove a kind from this list
+ *  when it graduates to stable. The label is display only: nothing in the core
+ *  or the CLI reads it. */
+const EXPERIMENTAL_KINDS: readonly AgentKind[] = ["codex", "cursor", "gemini", "antigravity", "fx", "opencode", "copilot", "rovo"];
+
 export function isExperimentalKind(kind: AgentKind): boolean {
-  return kind === "codex" || kind === "cursor" || kind === "gemini" || kind === "antigravity" || kind === "fx" || kind === "opencode" || kind === "copilot" || kind === "rovo";
+  return EXPERIMENTAL_KINDS.includes(kind);
 }
 
 type HarnessStatusRow = HarnessesPayload["statuses"][number];
