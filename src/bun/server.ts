@@ -8661,28 +8661,44 @@ export function startApiServer(
               // outcome before sendInput consumes the card when the send is
               // refused, and resolveCursorAsk will not reopen a row that
               // already has an outcome.
+              // The dead child never emits tool_call_update completed, so
+              // the tool block would keep "Cursor is waiting" after this
+              // answer. Record the result only once the message is in.
+              const recordResult = (text: string): void => {
+                if (!pending.toolCallId) return;
+                recordCursorAskToolResult({
+                  taskId: pending.taskId,
+                  runId: pending.runId,
+                  toolCallId: pending.toolCallId,
+                  content: text,
+                });
+              };
               const sendRestart = async (text: string): Promise<Response | null> => {
                 if (pending.delivery !== "restart-followup") return null;
-                const sent = await sendInput(pending.runId, text);
+                const sent = await sendInput(pending.runId, text, { onlyKind: "cursor" });
                 if (!sent.delivered) {
                   return json(
                     { error: sent.reason || "could not send the answer" },
                     { status: 400, headers: corsHeaders(req) },
                   );
                 }
-                // The dead child never emits tool_call_update completed, so
-                // the tool block would keep "Cursor is waiting" after this
-                // answer. Record the result only once the message is in.
-                if (pending.toolCallId) {
-                  recordCursorAskToolResult({
-                    taskId: pending.taskId,
-                    runId: pending.runId,
-                    toolCallId: pending.toolCallId,
-                    content: text,
-                  });
-                }
+                recordResult(text);
                 return null;
               };
+              // The task may have moved to another agent since. The answer is
+              // Cursor's alone, so it waits for the task to come back, and a
+              // Skip closes the card with nobody to tell.
+              const cursorLeft = async (): Promise<boolean> => {
+                const asked = await tasks.get(pending.taskId);
+                return asked !== null && (await harnesses.getByIdOrKind(asked.agent))?.kind !== "cursor";
+              };
+              const askerGone = pending.delivery === "restart-followup" && await cursorLeft();
+              if (askerGone && body.skip !== true) {
+                return json(
+                  { error: "Cursor asked this, and the task is on another agent now. Switch it back to Cursor to answer, or skip the question." },
+                  { status: 409, headers: corsHeaders(req) },
+                );
+              }
               if (body.skip === true) {
                 // Read delivery after the hold, and do not await on the live
                 // branch. Awaiting a no-op lets the child exit, flip this
@@ -8690,10 +8706,13 @@ export function startApiServer(
                 // report a message that was never sent. A follow-up sends
                 // first. A card that is still live completes the RPC now.
                 if (pending.delivery === "restart-followup") {
-                  const refused = await sendRestart(CURSOR_ASK_SKIP_FOLLOWUP);
-                  if (refused) return refused;
+                  const refused = askerGone ? null : await sendRestart(CURSOR_ASK_SKIP_FOLLOWUP);
+                  // The task can also leave Cursor while the send is under way, which refuses it.
+                  const left = askerGone || (refused !== null && await cursorLeft());
+                  if (refused && !left) return refused;
+                  if (left) recordResult(CURSOR_ASK_SKIP_FOLLOWUP);
                   const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
-                  return json({ ok, delivery: "message" as const }, { headers: corsHeaders(req) });
+                  return json({ ok, ...(left ? {} : { delivery: "message" as const }) }, { headers: corsHeaders(req) });
                 }
                 const ok = answerCursorAsk(req.params.id, { outcome: "skipped" });
                 return json({ ok }, { headers: corsHeaders(req) });
@@ -9166,9 +9185,9 @@ export function startApiServer(
 
       // Approve-route ordering: claim (`approvalsInFlight`) → checks (task /
       // kind / plan-pending / runId / worktree-presence, all read from ONE
-      // fresh `task` snapshot) → write (plan file to disk) → flip (an unbound
-      // plan-mode task to auto; reverted if the send below doesn't deliver)
-      // → send (the approval message into the live session) → persist (`server.approvePlan`,
+      // fresh `task` snapshot, and the plan's writer) → write (plan file to disk)
+      // → send (the approval message; its run flips an unbound plan-mode task to
+      // auto, reverted if it isn't delivered) → persist (`server.approvePlan`,
       // one worker transaction that re-reads `plans`) → release the claim
       // in `finally`. See the finding-by-finding notes below for why each
       // step is where it is.
@@ -9253,8 +9272,20 @@ export function startApiServer(
             // user's repo): the effective plan always rides inline in the
             // approval message and the plan record keeps `filePath: null`.
             // Cursor keeps its `.cursor/plans/*.plan.md` file, unchanged.
-            const isCopilot = (await harnesses.getByIdOrKind(task.agent))?.kind === "copilot";
+            const taskKind = (await harnesses.getByIdOrKind(task.agent))?.kind;
+            const isCopilot = taskKind === "copilot";
             const agentLabel = isCopilot ? "GitHub Copilot" : "cursor";
+            // The approval refers to a plan only its writer has in its conversation. Checked before the plan file is written.
+            // The run's session says which agent it was once the harness is deleted; a writer nothing names is refused.
+            const plannedBy = await runs.get(plan.runId);
+            const writer = plannedBy ? await harnesses.getByIdOrKind(plannedBy.agent) : null;
+            const writerKind = writer?.kind ?? (plannedBy?.copilotSessionId ? "copilot" : plannedBy?.cursorSessionId ? "cursor" : null);
+            if (writerKind !== taskKind) {
+              return json(
+                { error: `${writer?.label ?? "Another agent"} wrote this plan, and the task is on a different one now. Switch it back to approve the plan.` },
+                { status: 409, headers: corsHeaders(req) },
+              );
+            }
             let relPath: string | null = null;
             let message: string;
             if (isCopilot) {
@@ -9290,6 +9321,9 @@ export function startApiServer(
             // `tasks.update`, never the PATCH route. A profile-bound task
             // keeps Plan — its mode belongs to the agent profile (PATCH 409s
             // it) — and gets a warning instead. Plan §3.3 (Q1 = a).
+            // `sendInput` writes it together with the run the approval starts
+            // (`approvesPlan`): written here, another turn that started first
+            // would run in Auto even though the approval is then refused.
             const flipToAuto = planApprovalFlipsToAuto(task);
             const boundPlanWarning =
               task.mode === "plan" && !flipToAuto
@@ -9304,17 +9338,16 @@ export function startApiServer(
               message += `\n\n--- Approved plan ---\n\n${content}`;
             }
 
-            // Undo the flip when the approval never reached the agent: the
-            // plan stays pending, so the task must stay in the mode it was
-            // in. Only reverted while the mode is still the `auto` this
-            // request wrote — a concurrent edit wins.
+            // Undo the flip when the approval's run ended before the agent got
+            // it: the plan stays pending, so the task must stay in the mode it
+            // was in. Only while the mode is still `auto`: a concurrent edit wins.
             const revertFlip = async () => {
               if (flipToAuto) await dbOp("server.revertModeIfAuto", [task.id, task.mode]);
             };
-            if (flipToAuto) await tasks.update(task.id, { mode: "auto" });
             let sendResult: Awaited<ReturnType<typeof sendInput>>;
             try {
-              sendResult = await sendInput(task.runId, message);
+              // Only to the agent that wrote the plan: a switch since the check above must not hand it to another.
+              sendResult = await sendInput(task.runId, message, { onlyKind: isCopilot ? "copilot" : "cursor", approvesPlan: true });
             } catch (err) {
               await revertFlip();
               throw err;

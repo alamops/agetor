@@ -614,6 +614,81 @@ test("a restart follow-up with a note whose send is refused stays open and write
   expect(row?.outcome ?? null).toBeNull();
 });
 
+test("a restart follow-up on a task that moved to another agent is not answered there, and a skip closes it silently", async () => {
+  const { __testing, registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
+  const { runs, tasks, listOpenCursorAsks } = await import("./db.ts");
+  __testing.reset();
+  await seedCursorTask("t-moved", "run-moved");
+  tasks.update("t-moved", { agent: "opencode" });
+  const registered = registerCursorAskQuestions({
+    taskId: "t-moved",
+    runId: "run-moved",
+    toolCallId: "call-moved",
+    delivery: "restart-followup",
+    questions: [{ id: "q1", prompt: "Which?", options: [{ id: "a", label: "Alpha" }] }],
+  });
+  const answer = (body: unknown) => fetch(url(`/ask-questions/${registered.id}/answer`), {
+    method: "POST",
+    headers: authHeaders(),
+    body: JSON.stringify(body),
+  });
+  const isOpen = () => listOpenCursorAsks().some((row) => row.toolCallId === "call-moved");
+
+  const refused = await answer({ answers: [{ selected: ["Alpha"] }] });
+  expect(refused.status).toBe(409);
+  expect(((await refused.json()) as { error: string }).error).toContain("Switch it back to Cursor");
+  expect(listPendingForTask("t-moved")).toHaveLength(1);
+  expect(isOpen()).toBe(true);
+
+  const skipped = await answer({ skip: true });
+  expect(await skipped.json()).toEqual({ ok: true });
+  expect(listPendingForTask("t-moved")).toHaveLength(0);
+  expect(isOpen()).toBe(false);
+  expect(runs.listForTask("t-moved").map((r) => r.id)).toEqual(["run-moved"]);
+  expect(runs.eventsForTask("t-moved").map((e) => e.stream)).toEqual(["tool_result"]);
+});
+
+// The switch lands after each read of the task that a Skip makes, in turn.
+test("a skip closes the card whenever the task leaves Cursor during it", async () => {
+  const { __testing, registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
+  const { queuedInputs, tasks } = await import("./db.ts");
+  __testing.reset();
+  const realGet = tasks.get;
+  let silent = 0;
+  for (let nth = 1; nth <= 12; nth += 1) {
+    const id = `t-skip-race-${nth}`;
+    await seedCursorTask(id, `run-skip-race-${nth}`);
+    const registered = registerCursorAskQuestions({
+      taskId: id,
+      runId: `run-skip-race-${nth}`,
+      toolCallId: `call-skip-race-${nth}`,
+      delivery: "restart-followup",
+      questions: [{ id: "q1", prompt: "Which?", options: [{ id: "a", label: "Alpha" }] }],
+    });
+    let reads = 0;
+    tasks.get = ((taskId: string) => {
+      const task = realGet.call(tasks, taskId);
+      if (taskId === id && (reads += 1) === nth) tasks.update(id, { agent: "opencode" });
+      return task;
+    }) as typeof tasks.get;
+    try {
+      const res = await fetch(url(`/ask-questions/${registered.id}/answer`), {
+        method: "POST", headers: authHeaders(), body: JSON.stringify({ skip: true }),
+      });
+      const body = (await res.json()) as { ok?: boolean; delivery?: string };
+      expect({ nth, status: res.status, ok: body.ok }).toEqual({ nth, status: 200, ok: true });
+      expect(listPendingForTask(id)).toHaveLength(0);
+      if (body.delivery === undefined) {
+        silent += 1;
+        expect(queuedInputs.list(id)).toHaveLength(0);
+      }
+    } finally {
+      tasks.get = realGet;
+    }
+  }
+  expect(silent).toBeGreaterThan(1);
+});
+
 test("a second submit while the restart follow-up is in flight is 409", async () => {
   const { __testing, registerCursorAskQuestions } = await import("./interactions.ts");
   __testing.reset();
