@@ -401,6 +401,7 @@ const ROWS: Record<ClientMethod, Row> = {
   // Nothing is sent: an empty message never reaches the orchestrator.
   writeCrewNote: { expect: [200], why: "a note of the project above", call: () => client.writeCrewNote(scopeCrewId, "scope", "A note.") },
   deleteCrewNote: { expect: [200], why: "that note", call: () => client.deleteCrewNote(scopeCrewId, "scope") },
+  chooseCrewLead: { expect: [400], why: "a harness that doesn't exist", call: () => client.chooseCrewLead(scopeCrewId, { agent: "nope" }) },
   sendCrewMessage: { expect: [400], why: "an empty message", call: () => client.sendCrewMessage(scopeCrewId, " ") },
   deleteCrew: { expect: [200], why: "the project above", call: () => client.deleteCrew(scopeCrewId) },
   getPipelineRun: {

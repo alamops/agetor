@@ -237,6 +237,17 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator is written to and rea
   expect(await client.pendingInteractions(lead.id)).toHaveLength(0);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("the harness, model and effort of an orchestrator are shown and changed", async () => {
+  await client.createCrew({ name: "Atelier", folders: [] });
+  await expect(cmdProjects(["lead", "atelier"], flags())).rejects.toThrow(/nothing was said in "Atelier" yet/);
+  await cmdProjects(["lead", "atelier", "--model", "opus-5.5", "--effort", "low"], flags());
+  expect(lines.at(-1)).toBe("✓ claude-code · opus-5.5 · low");
+  await cmdProjects(["lead", "atelier"], flags({ json: true }));
+  expect(json.at(-1)).toEqual({ agent: "claude-code", model: "opus-5.5", effort: "low", next: null });
+  await expect(cmdProjects(["lead", "atelier", "--mode", "auto"], flags())).rejects.toThrow(/usage: agetor projects lead/);
+  await expect(cmdProjects(["lead", "atelier", "--agent", "gemini"], flags())).rejects.toThrow(/can't lead a project yet/);
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a project's notes are listed, added, changed and taken away", async () => {
   const crew = await client.createCrew({ name: "Notebook", folders: [] });
   await cmdProjects(["notes", "notebook"], flags());

@@ -304,6 +304,24 @@ test("news waits while it works, and becomes one message", async () => {
   expect(told(crew)[0]).toMatch(/- Task "One" has finished\.\n- Task "Two" has finished\.\n\n/);
 });
 
+test("news that comes to a new session brings the brief along, and its @ paths are left alone", async () => {
+  const session = await import("./crew/session.ts");
+  const crew = await makeCrew();
+  await ended(await say(crew, "Hello"));
+  session.__setSessionCharsForTest(1);
+  try {
+    await run(await ownTask(crew, "Fix @shop"));
+    await until("it was told", () => told(crew).length === 1);
+    const sent = mod.db.query<{ expanded: string }, [string]>(`SELECT expanded FROM queued_inputs WHERE task_id = ? ORDER BY rowid DESC`).get(leadOf(crew).id)!.expanded;
+    expect(sent).toMatch(/^<project_brief>[^]*the user:\n  Hello\n[^]*<\/project_brief>\n\n<project_news [^]*Task "Fix @shop" has finished/);
+    await until("the news counts as read", () => owed(crew).length === 0);
+  } finally {
+    session.__setSessionCharsForTest();
+  }
+  await quiet();
+  expect(told(crew)).toHaveLength(1);
+});
+
 test("a crash loses no news and repeats none", async () => {
   const crew = await makeCrew();
   await ended(await say(crew, "hi"));

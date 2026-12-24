@@ -61,7 +61,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, startingTasks, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, startingTasks, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, isTaskRunLive, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -358,7 +358,8 @@ import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } fr
 import { parseCrewInput, parseCrewNote, parseCrewPatch } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
-import { deleteLead, followCrewChange, messageLead, openLead, type LeadChoice } from "./crew/lead.ts";
+import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
+import type { LeadChoice } from "./crew/session.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
@@ -1929,6 +1930,21 @@ async function gateStackMemberRoots(req: Request, memberIds: readonly string[]):
     if (refusal) return gateRefusalResponse(req, refusal);
   }
   return null;
+}
+
+/**
+ * An account the command line picks for a project's orchestrator, when it is in one stack with the one that leads now: the move
+ * copies the session, so both roots are gated as on `PATCH /tasks/:id`. It has to happen now: one that waits for a turn to end
+ * would copy long after this check.
+ */
+async function gateLeadAccounts(req: Request, crewId: string, choice: LeadChoice): Promise<Response | null> {
+  if (callerOf(req) !== "cli" || choice.agent === undefined) return null;
+  const lead = await tasks.leadOf(crewId);
+  if (!lead || lead.agent === choice.agent) return null;
+  const stack = await harnessStacks.getByMember(lead.agent);
+  if (!stack || stack.id !== (await harnessStacks.getByMember(choice.agent))?.id) return null;
+  if (await isTaskRunLive(lead.id)) return json({ error: "stop the orchestrator before switching accounts" }, { status: 409, headers: corsHeaders(req) });
+  return await gateStackMemberRoots(req, [lead.agent, choice.agent]);
 }
 
 /** Loose shape of the `routes:` object (see the comment at the `applyRoutePolicy` call). */
@@ -6377,6 +6393,8 @@ export function startApiServer(
         POST: authed(async (req) => {
           const choice = parseLeadChoice(await req.json().catch(() => null));
           if ("error" in choice) return json({ error: choice.error }, { status: 400, headers: corsHeaders(req) });
+          const refusal = await gateLeadAccounts(req, req.params.id, choice);
+          if (refusal) return refusal;
           const result = await openLead(req.params.id, choice);
           if (result.ok) return json(result.task, { headers: corsHeaders(req) });
           return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, { status: result.status, headers: corsHeaders(req) });
@@ -6394,6 +6412,8 @@ export function startApiServer(
           if (text.length > CREW_MESSAGE_MAX) return bad(`text must be ${CREW_MESSAGE_MAX} characters or fewer`);
           const choice = parseLeadChoice(body);
           if ("error" in choice) return bad(choice.error);
+          const refusal = await gateLeadAccounts(req, req.params.id, choice);
+          if (refusal) return refusal;
           const result = await messageLead(req.params.id, {
             text,
             ...choice,

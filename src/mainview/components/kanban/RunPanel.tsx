@@ -246,8 +246,9 @@ import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue 
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
+import { refreshCrews } from "@/lib/crews";
 import type { Crew } from "../../../shared/crew.ts";
-import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, isCrewNoteStatus, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
+import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, isCrewStatus, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
@@ -1109,39 +1110,41 @@ export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty
 });
 
 /** The line above a project's chat: who leads it, what it is doing, and the search. */
-function ProjectChatBar({ crewId, lead, started, status, onStop, searchOpen, onSearch, harnesses, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
-  crewId: string;
+function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harnesses, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
+  crew: Crew;
   lead: Task;
-  /** It has run: its harness stays. */
-  started: boolean;
   status: TaskPanelStatus;
   onStop: (() => void) | null;
   searchOpen: boolean;
   onSearch: () => void;
 } & Pick<Props, "harnesses" | "agents" | "agentModels" | "harnessModels" | "onTaskFieldsChanged">) {
-  const kind = harnessKindOf(lead.agent, harnesses);
-  const model = lead.model ?? DEFAULT_MODEL[kind];
-  const loggedIn = agents.find((a) => a.harnessId === lead.agent)?.loggedIn ?? null;
+  // Another harness takes over when the turn under way has ended. The lists show it from the moment it is picked.
+  const waits = crew.leadNext !== null && crew.leadNext.agent !== lead.agent;
+  const pick = waits ? crew.leadNext! : lead;
+  const { agent } = pick;
+  const kind = harnessKindOf(agent, harnesses);
+  const model = pick.model ?? DEFAULT_MODEL[kind];
+  const loggedIn = agents.find((a) => a.harnessId === agent)?.loggedIn ?? null;
   const models = useMemo(
-    () => mergedModels(kind, lead.agent, agentModels, harnessModels, model, loggedIn),
-    [kind, lead.agent, agentModels, harnessModels, model, loggedIn],
+    () => mergedModels(kind, agent, agentModels, harnessModels, model, loggedIn),
+    [kind, agent, agentModels, harnessModels, model, loggedIn],
   );
   const efforts = useMemo(() => effortOptionsFor(kind, model, models), [kind, model, models]);
-  const effort = lead.effort ?? resolveDefaultEffort(kind, model, models) ?? "";
+  const effort = pick.effort ?? resolveDefaultEffort(kind, model, models) ?? "";
   const effortRows = !effort || efforts.some((e) => e.id === effort) ? efforts : [...efforts, { id: effort, label: effortLabelFor(effort) }];
-  // One at work keeps what it was started with; Stop, or its answer, frees the lists.
-  const busy = lead.column === "running" || lead.column === "blocked" || lead.archivedAt != null;
+  const archived = lead.archivedAt != null;
 
   const save = async (patch: { agent?: string; model?: string; effort?: string | null }) => {
     try {
-      const updated = started ? await api.updateTask(lead.id, patch) : await api.openCrewLead(crewId, patch);
+      const updated = await api.openCrewLead(crew.id, patch);
       onTaskFieldsChanged?.(lead.id, { agent: updated.agent, model: updated.model, effort: updated.effort, speed: updated.speed });
+      if (waits || (patch.agent !== undefined && patch.agent !== updated.agent)) await refreshCrews();
     } catch (e) {
       toast.error("Couldn't change the orchestrator", { description: e instanceof Error ? e.message : String(e) });
     }
   };
   const pickModel = (next: string) => {
-    const keeps = lead.effort !== null && retainableEffortsFor(kind, next, models, lead.effort).has(lead.effort);
+    const keeps = pick.effort !== null && retainableEffortsFor(kind, next, models, pick.effort).has(pick.effort);
     void save({ model: next, ...(keeps ? {} : { effort: resolveDefaultEffort(kind, next, models) ?? null }) });
   };
   const says = status.kind === "waiting" || status.kind === "running" || status.kind === "failed" || status.kind === "stopped";
@@ -1152,12 +1155,11 @@ function ProjectChatBar({ crewId, lead, started, status, onStop, searchOpen, onS
           aria-label="Harness of the orchestrator"
           data-testid="lead-harness"
           className="h-7 max-w-[11rem] text-xs"
-          value={lead.agent}
-          disabled={busy || started}
-          title={started ? "This chat has started: its harness stays." : undefined}
+          value={agent}
+          disabled={archived}
           onChange={(e) => void save({ agent: e.target.value })}
         >
-          {harnesses.filter((h) => h.id === lead.agent || (h.enabled && isCrewLeadKind(h.kind))).map((h) => (
+          {harnesses.filter((h) => h.id === agent || h.id === lead.agent || (h.enabled && isCrewLeadKind(h.kind))).map((h) => (
             <option key={h.id} value={h.id}>{h.label}{agents.find((a) => a.harnessId === h.id)?.loggedIn === false ? " (not signed in)" : ""}</option>
           ))}
         </Select>
@@ -1166,7 +1168,7 @@ function ProjectChatBar({ crewId, lead, started, status, onStop, searchOpen, onS
           data-testid="lead-model"
           className="h-7 max-w-[13rem] text-xs"
           value={model}
-          disabled={busy}
+          disabled={archived}
           onChange={(e) => pickModel(e.target.value)}
         >
           {models.map((m) => <option key={m.id} value={m.id} title={m.unlisted ? m.hint : undefined}>{m.label}</option>)}
@@ -1177,12 +1179,13 @@ function ProjectChatBar({ crewId, lead, started, status, onStop, searchOpen, onS
             data-testid="lead-effort"
             className="h-7 max-w-[9rem] text-xs"
             value={effort}
-            disabled={busy}
+            disabled={archived}
             onChange={(e) => void save({ effort: e.target.value })}
           >
             {effortRows.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
           </Select>
         )}
+        <span role="status" className="shrink-0 text-xs text-muted-foreground">{waits ? "after this turn" : ""}</span>
       </div>
       <div className="ml-auto flex items-center gap-1.5">
         {says && <TaskStatusPill status={status} todo={null} />}
@@ -5519,9 +5522,8 @@ function RunPanelBody({
     <>
       {chat ? (
         <ProjectChatBar
-          crewId={chat.crew.id}
+          crew={chat.crew}
           lead={task}
-          started={runs.length > 0 || task.runId != null}
           status={panelStatus}
           onStop={canControl && activeStream === "main" ? stop : null}
           searchOpen={searchOpen}
@@ -8315,7 +8317,7 @@ const RunEventList = memo(function RunEventList({
             return notice ? [wrap(key, evid, <ChatTaskCard notice={notice} />)] : [];
           }
           if (isInternalStatusSentinel(e.data)) return [];
-          return [wrap(key, evid, <StatusDivider text={e.data} plain={isCrewNoteStatus(e.data)} />)];
+          return [wrap(key, evid, <StatusDivider text={e.data} plain={isCrewStatus(e.data)} />)];
         case "stderr":
           return [wrap(key, evid, <ErrorBlock text={e.data} />)];
         case "stdout":

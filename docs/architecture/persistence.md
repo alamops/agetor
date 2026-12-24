@@ -245,6 +245,8 @@ history should clean up after itself). Model:
 
 `113_crew_notes.sql` adds `crew_notes`, the notes of a project ([crew-lead.md](crew-lead.md#notes)), keyed by project and id. They go with their project. Additive.
 
+`114_crew_lead_next.sql` adds `crews.lead_next`: the harness, model and effort that lead a project once the turn of its orchestrator that is under way has ended ([crew-lead.md](crew-lead.md#who-leads-it)), as JSON. Server-managed. Additive.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

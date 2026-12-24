@@ -13,7 +13,7 @@ import { cmdLogs } from "./logs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
-import { matchCrewRef, type Crew, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
+import { matchCrewRef, type Crew, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
@@ -117,6 +117,25 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       const client = await getClient(flags);
       return cmdAnswer([(await leadOf(client, await resolveCrew(client, ref))).id, ...args.slice(2)], flags);
     }
+    case "lead": {
+      if (!ref || ref.startsWith("-")) throw usageError("projects lead");
+      const choice: { agent?: string; model?: string; effort?: string } = {};
+      for (let i = 2; i < args.length; i++) {
+        const name = (["agent", "model", "effort"] as const).find((flag) => args[i] === `--${flag}`);
+        if (!name) throw usageError("projects lead");
+        choice[name] = flagValue(args, ++i, `--${name}`);
+      }
+      const client = await getClient(flags);
+      const { id } = await resolveCrew(client, ref);
+      const chosen = Object.keys(choice).length > 0;
+      const lead = chosen ? await client.chooseCrewLead(id, choice) : await leadOf(client, await resolveCrew(client, id));
+      const { leadNext } = await resolveCrew(client, id);
+      const next = leadNext?.agent === lead.agent ? null : leadNext;
+      if (flags.json) return printJson({ agent: lead.agent, model: lead.model, effort: lead.effort, next });
+      const who = (p: CrewLeadPick): string => safe([p.agent, p.model, p.effort].filter(Boolean).join(" · "));
+      out(`${chosen ? `${c.green("✓")} ` : ""}${who(lead)}${next ? c.dim(`, and ${who(next)} once this turn has ended`) : ""}`);
+      return;
+    }
     case "notes": {
       if (!ref || ref.startsWith("-")) throw usageError("projects notes");
       const client = await getClient(flags);
@@ -178,7 +197,7 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       return;
     }
     default:
-      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | notes | add | edit | archive | unarchive | rm)`);
+      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | lead | notes | add | edit | archive | unarchive | rm)`);
   }
 }
 

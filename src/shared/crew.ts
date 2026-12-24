@@ -56,6 +56,13 @@ export interface CrewNote {
   updatedAt: number;
 }
 
+/** Which harness leads a project, with which model and effort. */
+export interface CrewLeadPick {
+  agent: string;
+  model: string | null;
+  effort: string | null;
+}
+
 export interface Crew {
   id: string;
   name: string;
@@ -66,6 +73,8 @@ export interface Crew {
   agents: CrewAgent[];
   /** Oldest first. Each is written by itself (`PUT /crews/:id/notes/:noteId`), never through a patch. */
   notes: CrewNote[];
+  /** Who leads it once the turn of its orchestrator that is under way has ended (docs/architecture/crew-lead.md). Null: nothing changes. */
+  leadNext: CrewLeadPick | null;
   /** How many of its tasks may run at once; null: no limit. */
   maxParallel: number | null;
   createdAt: number;

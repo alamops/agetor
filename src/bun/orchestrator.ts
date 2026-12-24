@@ -94,7 +94,7 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { crewFileScopes, isCrewLeadKind, withProjectBrief } from "../shared/crew-lead.ts";
+import { crewFileScopes, isCrewLeadKind, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
 import { splitNamedScopePath } from "../shared/file-scope.ts";
 import { delegationChannelFor, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
 import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
@@ -3362,8 +3362,9 @@ async function startTaskInner(
   // the core's TCC identity. Injected as a parameter (rather than imported by
   // project-files.ts) to avoid an import cycle.
   // A pipeline helper's prompt is never expanded: it carries another agent's
-  // task text, whose `@` tokens must not make the core resolve paths.
-  const { text: expandedPrompt, unresolved: unresolvedRefs } = task.helperOfTaskId
+  // task text, whose `@` tokens must not make the core resolve paths. Nor is
+  // the news a project's orchestrator gets, which quotes tasks.
+  const { text: expandedPrompt, unresolved: unresolvedRefs } = task.helperOfTaskId || (task.crewLeadOf && projectNewsBody(task.prompt) !== null)
     ? { text: task.prompt, unresolved: [] as string[] }
     : await expandAtReferencesDetailedAsync(task.prompt, prepared.cwd, await atPathResolver(task));
   // Budget-check the fully expanded + reffed prompt against what the RAW
@@ -3394,7 +3395,7 @@ async function startTaskInner(
   // runner's step budget composes through the same shared helper.
   // The orchestrator of a project gets its brief in the same place (docs/architecture/crew-lead.md).
   const crew = task.crewLeadOf ? await crews.get(task.crewLeadOf) : null;
-  const brief = crew ? await composeBrief(crew) : null;
+  const brief = crew ? await composeBrief(crew, task) : null;
   const composeForRun = (text: string): string =>
     brief !== null ? withProjectBrief(brief, text) : composeRunPrompt(effective, text, { multiRepo, repositories: prepared.repositories });
   const expandedOverage = promptByteOverage(
@@ -11810,12 +11811,33 @@ async function atPathResolver(task: Task): Promise<typeof resolveAtPathsInTaskDi
   };
 }
 
-/** Whether the next message of `task` continues a conversation its current harness still has. Only for the kinds that can
- *  lead a project: another kind has no session here. */
-export async function hasSessionToContinue(task: Task): Promise<boolean> {
+/**
+ * The session the next message of `task` would go on in, or null when it would start one or would go back to one that has
+ * not seen the last turns, which another harness did. Only for the kinds that can lead a project: another kind has no
+ * session here.
+ */
+export async function sessionToContinue(task: Task): Promise<{ column: SessionIdColumn; id: string } | null> {
   const kind = (await resolveHarness(taskHarnessId(task)))?.kind;
   const column = kind ? harnessSessionColumnFor(kind) : null;
-  return column !== null && (await lastSessionIdForTask(task, column)) !== null;
+  const id = column && (await lastSessionIdForTask(task, column));
+  return column && id && id === (await runs.newestSessionId(task.id)) ? { column, id } : null;
+}
+
+/**
+ * Move a task that has nothing at work to another harness, as `PATCH /tasks/:id` does: its old session ends, and between two
+ * accounts of one stack the conversation is copied. False when something is at work, or about to be.
+ */
+export async function moveIdleTask(before: Task, patch: Pick<Task, "agent"> & Partial<Task>): Promise<boolean> {
+  if (!(await claimTaskForAccountSwitch(before.id))) return false;
+  try {
+    const stack = await harnessStacks.getByMember(before.agent);
+    if (stack && stack.id === (await harnessStacks.getByMember(patch.agent))?.id) await beginManualAccountSwitch(before.id, before.agent, patch.agent);
+    const after = await tasks.update(before.id, patch);
+    if (after) await reconcileTaskSession(before.id, before, after, { picksReset: true });
+    return true;
+  } finally {
+    await releaseTaskAccountSwitch(before.id);
+  }
 }
 
 /** {@link findLastSessionIdForHarness} for the task's current harness. */

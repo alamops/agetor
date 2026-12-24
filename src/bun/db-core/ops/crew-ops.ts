@@ -3,7 +3,7 @@
 // with half of its new selection, and a refused one changes nothing.
 
 import { randomUUID } from "node:crypto";
-import { CREW_LIMITS, crewNameKey, type Crew, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, crewNameKey, type Crew, type CrewLeadPick, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
 import type { ColumnId } from "../../../shared/types.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
@@ -130,6 +130,14 @@ export const crewOps = {
       ]);
       writeLists(ctx, id, patch);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
+    },
+  }),
+
+  /** Who leads the project next; null when nobody waits. */
+  "crew.setLeadNext": defineOp({
+    tx: true,
+    run: ({ conn }, id: string, pick: CrewLeadPick | null): void => {
+      conn.run(`UPDATE crews SET lead_next = ? WHERE id = ?`, [pick && JSON.stringify(pick), id]);
     },
   }),
 

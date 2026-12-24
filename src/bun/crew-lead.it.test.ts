@@ -17,7 +17,7 @@ import { LEAD_TOOLS } from "../shared/crew-lead.ts";
 setDefaultTimeout(90_000);
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-it-")));
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "CLAUDE_STUB_LOG", "AGETOR_HOST_STATE_CHECK_MS"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "CLAUDE_STUB_LOG", "AGETOR_HOST_STATE_CHECK_MS", "AGETOR_CODEX_BIN", "AGETOR_CODEX_DRIVER", "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR"]);
 const dir = (name: string): string => {
   const d = path.join(ROOT, name);
   mkdirSync(d);
@@ -31,16 +31,23 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.CLAUDE_STUB_LOG = path.join(ROOT, "stub.log");
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
+process.env.ONESHOT_STUB_LOG = path.join(ROOT, "codex.log");
+process.env.ONESHOT_STUB_STATE_DIR = dir("codex-state");
 delete process.env.AGETOR_CLAUDE_DRIVER;
+delete process.env.AGETOR_CODEX_DRIVER;
 writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}");
 const { claudeStubPath, readStubLog } = await import("./fixtures/claude/index.ts");
 process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
+const { writeOneshotShim } = await import("./fixtures/oneshot/index.ts");
+process.env.AGETOR_CODEX_BIN = writeOneshotShim(dir("bin"), "codex");
 
 const { op } = await import("./db-async.ts");
-const { projects, runs, tasks, trust, db } = await import("./db.ts");
+const { harnesses, projects, runs, tasks, trust, db } = await import("./db.ts");
 const { dataDir } = await import("./db-path.ts");
 const orch = await import("./orchestrator.ts");
-const { messageLead, deleteLead, followCrewChange } = await import("./crew/lead.ts");
+const { messageLead, openLead, deleteLead, followCrewChange } = await import("./crew/lead.ts");
+const { __setSessionCharsForTest } = await import("./crew/session.ts");
+const restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 const registry = await import("./host/registry.ts");
 const interactions = await import("./interactions.ts");
 const { trustCardId } = await import("./claude-cards.ts");
@@ -49,6 +56,7 @@ afterAll(async () => {
   for (const h of await registry.listHosts(dataDir).catch(() => [])) await registry.stopHost(dataDir, h.id, { force: true }).catch(() => undefined);
   db.run(`DELETE FROM crews`);
   db.run(`DELETE FROM projects`);
+  restoreHarnesses();
   restoreEnv();
   rmTestDataDir(process.env.AGETOR_DATA_DIR ?? "");
 });
@@ -136,4 +144,42 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project without folders asks for no trust: t
   await until("the turn ends", () => runs.get(sent.runId)?.status === "succeeded");
   expect(launches()).toHaveLength(before + 1);
   await deleteLead(crew.id);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a full session and another harness each start a new one, and leave no process of the old one", async () => {
+  harnesses.setEnabled("codex", true);
+  const crew = await crewOn([]);
+  const turn = async (text: string) => {
+    const sent = await messageLead(crew.id, { text });
+    if (!sent.ok) throw new Error(sent.error);
+    await until(`the turn of "${text}" ends`, () => runs.get(sent.runId)?.status !== "running");
+    const run = runs.get(sent.runId)!;
+    expect(run.status).toBe("succeeded");
+    return run;
+  };
+  const alive = async (taskId: string) => (await registry.findHostsOfTask(dataDir, taskId)).owned.length;
+  const before = launches().length;
+  const first = await turn("one");
+  __setSessionCharsForTest(1);
+  const second = await turn("two").finally(() => __setSessionCharsForTest());
+  expect(launches()).toHaveLength(before + 2);
+  expect(valueOf(launches().at(-1)!, "--resume")).toBeUndefined();
+  expect(second.claudeSessionId).not.toBe(first.claudeSessionId);
+  expect(await alive(first.taskId)).toBe(1);
+
+  expect((await openLead(crew.id, { agent: "codex" })).ok).toBe(true);
+  expect(await alive(first.taskId)).toBe(0);
+  const third = await turn("three");
+  expect(third.agent).toBe("codex");
+  const prompt = (): string =>
+    readFileSync(process.env.ONESHOT_STUB_LOG!, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { argv: string[]; stdin: string }).findLast((e) => e.argv[0] === "exec")!.stdin;
+  expect(prompt()).toMatch(/^<project_brief>[^]*the user:\n  one\n[^]*the user:\n  two\n[^]*<\/project_brief>\n\nthree$/);
+  await turn("four");
+  expect(prompt()).toBe("four");
+
+  expect((await openLead(crew.id, { agent: "claude-code" })).ok).toBe(true);
+  await turn("five");
+  expect(valueOf(launches().at(-1)!, "--resume")).toBeUndefined();
+  await deleteLead(crew.id);
+  expect(await alive(first.taskId)).toBe(0);
 });

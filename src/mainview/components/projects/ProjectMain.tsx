@@ -44,12 +44,12 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, cha
     onChatShown(shownLead);
     return () => onChatShown(null);
   }, [shownLead, onChatShown]);
-  // The orchestrator writes notes: what it did in its last turn shows here too.
-  const inSetup = tab === "setup";
+  // What its orchestrator changes of a project: it writes notes, and a harness that waited takes over at the end of a turn.
+  const follows = tab === "setup" || crew.leadNext !== null;
   const leadChanged = lead?.updatedAt;
   useEffect(() => {
-    if (inSetup) void refreshCrews();
-  }, [inSetup, leadChanged]);
+    if (follows) void refreshCrews();
+  }, [follows, leadChanged]);
   const asks = (lead?.pendingInteractionCount ?? 0) > 0;
   const { value, change, saving, error } = useCrewEditor(crew);
   return (

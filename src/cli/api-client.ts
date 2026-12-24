@@ -1099,6 +1099,11 @@ export class AgetorClient {
   deleteCrewNote(id: string, noteId: string): Promise<void> {
     return this.req("DELETE", `/crews/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`);
   }
+  /** `POST /crews/:id/lead`: choose who leads the project. The answer is the orchestrator's task as it is now: another harness
+   *  waits for the end of a turn that is under way (`Crew.leadNext`). */
+  chooseCrewLead(id: string, choice: { agent?: string; model?: string; effort?: string }): Promise<Task> {
+    return this.req("POST", `/crews/${encodeURIComponent(id)}/lead`, choice);
+  }
   /** `POST /crews/:id/messages`: to the project's orchestrator, which the first message makes (docs/architecture/crew-lead.md).
    *  `pending` and `unresolvedRefs` mean what they do for `sendInput`. */
   sendCrewMessage(id: string, text: string): Promise<{ taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }> {

@@ -2,12 +2,14 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plan is [crew-stage-3-build.md](../plans/crew-stage-3-build.md).
 
-**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it prepares and the user starts, questions to the user, the news it is sent, the project's notes, a search in its own chat, and reading issues and pull requests. It starts nothing by itself yet.
+**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it prepares and the user starts, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, and a change of its harness at any time. It starts nothing by itself yet.
 
 | File | What it holds |
 |---|---|
 | `src/shared/crew-lead.ts` | the tools' names and descriptions, the kinds that can lead, the brief's tag, the names `@` knows the folders by |
 | `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteLead` |
+| `src/bun/crew/session.ts` | who leads and in which session: `applyChoice`, `applyNext`, `needsNewSession`, `startSession` |
+| `src/bun/crew/handover.ts` | the chat until now, for a new session |
 | `src/bun/crew/lead-brief.ts` | `composeBrief`, `describeSetup`, the MCP instructions |
 | `src/bun/crew/lead-tools.ts` | the tools behind `/mcp/project/:leadTaskId` |
 | `src/bun/crew/start.ts` | `start_task` |
@@ -26,6 +28,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/migrations/111_crew_lead.sql` | `tasks.crew_lead_of`, with one lead per project |
 | `src/bun/migrations/112_crew_work.sql` | `tasks.crew_reason`, `tasks.crew_start_key`, `crew_events`, `crew_asks` |
 | `src/bun/migrations/113_crew_notes.sql` | `crew_notes` |
+| `src/bun/migrations/114_crew_lead_next.sql` | `crews.lead_next` |
 
 ## It is a hidden task
 
@@ -41,9 +44,9 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 `POST /crews/:id/messages` takes `{text, agent?, model?, effort?, typed?}` and answers `{taskId, runId, pending?}`.
 
 - **The first message makes the lead**, unless `POST /crews/:id/lead` has. That route takes `{agent?, model?, effort?}` and answers the task. The app calls it when the chat opens, because the draft in the box and what is picked beside it are kept on the task. The answer to a project with no harness that can lead is `400 {code: "no-lead-harness"}`.
-- **`agent`, `model` and `effort` choose who leads**, on both routes. Without them it is Claude Code, else the first harness that is on and can lead. Another harness starts from its own default model and effort, and another model from its default effort. They can be chosen until it has run. After that another harness answers 409, and its model and effort are changed with `PATCH /tasks/:id`, as for any task.
+- **`agent`, `model` and `effort` choose who leads**, on both routes. Without them it is Claude Code, else the first harness that is on and can lead. Another harness starts from its own default model and effort, and another model from its default effort. They can change at any time ([Who leads it](#who-leads-it)).
 - **One message at a time for each project** (`withLeadLock`, which the news take too), so two first messages can't make two leads. The unique index is the last word.
-- **A message continues the session** when the lead has one on its harness, or has a live run. Otherwise it starts one (`startTask`), with the brief in front. So a first run that never got a session doesn't leave a chat without its brief.
+- **A message continues the session** when the lead has a live run, or one session that saw the last turn and isn't full. Otherwise it starts one (`startSession`), with the brief and the chat until now in front ([A new session](#a-new-session)).
 - `POST /runs/:id/input` on one of its runs goes the same way.
 - An archived project takes no messages.
 - **`@` paths** name a file as `@<folder>/<path>`, where `<folder>` is the name `crewFileScopes` gives each of the project's folders (the folder's own name, with a number when two are alike). `atPathResolver` in `orchestrator.ts` looks each one up in its folder, because the lead's own directory is empty.
@@ -52,13 +55,41 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 
 The Conversation tab of a project is the lead's transcript and send box. `ProjectChat` is `RunPanelBody` with its `chat` prop, so cards, steering, queued messages, quoting, dictation, drafts and history are the task panel's own. [run-panel.md](run-panel.md#a-projects-chat) says what it leaves out.
 
-- **Above the transcript** (`ProjectChatBar`): the harness, which is fixed once it has run, the model and the effort, what the lead is doing, Stop, and the search.
+- **Above the transcript** (`ProjectChatBar`): the harness, the model and the effort, what the lead is doing, Stop, and the search. A harness that waits for the end of the turn is shown at once, with "after this turn" beside it.
 - **The brief** in front of the first message is folded away in the chat, as an Agent's instructions are, is a `brief›` line in `agetor logs`, and is left out of the message history.
 - **Reading it is seeing it.** While the tab is open, the lead counts as the open task (`shownLead` in `App.tsx`): no toast and no notification for a reply, and its unread mark is cleared when the chat opens and when it closes.
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
 - **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
 
-On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it).
+On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it). `agetor projects lead <ref>` says who leads, and changes it with `--agent`, `--model` and `--effort`.
+
+## Who leads it
+
+`applyChoice` takes what the user picks, before the first message or later.
+
+| Changed | What happens |
+|---|---|
+| model or effort | at once, as `PATCH /tasks/:id` does. The session stays |
+| the account, inside one harness stack | the session is copied to the other account, as for any task ([harness-stacks.md](harness-stacks.md)) |
+| the harness, or an account outside the stack | the old session ends, and the next message starts one on the new harness |
+
+- **A turn that is under way ends first.** The pick waits in `Crew.leadNext` (`crews.lead_next`), so a restart keeps it. `applyNext` gives the lead its new harness when the turn has ended, on the way to the news, or before the next message. Picking the harness that leads now takes it back.
+- **A model or effort picked while a harness waits** is for the harness that waits.
+- **The chat stays one chat**, on the same task, with the line "The conversation goes on with …" where it happened (`CREW_LEAD_STATUS`).
+- **From the command line**, a move inside a stack is gated like the one of a task, and refused while the lead works, because the check has to be made when the session is copied.
+- Tasks that run don't notice.
+
+## A new session
+
+A session that starts in a chat that has begun gets the chat behind the brief (`composeHandover`): its messages, and the open tasks. That happens in three cases.
+
+- **The harness changed.** `sessionToContinue` answers only the session of the last run that had one. So a harness that led before doesn't go back to its old session, which has not seen what was said meanwhile.
+- **The session has grown long.** `SESSION_CHARS` is 560,000 characters of what it read and wrote, as far as it is saved. No two harnesses say how full a session is, so it is counted here. At about four characters to a token that is seven tenths of a context of 200,000 tokens. The chat gets a line that says so. A Claude session with work in the background is left for the message after.
+- **The first run never got a session.**
+
+**What it gets.** The newest messages word for word, up to 120,000 characters, and before them the older ones, each cut to its first 300 characters, up to 30,000 more. No model writes a summary: the old harness may be out of reach, and that is often why it was changed. `search_chat` has every message in full. News is passed on as its lines, and briefs not at all. Every line inside a message is indented, so nothing in it can pass for a message of its own.
+
+**What it doesn't get:** the old agent's reasoning and what its tools answered. It can look again.
 
 ## The brief
 
@@ -132,6 +163,7 @@ The lead is told what happened without asking: a task finished, failed, was stop
 - **What is over is dropped.** Each event is described from the task as it is when the message is written. A task that runs again, or a block that was cleared, says nothing.
 - **Once each.** Events are claimed into a batch before the message is handed over, and the message carries the batch's id (`<project_news id="…">`). `settle` looks the message up in the lead's queue: read, the batch is delivered; never queued, its events are free again. With no turn left that could confirm it, a message that was handed over counts as read.
 - **Not before the first message.** What happened earlier is saved as delivered (`forgetTheOld`): the brief says how to look.
+- **A new session gets them too.** News that comes when the session is full or another harness has taken over starts the new session, with the brief in front. No `@` in it is looked up.
 - **A failed send isn't repeated** by the clock. The next event, or the user's next message, tries again.
 - **The message** is `<project_news id="…">`, one line for each event, then the details with what agents wrote fenced, the open tasks, and `</project_news>`. The app shows the lines, with the rest behind a fold (`ProjectNewsBlock`), and it heads no section of its own. `agetor logs` shows them as `news›`. It is left out of the message history.
 
@@ -169,4 +201,4 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app.

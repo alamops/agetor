@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { type Run, type RunEventStream, HARNESS_STACK_CONTINUATION_TAG } from "../../shared/types.ts";
-import { stripProjectBrief } from "../../shared/crew-lead.ts";
+import { newsHeadlines, projectNewsBody, stripProjectBrief } from "../../shared/crew-lead.ts";
 import { isHarnessStackContinuation } from "../../shared/harness-stack.ts";
 import { normalizeDeliveredUserText, type CleanRetryRow } from "../../shared/user-message.ts";
 import { decideForwardResume, type ForwardResumeSnapshotReason } from "../event-resume.ts";
@@ -120,6 +120,23 @@ export interface ChatMessage {
   ts: number;
 }
 const CHAT_PAGE = 200;
+
+/** One message of a chat as it is handed to a new session. */
+export interface ChatLine {
+  id: number;
+  from: "the user" | "you" | "news";
+  text: string;
+  ts: number;
+}
+
+/** The brief is said again to every session, and of the news only the headlines are worth keeping. */
+function chatLine(m: ChatMessage): ChatLine {
+  const { id, ts } = m;
+  if (m.stream === "assistant") return { id, ts, from: "you", text: m.text };
+  const said = stripProjectBrief(m.text);
+  const news = projectNewsBody(said);
+  return news === null ? { id, ts, from: "the user", text: said } : { id, ts, from: "news", text: newsHeadlines(news).join("\n") };
+}
 
 /** Page size for `runs.lastUserEventId`'s newest-first walk. */
 export const LAST_USER_ANCHOR_PAGE = 8;
@@ -391,6 +408,63 @@ export function makeRuns(conn: Database) {
         }
       }
       return found;
+    },
+    /**
+     * The end of a project's chat, oldest first: the newest messages, up to
+     * `whole` characters of them, and before those the beginnings of `older`
+     * characters more. `more` says that the chat began even earlier.
+     */
+    chatTail(taskId: string, size: { whole: number; older: number; cutTo: number }): { older: ChatLine[]; whole: ChatLine[]; more: boolean } {
+      const whole: ChatLine[] = [];
+      const older: ChatLine[] = [];
+      let left = size.whole;
+      let short = false;
+      const done = (more: boolean) => ({ older: older.reverse(), whole: whole.reverse(), more });
+      for (const run of conn.query<{ id: string }, [string]>(`SELECT id FROM runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC`).all(taskId)) {
+        for (let before = Number.MAX_SAFE_INTEGER; ;) {
+          const page = conn.query<ChatMessage, [string, number]>(
+            `SELECT id, stream, data AS text, ts FROM run_events INDEXED BY idx_run_events_run
+             WHERE run_id = ? AND id < ? AND subagent_id IS NULL AND stream IN ('user', 'assistant') ORDER BY id DESC LIMIT ${CHAT_PAGE}`,
+          ).all(run.id, before);
+          for (const row of page) {
+            const message = chatLine(row);
+            if (!message.text.trim()) continue;
+            // The newest one always goes over, however long it is.
+            if (!short && message.text.length > left && whole.length > 0) {
+              short = true;
+              left = size.older;
+            }
+            if (short && message.text.length > size.cutTo) message.text = `${message.text.slice(0, size.cutTo)}…`;
+            if (short && message.text.length > left) return done(true);
+            left -= message.text.length;
+            (short ? older : whole).push(message);
+          }
+          if (page.length < CHAT_PAGE) break;
+          before = page.at(-1)!.id;
+        }
+      }
+      return done(false);
+    },
+    /** The session the newest run of a task that had one was in, whatever its harness. */
+    newestSessionId(taskId: string): string | null {
+      return conn
+        .query<{ id: string }, [string]>(
+          `SELECT COALESCE(${SESSION_ID_COLUMNS.join(", ")}) AS id FROM runs WHERE task_id = ? AND COALESCE(${SESSION_ID_COLUMNS.join(", ")}) IS NOT NULL
+           ORDER BY started_at DESC, rowid DESC LIMIT 1`,
+        )
+        .get(taskId)?.id ?? null;
+    },
+    /** The characters of everything a session read and wrote, as far as it was saved. */
+    sessionChars(taskId: string, column: SessionIdColumn, sessionId: string): number {
+      const col = SESSION_ID_COLUMNS.find((c) => c === column);
+      if (!col) return 0;
+      const inRun = conn.query<{ n: number | null }, [string]>(
+        `SELECT SUM(LENGTH(data)) AS n FROM run_events INDEXED BY idx_run_events_run WHERE run_id = ? AND subagent_id IS NULL AND stream <> 'status'`,
+      );
+      return conn
+        .query<{ id: string }, [string, string]>(`SELECT id FROM runs WHERE task_id = ? AND ${col} = ?`)
+        .all(taskId, sessionId)
+        .reduce((sum, run) => sum + (inRun.get(run.id)?.n ?? 0), 0);
     },
     /** The message `id` of a project's chat with up to `beside` before and after it, oldest first. Empty when it is no message of that chat. */
     chatAround(taskId: string, id: number, beside: number): ChatMessage[] {

@@ -236,6 +236,8 @@ function invocationTable(s: Seed): Record<string, Invocation[]> {
   return {
     "runs.events": [{ label: "events(runId)", run: () => runs.events(s.runId) }],
     "runs.mainTextEvents": [{ label: "mainTextEvents(runId)", run: () => runs.mainTextEvents(s.runId) }],
+    "runs.chatTail": [{ label: "chatTail(taskId)", run: () => runs.chatTail(s.taskId, { whole: 1, older: 1, cutTo: 1 }) }],
+    "runs.sessionChars": [{ label: "sessionChars(taskId, column, session)", run: () => runs.sessionChars(s.taskId, "claude_session_id", "x") }],
     "runs.firstMainStatusData": [{ label: "firstMainStatusData(runId)", run: () => runs.firstMainStatusData(s.runId) }],
     "runs.lastEventData": [{ label: "lastEventData(runId)", run: () => runs.lastEventData(s.runId) }],
     "runs.lastToolUseData": [{ label: "lastToolUseData(runId)", run: () => runs.lastToolUseData(s.runId) }],
