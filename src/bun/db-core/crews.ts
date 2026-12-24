@@ -40,6 +40,7 @@ type CrewRow = {
   updated_at: number;
   archived_at: number | null;
   max_parallel: number | null;
+  lead_next: string | null;
 };
 
 /** The reads. Every write is an op (`ops/crew-ops.ts`). */
@@ -60,6 +61,7 @@ export function makeCrews(conn: Database) {
       )
       .all(r.id)
       .map((n) => ({ ...n, byLead: n.byLead === 1 })),
+    leadNext: r.lead_next === null ? null : JSON.parse(r.lead_next),
     maxParallel: r.max_parallel,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -90,9 +92,12 @@ export function makeCrews(conn: Database) {
         .all(crewId)
         .map((r) => ({ id: r.id, crewId: r.crew_id, kind: r.kind, taskId: r.task_id, payload: JSON.parse(r.payload), batch: r.batch }) as CrewNews);
     },
-    /** Ids of the crews with something their orchestrator has not been told. */
+    /** Ids of the crews with something their orchestrator has not been told, or another harness that waits to lead them. */
     owing(): string[] {
-      return conn.query<{ id: string }, []>(`SELECT DISTINCT crew_id AS id FROM crew_events WHERE delivered_at IS NULL`).all().map((r) => r.id);
+      return conn
+        .query<{ id: string }, []>(`SELECT crew_id AS id FROM crew_events WHERE delivered_at IS NULL UNION SELECT id FROM crews WHERE lead_next IS NOT NULL`)
+        .all()
+        .map((r) => r.id);
     },
     ask(id: string): CrewAsk | null {
       const row = conn.query<AskRow, [string]>(`SELECT * FROM crew_asks WHERE id = ?`).get(id);

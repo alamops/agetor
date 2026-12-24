@@ -5,7 +5,9 @@
  */
 import type { Crew } from "../../shared/crew.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS } from "../../shared/crew-lead.ts";
+import type { Task } from "../../shared/types.ts";
 import { agentProfiles, pipelines } from "../db-async.ts";
+import { composeHandover } from "./handover.ts";
 
 /** Longest "what it's for" text quoted for one pipeline or Agent. */
 const PURPOSE_CHARS = 1_000;
@@ -60,7 +62,9 @@ export const LEAD_MCP_INSTRUCTIONS =
   "You coordinate a software project for the user. These tools show its setup and its tasks. "
   + `If you no longer have the project brief in view, call \`${LEAD_TOOLS.listSetup.name}\` first.`;
 
-export async function composeBrief(crew: Crew): Promise<string> {
+/** What the first message of a session of the orchestrator `lead` begins with, the chat until then included. */
+export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
+  const handover = await composeHandover(crew.id, lead);
   return [
     `You coordinate the project "${crew.name}" for the user, who talks to you in this chat. The work itself is done by tasks: `
       + "agents that each work in a checkout of their own.",
@@ -81,5 +85,6 @@ export async function composeBrief(crew: Crew): Promise<string> {
       + "- Answer briefly and in plain words. Name a task by its title.",
     `The project as it is set up now. \`${LEAD_TOOLS.listSetup.name}\` shows it again, with the changes made since:`,
     await describeSetup(crew),
+    ...(handover ? [handover] : []),
   ].join("\n\n");
 }

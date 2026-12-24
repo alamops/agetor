@@ -18,6 +18,7 @@ import {
 import { compactionStatusLine } from "../shared/compaction.ts";
 import { fxRecoverySummaryLine } from "../shared/fx-recovery.ts";
 import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
+import { stripProjectBrief } from "../shared/crew-lead.ts";
 import { CREW_LEAD_CLAUDE_TOOLS } from "./claude-sdk-options.ts";
 import { acpMcpServer, claudeMcpArgs, codexMcpArgs, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
@@ -2744,6 +2745,8 @@ async function makeFakeAgent(
     pipelineMcp?: AgentRunOptions["pipelineMcp"];
   } = {},
 ): Promise<SpawnedAgent> {
+  // A handover quotes old messages: a marker in one of those was meant for the turn it was sent in.
+  prompt = stripProjectBrief(prompt);
   // The task's stored (turn-1) prompt, read once: the marker resolvers below
   // fall back to it for a marker-less follow-up turn (they stay synchronous).
   const storedPrompt = (await tasks.get(taskId))?.prompt;
@@ -4840,7 +4843,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         await Bun.sleep(spawnDelayMs);
       }
       // Whether an orchestrator's next message continues a session decides if its brief goes out again.
-      if (opts.lead) onSessionId?.(opts.resumeSessionId ?? `fake-lead-session-${taskId}`);
+      if (opts.lead) onSessionId?.(opts.resumeSessionId ?? `fake-lead-session-${runId}`);
       return makeFakeAgent(taskId, prompt, onChunk, {
         runId,
         mode: opts.mode ?? defaultModeFor(harness.kind),
@@ -5165,7 +5168,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       // `thread.started` event would deliver. A resumed turn reports the thread
       // it resumed (`codex exec resume <id>` keeps the id), so a test can tell
       // whether a successor really resumed a transferred thread (review R-S15).
-      onSessionId?.(opts.resumeSessionId ?? `fake-codex-thread-${taskId}`);
+      onSessionId?.(opts.resumeSessionId ?? `fake-codex-thread-${opts.lead ? runId : taskId}`);
       // `kind` is what arms the fake's codex-only resolve delay
       // (`AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS`).
       return makeFakeAgent(taskId, prompt, onChunk, {

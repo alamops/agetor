@@ -148,7 +148,15 @@ export function newsHeadlines(body: string): string[] {
 /** The first words of the `status` line the core writes into the chat where the orchestrator wrote a note. */
 export const CREW_NOTE_STATUS = { added: "New project note: ", changed: "Changed a project note: " } as const;
 
-export const isCrewNoteStatus = (data: string): boolean => Object.values(CREW_NOTE_STATUS).some((start) => data.startsWith(start));
+/** What it writes there when another harness takes the chat over, before its name, and when the chat goes on in a new session. */
+export const CREW_LEAD_STATUS = {
+  harness: "The conversation goes on with ",
+  renewed: "This conversation has grown long. It goes on in a new session, which gets the messages until now.",
+} as const;
+
+/** Whether a `status` line is one of these: it is written for the user, so it is shown as it stands. */
+export const isCrewStatus = (data: string): boolean =>
+  [...Object.values(CREW_NOTE_STATUS), ...Object.values(CREW_LEAD_STATUS)].some((start) => data.startsWith(start));
 
 /** The `status` line the core writes into the chat where the orchestrator made a task. */
 export const CREW_TASK_STATUS_PREFIX = "crew-task: ";

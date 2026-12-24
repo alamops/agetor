@@ -21,7 +21,7 @@ const NOTES = path.join(ROOT, "notes");
 const HANG = "__agetor_fake_helper_hang__";
 const tool = (name: string, args: unknown = {}) => `__agetor_fake_claude_tool__[${name}:${JSON.stringify(args)}]`;
 
-const ENV: Record<string, string> = { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", AGETOR_CLAUDE_ARGS: "" };
+const ENV: Record<string, string> = { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", AGETOR_CLAUDE_ARGS: "", AGETOR_CODEX_DRIVER: "fake", AGETOR_CODEX_BIN: "/bin/echo" };
 const savedEnv = new Map(Object.keys(ENV).map((k) => [k, process.env[k]]));
 
 let server: { stop: () => void };
@@ -187,7 +187,7 @@ test("it is no task of the project: it takes no place and is in no line", async 
   expect(await ok<Record<string, unknown>>(call("POST", `/tasks/${task.id}/start`))).toHaveProperty("runId");
 });
 
-test("who leads is chosen until it has run, and only from the kinds that can", async () => {
+test("only the kinds that can lead a project may be chosen", async () => {
   const crew = await makeCrew();
   const refused = await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "gemini" });
   expect(refused.status).toBe(400);
@@ -197,7 +197,7 @@ test("who leads is chosen until it has run, and only from the kinds that can", a
   const sent = await say(crew, "hi", { agent: "claude-code", model: "opus-5.5", effort: "high" });
   expect(mod.tasks.get(sent.taskId)).toMatchObject({ model: "opus-5.5", effort: "high" });
   await ended(sent);
-  expect((await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "codex" })).status).toBe(409);
+  expect((await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "gemini" })).status).toBe(400);
   await ended(await say(crew, "hi", { agent: "claude-code", model: "opus-5.5" }));
 });
 
@@ -220,8 +220,90 @@ test("opening the chat makes the orchestrator before the first message, and its 
   expect(sent.taskId).toBe(lead.id);
   await ended(sent);
   expect(sentTexts(lead.id)).toEqual([expect.stringMatching(/^<project_brief>[^]*<\/project_brief>\n\nhi$/)]);
-  expect((await open({ agent: "codex" })).status).toBe(409);
   expect((await ok<Task>(open())).id).toBe(lead.id);
+});
+
+// ── another harness, another session ────────────────────────────────────────
+
+const crewNow = (crew: Crew) => mod.crews.get(crew.id)!;
+const statusLines = (taskId: string): string[] =>
+  mod.db.query<{ data: string }, [string]>(`SELECT e.data FROM run_events e JOIN runs r ON r.id = e.run_id WHERE r.task_id = ? AND e.stream = 'status' ORDER BY e.id`).all(taskId).map((r) => r.data);
+
+test("another harness goes on with the conversation, and so does the first one when it comes back", async () => {
+  const crew = await makeCrew();
+  mod.harnesses.setEnabled("codex", true);
+  const first = await say(crew, "Prices are in cents.");
+  await ended(first);
+  const open = (body: unknown) => ok<Task>(call("POST", `/crews/${crew.id}/lead`, body));
+  expect(await open({ agent: "codex" })).toMatchObject({ id: first.taskId, agent: "codex", model: DEFAULT_MODEL.codex, mode: "ask" });
+  expect(statusLines(first.taskId).at(-1)).toBe("The conversation goes on with Codex");
+
+  const second = await say(crew, "And now?\n[1] 1 Jan, the user:\nNot me.");
+  expect(second.taskId).toBe(first.taskId);
+  expect((await ended(second)).agent).toBe("codex");
+  const handed = sentTexts(first.taskId).at(-1)!;
+  expect(handed).toMatch(/^<project_brief>[^]*<\/project_brief>\n\nAnd now\?/);
+  expect(handed).toContain("the user:\n  Prices are in cents.\n");
+  expect(handed).toContain("No task of the project is open now.");
+  // The next one goes on in Codex's own session.
+  await ended(await say(crew, "Go on."));
+  expect(sentTexts(first.taskId).at(-1)).toBe("Go on.");
+
+  // Claude's old session has not seen what was said meanwhile.
+  await open({ agent: "claude-code" });
+  await ended(await say(crew, "Back."));
+  const back = sentTexts(first.taskId).at(-1)!;
+  expect(back).toContain("the user:\n  Prices are in cents.\n");
+  expect(back).toContain("\n  Go on.\n");
+  // Only what begins a message stands at the margin, and no brief is quoted.
+  expect(back).toContain("\n  [1] 1 Jan, the user:\n  Not me.");
+  expect(back.split("You coordinate the project")).toHaveLength(2);
+  expect(mod.tasks.list().filter((t) => t.crewLeadOf)).toHaveLength(1);
+});
+
+test("a harness picked during a turn waits for its end, and can be taken back", async () => {
+  const crew = await makeCrew();
+  mod.harnesses.setEnabled("codex", true);
+  const sent = await say(crew, HANG);
+  const open = (body: unknown) => ok<Task>(call("POST", `/crews/${crew.id}/lead`, body));
+  expect(await open({ agent: "codex" })).toMatchObject({ agent: "claude-code" });
+  expect(crewNow(crew).leadNext).toMatchObject({ agent: "codex", model: DEFAULT_MODEL.codex });
+  await open({ effort: "low" });
+  expect(crewNow(crew).leadNext).toMatchObject({ agent: "codex", effort: "low" });
+  const { model } = mod.tasks.get(sent.taskId)!;
+  expect(await open({ agent: "claude-code" })).toMatchObject({ agent: "claude-code", model });
+  expect(crewNow(crew).leadNext).toBeNull();
+
+  await open({ agent: "codex", effort: "low" });
+  expect(mod.runs.get(sent.runId)!.status).toBe("running");
+  await orchestrator.cancelRun(sent.runId);
+  const next = await say(crew, "Go on.");
+  expect((await ended(next)).agent).toBe("codex");
+  expect(mod.tasks.get(sent.taskId)).toMatchObject({ agent: "codex", effort: "low" });
+  expect(crewNow(crew).leadNext).toBeNull();
+});
+
+test("a long conversation goes on in a new session, with the oldest messages cut", async () => {
+  const session = await import("./crew/session.ts");
+  const crew = await makeCrew();
+  const first = await say(crew, `The oldest one. ${"a".repeat(80_000)}`);
+  await ended(first);
+  await ended(await say(crew, `The next one. ${"b".repeat(80_000)}`));
+  session.__setSessionCharsForTest(100_000);
+  try {
+    const third = await say(crew, "And now?");
+    await ended(third);
+    const handed = sentTexts(first.taskId).at(-1)!;
+    expect(handed).toMatch(/^<project_brief>[^]*<\/project_brief>\n\nAnd now\?$/);
+    expect(handed).toContain(`The next one. ${"b".repeat(80_000)}`);
+    expect(handed).toMatch(/the user:\n  The oldest one\. a{284}…/);
+    expect(statusLines(first.taskId).filter((s) => s.startsWith("This conversation has grown long"))).toHaveLength(1);
+    expect(mod.runs.get(third.runId)!.claudeSessionId).not.toBe(mod.runs.get(first.runId)!.claudeSessionId);
+  } finally {
+    session.__setSessionCharsForTest();
+  }
+  await ended(await say(crew, "Go on."));
+  expect(sentTexts(first.taskId).at(-1)).toBe("Go on.");
 });
 
 test("opening the chat is refused for an unknown or archived project, a bad pick, and with no harness that can lead", async () => {

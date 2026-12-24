@@ -76,10 +76,6 @@ test.describe("A project's chat", () => {
     await brief.getByRole("button").click();
     await expect(brief).toHaveAttribute("data-state", "expanded");
 
-    // It has started: the harness stays, and the model can still change once it is done.
-    await expect(chat(page).getByTestId("lead-harness")).toBeDisabled();
-    await expect(chat(page).getByTestId("lead-model")).toBeEnabled();
-
     // The second message goes on with the same conversation, without the brief.
     await box(page).fill("And the shipping?");
     await box(page).press("Enter");
@@ -213,6 +209,33 @@ test.describe("A project's chat", () => {
     await call(freshBackend, "PATCH", "/harnesses/claude-code", { enabled: true });
     await error.getByRole("button", { name: "Try again" }).click();
     await expect(chat(page).getByTestId("project-chat-empty")).toBeVisible();
+  });
+
+  test("another harness takes the conversation over, at once or when the turn has ended", async ({ page, freshBackend }) => {
+    const { crew } = await project(freshBackend, "Storefront");
+    const work = await call<{ id: string }>(freshBackend, "POST", "/harnesses", { id: "claude-work", kind: "claude-code", label: "Claude work", home: path.join(freshBackend.dataDir, "claude-work") });
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill("Prices are in cents.");
+    await box(page).press("Enter");
+    await expect(log(page).getByTestId("project-brief-block")).toHaveCount(1);
+    await expect.poll(async () => (await leadOf(freshBackend, crew))?.column).not.toBe("running");
+
+    const harness = chat(page).getByTestId("lead-harness");
+    await harness.selectOption(work.id);
+    await expect(log(page)).toContainText("The conversation goes on with Claude work");
+    await box(page).fill(ASK);
+    await box(page).press("Enter");
+    // The new one got the conversation with its brief, folded away.
+    await expect(log(page).getByTestId("project-brief-block")).toHaveCount(2);
+    await expect(chat(page).getByTestId("lead-stop")).toBeVisible();
+
+    await harness.selectOption("claude-code");
+    await expect(chat(page).getByTestId("project-chat-bar")).toContainText("after this turn");
+    expect((await leadOf(freshBackend, crew))?.agent).toBe(work.id);
+    await chat(page).getByTestId("lead-stop").click();
+    await expect(chat(page).getByTestId("project-chat-bar")).not.toContainText("after this turn");
+    await expect(harness).toHaveValue("claude-code");
+    await expect(log(page)).toContainText("The conversation goes on with Claude Code");
   });
 
   test("a note the orchestrator writes shows in Setup, where the person changes, adds and removes notes", async ({ page, freshBackend }) => {

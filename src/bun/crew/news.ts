@@ -16,11 +16,12 @@ import type { GlobalEvent, Task } from "../../shared/types.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
 import type { CrewNews, CrewNewsInput } from "../db-core/crews.ts";
 import { type AnyRequest, listPendingForTask } from "../interactions.ts";
-import { hasSessionToContinue, isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal } from "../orchestrator.ts";
+import { isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal } from "../orchestrator.ts";
 import { listAllForTask } from "../queued-inputs.ts";
 import { answerText } from "./asks.ts";
 import { askers, clip, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS } from "./describe.ts";
 import { withLeadLock } from "./keyed-lock.ts";
+import { applyNext, needsNewSession, startSession } from "./session.ts";
 
 /** Events close together become one message. */
 const TOGETHER_MS = 2_000;
@@ -203,29 +204,41 @@ async function settle(crewId: string, news: CrewNews[], leadTaskId: string): Pro
 
 /** Send what is owed, when the orchestrator can take it. */
 async function tell(crewId: string): Promise<void> {
-  const lead = await tasks.leadOf(crewId);
-  let news = await crews.owedNews(crewId);
-  if (!lead || news.length === 0) return void owing.delete(crewId);
-  owing.add(crewId);
-  if (await settle(crewId, news, lead.id)) return;
-  news = await crews.owedNews(crewId);
-  if (news.length === 0) return void owing.delete(crewId);
+  let lead = await tasks.leadOf(crewId);
   const crew = await crews.get(crewId);
-  if (!crew || crew.archivedAt !== null || launchesFrozen() || stuck.has(crewId)) return;
+  if (!lead || !crew) return void owing.delete(crewId);
+  if (await applyNext(crew, lead)) lead = (await tasks.get(lead.id))!;
+  else owing.add(crewId);
+  let news = await crews.owedNews(crewId);
+  if (news.length > 0) {
+    owing.add(crewId);
+    if (await settle(crewId, news, lead.id)) return;
+    news = await crews.owedNews(crewId);
+  }
+  if (news.length === 0) return void (crew.leadNext === null && owing.delete(crewId));
+  if (crew.archivedAt !== null || launchesFrozen() || stuck.has(crewId)) return;
   const last = await runs.latestForTask(lead.id);
   // A turn the user stopped stays stopped until they write.
-  if (!last || last.status === "cancelled" || (await isTaskRunLive(lead.id)) || !(await hasSessionToContinue(lead))) return;
+  if (!last || last.status === "cancelled" || (await isTaskRunLive(lead.id))) return;
   const batch = randomUUID();
   const message = await compose(batch, crew, news.slice(0, MAX_EVENTS));
   if (message.over.length > 0) await op("crew.dropNews", [message.over]);
   if (message.ids.length === 0) return tellSoon(crewId);
   await op("crew.claimNews", [message.ids, batch]);
-  const sent = await sendInput(last.id, message.text, { verbatim: true });
-  if (sent.delivered) return;
+  let problem: string | null = null;
+  if (await needsNewSession(lead)) {
+    const started = await startSession(lead, message.text);
+    if ("error" in started) problem = started.error;
+  } else {
+    const sent = await sendInput(last.id, message.text, { verbatim: true });
+    // One that is busy again is told later.
+    if (!sent.delivered) problem = sent.busy ? "" : sent.reason;
+  }
+  if (problem === null) return;
   await op("crew.settleNews", [batch, false]);
-  if (!sent.busy) {
+  if (problem) {
     stuck.add(crewId);
-    console.warn(`[agetor] the news of project ${crewId} could not be sent: ${sent.reason}`);
+    console.warn(`[agetor] the news of project ${crewId} could not be sent: ${problem}`);
   }
 }
 
