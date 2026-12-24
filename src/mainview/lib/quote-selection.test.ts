@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendQuote, formatQuote } from "./quote-selection.ts";
+import { appendQuote, formatQuote, placeReplyBox, quoteCaption, REPLY_BOX_GAP, REPLY_BOX_MAX_HEIGHT, withReplies } from "./quote-selection.ts";
 
 // --- formatQuote ---------------------------------------------------------
 
@@ -116,4 +116,52 @@ test("appendQuote leaves a trailing blank line after the quote whenever quoted i
     const { text } = appendQuote(existing, quoted);
     expect(text.endsWith("\n\n")).toBe(true);
   }
+});
+
+// --- replies -------------------------------------------------------------
+
+test("withReplies puts each reply under its quote, then the text of the box", () => {
+  const replies = [
+    { id: "1", quote: "first\npoint\n", text: " agreed " },
+    { id: "2", quote: "second", text: "no\nwhy?" },
+  ];
+  expect(withReplies(replies, "  and go on\n")).toBe("> first\n> point\n\nagreed\n\n> second\n\nno\nwhy?\n\nand go on");
+  expect(withReplies(replies.slice(1), " ")).toBe("> second\n\nno\nwhy?");
+});
+
+test("withReplies leaves the text alone when there are none", () => {
+  expect(withReplies([], "  /mcp ")).toBe("  /mcp ");
+});
+
+test("quoteCaption is one line", () => {
+  expect(quoteCaption("\n a\n\n  b\tc ")).toBe("a b c");
+});
+
+// --- placeReplyBox -------------------------------------------------------
+
+const view = { container: { top: 150, bottom: 700, left: 600, right: 1200 }, width: 340, viewportWidth: 1280, viewportHeight: 900 };
+const at = (top: number, bottom: number, left = 700, right = 900) => placeReplyBox({ ...view, selection: { top, bottom, left, right } });
+
+test("placeReplyBox sits above the selection, anchored by its bottom so it grows upward", () => {
+  expect(at(400, 420)).toEqual({ left: 630, bottom: 900 - 400 + REPLY_BOX_GAP });
+});
+
+test("placeReplyBox goes below when there is no room above for the box at its tallest", () => {
+  const low = { ...view, container: { ...view.container, top: 20 } };
+  const top = REPLY_BOX_MAX_HEIGHT;
+  expect(placeReplyBox({ ...low, selection: { top, bottom: top + 20, left: 700, right: 900 } })).toEqual({ left: 630, top: top + 20 + REPLY_BOX_GAP });
+});
+
+test("placeReplyBox waits at the foot of the conversation for a selection taller than the view", () => {
+  expect(at(100, 2000)).toEqual({ left: 630, bottom: 900 - 700 + REPLY_BOX_GAP });
+});
+
+test("placeReplyBox stays in view when the selection is scrolled out, at the edge it left by", () => {
+  expect(at(20, 40)).toEqual({ left: 630, top: 150 + REPLY_BOX_GAP });
+  expect(at(800, 820)).toEqual({ left: 630, bottom: 900 - 700 + REPLY_BOX_GAP });
+});
+
+test("placeReplyBox keeps clear of the window's sides", () => {
+  expect(at(400, 420, 1200, 1270).left).toBe(1280 - 340 - REPLY_BOX_GAP);
+  expect(at(400, 420, 0, 10).left).toBe(REPLY_BOX_GAP);
 });

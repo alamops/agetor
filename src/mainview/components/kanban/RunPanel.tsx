@@ -55,7 +55,7 @@ import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
 import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
 import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
-import { appendQuote } from "@/lib/quote-selection";
+import { appendQuote, withReplies } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
 import {
@@ -91,6 +91,7 @@ import {
 import { reconcileById } from "@/lib/reconcile";
 import { RUN_PANEL_DEFAULT_WIDTH, RUN_PANEL_MIN_WIDTH, clampPanelWidth, readPanelWidth, writePanelWidth } from "@/lib/panel-width";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
+import { ReplyCards } from "./ReplyCards";
 import type { GitHubPullPrefill } from "./GitHubDialog";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -177,6 +178,7 @@ import {
   type TaskEventsReplayMeta,
   type TaskFxRecovery,
   type TaskPlan,
+  type QuotedReply,
   type TaskReference,
   type TaskRepository,
   type ToolResultAttachment,
@@ -204,7 +206,7 @@ import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
-import { isDictationActive, registerSink, registerTaskSink, releaseDictation, startDictation, trackDraftWrite } from "@/lib/dictation/controller";
+import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
 import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
@@ -1169,6 +1171,8 @@ export interface DraftBaselineRefs {
   lastSaved: { current: TaskDraft | null };
   input: { current: string };
   sendRefs: { current: TaskReference[] };
+  /** `TaskDraft.replies` waiting above the box. */
+  replies: { current: QuotedReply[] };
   /** `TaskDraft.inserted` of the composer's text. */
   inserted: { current: boolean };
   /** The write generation `writeDraft` stamps its writes with. */
@@ -1178,7 +1182,7 @@ export interface DraftBaselineRefs {
 
 /**
  * The refs half of the seed effect: flush the OUTGOING task's unsaved draft, then make `nextTaskId` the task on screen
- * with `seeded` as its baseline. The component's state setters (`setInput`, `setSendRefs`) stay in the effect.
+ * with `seeded` as its baseline. The component's state setters (`setInput`, `setSendRefs`, `setSendReplies`) stay in the effect.
  *
  * The write generation is bumped AFTER the flush (R2-S10): the counter is shared by every task and a write only moves
  * the baseline while its generation is still the newest. Switching A -> B -> A while A's save was in flight left that
@@ -1197,7 +1201,7 @@ export function reseedDraftBaseline(args: {
   const { refs, nextTaskId, seeded } = args;
   const prevTaskId = refs.taskId.current;
   if (refs.seededTaskId.current !== null && refs.seededTaskId.current !== nextTaskId) {
-    const pending = normalizeDraft(refs.input.current, refs.sendRefs.current, refs.inserted.current);
+    const pending = normalizeDraft(refs.input.current, refs.sendRefs.current, refs.inserted.current, refs.replies.current);
     if (!draftsEqual(pending, refs.lastSaved.current)) {
       args.writeDraft(prevTaskId, pending);
     }
@@ -1207,6 +1211,7 @@ export function reseedDraftBaseline(args: {
   refs.taskId.current = nextTaskId;
   refs.input.current = seeded?.text ?? "";
   refs.sendRefs.current = seeded?.references ?? [];
+  refs.replies.current = seeded?.replies ?? [];
   refs.inserted.current = seeded?.inserted === true;
   refs.lastSaved.current = seeded;
   refs.seededTaskId.current = nextTaskId;
@@ -3194,6 +3199,11 @@ function RunPanelBody({
 
   const [input, setInput] = useState("");
   const [sendRefs, setSendRefs] = useState<TaskReference[]>([]);
+  // Replies written about a selected part of the conversation (`QuoteSelectionButton`), shown as cards above the box. They
+  // go out in front of its text (`messageText`) and are part of the saved draft.
+  const [sendReplies, setSendReplies] = useState<QuotedReply[]>([]);
+  /** What the composer would send or save: the replies, then the text of the box. */
+  const messageText = withReplies(sendReplies, input);
   // Whether a button put part of the composer's text there (a quote, a past
   // message, a saved prompt): such a message is not sent as one the person
   // typed (docs/architecture/agent-host.md, "Who typed a message"). Saved with
@@ -3244,9 +3254,11 @@ function RunPanelBody({
   // when flushing the OUTGOING task before reseeding.
   const inputRef = useRef(input);
   const sendRefsRef = useRef(sendRefs);
+  const sendRepliesRef = useRef(sendReplies);
   const taskIdRef = useRef(task.id);
   inputRef.current = input;
   sendRefsRef.current = sendRefs;
+  sendRepliesRef.current = sendReplies;
   // True from the moment the composer is (re)seeded for the current task
   // until the user actually diverges from that baseline (see the autosave
   // effect below). While true, a fresher server draft is allowed to adopt
@@ -3331,6 +3343,7 @@ function RunPanelBody({
     // and the baseline, closes that window.
     setInput(seeded?.text ?? "");
     setSendRefs(seeded?.references ?? []);
+    setSendReplies(seeded?.replies ?? []);
     reseedDraftBaseline({
       nextTaskId: task.id,
       seeded,
@@ -3340,6 +3353,7 @@ function RunPanelBody({
         lastSaved: lastSavedDraftRef,
         input: inputRef,
         sendRefs: sendRefsRef,
+        replies: sendRepliesRef,
         inserted: insertedTextRef,
         gen: draftGenRef,
         pristine: draftPristineRef,
@@ -3366,8 +3380,10 @@ function RunPanelBody({
       if (draftsEqual(freshDraft, lastSavedDraftRef.current)) return;
       setInput(freshDraft?.text ?? "");
       setSendRefs(freshDraft?.references ?? []);
+      setSendReplies(freshDraft?.replies ?? []);
       inputRef.current = freshDraft?.text ?? "";
       sendRefsRef.current = freshDraft?.references ?? [];
+      sendRepliesRef.current = freshDraft?.replies ?? [];
       insertedTextRef.current = freshDraft?.inserted === true;
       lastSavedDraftRef.current = freshDraft;
     }).catch(() => { /* polled seed stands */ });
@@ -3391,8 +3407,10 @@ function RunPanelBody({
     if (draftsEqual(polled, lastSavedDraftRef.current)) return;
     setInput(polled?.text ?? "");
     setSendRefs(polled?.references ?? []);
+    setSendReplies(polled?.replies ?? []);
     inputRef.current = polled?.text ?? "";
     sendRefsRef.current = polled?.references ?? [];
+    sendRepliesRef.current = polled?.replies ?? [];
     insertedTextRef.current = polled?.inserted === true;
     lastSavedDraftRef.current = polled;
   }, [task.draft, task.id]);
@@ -3403,7 +3421,7 @@ function RunPanelBody({
   // the unmount flush) naturally retries (see `writeDraft`).
   useEffect(() => {
     if (seededTaskIdRef.current !== task.id) return; // not seeded for this task yet
-    const next = normalizeDraft(input, sendRefs, insertedTextRef.current);
+    const next = normalizeDraft(input, sendRefs, insertedTextRef.current, sendReplies);
     // The pass that runs in the render of a task switch sees the OUTGOING
     // task's `input` against the new task's baseline: it is not an edit and
     // must not flip an untouched composer to "edited" (R-S5), or a transcript
@@ -3435,7 +3453,7 @@ function RunPanelBody({
       writeDraft(task.id, next);
     }, 600);
     return cancelDraftSaveTimer;
-  }, [input, sendRefs, insertedRev, task.id]);
+  }, [input, sendRefs, sendReplies, insertedRev, task.id]);
 
   // Flush on unmount (close of the details modal, after the 250ms exit
   // animation drops `mountedTask`) — a crash or an abrupt close shouldn't
@@ -3448,7 +3466,7 @@ function RunPanelBody({
   useEffect(() => {
     const flush = () => {
       cancelDraftSaveTimer();
-      const next = normalizeDraft(inputRef.current, sendRefsRef.current, insertedTextRef.current);
+      const next = normalizeDraft(inputRef.current, sendRefsRef.current, insertedTextRef.current, sendRepliesRef.current);
       if (draftsEqual(next, lastSavedDraftRef.current)) return;
       writeDraft(taskIdRef.current, next);
     };
@@ -3495,8 +3513,10 @@ function RunPanelBody({
       const draft = outcome.draft;
       setInput(draft?.text ?? "");
       setSendRefs(draft?.references ?? []);
+      setSendReplies(draft?.replies ?? []);
       inputRef.current = draft?.text ?? "";
       sendRefsRef.current = draft?.references ?? [];
+      sendRepliesRef.current = draft?.replies ?? [];
       insertedTextRef.current = draft?.inserted === true;
       lastSavedDraftRef.current = draft;
       return;
@@ -3892,8 +3912,8 @@ function RunPanelBody({
   // its tracked caret on the native `focus` event, so focusing first would
   // read the stale pre-insert offset (same fix as ExtensionPicker's `insert`,
   // commit bcf0d07).
-  const insertQuote = useCallback(
-    (quoted: string, then?: (el: HTMLTextAreaElement) => void) => {
+  const handleQuote = useCallback(
+    (quoted: string) => {
       const { text, caret } = appendQuote(input, quoted);
       noteTextInserted();
       setInput(text);
@@ -3908,33 +3928,18 @@ function RunPanelBody({
         // the fold until the user scrolls. Bottom IS the caret here, so
         // pinning scrollTop to scrollHeight is exact, not approximate.
         el.scrollTop = el.scrollHeight;
-        then?.(el);
       });
     },
     [input, noteTextInserted],
   );
-  const handleQuote = useCallback((quoted: string) => insertQuote(quoted), [insertQuote]);
-  // "Quote with voice": the quote lands exactly as above, then a recording
-  // starts on the send box, as if its mic had been tapped (the press and the
-  // release carry the click's own time stamp, so the controller reads a tap:
-  // it records until the next tap, Enter or Escape). It starts after the
-  // caret is placed at the end of the quote, where the transcript is inserted.
-  // A box that can't take dictation right now (disabled, read-only, no mic
-  // mark) or a recording already running starts nothing; the quote stays.
-  const handleQuoteWithVoice = useCallback(
-    (quoted: string, eventTime: number) => {
-      insertQuote(quoted, (el) => {
-        if (el.disabled || el.readOnly || !el.hasAttribute("data-dictation-kind") || isDictationActive()) return;
-        startDictation(
-          { el, kind: "prose", taskId: sendDictation.taskId, taskTitle: sendDictation.taskTitle, projectWords: sendDictation.projectWords },
-          "button",
-          eventTime,
-        );
-        releaseDictation(eventTime);
-      });
+  const handleAddReply = useCallback(
+    (reply: QuotedReply) => {
+      setSendReplies((prev) => [...prev, reply]);
+      focusComposer();
     },
-    [insertQuote, sendDictation],
+    [focusComposer],
   );
+  const handleRemoveReply = useCallback((id: string) => setSendReplies((prev) => prev.filter((r) => r.id !== id)), []);
 
   // Poll the task's git status every 5s for as long as the panel is
   // mounted, regardless of run status — with background agents, most of a
@@ -4282,7 +4287,7 @@ function RunPanelBody({
   // costs nothing: `sendNow` starts at once.
   // Every send of the box is this one tracked submit; a possible manager command is routed first (`interceptManagerSlash`).
   const sendTyped = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, sendNow);
-  const send = (): Promise<void> => (managerSlashOf(extensions, input, sendRefs, null, anyServerName) === null ? sendTyped() : interceptManagerSlash());
+  const send = (): Promise<void> => (managerSlashOf(extensions, messageText, sendRefs, null, anyServerName) === null ? sendTyped() : interceptManagerSlash());
   /** What Enter does with the text once it is known to be a message: the latest render's state decides. */
   const deliverTypedRef = useRef<(ownRun: OwnCommandRun | null) => void>(() => {});
   deliverTypedRef.current = (ownRun) => {
@@ -4368,9 +4373,9 @@ function RunPanelBody({
     if (!showsTask(taskId)) return;
     // Only what was pressed is acted on: the same text, still without a file (a line with a file is a message), and not a text
     // that is being sent or saved by now.
-    if (inputRef.current !== text || sendRefsRef.current.length > 0 || busyRef.current) {
+    if (inputRef.current !== text || sendRefsRef.current.length > 0 || sendRepliesRef.current.length > 0 || busyRef.current) {
       // An emptied box went somewhere by another button: there is nothing to try again.
-      if (inputRef.current.trim() || sendRefsRef.current.length > 0) setSendHint(NOT_DONE_HINT);
+      if (inputRef.current.trim() || sendRefsRef.current.length > 0 || sendRepliesRef.current.length > 0) setSendHint(NOT_DONE_HINT);
       return;
     }
     if (target === "wait") {
@@ -4401,16 +4406,20 @@ function RunPanelBody({
   useEffect(() => {
     if (extensions !== "loading") setSendHint((hint) => (hint === ACCOUNTS_LOADING_HINT ? null : hint));
   }, [extensions]);
-  /** Empties the box of a message that went. A file attached while it was on its way did not go with it, and stays. */
-  const emptyComposer = (sent: readonly TaskReference[]): void => {
+  /** Empties the box of a message that went. A file or a reply added while it was on its way did not go with it, and stays. */
+  const emptyComposer = (sent: readonly TaskReference[], sentReplies: readonly QuotedReply[]): void => {
     const gone = new Set(sent.map((r) => r.path));
     const kept = sendRefsRef.current.filter((r) => !gone.has(r.path));
     sendRefsRef.current = kept;
     onComposerChange("");
     setSendRefs(kept);
+    const goneReplies = new Set(sentReplies.map((r) => r.id));
+    const keptReplies = sendRepliesRef.current.filter((r) => !goneReplies.has(r.id));
+    sendRepliesRef.current = keptReplies;
+    setSendReplies(keptReplies);
   };
   const sendNow = async (clears: Promise<unknown>[]) => {
-    const line = input.trim();
+    const line = messageText.trim();
     if (!line && !sendRefs.length) return;
     if (!resumableRunId) return;
     // Never deliver while a native modal is up: claude is blocked on it, so
@@ -4434,10 +4443,10 @@ function RunPanelBody({
     setSendHint(null);
     const body = appendReferences(line, sendRefs);
     try {
-      const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current });
+      const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current && sendReplies.length === 0 });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
-          emptyComposer(sendRefs);
+          emptyComposer(sendRefs, sendReplies);
         }
         // The composer is now empty — clear the persisted draft so it can't
         // resurrect on next open. Cancel any pending autosave first, then
@@ -4519,7 +4528,7 @@ function RunPanelBody({
   // one submit a dictated transcript waits for.
   const saveForLater = (): Promise<void> => trackComposerSubmit(task.id, sendRef.current, saveForLaterNow);
   const saveForLaterNow = async (clears: Promise<unknown>[]) => {
-    const text = input.trim();
+    const text = messageText.trim();
     if (!text && !sendRefs.length) return;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
@@ -4529,7 +4538,7 @@ function RunPanelBody({
       const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
-        emptyComposer(sendRefs);
+        emptyComposer(sendRefs, sendReplies);
         // Stashed into the backlog — clear the draft slot so it doesn't also
         // resurrect in the composer on next open. Cancel any pending autosave
         // first, then bump the write generation before firing the clear so an
@@ -4721,20 +4730,31 @@ function RunPanelBody({
   // made. Reuses the same `sendRunInput` plumbing as a typed message so the
   // resulting turn shows up as a normal run row with streamed events.
   const sendCommitPush = async () => {
-    if (!canSend || !resumableRunId || sending) return;
     // Nomenclature-aware: the commit subject is prefixed with the task's branch
     // prefix and the push hint names the real branch. Shared with the CLI's
     // `agetor commit` / dashboard `c` so every surface sends the same text.
-    const message = commitPushPrompt(task);
+    await sendAside(commitPushPrompt(task));
+  };
+
+  // "Send now" of the reply box: the reply goes out on its own. Part of it is
+  // the agent's words, so it is not marked as typed (the default of
+  // `sendRunInput`).
+  const sendReplyNow = async (reply: QuotedReply): Promise<boolean> => (modalPending || backlogBusy ? false : sendAside(withReplies([reply], "")));
+
+  // Send `message` beside the composer, and answer whether it went.
+  // Intentionally leaves `input` / `sendRefs` / `sendReplies` alone — a side
+  // action shouldn't discard text the user has typed for the next turn.
+  // `send()` clears those because it consumed them.
+  const sendAside = async (message: string): Promise<boolean> => {
+    if (!canSend || !resumableRunId || sending) return false;
+    let delivered = false;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
-    // Intentionally leaves `input` / `sendRefs` alone — Commit & push is a
-    // side action that shouldn't discard text the user has typed for the
-    // next turn. `send()` clears those because it consumed them.
     setSending(true);
     setSendHint(null);
     try {
       const res = await api.sendRunInput(resumableRunId, message);
+      delivered = res.delivered;
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
           clearRebuilt();
@@ -4761,6 +4781,7 @@ function RunPanelBody({
     } finally {
       if (currentTaskIdRef.current === sentTaskId) setSending(false);
     }
+    return delivered;
   };
 
   // One-click follow-up: ask the agent to merge the base branch and resolve
@@ -5141,11 +5162,11 @@ function RunPanelBody({
   // What the Send button and the saved messages show they would do; Enter takes any connector's name (`enterManagerSlash`). The
   // lists may still be loading, be another folder's or be old, so a press asks again before anything is done (`routeManagerSlash`).
   const shownOwnCommands = useMemo(() => ownCommandNames(capabilities.commands), [capabilities.commands]);
-  const managerSlash = managerSlashOf(extensions, input, sendRefs, shownOwnCommands, shownKnownServers);
+  const managerSlash = managerSlashOf(extensions, messageText, sendRefs, shownOwnCommands, shownKnownServers);
   // A command of the task's own that runs instead of the manager, as the lists shown say: the Send button names it before Enter.
   const shownOwnRun = useMemo(
-    () => (managerSlash === null ? ownCommandRunOf(extensions, input, sendRefs, capabilities.commands, shownKnownServers) : null),
-    [managerSlash, extensions, input, sendRefs, capabilities.commands, shownKnownServers],
+    () => (managerSlash === null ? ownCommandRunOf(extensions, messageText, sendRefs, capabilities.commands, shownKnownServers) : null),
+    [managerSlash, extensions, messageText, sendRefs, capabilities.commands, shownKnownServers],
   );
   const savedPromptsState = useSavedPrompts();
   // Stable identity for RunEventList/UserMessageBlock's display-only path
@@ -6332,7 +6353,7 @@ function RunPanelBody({
                 {/* Backlog mutations are frozen server-side while archived
                     (`backlogGuard`) — only Send (which auto-unarchives) is
                     offered on an archived task. */}
-                {!archived && (input.trim() || sendRefs.length > 0) && (
+                {!archived && (messageText.trim() || sendRefs.length > 0) && (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -6500,7 +6521,7 @@ function RunPanelBody({
                 <Button
                   data-dictation-submit=""
                   onClick={() => void send()}
-                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!input.trim() && sendRefs.length === 0 && !dictatingMessage)))}
+                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!messageText.trim() && sendRefs.length === 0 && !dictatingMessage)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >
@@ -6509,6 +6530,7 @@ function RunPanelBody({
                 </Button>
               </Tooltip>
             }
+            aboveInput={<ReplyCards replies={sendReplies} disabled={sending || backlogBusy} onRemove={handleRemoveReply} />}
             textareaAriaLabel="Message"
             // The mic sits bottom-right of the box and the history trigger top-
             // right (`inputAdornment`): a 64 px box fits both, and the
@@ -6570,7 +6592,7 @@ function RunPanelBody({
                 // tasks can't stash drafts (server freezes the backlog) —
                 // swallow Enter instead of surfacing a 400. A manager
                 // command goes first: `send()` opens the manager with it.
-                const action = composerEnterAction({ manager: enterManagerSlash(extensions, input, sendRefs, shownOwnCommands), canSend, modalPending, archived });
+                const action = composerEnterAction({ manager: enterManagerSlash(extensions, messageText, sendRefs, shownOwnCommands), canSend, modalPending, archived });
                 if (action === "save") void saveForLater();
                 else if (action !== "nothing") void send();
               }
@@ -6585,19 +6607,24 @@ function RunPanelBody({
       )}
       {/* Same gate as the composer dock above (`archived && !canSend` ? static
           notice, `activeStream !== "main"` ? read-only footer, else the live
-          composer) — the quote pill only makes sense where there's an
-          editable composer to insert into. `position: fixed`, so it doesn't
+          composer) — the reply box only makes sense where there's an
+          editable composer to add to. `position: fixed`, so it doesn't
           need to live inside the composer's own JSX branch. `disabled` mirrors
           how ExtensionPicker/MessageHistoryPicker/Save-for-later gate
           themselves (`sending || backlogBusy`) — a quote clicked while a send
           is in flight would otherwise get wiped by the resolving
           `setInput("")` + `clearTaskDraft`. */}
-      {!(archived && !canSend) && activeStream === "main" && (
+      {!task.pipelineId && !(archived && !canSend) && activeStream === "main" && (
         <QuoteSelectionButton
+          key={`reply-box-${task.id}`}
           containerRef={logRef}
           disabled={sending || backlogBusy}
+          hidden={!open || panelTab !== "conversation"}
+          canSendNow={canSend && !modalPending}
+          projectWords={sendProjectWords}
           onQuote={handleQuote}
-          onQuoteWithVoice={handleQuoteWithVoice}
+          onAddReply={handleAddReply}
+          onSendReply={sendReplyNow}
         />
       )}
       {/* Keyed by plan id (stable across in-place status/edit updates as

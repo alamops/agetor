@@ -29,13 +29,12 @@ import { gotoApp } from "./helpers";
  * in Chromium, which is all `QuoteSelectionButton` listens for. No pixel or
  * screenshot assertions (WKWebView, the app's real target, renders
  * differently from Chromium) — everything here asserts DOM state: the
- * pill's `data-quote-open` marker + accessible name, and the composer
- * textarea's value/caret.
+ * reply box's `data-quote-open` marker, its field, menu and buttons, the
+ * reply cards, what is sent, and the composer textarea's value/caret.
  *
- * `test.describe.configure({ mode: "serial" })` below is future-proofing:
- * this file currently has one test, but a second test added later would
- * share the same worker's backend/DB (per e2e/fixtures.ts) and could race
- * this one's task/composer state without serial mode. `theme.spec.ts` runs
+ * `test.describe.configure({ mode: "serial" })` below: the tests share the
+ * same worker's backend/DB (per e2e/fixtures.ts), the reply box's default
+ * action included, and could race each other without serial mode. `theme.spec.ts` runs
  * as a separate file (its own worker, browser context, and its own headless
  * backend) and never starts a run, so the two specs don't observe each
  * other's state regardless.
@@ -128,7 +127,7 @@ async function selectTextContaining(page: Page, needle: string): Promise<boolean
 }
 
 test.describe("quote-on-select", () => {
-  test("selecting a rendered message shows the Quote pill; quoting it twice stacks blockquotes in the composer", async ({
+  test("selecting a rendered message shows the reply box; its Quote button, pressed twice, stacks blockquotes in the composer", async ({
     page,
     request,
     backend,
@@ -153,7 +152,7 @@ test.describe("quote-on-select", () => {
     const textarea = panel.locator("textarea");
     await expect(textarea).toHaveValue("");
 
-    // --- (1) selecting the message text shows the floating Quote pill ----
+    // --- (1) selecting the message text shows the floating reply box -----
     const found1 = await selectTextContaining(page, responseMarker);
     expect(found1, `no text node containing "${responseMarker}" to select`).toBeTruthy();
 
@@ -209,5 +208,157 @@ test.describe("quote-on-select", () => {
       selectionStart: el.selectionStart,
     }));
     expect(second.selectionStart).toBe(second.value.length);
+  });
+
+  const box = (page: Page) => page.getByTestId("reply-box");
+  const field = (page: Page) => page.getByTestId("reply-input");
+  const cards = (page: Page) => page.getByTestId("reply-card");
+  const send = (page: Page) => runPanel(page).getByRole("button", { name: "Send", exact: true });
+
+  /** Opens a task with one answer in it. `sent` collects the body of every message the page sends. */
+  async function openAnswered(page: Page, request: APIRequestContext, backend: E2EBackend) {
+    const prompt = `reply-e2e ${randomUUID()}`;
+    const task = await createAndStartFakeClaudeTask(request, backend, prompt);
+    const sent: { line: string; typed?: boolean }[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && /\/runs\/[^/]+\/input$/.test(new URL(r.url()).pathname)) sent.push(r.postDataJSON());
+    });
+    await gotoApp(page, backend.bootBase);
+    const panel = await openTask(page, prompt);
+    const answer = `fake response to: ${prompt}`;
+    await expect(page.getByText(answer)).toBeVisible();
+    // The newest line of the conversation holding `needle`: an older one can be scrolled out of view, where a selection gets no box.
+    const select = async (needle = answer) => {
+      const found = await page.evaluate((marker) => {
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let last: Node | null = null;
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (node.textContent?.includes(marker) && node.parentElement?.closest("[data-evid]")) last = node;
+        }
+        if (!last) return false;
+        const range = document.createRange();
+        range.selectNodeContents(last);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+        return true;
+      }, needle);
+      expect(found, `no conversation text containing "${needle}"`).toBe(true);
+      await expect(box(page)).toBeVisible();
+    };
+    return { task, prompt, answer, sent, select, message: panel.getByTestId("send-textarea") };
+  }
+
+  test("a written reply becomes a card above the message box, survives a reload, and goes out with the message under its quote", async ({ page, request, backend }) => {
+    const { task, prompt, answer, sent, select, message } = await openAnswered(page, request, backend);
+    await select();
+    await field(page).click();
+    // The live selection went to the field; the box stays, and keeps the quote.
+    await field(page).pressSequentially("first reply");
+    await field(page).press("Shift+Enter");
+    await field(page).pressSequentially("on two lines");
+    await field(page).press("Enter");
+    await expect(box(page)).toHaveCount(0);
+    await expect(cards(page)).toHaveCount(1);
+    await expect(cards(page)).toContainText("on two lines");
+    await expect(cards(page)).toContainText("Reply to “fake response to:");
+    await expect(message).toHaveValue("");
+    await expect(message).toBeFocused();
+    await expect(send(page)).toBeEnabled();
+
+    await select();
+    await field(page).fill("second reply");
+    await page.getByTestId("reply-send").click();
+    await expect(cards(page)).toHaveCount(2);
+    await cards(page).filter({ hasText: "second reply" }).getByRole("button", { name: "Remove reply" }).click();
+    await expect(cards(page)).toHaveCount(1);
+
+    await expect
+      .poll(async () => ((await (await request.get(`${backend.apiBase}/tasks/${task.id}`, { headers: { authorization: `Bearer ${backend.apiToken}` } })).json()) as { draft: { replies?: { text: string }[] } | null }).draft?.replies?.map((r) => r.text))
+      .toEqual(["first reply\non two lines"]);
+    await page.reload();
+    await openTask(page, prompt);
+    await expect(cards(page)).toHaveCount(1);
+
+    await message.fill("and this too");
+    await message.press("Enter");
+    await expect.poll(() => sent.length).toBe(1);
+    expect(sent[0]!.line).toBe(`> ${answer}\n\nfirst reply\non two lines\n\nand this too`);
+    expect(sent[0]!.typed).not.toBe(true); // part of it is the agent's words
+    await expect(cards(page)).toHaveCount(0);
+    await expect(message).toHaveValue("");
+  });
+
+  test("the menu sends a reply at once and leaves the message box alone; Default swaps what Enter and Cmd/Ctrl+Enter do", async ({ page, request, backend }) => {
+    const { prompt, answer, sent, select, message } = await openAnswered(page, request, backend);
+    await message.fill("unfinished");
+    await select();
+    await field(page).fill("right now");
+    await page.getByTestId("reply-menu-button").click();
+    await expect(page.getByTestId("reply-menu-default")).toContainText("Add to message");
+    await page.getByTestId("reply-menu-send").click();
+    await expect.poll(() => sent.map((s) => s.line)).toEqual([`> ${answer}\n\nright now`]);
+    await expect(box(page)).toHaveCount(0);
+    await expect(cards(page)).toHaveCount(0);
+    await expect(message).toHaveValue("unfinished");
+
+    await expect(page.getByText(`fake response to: > ${answer}`)).toBeVisible();
+    await select("fake response to: >");
+    await field(page).fill("by default");
+    await page.getByTestId("reply-menu-button").click();
+    await page.getByTestId("reply-menu-default").click();
+    await expect(page.getByTestId("reply-menu-default-add")).toHaveAttribute("aria-checked", "true");
+    const saved = page.waitForResponse((r) => r.url().endsWith("/preferences/selectionReplyDefault"));
+    await page.getByTestId("reply-menu-default-send").click();
+    expect((await saved).ok()).toBe(true);
+    // Choosing a default does nothing else: the reply is still being written.
+    await expect(field(page)).toHaveValue("by default");
+    await expect(field(page)).toBeFocused();
+    await expect(page.getByRole("button", { name: "Send now" })).toBeVisible();
+    await field(page).press("Enter");
+    await expect.poll(() => sent.length).toBe(2);
+    expect(sent[1]!.line).toMatch(/^> fake response to: > [^]*\n\nby default$/);
+    await expect(box(page)).toHaveCount(0);
+
+    // Kept across a launch, with the other action on the other keys.
+    await page.reload();
+    await openTask(page, prompt);
+    await expect(page.getByText("by default").last()).toBeVisible();
+    await select("by default");
+    await field(page).fill("for later");
+    await expect(page.getByRole("button", { name: "Send now" })).toBeVisible();
+    await field(page).press("ControlOrMeta+Enter");
+    await expect(cards(page)).toHaveText([/for later/]);
+    expect(sent.length).toBe(2);
+  });
+
+  test("written text outlives a click elsewhere and another tab; Escape drops it and leaves the panel open", async ({ page, request, backend }) => {
+    const { select, message } = await openAnswered(page, request, backend);
+    // An empty box goes with a click elsewhere.
+    await select();
+    await field(page).click();
+    await message.click();
+    await expect(box(page)).toHaveCount(0);
+
+    await select();
+    await field(page).fill("half a thought");
+    await message.click();
+    await expect(field(page)).toHaveValue("half a thought");
+    await runPanel(page).getByRole("tab", { name: "Details" }).click();
+    await expect(box(page)).toBeHidden();
+    await runPanel(page).getByRole("tab", { name: "Conversation" }).click();
+    await expect(field(page)).toBeVisible();
+    await expect(field(page)).toHaveValue("half a thought");
+
+    // One layer at a time: the menu, then the box, then the panel.
+    await page.getByTestId("reply-menu-button").click();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("reply-menu")).toHaveCount(0);
+    await expect(field(page)).toHaveValue("half a thought");
+    await page.keyboard.press("Escape");
+    await expect(box(page)).toHaveCount(0);
+    await expect(cards(page)).toHaveCount(0);
+    await expect(message).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(runPanel(page)).not.toHaveClass(/translate-x-0/);
   });
 });

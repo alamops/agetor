@@ -101,6 +101,14 @@ describe("the op's contract", () => {
     expect(out.draft).toEqual({ text: "spoken", references: [{ path: "/tmp/only-ref.txt", isDirectory: false }] });
   });
 
+  test("a draft of replies alone takes the text and keeps them", async () => {
+    const rpc = newClient(freshDbPath());
+    const id = await newTask(rpc);
+    const replies = [{ id: "r1", quote: "the index is missing", text: "make it stop" }];
+    await rpc.call("drafts", "set", [id, { text: "", references: [], replies }]);
+    expect(((await append(rpc, id, "spoken")) as Task).draft).toEqual({ text: "spoken", references: [], replies });
+  });
+
   test("blank text changes nothing and returns the task as it is", async () => {
     const rpc = newClient(freshDbPath());
     const id = await newTask(rpc);

@@ -653,6 +653,9 @@ export interface PromptComposerProps {
   /** Right-aligned cluster at the END of the toolbar row, after `actions` —
    *  RunPanel puts its Send button here so the actions and Send share a row. */
   toolbarEnd?: ReactNode;
+  /** Rendered right above the textarea, below the toolbar row — RunPanel puts
+   *  the replies waiting to be sent with the message here. */
+  aboveInput?: ReactNode;
   /** `ExtensionPicker`'s variant. `"launch"` (the task-launch surfaces) puts
    *  the label on its own row and the picker full width under it, without the
    *  Agents group; `"toolbar"` (default) keeps both on one row (RunPanel). */
@@ -734,6 +737,7 @@ export function PromptComposer({
   textareaTestId = "prompt-textarea",
   textareaAriaLabel,
   toolbarEnd,
+  aboveInput,
   extensionPickerVariant = "toolbar",
   hint,
   hintClassName,
@@ -1282,6 +1286,7 @@ export function PromptComposer({
             {toolbarEnd && <div className="ml-auto flex shrink-0 items-center gap-2">{toolbarEnd}</div>}
           </div>
         )}
+        {aboveInput}
         {textareaRow}
         {hintText && <p className={hintClass}>{hintText}</p>}
         {unresolvedWarning && (

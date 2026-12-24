@@ -325,6 +325,7 @@ import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompl
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
+import { sanitizeReplies } from "./db-core/task-parsers.ts";
 import { isDictationPreferenceKey } from "../shared/dictation.ts";
 import type { ClaudeExtRoute } from "../shared/claude-ext.ts";
 import { claudeExtAccountSwitchedOff, claudeExtForgetHarness, claudeExtTaskChanged, getClaudeExt } from "./claude-ext/index.ts";
@@ -9480,12 +9481,14 @@ export function startApiServer(
             text?: unknown;
             references?: unknown;
             inserted?: unknown;
+            replies?: unknown;
           };
           const text = typeof body.text === "string" ? body.text : "";
+          const replies = sanitizeReplies(body.replies);
           // The draft rides the 2s /tasks poll, so an unbounded composer paste
           // would bloat every poll response — cap it well above any realistic
           // prompt length.
-          if (text.length > DRAFT_TEXT_MAX_LENGTH) {
+          if (replies.reduce((n, r) => n + r.quote.length + r.text.length, text.length) > DRAFT_TEXT_MAX_LENGTH) {
             return json(
               { error: `text exceeds ${DRAFT_TEXT_MAX_LENGTH} characters` },
               { status: 400, headers: corsHeaders(req) },
@@ -9494,7 +9497,9 @@ export function startApiServer(
           const references = Array.isArray(body.references)
             ? (body.references as TaskReference[])
             : [];
-          const draft = text.trim() || references.length > 0 ? { text, references, ...(body.inserted === true ? { inserted: true as const } : {}) } : null;
+          const draft = text.trim() || references.length > 0 || replies.length > 0
+            ? { text, references, ...(body.inserted === true ? { inserted: true as const } : {}), ...(replies.length > 0 ? { replies } : {}) }
+            : null;
           const updated = await drafts.set(req.params.id, draft);
           return updated
             ? json(updated, { headers: corsHeaders(req) })
