@@ -1224,10 +1224,12 @@ function corruptDriverBlock(dataDir: string, hostId: string, driver: unknown): v
 describe.skipIf(WINDOWS_SKIP)("a live host the driver cannot rebuild is followed log-only (§3.1 rule 5, M2)", () => {
   const capturedCount = (capture: string): number => readFxAcpCapture(capture).length;
 
-  /** The run is working (its prompt was sent and not answered), the core that started it is gone. */
+  /** The run is working (its prompt was sent, the agent said so and has not answered), the core that started it is gone. */
   async function workingHost(): Promise<HostRun> {
     const run = await startOnHost("kill-cancel");
     await waitUntil(() => sentOf(hostRecords(run.dataDir, run.hostId), "session/prompt").length === 1, 10_000, "the prompt");
+    // The agent writes one line once it has the prompt. It must be in the log before a test counts the records.
+    await waitUntil(() => hostRecords(run.dataDir, run.hostId).some((r) => r.k === "out" && JSON.stringify(r).includes("working...")), 10_000, "the agent's line");
     run.agent.dispose();
     return run;
   }
