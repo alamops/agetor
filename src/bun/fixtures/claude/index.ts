@@ -85,8 +85,10 @@ export type StubLogEntry =
 
 export function readStubLog(file: string): StubLogEntry[] {
   if (!existsSync(file)) return [];
+  // What follows the last line break is a line the stub is still writing.
   return readFileSync(file, "utf8")
     .split("\n")
+    .slice(0, -1)
     .filter((l) => l.trim().length > 0)
     .map((l) => JSON.parse(l) as StubLogEntry);
 }
