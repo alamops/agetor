@@ -207,7 +207,7 @@ export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatu
   );
 }
 
-function Section({ title, action, onAction, empty, testId, children }: {
+export function Section({ title, action, onAction, empty, testId, children }: {
   title: string;
   action: string;
   onAction: () => void;

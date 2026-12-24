@@ -298,6 +298,8 @@ function invocationTable(s: Seed): Record<string, Invocation[]> {
     "runs.hasEventsBefore": [
       { label: "hasEventsBefore(taskId, id)", run: () => runs.hasEventsBefore(s.taskId, s.lastEventId) },
     ],
+    "runs.searchChat": [{ label: "searchChat(taskId, words, limit)", run: () => runs.searchChat(s.taskId, ["nowhere"], 5) }],
+    "runs.chatAround": [{ label: "chatAround(taskId, id, beside)", run: () => runs.chatAround(s.taskId, s.lastEventId, 3) }],
     "runs.eventById": [{ label: "eventById(taskId, id)", run: () => runs.eventById(s.taskId, s.lastEventId) }],
     "runs.lastUserEventId": [
       { label: "lastUserEventId(taskId)", run: () => runs.lastUserEventId(s.taskId) },

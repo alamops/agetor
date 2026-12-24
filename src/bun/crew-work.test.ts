@@ -56,6 +56,7 @@ beforeAll(async () => {
   const bare = path.join(ROOT, "shop.git");
   await git(ROOT, "clone", "--bare", SHOP, bare);
   await git(SHOP, "remote", "add", "origin", bare);
+  await git(SHOP, "remote", "add", "hub", "https://github.com/acme/shop.git");
   const other = path.join(ROOT, "other");
   await git(ROOT, "clone", bare, other);
   writeFileSync(path.join(other, "a.txt"), "2");
@@ -245,6 +246,12 @@ test("a task runs on an attached Agent or pipeline, in one or several repositori
   expect(task.references).toEqual([{ path: NOTES, isDirectory: true }]);
 });
 
+test("a task can say which issue it is about, when that is one of its repositories'", async () => {
+  const crew = await makeCrew();
+  expect((await start(crew, { issue: "https://github.com/acme/shop/issues/128" })).issueUrl).toBe("https://github.com/acme/shop/issues/128");
+  expect(await use(crew, "start_task", { ...START, key: "k2", issue: "https://github.com/acme/admin/issues/3" })).toContain("issue URL points at acme/admin");
+});
+
 test("a prepared task can take the place of another one, until the user started that", async () => {
   const crew = await makeCrew();
   const first = await start(crew);
@@ -423,4 +430,64 @@ test("questions the card can't show are refused", async () => {
     expect(await use(crew, "ask_user", args)).toContain(said);
   }
   expect(card(crew)).toBeUndefined();
+});
+
+// ── what it remembers ───────────────────────────────────────────────────────
+
+const notes = (crew: Crew) => mod.crews.get(crew.id)!.notes.map((n) => [n.text, n.byLead]);
+
+test("notes are written by the orchestrator and the user, and every task it prepares gets them", async () => {
+  const crew = await makeCrew();
+  expect(await use(crew, "write_note", { text: "Prices are in cents." })).toContain("Noted, with the id");
+  expect(mod.runs.mainTextEvents(leadOf(crew).runId!).map((e) => e.data)).toContain("New project note: Prices are in cents.");
+  await ok(call("PUT", `/crews/${crew.id}/notes/mine`, { text: " Never on a Friday. " }));
+  expect(notes(crew)).toEqual([["Prices are in cents.", true], ["Never on a Friday.", false]]);
+  expect(await use(crew, "list_setup", {})).toContain("- [mine] Never on a Friday.");
+  expect((await start(crew)).prompt).toBe(
+    "The total is wrong.\n\nFor all work in this project:\nWrite tests.\n\nNotes on this project:\n- Prices are in cents.\n- Never on a Friday.",
+  );
+
+  // Changing one leaves the others, and says who wrote it last.
+  await use(crew, "write_note", { id: "mine", text: "Releases on Monday." });
+  expect(notes(crew)).toEqual([["Prices are in cents.", true], ["Releases on Monday.", true]]);
+  expect(await use(crew, "write_note", { id: "nope", text: "x" })).toContain("no note with that id");
+  expect(await use(crew, "write_note", { id: "mine", text: "" })).toBe("The note is gone.");
+  expect(await use(crew, "write_note", { text: " " })).toContain("text is required");
+  expect(notes(crew)).toEqual([["Prices are in cents.", true]]);
+});
+
+test("notes have limits, and go with their project", async () => {
+  const crew = await makeCrew();
+  const put = (id: string, text: unknown) => call("PUT", `/crews/${crew.id}/notes/${id}`, { text });
+  for (const [id, text] of [["a", ""], ["a", 3], ["a", "x".repeat(2_001)], ["a%20b", "x"]] as const) expect((await put(id, text)).status).toBe(400);
+  for (let i = 0; i < 10; i++) expect((await put(`n${i}`, "x".repeat(2_000))).status).toBe(200);
+  expect((await put("one-more", "x")).status).toBe(409);
+  expect(await use(crew, "write_note", { text: "x" })).toContain("shorten some");
+  expect((await put("n0", "short")).status).toBe(200);
+  expect((await call("PUT", "/crews/nope/notes/a", { text: "x" })).status).toBe(404);
+  expect((await call("DELETE", `/crews/${crew.id}/notes/n1`)).status).toBe(200);
+  expect((await call("DELETE", `/crews/${crew.id}/notes/n1`)).status).toBe(404);
+  await ok(call("DELETE", `/crews/${crew.id}`));
+  expect(mod.db.query(`SELECT 1 FROM crew_notes`).all()).toEqual([]);
+});
+
+test("search_chat finds old messages by their words, and shows what stands around one", async () => {
+  const crew = await makeCrew();
+  await ended(await say(crew, "Should we use SQLite or Postgres?"));
+  await ended(await say(crew, "The second one, please."));
+  await ended(await say(crew, "Now the ÉCLAIR page."));
+  const found = await use(crew, "search_chat", { words: "postgres sqlite" });
+  // The question itself, without the brief that was in front of it. The search has these words too.
+  expect(found).toContain('"text": "Should we use SQLite or Postgres?"');
+  expect(found).not.toContain("You coordinate the project");
+  expect(found).not.toContain("second one");
+  expect(await use(crew, "search_chat", { words: "éclair page now" })).toContain("Now the ÉCLAIR page.");
+
+  const id = Number(/"id": (\d+),\s+"at": "[^"]+",\s+"from": "the user",\s+"text": "Should/.exec(found)![1]);
+  expect(await use(crew, "search_chat", { around: id })).toContain("The second one, please.");
+
+  const other = await makeCrew({ name: "Other" });
+  expect(await use(other, "search_chat", { around: id })).toContain("no message with that id");
+  expect(await use(other, "search_chat", { words: "sqlite" })).not.toContain("Should we use");
+  expect(await use(other, "search_chat", {})).toContain("say which words");
 });

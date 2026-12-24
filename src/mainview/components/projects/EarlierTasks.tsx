@@ -9,7 +9,7 @@ export function EarlierTasks({ empty, onNew }: { empty: boolean; onNew: () => vo
   const name = empty ? "Projects" : EARLIER_TASKS_NAME;
   const Icon = empty ? FolderKanban : History;
   return (
-    <section aria-label={name} className="flex min-w-0 flex-1 flex-col">
+    <section aria-label={name} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="flex h-11 shrink-0 items-center border-b border-border/60 px-5">
         <h1 className="text-base font-semibold">{name}</h1>
       </header>

@@ -13,11 +13,11 @@ import { cmdLogs } from "./logs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
-import { matchCrewRef, type Crew, type CrewPatch } from "../../shared/crew.ts";
+import { matchCrewRef, type Crew, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
-import { escapeControlChars } from "../../shared/terminal-text.ts";
+import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
 
 /** Whether an argument is written as a path, so `add .` and `rm ~/shop` still
  *  read as the saved folders `agetor projects` was about before v2. */
@@ -117,6 +117,37 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       const client = await getClient(flags);
       return cmdAnswer([(await leadOf(client, await resolveCrew(client, ref))).id, ...args.slice(2)], flags);
     }
+    case "notes": {
+      if (!ref || ref.startsWith("-")) throw usageError("projects notes");
+      const client = await getClient(flags);
+      const crew = await resolveCrew(client, ref);
+      const [what, ...rest] = args.slice(2);
+      if (what === undefined) {
+        if (flags.json) return printJson(crew.notes);
+        if (crew.notes.length === 0) return out(c.dim("no notes yet"));
+        for (const note of crew.notes) out(noteLine(note));
+        return;
+      }
+      const words = rest.join(" ").trim();
+      if (what === "add" && words) {
+        const note = await client.writeCrewNote(crew.id, crypto.randomUUID().slice(0, 8), words);
+        if (flags.json) return printJson(note);
+        return out(`${c.green("✓")} noted ${c.dim(note.id)}`);
+      }
+      const known = crew.notes.find((note) => note.id === rest[0]);
+      if ((what === "edit" && rest.length > 1) || (what === "rm" && rest.length === 1)) {
+        if (!known) throw new Error(`"${safe(rest[0]!)}" is no note of "${safe(crew.name)}": agetor projects notes ${crew.id.slice(0, 8)}`);
+        if (what === "rm") {
+          await client.deleteCrewNote(crew.id, known.id);
+          if (flags.json) return printJson({ removed: known.id });
+          return out(`${c.red("✗")} took the note away`);
+        }
+        const note = await client.writeCrewNote(crew.id, known.id, rest.slice(1).join(" "));
+        if (flags.json) return printJson(note);
+        return out(`${c.green("✓")} changed the note`);
+      }
+      throw usageError("projects notes");
+    }
     case "archive":
     case "unarchive": {
       if (!ref) throw usageError("projects");
@@ -147,7 +178,7 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       return;
     }
     default:
-      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | add | edit | archive | unarchive | rm)`);
+      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | notes | add | edit | archive | unarchive | rm)`);
   }
 }
 
@@ -156,6 +187,9 @@ async function leadOf(client: AgetorClient, crew: Crew): Promise<Task> {
   if (!lead) throw new Error(`nothing was said in "${safe(crew.name)}" yet: agetor projects say ${crew.id.slice(0, 8)} <message>`);
   return lead;
 }
+
+/** A note behind its id, which `edit` and `rm` take. */
+const noteLine = (note: CrewNote): string => `${c.dim(note.id)}  ${escapeFreeText(note.text)}${note.byLead ? c.dim("  (the orchestrator)") : ""}`;
 
 const safe = (s: string): string => escapeControlChars(s);
 
@@ -274,6 +308,7 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
       const profile = profiles.find((p) => p.id === entry.profileId);
       return attached(profile?.name, entry.profileId, profile?.purpose, entry.purpose);
     })),
+    ...list("notes", crew.notes.map(noteLine)),
     `  ${c.dim("tasks at once:")} ${crew.maxParallel ?? "no limit"}`,
   ];
 }

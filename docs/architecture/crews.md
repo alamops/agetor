@@ -77,7 +77,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
-| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, and Settings: the limit, archive, delete |
+| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: the limit, archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
@@ -98,7 +98,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, and `POST /tasks/:id/unqueue`, for the app and the command line. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, and `POST /tasks/:id/unqueue`, for the app and the command line. No phone may call them.
 
 | Answer | When |
 |---|---|

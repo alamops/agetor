@@ -5,13 +5,14 @@ import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/compo
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
-import { deleteCrew, useCrewEditor } from "@/lib/crews";
+import { deleteCrew, refreshCrews, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
 import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { ProjectFields } from "./ProjectFields";
+import { ProjectNotes } from "./ProjectNotes";
 
 type Tab = "chat" | "setup" | "settings";
 
@@ -43,10 +44,16 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, cha
     onChatShown(shownLead);
     return () => onChatShown(null);
   }, [shownLead, onChatShown]);
+  // The orchestrator writes notes: what it did in its last turn shows here too.
+  const inSetup = tab === "setup";
+  const leadChanged = lead?.updatedAt;
+  useEffect(() => {
+    if (inSetup) void refreshCrews();
+  }, [inSetup, leadChanged]);
   const asks = (lead?.pendingInteractionCount ?? 0) > 0;
   const { value, change, saving, error } = useCrewEditor(crew);
   return (
-    <section aria-label={crew.name} className="flex min-w-0 flex-1 flex-col">
+    <section aria-label={crew.name} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <header className="shrink-0 border-b border-border/60 px-5 pt-4">
         <div className="flex items-baseline justify-between gap-3">
           <h1 className="min-w-0 truncate text-base font-semibold" title={crew.name}>
@@ -84,7 +91,10 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, cha
         <div className="mx-auto max-w-2xl space-y-4">
           {error && <Notice tone="danger" data-testid="project-save-error">Not saved: {error}</Notice>}
           {tab === "setup" && (
-            <ProjectFields idPrefix="project" value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
+            <>
+              <ProjectFields idPrefix="project" value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
+              <ProjectNotes crew={crew} />
+            </>
           )}
           {tab === "settings" && <ProjectSettings crew={value} onLimit={(maxParallel) => change({ maxParallel })} onArchive={(archived) => change({ archived })} onGone={onGone} />}
         </div>

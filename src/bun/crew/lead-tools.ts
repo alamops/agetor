@@ -16,7 +16,9 @@ import { crews, tasks } from "../db-async.ts";
 import { listPendingForTask } from "../interactions.ts";
 import { ASK_USER_ARGS, askUser, CLOSE_QUESTION_ARGS, closeQuestion } from "./asks.ts";
 import { askers, changedFiles, clip, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, TEXT_CHARS, when } from "./describe.ts";
+import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
+import { SEARCH_CHAT_ARGS, searchChat, WRITE_NOTE_ARGS, writeNote } from "./memory.ts";
 import { START_TASK_ARGS, startTaskTool } from "./start.ts";
 
 const LIST_DEFAULT = 50;
@@ -108,6 +110,9 @@ export async function handleLeadMcp(body: unknown, ctx: { leadTaskId: string }):
       { ...LEAD_TOOLS.startTask, inputSchema: START_TASK_ARGS, call: inProject((args, crew) => startTaskTool(args, crew, lead!)) },
       { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead!)) },
       { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
+      { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject(readGit) },
+      { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead!)) },
+      { ...LEAD_TOOLS.searchChat, inputSchema: SEARCH_CHAT_ARGS, call: inProject((args) => searchChat(args, lead!)) },
     ],
     failureText: "the request could not be completed; try again",
   });

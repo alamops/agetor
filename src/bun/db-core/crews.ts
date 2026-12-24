@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Crew, CrewAgent, CrewFolder, CrewPipeline } from "../../shared/crew.ts";
+import type { Crew, CrewAgent, CrewFolder, CrewNote, CrewPipeline } from "../../shared/crew.ts";
 import type { AskQuestion } from "../interactions.ts";
 
 /** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
@@ -54,6 +54,12 @@ export function makeCrews(conn: Database) {
       .query<CrewPipeline, [string]>(`SELECT pipeline_id AS pipelineId, purpose FROM crew_pipelines WHERE crew_id = ? ORDER BY pos`)
       .all(r.id),
     agents: conn.query<CrewAgent, [string]>(`SELECT profile_id AS profileId, purpose FROM crew_agents WHERE crew_id = ? ORDER BY pos`).all(r.id),
+    notes: conn
+      .query<Omit<CrewNote, "byLead"> & { byLead: number }, [string]>(
+        `SELECT id, text, by_lead AS byLead, updated_at AS updatedAt FROM crew_notes WHERE crew_id = ? ORDER BY created_at, rowid`,
+      )
+      .all(r.id)
+      .map((n) => ({ ...n, byLead: n.byLead === 1 })),
     maxParallel: r.max_parallel,
     createdAt: r.created_at,
     updatedAt: r.updated_at,

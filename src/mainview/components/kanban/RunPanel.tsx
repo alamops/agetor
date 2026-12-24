@@ -247,7 +247,7 @@ import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/hando
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
 import type { Crew } from "../../../shared/crew.ts";
-import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
+import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, isCrewNoteStatus, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
@@ -8315,7 +8315,7 @@ const RunEventList = memo(function RunEventList({
             return notice ? [wrap(key, evid, <ChatTaskCard notice={notice} />)] : [];
           }
           if (isInternalStatusSentinel(e.data)) return [];
-          return [wrap(key, evid, <StatusDivider text={e.data} />)];
+          return [wrap(key, evid, <StatusDivider text={e.data} plain={isCrewNoteStatus(e.data)} />)];
         case "stderr":
           return [wrap(key, evid, <ErrorBlock text={e.data} />)];
         case "stdout":
@@ -9351,13 +9351,14 @@ export function SwitchAccountControl({
 // fx recovery/auto-resume line) still renders it as a clickable
 // `ExternalLink`, and a no-URL line still renders the identical text node
 // across rerenders.
-const StatusDivider = memo(function StatusDivider({ text, testId }: { text: string; testId?: string }) {
+/** `plain` keeps the letters as they are, for a line that quotes what somebody wrote. */
+const StatusDivider = memo(function StatusDivider({ text, testId, plain = false }: { text: string; testId?: string; plain?: boolean }) {
   const content = useMemo(() => renderLinkified(text), [text]);
   return (
-    <div data-testid={testId} className="flex items-center gap-2 py-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-      <span className="h-px flex-1 bg-border" />
-      <span>{content}</span>
-      <span className="h-px flex-1 bg-border" />
+    <div data-testid={testId} className={cn("flex items-center gap-2 py-1 text-muted-foreground", plain ? "text-xs" : "text-[10px] uppercase tracking-wide")}>
+      <span className="h-px min-w-4 flex-1 bg-border" />
+      <span className={cn(plain && "min-w-0 break-words text-center")}>{content}</span>
+      <span className="h-px min-w-4 flex-1 bg-border" />
     </div>
   );
 });

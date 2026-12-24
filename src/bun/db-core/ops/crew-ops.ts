@@ -3,7 +3,7 @@
 // with half of its new selection, and a refused one changes nothing.
 
 import { randomUUID } from "node:crypto";
-import { crewNameKey, type Crew, type ParsedCrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, crewNameKey, type Crew, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
 import type { ColumnId } from "../../../shared/types.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
@@ -58,6 +58,8 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
     patch.agents.forEach((a, pos) => conn.run(`INSERT INTO crew_agents (crew_id, profile_id, purpose, pos) VALUES (?, ?, ?, ?)`, [id, a.profileId, a.purpose, pos]));
   }
 }
+
+export type CrewNoteResult = { ok: true; note: CrewNote } | { ok: false; code: "not-found" | "full"; error: string };
 
 /** What a crew's queue looks like at one moment. */
 export interface CrewQueueState {
@@ -139,6 +141,37 @@ export const crewOps = {
       conn.run(`UPDATE tasks SET crew_id = NULL, crew_queued_at = NULL, crew_start_error = NULL WHERE crew_id = ?`, [id]);
       return conn.run(`DELETE FROM crews WHERE id = ?`, [id]).changes > 0;
     },
+  }),
+
+  /** Write one note. `id` null makes a new one; one that isn't there is made
+   *  too, unless `existing` says it has to be. */
+  "crew.writeNote": defineOp({
+    tx: true,
+    run: (ctx, crewId: string, note: { id: string | null; text: string; byLead: boolean; existing?: boolean }): CrewNoteResult => {
+      const crew = ctx.modules.crews.get(crewId);
+      if (!crew) return { ok: false, code: "not-found", error: "not found" };
+      const before = crew.notes.find((n) => n.id === note.id);
+      if (!before && note.existing && note.id !== null) return { ok: false, code: "not-found", error: "this project has no note with that id" };
+      const others = crew.notes.filter((n) => n !== before);
+      if (others.length >= CREW_LIMITS.notes) return { ok: false, code: "full", error: `a project can have at most ${CREW_LIMITS.notes} notes` };
+      const size = others.reduce((sum, n) => sum + n.text.length, note.text.length);
+      if (size > CREW_LIMITS.notesTotal) {
+        return { ok: false, code: "full", error: `the notes of a project can have ${CREW_LIMITS.notesTotal} characters together: shorten some or take some away` };
+      }
+      const id = note.id ?? randomUUID().slice(0, 8);
+      const now = Date.now();
+      ctx.conn.run(
+        `INSERT INTO crew_notes (crew_id, id, text, by_lead, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (crew_id, id) DO UPDATE SET text = excluded.text, by_lead = excluded.by_lead, updated_at = excluded.updated_at`,
+        [crewId, id, note.text, note.byLead ? 1 : 0, now, now],
+      );
+      return { ok: true, note: { id, text: note.text, byLead: note.byLead, updatedAt: now } };
+    },
+  }),
+
+  "crew.deleteNote": defineOp({
+    tx: true,
+    run: ({ conn }, crewId: string, id: string): boolean => conn.run(`DELETE FROM crew_notes WHERE crew_id = ? AND id = ?`, [crewId, id]).changes > 0,
   }),
 
   /** Put a task at the end of its crew's line, in Ready. A task that is in it

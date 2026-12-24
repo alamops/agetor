@@ -453,6 +453,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     PATCH: cli({ pathParamsExempt: EXEMPT_CREW }),
     DELETE: CLI,
   },
+  "/crews/:id/notes/:noteId": { PUT: CLI, DELETE: CLI },
   "/crews/:id/lead": { POST: CLI },
   "/crews/:id/messages": { POST: CLI },
   "/bundle/export": { POST: CLI },

@@ -132,7 +132,7 @@ import type {
   BundleSaveResponse,
   BundleSelection,
 } from "../../shared/bundle.ts";
-import type { Crew, CrewInput, CrewPatch, QueuedStart } from "../../shared/crew.ts";
+import type { Crew, CrewInput, CrewNote, CrewPatch, QueuedStart } from "../../shared/crew.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import {
   ACCEPT_REPLACE_PARAM,
@@ -1027,6 +1027,11 @@ export const api = {
     j<Crew>(`/crews/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteCrew: (id: string) =>
     j<void>(`/crews/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
+  /** Make a note of a project, or write it again. */
+  writeCrewNote: (id: string, noteId: string, text: string) =>
+    j<CrewNote>(`/crews/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { method: "PUT", body: JSON.stringify({ text }) }),
+  deleteCrewNote: (id: string, noteId: string) =>
+    j<void>(`/crews/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { method: "DELETE" }, { retry: false }),
   /** The project's orchestrator, made now when it has none, with `choice` applied while it has never run. */
   openCrewLead: (id: string, choice: { agent?: string; model?: string; effort?: string | null } = {}) =>
     j<Task>(`/crews/${encodeURIComponent(id)}/lead`, { method: "POST", body: JSON.stringify(choice) }),
