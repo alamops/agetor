@@ -301,4 +301,41 @@ test.describe("A project's chat", () => {
     await expect(notes.getByRole("listitem")).toHaveCount(10);
     expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
   });
+
+  test("a selected part of an answer can be replied to, now or as a card for the next message", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    const sent: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST" && /\/crews\/[^/]+\/messages$|\/runs\/[^/]+\/input$/.test(new URL(r.url()).pathname)) sent.push(r.postDataJSON().text ?? r.postDataJSON().line);
+    });
+    await box(page).fill("__agetor_fake_claude_reply__The old button stays in place.");
+    await box(page).press("Enter");
+    const answer = log(page).locator("[data-evid] p").filter({ hasText: /^The old button stays in place\.$/ }).last();
+    await expect(answer).toBeVisible();
+    const field = page.getByTestId("reply-input");
+    const select = async () => {
+      await answer.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        window.getSelection()!.removeAllRanges();
+        window.getSelection()!.addRange(range);
+      });
+      await expect(field).toBeVisible();
+    };
+
+    await select();
+    await field.fill("Hide it while a payment runs");
+    await field.press("Enter");
+    await expect(chat(page).getByTestId("reply-card")).toContainText("Hide it while a payment runs");
+    await box(page).fill("And tell me when.");
+    await box(page).press("Enter");
+    await expect.poll(() => sent.at(-1)).toBe("> The old button stays in place.\n\nHide it while a payment runs\n\nAnd tell me when.");
+    await expect(chat(page).getByTestId("reply-card")).toHaveCount(0);
+
+    await select();
+    await field.fill("Only this");
+    await field.press("ControlOrMeta+Enter");
+    await expect.poll(() => sent.at(-1)).toBe("> The old button stays in place.\n\nOnly this");
+  });
 });
