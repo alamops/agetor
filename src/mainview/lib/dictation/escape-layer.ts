@@ -21,7 +21,7 @@
  * "Topmost" is read the way the app reads it: the LAST `[role="dialog"][aria-modal="true"]` in the document is the topmost
  * dialog (`dialog.tsx`), and the run panel is open while its `<aside>` carries `data-run-panel-open`. Any other carrier of
  * `data-popover-open` closes itself on Escape (the invariant `dialog.tsx` documents), and the floating quote pill carries
- * `data-quote-open`.
+ * `data-quote-open` (one that holds the recording field, the run panel's reply box, is that field's own layer).
  *
  * Owners that act on Escape without being a layer (R6-M1): if something other than dictation would act on this Escape and the
  * recording field is not inside it, that thing gets the key and the recording goes on. Each declares itself with a marker, and
@@ -50,6 +50,10 @@ const MODAL_DIALOG = '[role="dialog"][aria-modal="true"]';
 const RUN_PANEL_OPEN = "[data-run-panel-open]";
 /** Everything else that owns an Escape of its own and sits above a field: an open popover that is not the pill, the quote pill, a drag. */
 const OTHER_LAYERS = `[data-popover-open]:not([${PILL_ATTR}]), [data-quote-open]`;
+/** The run panel's reply box. It floats over the panel, outside it in the document, so a field in it is in a layer of its own. */
+const REPLY_BOX = "[data-quote-open]";
+/** `OTHER_LAYERS` for a field that is in the reply box: the box is its own layer, not one in its way. */
+const OTHER_LAYERS_IN_REPLY_BOX = `[data-popover-open]:not([${PILL_ATTR}])`;
 /** A terminal's root: xterm's hidden helper textarea inside it holds the focus, and vim needs the Escape. */
 const TERMINAL = ".xterm";
 /** Elements whose own Escape acts whatever has focus, while they are rendered (the message search bar, the pipeline editor with a step selected). */
@@ -68,6 +72,11 @@ function layerDocument(field: Element, doc?: Document | null): LayerDoc | null {
   return d;
 }
 
+/** The reply box around the field, when it is in one. */
+function replyBoxOf(field: Element): Element | null {
+  return typeof field.closest === "function" ? field.closest(REPLY_BOX) : null;
+}
+
 /**
  * The field is in the topmost of the layers that stack: no modal dialog is above it (the last one in the document is the
  * topmost; it must hold the field), and no run panel is open over it (when a dialog holds the field it sits above the panel,
@@ -80,6 +89,7 @@ export function fieldInTopLayer(field: Element | null | undefined, doc?: Documen
     if (!d) return false;
     const dialogs = d.querySelectorAll(MODAL_DIALOG);
     if (dialogs.length > 0) return dialogs[dialogs.length - 1]!.contains(field);
+    if (replyBoxOf(field)) return true;
     const panel = d.querySelector(RUN_PANEL_OPEN);
     return !panel || panel.contains(field);
   } catch {
@@ -89,13 +99,13 @@ export function fieldInTopLayer(field: Element | null | undefined, doc?: Documen
 
 /**
  * The field's own layer, the same choice `fieldInTopLayer` makes: the topmost modal dialog if there is one, else the open run panel,
- * else the document (R7-M1). Whatever sits outside it is underneath the field and does not act on this Escape: the message search
+ * else the document (R7-M1); for a field of the reply box, the box itself. Whatever sits outside it is underneath the field and does not act on this Escape: the message search
  * bar behind a dialog, or the pipeline editor behind the run panel, stands down while something is above it.
  */
-function layerRootOf(d: LayerDoc): LayerDoc {
+function layerRootOf(d: LayerDoc, field: Element): LayerDoc {
   const dialogs = d.querySelectorAll(MODAL_DIALOG);
   if (dialogs.length > 0) return dialogs[dialogs.length - 1] as unknown as LayerDoc;
-  return (d.querySelector(RUN_PANEL_OPEN) as unknown as LayerDoc | null) ?? d;
+  return (replyBoxOf(field) as unknown as LayerDoc | null) ?? (d.querySelector(RUN_PANEL_OPEN) as unknown as LayerDoc | null) ?? d;
 }
 
 /** Some element of `selector` in the field's layer does not contain the field: it is something else's, and it is in the way of the recording's Escape. */
@@ -112,11 +122,11 @@ export function dictationOwnsEscape(field: Element | null | undefined, doc?: Doc
     if (!field || !fieldInTopLayer(field, doc)) return false;
     const d = layerDocument(field, doc);
     if (!d) return false;
-    if (d.querySelector(OTHER_LAYERS)) return false;
+    if (d.querySelector(replyBoxOf(field) ? OTHER_LAYERS_IN_REPLY_BOX : OTHER_LAYERS)) return false;
     const active = (doc ?? field.ownerDocument)?.activeElement ?? null;
     if (active && typeof (active as Element).closest === "function" && (active as Element).closest(TERMINAL)) return false;
     // The owners below are looked up inside the field's own layer only (R7-M1). A layer that cannot answer throws: unknown, not the owner.
-    const layer = layerRootOf(d);
+    const layer = layerRootOf(d, field);
     if (anyOutsideField(layer, ESCAPE_REGIONS, field)) return false;
     const key = (target ?? active) as Element | null;
     if (key && typeof key.closest === "function") {

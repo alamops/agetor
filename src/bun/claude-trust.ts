@@ -39,6 +39,7 @@ import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { runs, trust } from "./db-async.ts";
 import type { RunHostFields } from "./db-core/runs.ts";
+import { retryWorktreeRace } from "./git-worktree-race.ts";
 import { IS_WINDOWS } from "./platform.ts";
 import { CLAUDE_AGENT_KIND } from "./queued-inputs.ts";
 import { readTaskDirFile, taskDirLexists } from "./task-dir-fs.ts";
@@ -186,8 +187,17 @@ async function readPipe(pipe: ReadableStream<Uint8Array>, cap: number, cut = fal
   }
 }
 
-/** What a child said, whatever its exit code; null when it could not run, was ended at the time limit or printed too much. */
-async function askChild(argv: string[], cwd: string): Promise<{ code: number; stdout: string; stderr: string } | null> {
+interface ChildAnswer { code: number; stdout: string; stderr: string }
+
+/**
+ * What a child said, whatever its exit code; null when it could not run, was ended at the time limit or printed too much. A git
+ * that met another one adding a worktree is asked again: with two tasks started together, the list fails for that instant only.
+ */
+async function askChild(argv: string[], cwd: string): Promise<ChildAnswer | null> {
+  return retryWorktreeRace(() => askChildOnce(argv, cwd), (said) => (said && said.code !== 0 ? said.stderr : ""));
+}
+
+async function askChildOnce(argv: string[], cwd: string): Promise<ChildAnswer | null> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
     proc = coreSpawn(argv, {

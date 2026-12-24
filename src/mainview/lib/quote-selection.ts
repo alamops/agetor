@@ -1,5 +1,8 @@
+import type { QuotedReply } from "../../shared/types.ts";
+
 // Turn a text selection from the run panel's messages list into a markdown
-// blockquote appended to the composer. Pure formatting/join logic only — no
+// blockquote: appended to the composer, or sent with a reply written about it.
+// Also where the reply box sits. Pure formatting/join/geometry only — no
 // React, no DOM — mirroring the split that `diff-selection.ts` uses for the
 // diff-compose feature: selection/DOM handling stays in the component,
 // string arithmetic lives here where it can be unit tested directly.
@@ -50,4 +53,58 @@ export function appendQuote(existing: string, quoted: string): { text: string; c
   const trimmed = existing.replace(/\s+$/, "");
   const text = trimmed ? `${trimmed}\n\n${quoted}\n\n` : `${quoted}\n\n`;
   return { text, caret: text.length };
+}
+
+/** The message that goes out: each reply as its quote and what was written about it, then the text of the message box,
+ *  a blank line between them. `text` comes back unchanged when there are no replies. */
+export function withReplies(replies: readonly QuotedReply[], text: string): string {
+  if (replies.length === 0) return text;
+  const parts = replies.map((r) => `${formatQuote(r.quote)}\n\n${r.text.trim()}`);
+  if (text.trim()) parts.push(text.trim());
+  return parts.join("\n\n");
+}
+
+/** A quote on one line, for the reply card's caption. */
+export function quoteCaption(quote: string): string {
+  return quote.replace(/\s+/g, " ").trim();
+}
+
+/** Kept between the reply box and the window's edge, and between the box and the selection. */
+export const REPLY_BOX_GAP = 8;
+/** The tallest the box gets (its text field scrolls from there): what a side must have room for, so the box never changes side as it grows. */
+export const REPLY_BOX_MAX_HEIGHT = 140;
+
+interface Edges {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/**
+ * Where the reply box goes, in `position: fixed` coordinates: above the selection, below it when there is no room, and at
+ * the foot of the conversation when neither side has any (a selection taller than the view). It is anchored by its bottom
+ * edge when it sits above something, so it grows away from the text. `selection` may have been scrolled out of
+ * `container`, the conversation's visible part: the box then waits at the edge the selection left by.
+ */
+export function placeReplyBox(a: {
+  selection: Edges;
+  container: Edges;
+  width: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}): { left: number; top?: number; bottom?: number } {
+  const { selection, container, width, viewportWidth, viewportHeight } = a;
+  const center = (selection.left + selection.right) / 2;
+  const left = Math.max(REPLY_BOX_GAP, Math.min(center - width / 2, viewportWidth - width - REPLY_BOX_GAP));
+  if (selection.bottom < container.top) return { left, top: container.top + REPLY_BOX_GAP };
+  const above = Math.min(selection.top, container.bottom);
+  if (selection.top >= container.top && above - REPLY_BOX_GAP - REPLY_BOX_MAX_HEIGHT >= REPLY_BOX_GAP) {
+    return { left, bottom: viewportHeight - above + REPLY_BOX_GAP };
+  }
+  const below = selection.bottom + REPLY_BOX_GAP;
+  if (below + REPLY_BOX_MAX_HEIGHT <= container.bottom) return { left, top: below };
+  // In a window too low for the box above the foot of the conversation, it covers what is under it rather than leave the window.
+  const lowest = Math.max(REPLY_BOX_GAP, viewportHeight - REPLY_BOX_GAP - REPLY_BOX_MAX_HEIGHT);
+  return { left, bottom: Math.min(viewportHeight - container.bottom + REPLY_BOX_GAP, lowest) };
 }

@@ -223,6 +223,31 @@ function LevelMeter({ reduced }: { reduced: boolean }): React.ReactElement {
 // The mic
 // ---------------------------------------------------------------------------
 
+/** How long the pill may look like a recording before the mic has delivered anything. */
+export const SLOW_START_MS = 400;
+
+/**
+ * The pill's body until the first audio: it answers the press at once with the recording look (a still meter, 0:00), since
+ * the mic normally opens within a blink. A mic that takes longer (a Bluetooth headset, the macOS permission prompt) must
+ * not look like it is listening, so after `SLOW_START_MS` it says "Starting…" until audio arrives.
+ */
+function StartingStatus({ reduced }: { reduced: boolean }): React.ReactElement {
+  const [slow, setSlow] = React.useState(false);
+  React.useEffect(() => {
+    const t = setTimeout(() => setSlow(true), SLOW_START_MS);
+    return () => clearTimeout(t);
+  }, []);
+  if (slow) return <span className="text-muted-foreground" data-testid="dictation-status">Starting…</span>;
+  return (
+    <>
+      <LevelMeter reduced={reduced} />
+      <span aria-hidden data-testid="dictation-opening" className={TIMER_CLASS}>{formatClock(0)}</span>
+    </>
+  );
+}
+
+const TIMER_CLASS = "min-w-[2.25rem] text-center font-medium tabular-nums text-foreground";
+
 export type DictationMicPlacement = "textarea" | "textarea-resizable" | "input" | "inline";
 
 const PLACEMENT: Record<DictationMicPlacement, string> = {
@@ -379,10 +404,10 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
       data-phase={mine ? rec.phase : undefined}
     >
       {mine ? (
-        transcribing || starting ? (
-          <span className="text-muted-foreground" data-testid="dictation-status">
-            {transcribing ? "Transcribing…" : "Starting…"}
-          </span>
+        transcribing ? (
+          <span className="text-muted-foreground" data-testid="dictation-status">Transcribing…</span>
+        ) : starting ? (
+          <StartingStatus reduced={reduced} />
         ) : (
           <>
             <LevelMeter reduced={reduced} />
@@ -391,7 +416,7 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
               data-countdown={warn ? "" : undefined}
               role="timer"
               aria-live="off"
-              className={cn("min-w-[2.25rem] text-center font-medium tabular-nums", warn ? "text-warning" : "text-foreground")}
+              className={cn(TIMER_CLASS, warn && "text-warning")}
             >
               {formatClock(warn ? left : rec.seconds)}
             </span>

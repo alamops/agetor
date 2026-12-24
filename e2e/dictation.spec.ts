@@ -50,6 +50,8 @@ const CONVERGE = 20_000;
 
 interface FakeMicState {
   mode: "ok" | "denied" | "no-device";
+  /** How long the microphone takes to open (a Bluetooth headset, a permission prompt). */
+  delayMs: number;
   /** getUserMedia calls so far. */
   gets: number;
   /** Every track handed out. The ones still `live` are the microphone left open. */
@@ -73,7 +75,7 @@ declare global {
  */
 async function installFakeMic(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const state: FakeMicState = { mode: "ok", gets: 0, tracks: [] };
+    const state: FakeMicState = { mode: "ok", delayMs: 0, gets: 0, tracks: [] };
     window.__e2eMic = state;
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     let source: { ctx: AudioContext; gain: GainNode } | null = null;
@@ -97,6 +99,7 @@ async function installFakeMic(page: Page): Promise<void> {
         state.gets += 1;
         if (state.mode === "denied") throw new DOMException("Permission denied", "NotAllowedError");
         if (state.mode === "no-device") throw new DOMException("Requested device not found", "NotFoundError");
+        if (state.delayMs > 0) await new Promise((r) => setTimeout(r, state.delayMs));
         const { ctx, gain } = tone();
         const dest = ctx.createMediaStreamDestination();
         gain.connect(dest);
@@ -638,6 +641,22 @@ test.describe("recording", () => {
     expect(await taskCount(request, backend)).toBe(tasksBefore);
   });
 
+  test("the pill looks like a recording from the press; a microphone that is slow to open says so until it is heard", async ({ page, backend }) => {
+    await openApp(page, backend);
+    await openNewTask(page);
+    const field = promptField(page);
+    await page.evaluate(() => {
+      window.__e2eMic!.delayMs = 3_000;
+    });
+    await micOf(field).click();
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "starting");
+    await expect(pillOf(field).getByTestId("dictation-status")).toHaveText("Starting…");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await expect(pillOf(field).getByTestId("dictation-timer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expectMicReleased(page);
+  });
+
   test("S3 hold: pressing and holding past half a second records until release, with no second click", async ({ page, backend }) => {
     setHelper(backend, { text: "held in one go" });
     await openApp(page, backend);
@@ -1145,7 +1164,7 @@ test.describe("delivery to a task", () => {
     await expect(notice(page, "field was closed")).toHaveCount(0);
   });
 
-  test("Quote with voice: the selection is quoted into the send box and a recording starts there at once; its text lands after the quote", async ({ page, request, backend }) => {
+  test("the reply box: its mic records into it, Escape cancels only the recording, and the send button takes the words into the reply", async ({ page, request, backend }) => {
     const title = `dictation-quote-${randomUUID().slice(0, 8)}`;
     const taskId = await createTask(request, backend, title);
     await startTaskRest(backend, taskId);
@@ -1154,10 +1173,8 @@ test.describe("delivery to a task", () => {
     const reply = `fake response to: ${title}`;
 
     await openApp(page, backend);
-    await openTask(page, title);
+    const panel = await openTask(page, title);
     await expect(page.getByText(reply)).toBeVisible({ timeout: CONVERGE });
-    const field = sendField(page);
-    await expect(field).toHaveValue("");
 
     // Select the reply's text node, as a drag would.
     const found = await page.evaluate((needle) => {
@@ -1176,21 +1193,38 @@ test.describe("delivery to a task", () => {
     }, reply);
     expect(found).toBe(true);
 
-    const voice = page.locator("[data-quote-open]").getByTestId("quote-with-voice");
-    await expect(voice).toBeVisible();
-    await voice.click();
-    await expect(page.locator("[data-quote-open]")).toHaveCount(0);
-
-    // The quote is in, the box has focus, and a tap-mode recording runs on it with no click on the mic.
-    await expect(field).toHaveValue(`> ${reply}\n\n`);
-    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    const box = page.getByTestId("reply-box");
+    const field = page.getByTestId("reply-input");
+    await startTap(field);
     await expect(field).toBeFocused();
-    await page.waitForTimeout(700);
-    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
-
-    await stopTap(field);
-    await expect(field).toHaveValue(`> ${reply}\n\nwhy does this fail`, { timeout: CONVERGE });
+    await page.keyboard.press("Escape");
     await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+    await expect(box).toBeVisible();
+
+    await startTap(field);
+    await page.waitForTimeout(700);
+    await page.getByTestId("reply-send").click();
+    await expect(box).toHaveCount(0, { timeout: CONVERGE });
+    await expect(page.getByTestId("reply-card")).toContainText(/why does this fail/i);
+
+    // An action of the menu waits for the last words too.
+    await page.getByTestId("reply-card").getByRole("button", { name: "Remove reply" }).click();
+    await page.evaluate((needle) => {
+      const nodes = [...document.querySelectorAll("[data-evid]")].filter((el) => el.textContent?.includes(needle));
+      window.getSelection()?.selectAllChildren(nodes.at(-1)!);
+    }, reply);
+    // With text in the field the mic is gone: the shortcut records.
+    await field.fill("Tell me");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await page.waitForTimeout(700);
+    await page.getByTestId("reply-menu-button").click();
+    await page.getByTestId("reply-menu-add").click();
+    await expect(box).toHaveCount(0, { timeout: CONVERGE });
+    await expect(page.getByTestId("reply-card")).toContainText(/Tell me why does this fail/i);
+    await expect(sendField(page)).toHaveValue("");
+    await expect(panel).toHaveClass(/translate-x-0/);
     await expectMicReleased(page);
   });
 
@@ -1250,7 +1284,7 @@ test.describe("delivery to a task", () => {
     expect(JSON.stringify(await res.json())).toContain(words);
   });
 
-  test("Quote with voice is not offered while dictation is off", async ({ page, request, backend }) => {
+  test("the reply box has no mic while dictation is off", async ({ page, request, backend }) => {
     const title = `dictation-quote-off-${randomUUID().slice(0, 8)}`;
     const taskId = await createTask(request, backend, title);
     await startTaskRest(backend, taskId);
@@ -1276,7 +1310,8 @@ test.describe("delivery to a task", () => {
       }
     }, reply);
     await expect(page.locator("[data-quote-open]")).toBeVisible();
-    await expect(page.getByTestId("quote-with-voice")).toHaveCount(0);
+    await expect(page.getByTestId("reply-input")).toHaveAttribute("placeholder", "Write a reply");
+    await expect(micOf(page.getByTestId("reply-input"))).toHaveCount(0);
   });
 });
 

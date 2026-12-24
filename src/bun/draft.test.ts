@@ -193,3 +193,16 @@ test("parseDraft coerces missing/malformed fields and drops junk refs from raw J
 test("drafts.set on an unknown task id returns null", () => {
   expect(drafts.set("does-not-exist", { text: "x", references: [] })).toBeNull();
 });
+
+test("a draft of replies alone survives; malformed and blank ones are dropped", async () => {
+  const id = await newTask();
+  const good = { id: "r1", quote: "the index is missing", text: "make it stop" };
+  try {
+    const t = drafts.set(id, { text: "", references: [], replies: [good, { id: "r2", quote: "q", text: "  " }, { quote: "no id", text: "x" }, null] as never })!;
+    expect(t.draft).toEqual({ text: "", references: [], replies: [good] });
+    expect(tasks.get(id)!.draft).toEqual({ text: "", references: [], replies: [good] });
+    expect(drafts.set(id, { text: "", references: [], replies: [{ id: "r2", quote: "", text: "x" }] })!.draft).toBeNull();
+  } finally {
+    db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  }
+});

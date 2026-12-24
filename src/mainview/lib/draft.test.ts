@@ -102,3 +102,18 @@ test("draftsEqual: a difference in `inserted` alone is a difference, so it is sa
   expect(draftsEqual(normalizeDraft("a", [], true), normalizeDraft("a", []))).toBe(false);
   expect(draftsEqual(normalizeDraft("a", [], true), normalizeDraft("a", [], true))).toBe(true);
 });
+
+const reply = (text: string) => ({ id: "r1", quote: "the index is missing", text });
+
+test("normalizeDraft keeps a draft of replies alone, and leaves the field out when there are none", () => {
+  expect(normalizeDraft("", [], false, [reply("fix it")])).toEqual({ text: "", references: [], replies: [reply("fix it")] });
+  expect(normalizeDraft("a", [], false, [])).toEqual({ text: "a", references: [] });
+});
+
+test("draftsEqual: a reply added, removed or changed is a difference, so it is saved", () => {
+  const one = normalizeDraft("a", [], false, [reply("fix it")]);
+  expect(draftsEqual(one, normalizeDraft("a", [], false, [reply("fix it")]))).toBe(true);
+  expect(draftsEqual(one, normalizeDraft("a", []))).toBe(false);
+  expect(draftsEqual(normalizeDraft("a", []), one)).toBe(false);
+  expect(draftsEqual(one, normalizeDraft("a", [], false, [reply("leave it")]))).toBe(false);
+});
