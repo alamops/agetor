@@ -166,7 +166,11 @@ its presence, never its length):
   a terminal open and the pipeline runner can all prepare the same task, and
   an overlapping loser's rollback would otherwise remove a checkout the winner
   had just adopted. A later caller waits and then takes the reuse path. The
-  single-repository path takes no lock.
+  single-repository path takes no lock per task.
+- **One `git worktree add` or `prune` at a time per repository**, across all
+  tasks, single- and multi-repository (`withRepoWorktreeLock`, keyed by the git
+  common dir; [task-lifecycle.md](task-lifecycle.md)). Different repositories
+  still prepare in parallel.
 - **Workspace.** `workspacePathFor` accepts the row's mirrored
   `worktreePath ?? workdir` only when it is exactly `<WORKTREES_DIR>/<task.id>`
   or, for a pipeline step, `<WORKTREES_DIR>/<pipelineParentId>`; anything else

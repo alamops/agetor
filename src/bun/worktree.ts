@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { childEnv, coreSpawn, currentGitHelperAuthority } from "./core-spawn.ts";
+import { isWorktreeRaceError, retryWorktreeRace } from "./git-worktree-race.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { readFileBytes } from "./core-file-read.ts";
 import { removeTaskDirWorkspaceIfOnlyScratch, taskDirLexists, taskDirRealpath, taskDirWorkspaceHasOnlyScratch } from "./task-dir-fs.ts";
@@ -39,6 +40,9 @@ const GIT_TIMEOUT_MS = 30_000;
  *
  * A hard kill fires after `timeoutMs` (default 30 s) so a hung credential
  * prompt or a stalled pack-objects can't block agetor indefinitely.
+ *
+ * A command that failed only because another git process was adding or removing
+ * a worktree of the same repository is run again (`git-worktree-race.ts`).
  */
 interface GitOptions {
   /** Extra child env, overlaid on the scrubbed live env. */
@@ -50,6 +54,18 @@ interface GitOptions {
 }
 
 async function git(
+  args: string[],
+  cwd: string,
+  timeoutMs = GIT_TIMEOUT_MS,
+  opts: GitOptions = {},
+): Promise<GitResult> {
+  return retryWorktreeRace(() => gitOnce(args, cwd, timeoutMs, opts), raceStderr);
+}
+
+const raceStderr = (res: GitResult): string => (res.ok ? "" : res.stderr);
+
+/** One run of {@link git}, for a command that can't simply be repeated. */
+async function gitOnce(
   args: string[],
   cwd: string,
   timeoutMs = GIT_TIMEOUT_MS,
@@ -1659,19 +1675,26 @@ export interface PreparedRepoWorktree extends PreparedWorkdir {
 export async function prepareRepoWorktree(
   args: PrepareRepoWorktreeArgs,
 ): Promise<PreparedRepoWorktree | PrepareError> {
+  // For a task pinned to a pre-existing branch (e.g. a PR's head branch),
+  // refresh it from origin before deciding how to materialize the worktree —
+  // best-effort, since the branch may already be present locally with no
+  // remote at all. Multi-repo entries are always `"created"` in v1.
+  // Before the lock: a slow network must not hold up the repository's other tasks.
+  if (args.branchSource === "existing" && args.fetchExisting !== false) {
+    await fetchBranch(args.root, args.branch);
+  }
+  return withRepoWorktreeLock(args.root, () => materializeRepoWorktree(args));
+}
+
+/** {@link prepareRepoWorktree} from the branch probe on. Runs under {@link withRepoWorktreeLock}. */
+async function materializeRepoWorktree(
+  args: PrepareRepoWorktreeArgs,
+): Promise<PreparedRepoWorktree | PrepareError> {
   const { root, worktreePath: wt, branchSource, baseRef, recordedCheckout, takenBranches, reattach } = args;
   let branch = args.branch;
   // Pinned base sha if set; otherwise use HEAD at start time. The sha makes
   // the start state sticky across re-runs even when HEAD moves.
   const base = baseRef ?? "HEAD";
-
-  // For a task pinned to a pre-existing branch (e.g. a PR's head branch),
-  // refresh it from origin before deciding how to materialize the worktree —
-  // best-effort, since the branch may already be present locally with no
-  // remote at all. Multi-repo entries are always `"created"` in v1.
-  if (branchSource === "existing" && args.fetchExisting !== false) {
-    await fetchBranch(root, branch);
-  }
 
   // If the branch already exists (e.g. the worktree dir was manually deleted
   // but the branch survived), re-attach rather than reset — using `-B` would
@@ -1734,13 +1757,13 @@ export async function prepareRepoWorktree(
     if (branchExists) {
       created = await git(["worktree", "add", wt, branch], root);
     } else if (branchSource === "existing") {
-      created = await git(["worktree", "add", "--track", "-b", branch, wt, `origin/${branch}`], root);
+      created = await addWorktreeOnNewBranch(root, wt, branch, `origin/${branch}`, { track: true });
     } else {
       // A re-attach (the task materialized before) whose branch was deleted by
       // hand: the branch comes back fresh from base, without the previous
       // run's commits — say so rather than let it pass silently.
       if (reattach) warnings.push(`task branch ${branch} no longer exists — recreated it from ${base === "HEAD" ? "HEAD" : base.slice(0, 7)}`);
-      created = await git(["worktree", "add", "-b", branch, wt, base], root);
+      created = await addWorktreeOnNewBranch(root, wt, branch, base);
       if (created.ok) createdBranch = true;
     }
   }
@@ -1783,7 +1806,7 @@ export async function prepareRepoWorktree(
   ) {
     const unique = await ensureUniqueBranch(root, branch, takenBranches);
     if (unique !== branch) {
-      const retry = await git(["worktree", "add", "-b", unique, wt, base], root);
+      const retry = await addWorktreeOnNewBranch(root, wt, unique, base);
       if (retry.ok) {
         branch = unique;
         created = retry;
@@ -1893,7 +1916,7 @@ async function clearWorkspaceChild(target: string, root: string): Promise<string
   }
   try { await rm(target, { recursive: true, force: true }); }
   catch { /* best-effort — the add below reports the real failure */ }
-  await git(["worktree", "prune"], root, 10_000);
+  await pruneWorktrees(root);
   return null;
 }
 
@@ -1910,18 +1933,76 @@ async function clearWorkspaceChild(target: string, root: string): Promise<string
 const prepareChains = new Map<string, Promise<void>>();
 
 export async function withTaskPrepareLock<T>(taskId: string, fn: () => Promise<T>): Promise<T> {
-  const prev = prepareChains.get(taskId) ?? Promise.resolve();
+  return inTurn(prepareChains, taskId, fn);
+}
+
+/** Run `fn` once every earlier call for the same `key` of `chains` has settled. */
+async function inTurn<T>(chains: Map<string, Promise<void>>, key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = chains.get(key) ?? Promise.resolve();
   let release!: () => void;
   const mine = new Promise<void>((resolve) => { release = resolve; });
   const tail = prev.then(() => mine);
-  prepareChains.set(taskId, tail);
+  chains.set(key, tail);
   try {
     await prev;
     return await fn();
   } finally {
     release();
-    if (prepareChains.get(taskId) === tail) prepareChains.delete(taskId);
+    if (chains.get(key) === tail) chains.delete(key);
   }
+}
+
+const repoWorktreeChains = new Map<string, Promise<void>>();
+
+/**
+ * One `git worktree add` or `prune` at a time per repository, whichever tasks
+ * they are for. Git takes no lock of its own there: an add that overlaps
+ * another can read its half-written files and fail (`git-worktree-race.ts`),
+ * and a prune can delete them. Keyed by the git common dir, which a
+ * repository's subfolders and linked worktrees share.
+ *
+ * `git worktree remove` stays outside: deleting a large checkout takes seconds,
+ * and it touches only its own registration, so the retry in `git()` is enough.
+ * Never nest it, and never run anything on the network under it.
+ */
+async function withRepoWorktreeLock<T>(root: string, fn: () => Promise<T>): Promise<T> {
+  return inTurn(repoWorktreeChains, (await gitCommonDirOf(root)) ?? path.resolve(root), fn);
+}
+
+/**
+ * `git worktree add -b <branch> <wt> <start>`, run again when it lost the race
+ * `git-worktree-race.ts` describes. Git creates the branch before it reads the
+ * other worktrees, so a run that lost can leave it behind, and the next one
+ * would then say the name is taken. That leftover is deleted first, by a
+ * compare-and-delete: a branch another program has moved in the meantime stays,
+ * and the name counts as taken, as it would without a race.
+ */
+async function addWorktreeOnNewBranch(
+  root: string,
+  wt: string,
+  branch: string,
+  start: string,
+  opts: { track?: boolean } = {},
+): Promise<GitResult> {
+  // Resolved once, so a HEAD that moves between two runs changes neither where
+  // the branch starts nor what the leftover is compared with.
+  const resolved = await git(["rev-parse", "--verify", "--quiet", `${start}^{commit}`], root, 5_000);
+  const sha = resolved.ok ? resolved.stdout : null;
+  // `--track` needs the remote branch's name, not its commit.
+  const args = opts.track
+    ? ["worktree", "add", "--track", "-b", branch, wt, start]
+    : ["worktree", "add", "-b", branch, wt, sha ?? start];
+  // A checkout that is there means git was done, and its `post-checkout` hook
+  // is what failed: the branch is in use, and there is nothing to run again.
+  let checkedOut = false;
+  return retryWorktreeRace(async () => {
+    const res = await gitOnce(args, root);
+    if (isWorktreeRaceError(raceStderr(res))) {
+      checkedOut = await hasGitEntry(wt);
+      if (sha && !checkedOut) await git(["update-ref", "-d", `refs/heads/${branch}`, sha], root, 5_000);
+    }
+    return res;
+  }, (res) => (checkedOut ? "" : raceStderr(res)));
 }
 
 /**
@@ -2151,7 +2232,7 @@ async function prepareMultiRepoWorkdir(
         }
         await git(["worktree", "remove", "--force", wt], a.root);
         if (branch) await git(["branch", "-D", branch], a.root);
-        await git(["worktree", "prune"], a.root, 10_000);
+        await pruneWorktrees(a.root);
         if (existsSync(wt) && lexicallyInsideRoot(WORKTREES_DIR, wt)) {
           try { await rm(wt, { recursive: true, force: true }); }
           catch { /* best-effort — the boot sweep still lists the leftover */ }
@@ -2603,7 +2684,7 @@ async function removeOneWorktree(root: string | null, wt: string, branches: stri
     }
     // Clean up any stale .git/worktrees/<id>/ registrations left by previous
     // partial removes (e.g. workdir was changed after the worktree was created).
-    await git(["worktree", "prune"], root, 10_000);
+    await pruneWorktrees(root);
   }
   const ownedPrefix = WORKTREES_DIR + path.sep;
   // `startsWith` alone accepted `<WORKTREES_DIR>/../anything`; the lexical
@@ -2677,10 +2758,13 @@ export async function removeWorktree(
  * `.git/worktrees/<id>` registration left behind after a worktree directory
  * is removed outside of `git worktree remove` (e.g. `deleteOrphanWorktree`,
  * which `rm -rf`s an orphaned dir with no task row to drive a proper
- * removal). Never throws.
+ * removal). Never throws on a git failure.
+ *
+ * Under the repository's lock: a prune deletes a registration that has no
+ * `gitdir` file yet, which is what a `git worktree add` has just created.
  */
 export async function pruneWorktrees(root: string): Promise<void> {
-  await git(["worktree", "prune"], root, 10_000);
+  await withRepoWorktreeLock(root, () => git(["worktree", "prune"], root, 10_000));
 }
 
 /**
@@ -2739,7 +2823,7 @@ async function detachOneWorktree(
   }
   await git(["worktree", "remove", "--force", wt], root);
   // Deliberately no `git branch -D` — the branch survives for a re-attach.
-  await git(["worktree", "prune"], root, 10_000);
+  await pruneWorktrees(root);
   // `wt` passed `isOwnedRepositoryCheckoutPath` (exact owned shape, no `..`).
   if (existsSync(wt)) {
     try { await rm(wt, { recursive: true, force: true }); }
@@ -2792,7 +2876,7 @@ export async function detachRepositoryForRemoval(
   if (!root || !existsSync(root)) return { kind: "source-missing" };
   if (!wt || !existsSync(wt)) {
     // Best-effort: drop the source's registration of a checkout that's gone.
-    try { await git(["worktree", "prune"], root, 10_000); } catch { /* best-effort */ }
+    try { await pruneWorktrees(root); } catch { /* best-effort */ }
     return { kind: "absent" };
   }
   const dirty = await hasUncommittedChanges(wt);
@@ -2800,7 +2884,7 @@ export async function detachRepositoryForRemoval(
   try {
     await git(["worktree", "remove", "--force", wt], root);
     // Deliberately no `git branch -D` — the branch may hold the user's commits.
-    await git(["worktree", "prune"], root, 10_000);
+    await pruneWorktrees(root);
   } catch { /* the rm fallback below and the existence check decide */ }
   // `wt` passed `isOwnedRepositoryCheckoutPath` (exact owned shape, no `..`).
   if (existsSync(wt)) {
@@ -2886,7 +2970,7 @@ export async function detachWorktree(
     await git(["worktree", "remove", "--force", task.worktreePath], root);
     // Deliberately no `git branch -D` — the whole point of detach is to keep
     // the branch around for a later re-attach.
-    await git(["worktree", "prune"], root, 10_000);
+    await pruneWorktrees(root);
   }
   const ownedPrefix = WORKTREES_DIR + path.sep;
   if (
