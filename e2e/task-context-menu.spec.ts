@@ -6,6 +6,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { startGitHubStub, type StubRequest } from "./github-stub";
 import { gotoApp } from "./helpers";
+import { closeNewTask, openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for the task context menu (docs/plans/task-context-menu.md
@@ -141,16 +142,12 @@ function runPanel(page: Page): Locator {
 /** The New Task sidebar's prompt composer — the one surface case (h) needs
  *  to prove keeps the native context menu (it's editable text). */
 function promptTextarea(page: Page): Locator {
-  return page.locator("aside").first().locator("textarea").first();
+  return page.getByTestId("new-task-panel").locator("textarea").first();
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab` (drag handle
- *  styling, unique to board cards), so this can't accidentally match
- *  anything inside the run panel or the menu. Mirrors
- *  `e2e/unread-indicator.spec.ts`'s helper of the same name. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 function unreadDot(page: Page, title: string): Locator {
@@ -168,43 +165,11 @@ function menuItem(page: Page, action: string): Locator {
   return page.locator(`[data-testid="task-context-menu-${action}"]`);
 }
 
-/**
- * Bring a card fully into view and let `.kanban-scroll`'s horizontal scroll
- * settle before it gets right-clicked, so the click lands on a card that is
- * not moving (cards in the Review/Done columns start beyond the fixed 1280px
- * test viewport). This used to be load-bearing against the menu's old
- * close-on-any-`scroll` listener — Playwright's pre-click auto-scroll left
- * `scroll` events trailing the click by tens of ms, dismissing the menu it
- * had just opened. The menu now dismisses on user `wheel` only, so this is
- * purely about deterministic click coordinates.
- */
-async function scrollCardIntoView(page: Page, title: string): Promise<void> {
-  const card = taskCard(page, title);
-  await card.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "center" }));
-  await page.evaluate(async () => {
-    const el = document.querySelector(".kanban-scroll");
-    if (!el) return;
-    let last = el.scrollLeft;
-    let stable = 0;
-    while (stable < 5) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      if (el.scrollLeft === last) {
-        stable++;
-      } else {
-        stable = 0;
-        last = el.scrollLeft;
-      }
-    }
-  });
-}
-
-/** Right-clicks a card by its exact title (after settling any horizontal
- *  board scroll — see `scrollCardIntoView`). `.first()` resolves the
+/** Right-clicks a card by its exact title. `.first()` resolves the
  *  `CardTitle` (renders before the card's own prompt-preview paragraph in
  *  DOM order) over any later text match — same idiom as
  *  `e2e/quote.spec.ts`'s `openTask`, just with `button: "right"`. */
 async function rightClickCard(page: Page, title: string): Promise<void> {
-  await scrollCardIntoView(page, title);
   await page.getByText(title, { exact: true }).first().click({ button: "right" });
 }
 
@@ -499,6 +464,7 @@ test.describe("task context menu", () => {
     await createTask(request, backend, { title, prompt: title, workdir: tmpdir() });
 
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
 
     // Dispatching a real, cancelable `contextmenu` MouseEvent and reading
     // back `defaultPrevented` proves the actual suppression policy ran
@@ -519,12 +485,13 @@ test.describe("task context menu", () => {
       return ev.defaultPrevented;
     });
     expect(textareaPrevented).toBe(false);
+    await closeNewTask(page);
 
     // Selected read-only text: the native menu is the only mouse path to
     // Copy / Look Up there, so the suppressor lets it through while a
     // non-empty selection exists — and suppresses again once it collapses.
-    // A column header is plain, selectable text (cards are `select-none`).
-    const heading = page.locator("main h2").first();
+    // The panel's heading is plain, selectable text (cards are `select-none`).
+    const heading = page.getByTestId("tasks-panel").getByRole("heading", { name: "Tasks" });
     await expect(heading).toBeVisible();
     const withSelection = await heading.evaluate((el) => {
       const range = document.createRange();
@@ -740,7 +707,6 @@ test.describe("task context menu", () => {
       await page.reload();
       const cardB = page.getByText(titleB, { exact: true }).first();
       await expect(cardB).toBeVisible({ timeout: 15_000 });
-      await scrollCardIntoView(page, titleB);
       await rightClickCard(page, title);
       await expect(menu(page)).toBeVisible();
       // Park the pointer off the menu and open A's child by keyboard: a pointer

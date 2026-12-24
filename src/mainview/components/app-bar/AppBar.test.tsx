@@ -33,13 +33,11 @@ function props(o: Partial<AppBarProps> = {}): AppBarProps {
     limitStates: [],
     usage: {},
     tasks: [] as Task[],
-    projectsActive: false,
     pipelinesActive: false,
     dismissNonce: 0,
     onOpenGit: noop,
     onOpenImportSessions: noop,
     onOpenWorktrees: noop,
-    onToggleProjects: noop,
     onOpenPipelines: noop,
     onOpenSettings: noop,
     onOpenHarnessSettings: noop,
@@ -56,7 +54,7 @@ describe("AppBar", () => {
   const html = markup();
 
   test("every live test id appears exactly once: the measurement ghost adds none", () => {
-    for (const id of ["app-bar", "harnesses-button", "projects-button", "pipelines-button", "import-claude-sessions-open"]) {
+    for (const id of ["app-bar", "harnesses-button", "pipelines-button", "import-claude-sessions-open"]) {
       expect(count(html, `data-testid="${id}"`)).toBe(1);
     }
   });
@@ -93,9 +91,9 @@ describe("AppBar", () => {
     for (const m of html.matchAll(/<(\w+)\b[^>]*electrobun-webkit-app-region-no-drag[^>]*>/g)) {
       expect(m[1]).toBe("button");
     }
-    // Projects, Git, Import, Worktrees, Pipelines, Settings and the Harnesses button;
+    // Git, Import, Worktrees, Pipelines, Settings and the Harnesses button;
     // Windows adds minimize, maximize/restore and close.
-    expect(count(html, "electrobun-webkit-app-region-no-drag")).toBe(isWindowsPlatform() ? 10 : 7);
+    expect(count(html, "electrobun-webkit-app-region-no-drag")).toBe(isWindowsPlatform() ? 9 : 6);
   });
 
   test("step 0 shows the wordmark and the Import button; there is no More menu", () => {
@@ -107,7 +105,7 @@ describe("AppBar", () => {
   });
 
   test("accessible names are unchanged", () => {
-    for (const name of ["Projects", "Git", "Import Claude Code sessions and OpenCode sessions", "Worktrees", "Pipelines", "Settings", "Harnesses"]) {
+    for (const name of ["Git", "Import Claude Code sessions and OpenCode sessions", "Worktrees", "Pipelines", "Settings", "Harnesses"]) {
       expect(html).toContain(`aria-label="${name}"`);
     }
   });

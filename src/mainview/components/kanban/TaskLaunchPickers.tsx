@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { PipelinePicker } from "@/components/pipelines/PipelinePicker";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
+import { crewIdForFolders } from "@/lib/crews";
 import { refreshPipelines } from "@/lib/pipelines";
 import { toast } from "sonner";
 import { queuedStartText } from "../../../shared/crew.ts";
@@ -457,7 +458,7 @@ export function TaskLaunchPickers({
 }
 
 /**
- * `createTask` → `startTask`, with a delete-rollback on start failure so a
+ * `createTask` → `startTask`, in the project that has the folders, with a delete-rollback on start failure so a
  * retry doesn't trip the taken-branch guard on the row this call just
  * created. Mirrors `ResolveConflictsDialog`'s inline `submit()` body
  * (lines 194-207) exactly, including both error message shapes. Resolves to
@@ -468,7 +469,8 @@ export function TaskLaunchPickers({
  * is current the next time a picker or the Pipelines page renders.
  */
 export async function createAndStartTask(input: Parameters<typeof api.createTask>[0]): Promise<string> {
-  const created = await api.createTask(input);
+  const crewId = crewIdForFolders(input.repositories?.map((r) => r.path) ?? [input.workdir]);
+  const created = await api.createTask({ ...input, ...(crewId ? { crewId } : {}) });
   try {
     const started = await api.startTask(created.id);
     if (started.queued) toast(`The task is ${queuedStartText(started.position)}.`);
@@ -478,7 +480,7 @@ export async function createAndStartTask(input: Parameters<typeof api.createTask
     throw new Error(
       rolledBack
         ? `couldn't start the task: ${detail}`
-        : `task was created but couldn't start (${detail}) — find it on the board and start it manually`,
+        : `task was created but couldn't start (${detail}) — find it in the Tasks panel and start it there`,
     );
   }
   if (input.pipelineId) void refreshPipelines().catch(() => {});

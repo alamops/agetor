@@ -247,7 +247,7 @@ function liveToasts(page: Page, title: string): Locator {
 
 /** The board card for a unique title (see sent-files.spec.ts's `taskCard`). */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator('[class*="cursor-grab"]').filter({ hasText: title });
+  return page.locator('[data-task-id]').filter({ hasText: title });
 }
 
 async function openTaskCard(page: Page, title: string): Promise<Locator> {

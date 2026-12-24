@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { backlogButton, fillNewTask, harnessPicker, newTaskPanel, pickHarness, runTaskButton } from "./launch-helpers";
+import { openNewTask, backlogButton, fillNewTask, harnessPicker, pickHarness, runTaskButton } from "./launch-helpers";
 
 /**
  * E2E failure states of the GitHub Copilot harness's availability probe
@@ -121,7 +121,7 @@ async function expectRunRefused(
   projectName: string,
   reason: RegExp | string,
 ): Promise<void> {
-  const form = newTaskPanel(page);
+  const form = await openNewTask(page);
   await pickHarness(form, "GitHub Copilot");
   // The selected harness's own status dot is red too.
   await expect(harnessPicker(form).getByTestId("launch-harness-status")).toHaveAttribute("data-tone", "error", {

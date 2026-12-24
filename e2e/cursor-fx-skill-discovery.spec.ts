@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
-import { pickHarness } from "./launch-helpers";
+import { openNewTask, pickHarness } from "./launch-helpers";
 
 /**
  * End-to-end coverage for Cursor and fx skill discovery plus the Agent
@@ -62,7 +62,7 @@ async function api(
 }
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -157,7 +157,7 @@ test.afterAll(async ({ backend }) => {
 test.describe("cursor and fx skill discovery", () => {
   test("Claude still lists its own project skill and does not list a Cursor skill", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
     await page.keyboard.type("/ini");
@@ -184,7 +184,7 @@ test.describe("cursor and fx skill discovery", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "E2E Cursor");
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
@@ -310,7 +310,7 @@ test.describe("cursor and fx skill discovery", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "E2E fx");
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();

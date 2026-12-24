@@ -6,10 +6,10 @@ import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, openSettingsHarnesses, selectProject } from "./helpers";
 import {
+  openNewTask,
   fillNewTask,
   modeField,
   modelOptionIds,
-  newTaskPanel,
   openMore,
   pickHarness,
   pickModel,
@@ -291,7 +291,7 @@ test.describe("Antigravity over ACP", () => {
     const projectName = `agy-e1-${randomUUID()}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const form = newTaskPanel(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "Antigravity");
     await selectProject(page, form, projectName);
     // The scratch project is not a git repo, so no worktree.
@@ -421,6 +421,7 @@ test.describe("Antigravity over ACP", () => {
     expect(add.ok(), `POST /harnesses -> ${add.status()}: ${await add.text()}`).toBeTruthy();
 
     await gotoApp(page, freshBackend.bootBase);
+    await openNewTask(page);
     const dialog = await openSettingsHarnesses(page);
     // Both rows say how they sign in and link the terms.
     const lines = dialog.getByTestId("antigravity-sign-in-line");
@@ -444,7 +445,7 @@ test.describe("Antigravity over ACP", () => {
     const projectName = `agy-e4-${randomUUID()}`;
     await registerProject(freshBackend, projectName);
     await page.reload();
-    const form = newTaskPanel(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "Antigravity (key)");
     await selectProject(page, form, projectName);
     await modeField(form).expectValue("yolo");
@@ -533,7 +534,7 @@ test.describe("Antigravity over ACP", () => {
     expect(pieces?.length ?? 0).toBeGreaterThan(10);
 
     await gotoApp(page, freshBackend.bootBase);
-    await page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) }).click();
+    await page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) }).click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
     await expect(stepNode(page, second)).toHaveAttribute("data-visual", "done");
     await stepNode(page, first).click();

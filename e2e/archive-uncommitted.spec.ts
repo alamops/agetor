@@ -6,6 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { showDoneTasks } from "./launch-helpers";
 
 /**
  * Archive removes the task's worktree, uncommitted changes included, after a
@@ -63,6 +64,7 @@ async function getTask(request: APIRequestContext, backend: E2EBackend, id: stri
 /** Opens the card's context menu and picks Archive. */
 async function archiveFromMenu(page: Page, id: string): Promise<void> {
   const card = page.locator(`[data-task-id="${id}"]`);
+  await showDoneTasks(page);
   await card.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "center" }));
   await card.dispatchEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 0, clientY: 0 });
   const item = page.locator('[data-testid="task-context-menu-archive"]');

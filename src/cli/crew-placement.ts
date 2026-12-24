@@ -22,11 +22,3 @@ export function defaultCrewFolder(crew: Crew, cwd: string): string {
   const list = crew.folders.map((f) => `\n  ${escapeControlChars(f.path)}`).join("");
   throw new Error(`project "${name}" has several folders: name one with --workdir, or more with --repo${list}`);
 }
-
-/** The project of a task that named only its folders: the one project that has
- *  them all. With none, or with several, the task has no project. */
-export function crewForFolders(crews: Crew[], dirs: string[]): Crew | null {
-  if (dirs.length === 0) return null;
-  const matching = crews.filter((crew) => crew.archivedAt === null && dirs.every((dir) => crew.folders.some((f) => f.path === dir)));
-  return matching.length === 1 ? matching[0]! : null;
-}

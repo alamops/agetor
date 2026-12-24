@@ -13,6 +13,7 @@ import {
   selectBaseBranch,
   selectProjectsDialog,
 } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 import { githubRepoRoutes, startGitHubStub, type StubRequest, type StubRoute } from "./github-stub";
 import { uniqueRepoSlugs } from "../src/shared/multi-repo.ts";
 
@@ -404,7 +405,7 @@ test.afterAll(async ({ backend, request }) => {
 
 test("create via the real UI: Select Projects sends both repos and start materializes both worktrees", async ({ backend, page, request }) => {
   await gotoApp(page, backend.bootBase);
-  const form = page.locator("aside").first();
+  const form = await openNewTask(page);
 
   await form.getByPlaceholder("Short description").fill(TITLE);
   await form.getByTestId("prompt-textarea").fill("make the change");
@@ -471,6 +472,7 @@ test("text search and the repo filter match any selected repository", async ({ b
   // task's workdir is its non-git workspace root, so matching only that (the
   // pre-#291 behavior) would hide the card for every repository name.
   await gotoApp(page, backend.bootBase);
+  await page.getByTestId("tasks-search-toggle").click();
   const search = page.getByLabel("Search tasks");
   const secondName = path.basename(repoB);
 
@@ -1338,7 +1340,7 @@ test("Create all PRs on a pipeline step task: a PR with no proposal takes the ro
     // Open the step's panel the way a user does: the root card opens the run
     // view, the step node opens the step task's RunPanel.
     await gotoApp(page, backend.bootBase);
-    await page.locator(".cursor-grab").filter({ has: page.getByText(rootTitle, { exact: true }) }).click();
+    await page.locator("[data-task-id]").filter({ has: page.getByText(rootTitle, { exact: true }) }).click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
     await page.locator(`[data-testid="pipeline-step-node"][data-step-id="${stepId}"]`).click();
     const panel = page.locator("aside").last();

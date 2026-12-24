@@ -157,7 +157,7 @@ function report(results: CardCheckResult[], byId: Map<string, string>): string {
 // `truncate` span (clipped by design) must pass.
 test("the checker flags text that overflows its block, not text a truncate span clips", async ({ page }) => {
   const card = (key: string, identityClass: string) =>
-    `<div class="cursor-grab" data-task-id="${key}" style="width:233px;padding:8px;overflow:hidden;background:#fff;color:#111;font:11px/16px system-ui">` +
+    `<div data-task-id="${key}" style="width:233px;padding:8px;overflow:hidden;background:#fff;color:#111;font:11px/16px system-ui">` +
     `<div data-part="identity" style="${identityClass}">${PROFILE_UNBROKEN}</div></div>`;
   await page.setContent(
     `<!doctype html><html><body style="margin:0;background:#fff"><div style="width:260px">` +
@@ -182,7 +182,8 @@ for (const theme of ["light", "dark"] as const) {
     await putPreference(request, backend, "theme", theme);
     await mergeFixtures(page, backend, byId);
     await gotoApp(page, backend.bootBase);
-    // The board hides archived cards by default.
+    // Archived cards are hidden until asked for, and the filter opens the folded Done.
+    await page.getByTestId("tasks-search-toggle").click();
     await page.getByTitle("Filter by archive state").selectOption("all");
     // No animation or transition while measuring (the awaiting pulse, hover).
     await page.addStyleTag({ content: "*{animation:none!important;transition:none!important;caret-color:transparent!important}" });
@@ -213,13 +214,12 @@ for (const theme of ["light", "dark"] as const) {
       await testInfo.attach(`${browserName}-${theme}-${key}`, { path: file, contentType: "image/png" });
     }
 
-    // The same cards in the project screen's Tasks panel, which is wider.
-    await page.getByTestId("projects-button").click();
-    await page.getByTestId("task-group-done").getByRole("button", { name: /^Done/ }).click();
-    const panel = page.getByTestId("tasks-panel");
-    await expect(panel.locator("[data-task-id]")).toHaveCount(await page.locator("[data-task-id]").count());
-    const inPanel = (await page.evaluate(checkBoardCards)).filter((r) => byId.has(r.taskId));
-    expect(inPanel.length, "every seeded card was measured in the panel").toBe(STATES.length);
-    expect(report(inPanel, byId), "the same in the Tasks panel").toBe("");
+    // The same cards at the panel's narrowest and widest.
+    for (const key of ["Home", "End"]) {
+      await page.getByTestId("tasks-panel-resize").press(key);
+      const resized = (await page.evaluate(checkBoardCards)).filter((r) => byId.has(r.taskId));
+      expect(resized.length, `every seeded card was measured after ${key}`).toBe(STATES.length);
+      expect(report(resized, byId), `card geometry after ${key}`).toBe("");
+    }
   });
 }

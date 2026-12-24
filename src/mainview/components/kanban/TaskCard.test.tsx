@@ -1,10 +1,9 @@
-// The board card, rendered to static markup inside a DndContext. Geometry is
+// The board card, rendered to static markup. Geometry is
 // proven separately by e2e/task-card-bounds.spec.ts; this pins the markup
 // contract: roles and labels, the hooks e2e relies on, no fixed-width slot
 // beside variable text, and the per-state action rows.
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DndContext } from "@dnd-kit/core";
 import { TaskCard } from "./TaskCard.tsx";
 import { TaskCardMeta } from "./TaskCardMeta.tsx";
 import { TaskCardIdentity, TaskCardStatus } from "./TaskCardStatus.tsx";
@@ -50,20 +49,18 @@ function makeTask(over: Partial<Task> = {}): Task {
 const noop = () => {};
 function html(task: Task, extra: Partial<Parameters<typeof TaskCard>[0]> = {}): string {
   return renderToStaticMarkup(
-    <DndContext>
-      <TaskCard
-        task={task}
-        homeDir="/Users/me"
-        onStart={noop}
-        onCancel={noop}
-        onOpen={noop}
-        onOpenAttention={noop}
-        onReviewPipeline={noop}
-        onMarkDone={noop}
-        onContextMenu={noop}
-        {...extra}
-      />
-    </DndContext>,
+    <TaskCard
+      task={task}
+      homeDir="/Users/me"
+      onStart={noop}
+      onCancel={noop}
+      onOpen={noop}
+      onOpenAttention={noop}
+      onReviewPipeline={noop}
+      onMarkDone={noop}
+      onContextMenu={noop}
+      {...extra}
+    />,
   );
 }
 
@@ -104,7 +101,7 @@ describe("TaskCard markup", () => {
     expect(classes).toContain("focus-visible:[outline-style:solid]");
     expect(classes).toContain("focus-visible:outline-2");
     expect(classes).toContain("focus-visible:outline-ring");
-    expect(m).toContain("cursor-grab");
+    expect(m).toContain("cursor-pointer");
     expect(m).toContain('data-task-id="task-1"');
     expect(m).not.toContain('role="button"');
   });
@@ -256,21 +253,12 @@ describe("TaskCard actions", () => {
     const m = html(makeTask({ column: "done", archivedAt: 5, hasOpenableRun: true }));
     expect(buttonCount(m)).toBe(2);
     expect(m).toContain("opacity-60");
-    expect(m).toContain("cursor-default");
   });
 
   test("archived: the group is not aria-disabled, so its buttons are not announced disabled", () => {
     const root = html(makeTask({ column: "done", archivedAt: 5, hasOpenableRun: true })).match(/<div[^>]*role="group"[^>]*>/)![0];
     expect(root).not.toContain("aria-disabled");
     expect(root).toContain('aria-label="Fix login redirect (archived)"');
-    // No drag instructions on a card that can't be dragged.
-    expect(root).not.toContain("aria-roledescription");
-    expect(root).not.toContain("aria-describedby");
-    // A live card keeps them, and is not aria-disabled either.
-    const live = html(makeTask()).match(/<div[^>]*role="group"[^>]*>/)![0];
-    expect(live).toContain('aria-roledescription="draggable task"');
-    expect(live).toContain("aria-describedby");
-    expect(live).not.toContain("aria-disabled");
   });
 
   test("the awaiting card keeps the shared ring and glow", () => {

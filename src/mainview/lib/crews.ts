@@ -9,7 +9,7 @@ import { api } from "./api";
 import type { RepoSelection } from "./repo-selection";
 import { taskActionFlags } from "./task-card-actions";
 import { defaultModeForHarness, type AgentProfile, type ColumnId, type Harness, type Pipeline, type Task } from "../../shared/types.ts";
-import type { Crew, CrewInput, CrewPatch } from "../../shared/crew.ts";
+import { crewForFolders, type Crew, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
 
 // ---------------------------------------------------------------------------
 // The list
@@ -26,6 +26,7 @@ const subscribers = new Set<() => void>();
 // Only the newest read may publish, and none that began before a write: its
 // answer could undo what the write just showed.
 let readSeq = 0;
+const RETRY_MS = 2_000;
 
 function publish(next: Partial<CrewsState>): void {
   state = { ...state, ...next };
@@ -38,7 +39,10 @@ export async function refreshCrews(): Promise<void> {
     const crews = await api.listCrews();
     if (seq === readSeq) publish({ crews, loaded: true, error: null });
   } catch (err) {
-    if (seq === readSeq) publish({ error: err instanceof Error ? err.message : String(err) });
+    if (seq !== readSeq) return;
+    publish({ error: err instanceof Error ? err.message : String(err) });
+    // Nothing on the screen works without the first read.
+    if (!state.loaded && subscribers.size > 0) setTimeout(() => void refreshCrews(), RETRY_MS);
   }
 }
 
@@ -61,10 +65,9 @@ export async function deleteCrew(id: string): Promise<void> {
 
 /** The projects, archived ones too, by name. The first mount reads them; the
  *  command line can change them as well, so coming back to the window does. */
-export function useCrews(enabled = true): CrewsState {
+export function useCrews(): CrewsState {
   const [, bump] = useState(0);
   useEffect(() => {
-    if (!enabled) return;
     const listener = () => bump((n) => n + 1);
     subscribers.add(listener);
     void refreshCrews();
@@ -74,9 +77,49 @@ export function useCrews(enabled = true): CrewsState {
       subscribers.delete(listener);
       window.removeEventListener("focus", onFocus);
     };
-  }, [enabled]);
+  }, []);
   return state;
 }
+
+// ---------------------------------------------------------------------------
+// The open project
+// ---------------------------------------------------------------------------
+
+/** Where the open project is remembered, so a restart opens on it. */
+const LAST_PROJECT_KEY = "agetor:lastProject";
+/** Undefined until one was opened; null is the view of the tasks without one. */
+let lastProject: string | null | undefined;
+
+export function readLastProject(): { kind: "project"; crewId?: string | null } {
+  try {
+    const saved = globalThis.localStorage?.getItem(LAST_PROJECT_KEY);
+    if (saved != null) lastProject = saved || null;
+  } catch {
+    // No storage: the first project opens.
+  }
+  return { kind: "project", crewId: lastProject };
+}
+
+export function writeLastProject(id: string | null | undefined): void {
+  lastProject = id;
+  try {
+    if (id === undefined) globalThis.localStorage?.removeItem(LAST_PROJECT_KEY);
+    else globalThis.localStorage?.setItem(LAST_PROJECT_KEY, id ?? "");
+  } catch {
+    // Best effort.
+  }
+}
+
+/** The project to show for the one that was asked for: the first when none was,
+ *  or when it is gone. Null is the view of the tasks without a project. */
+export function crewToOpen(crews: readonly Crew[], wanted: string | null | undefined): Crew | null {
+  if (wanted === null) return null;
+  return crews.find((c) => c.id === wanted) ?? crews.find((c) => c.archivedAt === null) ?? null;
+}
+
+/** The project of a task started from a dialog that knows only its folders. */
+export const crewIdForFolders = (dirs: readonly string[]): string | undefined =>
+  crewForFolders(state.crews, dirs, lastProject ?? null)?.id;
 
 // ---------------------------------------------------------------------------
 // The Setup tab's editor
@@ -207,6 +250,14 @@ export function queuePlaces(tasks: readonly Task[]): Map<string, number> {
 /** The project's folders as the New task form selects them. */
 export const crewFolderChoices = (crew: Crew): RepoSelection[] =>
   crew.folders.map((f) => ({ path: f.path, root: null, ...(f.base ? { baseRef: f.base } : {}) }));
+
+/** What the New task form starts on: what was selected last, as far as the
+ *  project still has it, else its first folder. */
+export function startSelection(crew: Crew | null, last: readonly RepoSelection[]): RepoSelection[] {
+  if (crew === null) return [...last];
+  const kept = last.filter((r) => crew.folders.some((f) => f.path === r.path));
+  return kept.length > 0 ? kept : crewFolderChoices(crew).slice(0, 1);
+}
 
 /** The same items, those that match in front, each part in its old order. */
 export function listedFirst<T>(items: readonly T[], isFirst: (item: T) => boolean): T[] {

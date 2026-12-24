@@ -68,8 +68,7 @@ function runPanel(page: Page): Locator {
  *  transition (`translate-x-0`) — for a task with no run the composer still
  *  renders, but the archived case below replaces it with a static footer, so
  *  the class check is the only universal "panel is open" proof. An archived
- *  card takes a plain click too: it is not `aria-disabled`, although dnd-kit
- *  stamps that from `disabled: archived` (docs/architecture/task-card.md). */
+ *  card takes a plain click too (docs/architecture/task-card.md). */
 async function openTask(page: Page, title: string): Promise<Locator> {
   const card = page.getByText(title, { exact: true }).first();
   await card.click();
@@ -78,11 +77,9 @@ async function openTask(page: Page, title: string): Promise<Locator> {
   return panel;
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab`. Mirrors
- *  `e2e/task-switch-during-restore.spec.ts`'s helper of the same name. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 /** Switch to another task's details while the current panel stays mounted
@@ -321,6 +318,7 @@ test.describe("messages backlog collapse", () => {
     expect(archived.ok(), `POST archive -> ${archived.status()}: ${await archived.text()}`).toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
+    await page.getByTestId("tasks-search-toggle").click();
     await page.getByTitle("Filter by archive state").selectOption("archived");
     const panel = await openTask(page, title);
     const tray = panel.getByTestId("backlog-tray");

@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { modelField, pickHarness, type PickerHandle } from "./launch-helpers";
+import { openNewTask, modelField, pickHarness, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for the OpenCode harness (docs/plans/add-opencode-harness.md
@@ -157,7 +157,7 @@ async function startTaskRest(request: APIRequestContext, backend: E2EBackend, id
 }
 
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -165,7 +165,7 @@ function runPanel(page: Page): Locator {
 }
 
 function taskCard(page: Page, title: string): Locator {
-  return page.locator('[class*="cursor-grab"]').filter({ hasText: title });
+  return page.locator('[data-task-id]').filter({ hasText: title });
 }
 
 async function openTask(page: Page, title: string): Promise<Locator> {
@@ -177,6 +177,7 @@ async function openTask(page: Page, title: string): Promise<Locator> {
 }
 
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTask(page);
   await pickHarness(newTaskFormPanel(page), label);
 }
 
@@ -247,7 +248,7 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
     await registerProject(backend, projectName);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await selectHarness(page, "OpenCode");
 
     // The model is the pinned sentinel, the server picker sits at Shared.
@@ -355,6 +356,7 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
   }) => {
     test.setTimeout(180_000);
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     const dialog = await openSettingsHarnesses(page);
     const addButton = dialog.getByRole("button", { name: "Add harness", exact: true });
     await expect(addButton).toBeEnabled({ timeout: CONVERGE_TIMEOUT });

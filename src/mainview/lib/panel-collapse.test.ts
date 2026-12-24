@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import {
-  NEW_TASK_PANEL_COLLAPSED_KEY,
+  TASKS_PANEL_COLLAPSED_KEY,
   launchMoreKey,
   launchSectionKey,
   readCollapsed,
@@ -26,7 +26,7 @@ const throwingStorage: PanelStorage = {
   setItem() { throw new Error("QuotaExceededError"); },
 };
 
-const KEY = NEW_TASK_PANEL_COLLAPSED_KEY;
+const KEY = TASKS_PANEL_COLLAPSED_KEY;
 
 // --- readCollapsed -------------------------------------------------------
 
@@ -90,7 +90,7 @@ test("a collapsed panel round-trips through storage (restart survival)", () => {
 });
 
 test("the storage key is namespaced so it can't collide with other apps", () => {
-  expect(KEY).toBe("agetor:newTaskPanelCollapsed");
+  expect(KEY).toBe("agetor:tasksPanelCollapsed");
 });
 
 test("launch section keys are namespaced per surface and section", () => {

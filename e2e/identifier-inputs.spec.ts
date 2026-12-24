@@ -8,6 +8,7 @@ import {
   selectProject,
   selectProjectsDialog,
 } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for `IDENTIFIER_INPUT_PROPS` (docs/plans/remove-autocorrect-
@@ -106,12 +107,13 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
 
     // The New Task panel is the left <aside> — it has no test id, so scope
     // by its own "New task" header text (there's exactly one <aside> with
     // that text; the other <aside> in the app, RunPanel's slide-over, only
     // mounts once a task is opened, which this spec never does).
-    const newTaskPanel = page.locator("aside").filter({ hasText: "New task" });
+    const newTaskPanel = page.getByTestId("new-task-panel");
     await expect(newTaskPanel).toBeVisible();
 
     // 1. Select Projects dialog search box.
@@ -163,8 +165,9 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     await expect(titleInput).not.toHaveAttribute("autocorrect", "off");
   });
 
-  test("Kanban filter bar: harness filter search box carries the opt-out set", async ({ page, backend }) => {
+  test("Task filters: harness filter search box carries the opt-out set", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
+    await page.getByTestId("tasks-search-toggle").click();
 
     // "All harnesses" is the MultiSearchSelect trigger's empty-state label
     // (KanbanFilters.tsx) — a plain <button>, not inside the New Task panel,
@@ -202,8 +205,9 @@ test.describe("identifier inputs opt out of autocorrect", () => {
     expect(projectRes.ok()).toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
 
-    const newTaskPanel = page.locator("aside").filter({ hasText: "New task" });
+    const newTaskPanel = page.getByTestId("new-task-panel");
     await expect(newTaskPanel).toBeVisible();
 
     // Pick this test's project explicitly rather than relying on the form's
@@ -284,8 +288,9 @@ test.describe("identifier inputs opt out of autocorrect", () => {
 // Kanban bar's free-text box opts out too. It's always mounted on the board,
 // so no popover to open.
 test.describe("search/filter boxes opt out of autocorrect", () => {
-  test("Kanban free-text filter box carries the opt-out set", async ({ page, backend }) => {
+  test("The task search box carries the opt-out set", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
+    await page.getByTestId("tasks-search-toggle").click();
     await expectIdentifierInput(page.getByPlaceholder("Search title, prompt, workdir, branch…"));
   });
 });

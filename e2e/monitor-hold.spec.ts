@@ -148,30 +148,14 @@ async function openTask(page: Page, title: string) {
   return panel;
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab` (drag handle
- *  styling, unique to board cards; the run panel's `<aside>` never has it),
- *  mirroring `e2e/unread-indicator.spec.ts`'s identical helper. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string) {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
-/** Scopes a locator to one kanban column's container div by its visible
- *  heading ("Running", "Review", …) — `Column.tsx` renders `<div
- *  className="flex w-72 shrink-0 flex-col …">` with an `<h2>{label}</h2>`
- *  nested two levels inside; `w-72 shrink-0` together is a combination no
- *  other element in the app uses (verified: `ExtensionPicker.tsx`'s popover
- *  uses `w-72` alone, never paired with `shrink-0`), so this can't
- *  accidentally match a different container. */
-function boardColumn(page: Page, label: string) {
-  return page.locator("div.w-72.shrink-0").filter({
-    has: page.getByRole("heading", { name: label, exact: true }),
-  });
-}
-
-/** True once the given task's card renders inside the named column. */
-function taskInColumn(page: Page, label: string, title: string) {
-  return boardColumn(page, label).locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+/** The given task's card, in the status group it has to be in. */
+function taskInGroup(page: Page, status: "running" | "review", title: string) {
+  return page.getByTestId(`task-group-${status}`).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 test.describe("claude code monitor hold", () => {
@@ -203,7 +187,7 @@ test.describe("claude code monitor hold", () => {
       await gotoApp(page, backend.bootBase);
 
       // Board: card is in Running, with the background-task badge.
-      await expect(taskInColumn(page, "Running", title)).toBeVisible({ timeout: 10_000 });
+      await expect(taskInGroup(page, "running", title)).toBeVisible({ timeout: 10_000 });
       const badge = taskCard(page, title).locator('[title="1 background task running"]');
       await expect(badge).toBeVisible();
       await expect(badge).toContainText("1");
@@ -221,7 +205,7 @@ test.describe("claude code monitor hold", () => {
       const released = await getTask(request, backend, task.id);
       expect(released.runningSubagents).toBe(0);
 
-      await expect(taskInColumn(page, "Review", title)).toBeVisible({ timeout: 15_000 });
+      await expect(taskInGroup(page, "review", title)).toBeVisible({ timeout: 15_000 });
       await expect(
         panel.getByText("Holding in running — 1 monitor still active", { exact: true }),
       ).toBeHidden();
@@ -251,7 +235,7 @@ test.describe("claude code monitor hold", () => {
       expect(done.runningSubagents ?? 0).toBe(0);
 
       await gotoApp(page, backend.bootBase);
-      await expect(taskInColumn(page, "Review", title)).toBeVisible({ timeout: 10_000 });
+      await expect(taskInGroup(page, "review", title)).toBeVisible({ timeout: 10_000 });
       // Never held: no background-task badge should ever have appeared.
       await expect(taskCard(page, title).locator('[title="1 background task running"]')).toHaveCount(0);
     } finally {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { backlogButton, fillNewTask, newTaskPanel } from "./launch-helpers";
+import { openNewTask, backlogButton, fillNewTask, } from "./launch-helpers";
 
 /**
  * Which messages the webview sends as typed by the person (docs/architecture/agent-host.md, "Who typed a message"): text a
@@ -129,10 +129,11 @@ test("New Task: a prompt with a saved prompt in it is not sent as typed, and the
   await post(freshBackend, "/projects", { path: mkdtempSync(path.join(tmpdir(), "agetor-e2e-authorship-")), name: projectName });
   await post(freshBackend, "/saved-prompts", { name: snippet, content: "text of a saved prompt" });
   await gotoApp(page, freshBackend.bootBase);
-  const panel = newTaskPanel(page);
+  const panel = await openNewTask(page);
   await selectProject(page, panel, projectName);
 
   const create = async (): Promise<{ prompt: string; promptTyped?: boolean }> => {
+  await openNewTask(page);
     const request = page.waitForRequest((r) => r.method() === "POST" && r.url().endsWith("/tasks"));
     await expect(backlogButton(panel)).toBeEnabled();
     await backlogButton(panel).click();

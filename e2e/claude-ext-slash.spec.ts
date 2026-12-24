@@ -7,7 +7,7 @@ import { EXT_BACKEND_ENV, EXT_TIMEOUT, answerConfirm, closeManager, confirmDialo
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
 import { auth, claudeEvents, column, createAndStart, deleteTask, hostsOf, initRepo, mcpJson, openTask, realTempDir, runPanel, runs, serversStarted, startTask, untilBooted } from "./host-e2e-util";
-import { newTaskPanel } from "./launch-helpers";
+import { openNewTask, } from "./launch-helpers";
 
 /**
  * E2E for the slash commands that open the Claude extensions manager (docs/plans/claude-mcp-plugins-parity.md §5 TE3, rows
@@ -319,7 +319,7 @@ test("E3.5 the slash list has the manager's rows for a Claude task only", async 
   await closePanel();
 
   // New Task has no task to manage, also when Claude is its agent.
-  const form = newTaskPanel(page);
+  const form = await openNewTask(page);
   await selectProject(page, form, project);
   const fresh = await listOf(form.getByTestId("prompt-textarea"), form, "/e2e-of-claude");
   expect(fresh.filter((n) => own.includes(n))).toEqual([]);

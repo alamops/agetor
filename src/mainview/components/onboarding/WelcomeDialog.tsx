@@ -76,17 +76,17 @@ function Highlight({ icon, title, children }: { icon: ReactNode; title: string; 
   );
 }
 
-const BOARD_COLUMNS: { name: string; hint: string; dot: string; card?: string }[] = [
+const STATUSES: { name: string; hint: string; dot: string; card?: string }[] = [
   { name: "Backlog", hint: "Saved for later", dot: "bg-muted-foreground" },
   { name: "Running", hint: "An agent is working", dot: "bg-info", card: "Add dark mode" },
   { name: "Review", hint: "Done, check the changes", dot: "bg-warning", card: "Fix login bug" },
   { name: "Done", hint: "You approved it", dot: "bg-success" },
 ];
 
-function BoardPreview() {
+function StatusPreview() {
   return (
     <div className="grid grid-cols-4 gap-2" aria-hidden>
-      {BOARD_COLUMNS.map((c) => (
+      {STATUSES.map((c) => (
         <div key={c.name} className="flex min-h-[7.5rem] flex-col gap-2 rounded-lg border border-border/70 bg-muted/40 p-2">
           <div className="flex items-center gap-1.5">
             <span className={cn("size-1.5 rounded-full", c.dot)} />
@@ -110,7 +110,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
     {
       id: "welcome",
       title: "Welcome to Agetor",
-      lead: "Run the coding agents you already use, like Claude Code, Codex and Cursor, side by side from one board.",
+      lead: "Run the coding agents you already use, like Claude Code, Codex and Cursor, side by side from one place.",
       body: (
         <div className="space-y-4">
           <Highlight icon={<GitBranch className="size-3.5" />} title="Many agents at once, safely">
@@ -121,7 +121,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
             Watch the conversation as it happens, answer the agent's questions, approve its plans and review what it
             changed.
           </Highlight>
-          <Highlight icon={<GitPullRequest className="size-3.5" />} title="Ship from the board">
+          <Highlight icon={<GitPullRequest className="size-3.5" />} title="Ship from here">
             Open a pull request from a finished task, and let an agent review a PR or fix its failing checks.
           </Highlight>
         </div>
@@ -143,7 +143,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
             A reusable teammate: a harness, a model and standing instructions, like "Reviewer".
           </Concept>
           <Concept icon={<StickyNote className="size-4" />} name="Task" tone="bg-warning/10 text-warning">
-            A card on the board: what to do, in which repository, run by which agent.
+            One piece of work: what to do, in which repository, run by which agent.
           </Concept>
           <Concept icon={<Workflow className="size-4" />} name="Pipeline" tone="bg-danger/10 text-danger">
             Agents in sequence, each handing its result to the next: plan, build, review.
@@ -159,12 +159,12 @@ function slides(readyHarnessLabels: string[]): Slide[] {
       ),
     },
     {
-      id: "board",
-      title: "Your board",
-      lead: "Tasks move across the board on their own as agents work. You step in when a card needs you.",
+      id: "tasks",
+      title: "Your tasks",
+      lead: "A task moves from one status to the next on its own as its agent works. You step in when it needs you.",
       body: (
         <div className="space-y-3">
-          <BoardPreview />
+          <StatusPreview />
           <ul className="space-y-1.5 text-xs text-muted-foreground">
             <li className="flex gap-2">
               <Columns3 className="mt-0.5 size-3.5 shrink-0" />
@@ -186,7 +186,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
     {
       id: "setup",
       title: "Let's get you set up",
-      lead: "A short guide stays on your board until you're done. It takes about five minutes.",
+      lead: "A short guide stays in the window until you're done. It takes about five minutes.",
       body: (
         <ol className="space-y-2">
           {[
@@ -200,7 +200,7 @@ function slides(readyHarnessLabels: string[]): Slide[] {
             },
             { label: "Add a repository or folder", note: "Pick a folder or clone a repository" },
             { label: "Create an agent", note: "Start from an idea like Reviewer or Planner" },
-            { label: "Run your first task", note: "And watch it move across the board" },
+            { label: "Run your first task", note: "And watch it work" },
             { label: "Build a pipeline", note: "Chain your agents into one flow" },
           ].map((item, i) => (
             <li key={item.label} className="flex items-center gap-3 rounded-lg border border-border/70 px-3 py-2">

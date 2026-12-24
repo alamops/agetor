@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { showDoneTasks } from "./launch-helpers";
 
 /**
  * E2E coverage for the app-level "core is busy" banner
@@ -68,7 +69,7 @@ test.describe("core busy banner", () => {
     }).toPass({ timeout: 30_000 });
 
     await gotoApp(page, backend.bootBase);
-    const card = page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+    const card = page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
     await expect(card).toBeVisible();
     const banner = page.getByTestId("core-busy-banner");
     await expect(banner, "no banner on a healthy core").toHaveCount(0);
@@ -178,6 +179,7 @@ test.describe("core busy banner", () => {
       }).observe(document, { subtree: true, childList: true });
     });
     await gotoApp(page, backend.bootBase);
+    await showDoneTasks(page);
     await expect(page.getByText(`probe-${suffix}-0`, { exact: true })).toBeVisible({ timeout: 30_000 });
     const banner = page.getByTestId("core-busy-banner");
 

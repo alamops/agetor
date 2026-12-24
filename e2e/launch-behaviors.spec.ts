@@ -6,6 +6,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, putPreference, selectProject } from "./helpers";
 import {
+  openNewTask,
   backlogButton,
   expectEffort,
   expectHarness,
@@ -158,14 +159,18 @@ async function taskByTitle(request: APIRequestContext, backend: E2EBackend, titl
   return found!;
 }
 
-/** Fills Title + Prompt and clicks Add to backlog; returns the stored task. */
+/** Fills Title + Prompt, clicks Add to backlog and opens the form again; returns the stored task. */
 async function submitToBacklog(page: Page, request: APIRequestContext, backend: E2EBackend, label: string): Promise<Record<string, any>> {
   const title = `${label} ${randomUUID().slice(0, 8)}`;
   await fillNewTask(page, { title, prompt: "p" });
   const backlog = backlogButton(newTaskPanel(page));
   await expect(backlog).toBeEnabled({ timeout: 20_000 });
   await backlog.click();
-  return taskByTitle(request, backend, title);
+  const stored = await taskByTitle(request, backend, title);
+  // The form closes once the task is stored.
+  await expect(newTaskPanel(page)).toHaveCount(0);
+  await openNewTask(page);
+  return stored;
 }
 
 test.describe("New Task panel: assembled launch behaviors", () => {
@@ -182,7 +187,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     await enableCodexAndWait(request, freshBackend);
     await waitForClaudeCatalog(request, freshBackend);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
 
     await pickHarness(panel, "Codex");
     await pickModel(panel, CODEX_FAST);
@@ -213,7 +218,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     const project = `launch-behaviors-p2-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, project);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, project);
 
     await pickHarness(panel, "Codex");
@@ -241,7 +246,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     });
     // Reload: nothing is carried in memory, so every pick below comes from the remembered preferences.
     await page.reload();
-    const reloaded = newTaskPanel(page);
+    const reloaded = await openNewTask(page);
     await expectHarness(reloaded, "Claude Code");
     await expectModel(reloaded, CLAUDE_MODEL);
     await expectEffort(reloaded, "max");
@@ -258,7 +263,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
   test("P3: a remembered model only the CLI's catalog knows is applied once the catalog lands", async ({ page, request, freshBackend }) => {
     await putPreference(request, freshBackend, "lastModel:claude-code", CLAUDE_MODEL);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     // `expectModel` reads the trigger's `data-value`, so it fails while the form is still on the default row.
     await expectModel(panel, CLAUDE_MODEL);
   });
@@ -266,10 +271,12 @@ test.describe("New Task panel: assembled launch behaviors", () => {
   test("P4: the defaultHarness preference selects its harness on reload", async ({ page, request, freshBackend }) => {
     await enableCodexAndWait(request, freshBackend);
     await gotoApp(page, freshBackend.bootBase);
+    await openNewTask(page);
     await expectHarness(newTaskPanel(page), "Claude Code");
 
     await putPreference(request, freshBackend, "defaultHarness", "codex");
     await page.reload();
+    await openNewTask(page);
     await expectHarness(newTaskPanel(page), "Codex");
   });
 
@@ -302,7 +309,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     const { id } = (await created.json()) as { id: string };
 
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     const picker = panel.getByTestId("launch-pipeline-picker").getByTestId("pipeline-picker");
     await picker.getByTestId("pipeline-picker-trigger").click();
     const popover = page.getByTestId("pipeline-picker-popover");
@@ -334,7 +341,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     const { id } = (await created.json()) as { id: string };
 
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await panel.getByTestId("agent-profile-picker-trigger").click();
     const popover = page.getByTestId("agent-profile-picker-popover");
     await expect(popover).toBeVisible();
@@ -360,7 +367,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     const project = `launch-behaviors-p7-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, project, { git: true });
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, project);
 
     const isolate = panel.getByTestId("isolate-toggle");
@@ -387,7 +394,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     await putPreference(request, freshBackend, "lastModel:codex", CODEX_LITE);
     await putPreference(request, freshBackend, "lastSpeed:codex", "fast");
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await expectHarness(panel, "Codex");
     await expectModel(panel, CODEX_LITE);
     // The Speed control only shows while a tier is on or the model offers one; with the tier dropped
@@ -431,7 +438,7 @@ test.describe("New Task panel: assembled launch behaviors", () => {
     await registerProject(freshBackend, project);
 
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, project);
     await fillNewTask(page, { title: "p9 title", prompt: "p" });
     await expect(runTaskButton(panel)).toBeEnabled({ timeout: 20_000 });

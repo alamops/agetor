@@ -1,6 +1,6 @@
 /**
- * Persisted collapse state for the layout chrome (today: the New Task
- * sidebar).
+ * Persisted collapse state for the layout chrome (the project screen's side
+ * panels, the launch sections).
  *
  * localStorage rather than the server-side preferences API on purpose: this
  * is pure webview chrome with no bearing on task state, and it has to resolve
@@ -12,9 +12,6 @@
  * A storage failure must never take the panel down with it, so the reader
  * falls back to "expanded" and the writer is best-effort.
  */
-
-/** Storage key for the New Task sidebar's collapsed flag. */
-export const NEW_TASK_PANEL_COLLAPSED_KEY = "agetor:newTaskPanelCollapsed";
 
 /** Storage keys of the project screen's two side panels. */
 export const PROJECTS_PANEL_COLLAPSED_KEY = "agetor:projectsPanelCollapsed";
@@ -85,5 +82,5 @@ export function launchMoreKey(surface: LaunchSurface, section: LaunchSectionId):
   return `agetor:launch:${surface}:${section}:more`;
 }
 
-/** Storage key for the New Task panel's resizable width. */
-export const NEW_TASK_PANEL_WIDTH_KEY = "agetor:newTaskPanelWidth";
+/** Storage key for the Tasks panel's resizable width. */
+export const TASKS_PANEL_WIDTH_KEY = "agetor:tasksPanelWidth";

@@ -15,8 +15,9 @@ import { PanelEdgeToggle } from "./PanelEdgeToggle";
 interface Props {
   /** Every project, by name. */
   crews: Crew[];
-  /** The open one; null is the view of the tasks without a project. */
-  selectedId: string | null;
+  /** The open one; null is the view of the tasks without a project, undefined
+   *  while the projects are being read. */
+  selectedId: string | null | undefined;
   activity: ReadonlyMap<string | null, CrewActivity>;
   harnesses: Harness[];
   onSelect: (id: string | null) => void;
@@ -59,7 +60,7 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
             <ul className="space-y-0.5">
               {crews.filter((c) => c.archivedAt === null).map(row)}
               {/* Only while there is something in it: a new user never sees it. */}
-              {(activity.has(null) || selectedId === null) && (
+              {(activity.has(null) || (selectedId === null && crews.length > 0)) && (
                 <ProjectRow name={EARLIER_TASKS_NAME} icon={History} selected={selectedId === null} activity={activity.get(null)} onClick={() => onSelect(null)} />
               )}
               <li>

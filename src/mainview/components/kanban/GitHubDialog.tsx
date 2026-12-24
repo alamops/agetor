@@ -7744,8 +7744,8 @@ function GitHubItemDetail({
           <div className="mt-2 inline-flex items-center gap-1.5 text-xs text-success" data-testid={isPull ? "pull-agent-started" : undefined}>
             <CheckCircle2 className="size-3.5" />
             {(agentLaunchConfirmed ?? issueTaskConfirmed) === "sent"
-              ? "Sent to the task — check the board"
-              : isPull ? "Task started — check the board" : "Task created and started"}
+              ? "Sent to the task"
+              : isPull ? "Task started" : "Task created and started"}
           </div>
         )}
         {pullOpen && (
@@ -9081,7 +9081,7 @@ function PullActions({
                   {resolveConfirmed && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-success">
                       <CheckCircle2 className="size-3.5" />
-                      {resolveConfirmed === "sent" ? "Sent to the task — check the board" : "Task created and started — check the board"}
+                      {resolveConfirmed === "sent" ? "Sent to the task" : "Task created and started"}
                     </span>
                   )}
                 </>

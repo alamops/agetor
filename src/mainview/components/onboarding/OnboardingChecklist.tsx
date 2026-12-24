@@ -51,7 +51,7 @@ interface Props {
   projects: Project[];
   agentNames: string[];
   /** `false` renders the full guide (zero-task state); `true` renders a slim
-   *  strip above the columns once tasks exist, which expands to the guide. */
+   *  strip above the project once tasks exist, which expands to the guide. */
   compact: boolean;
   onOpenSettingsHarnesses: () => void;
   onOpenSettingsAgents: () => void;
@@ -431,7 +431,7 @@ function AgentDetail({
       {done && (
         <DoneNote>
           Your agents: <span className="font-medium">{agentNames.slice(0, 5).join(", ")}</span>
-          {agentNames.length > 5 ? ` and ${agentNames.length - 5} more` : ""}. Pick one in the New task panel's Agent field.
+          {agentNames.length > 5 ? ` and ${agentNames.length - 5} more` : ""}. Pick one in New task's Agent field.
         </DoneNote>
       )}
       <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Start from an idea</p>
@@ -472,7 +472,7 @@ function AgentDetail({
 function TaskDetail({ done, onFocusNewTask }: { done: boolean; onFocusNewTask: Props["onFocusNewTask"] }) {
   return (
     <div className="space-y-3">
-      {done && <DoneNote>Your first task is on the board.</DoneNote>}
+      {done && <DoneNote>Your first task is in Tasks, on the right.</DoneNote>}
       <ol className="space-y-1.5 text-xs text-muted-foreground">
         <li><span className="font-medium text-foreground">Title and prompt</span>: what you want done, as you'd ask a colleague.</li>
         <li><span className="font-medium text-foreground">Repos and folders</span>: where the agent works.</li>
@@ -506,7 +506,7 @@ const RUN_FLOW: { name: string; dot: string }[] = [
 function RunDetail({ done, hasTask }: { done: boolean; hasTask: boolean }) {
   return (
     <div className="space-y-3">
-      {done && <DoneNote>Your first run is on the board. Open its card any time to pick it back up.</DoneNote>}
+      {done && <DoneNote>Your first run is in Tasks. Open its card any time to pick it back up.</DoneNote>}
       {!hasTask && !done && <Tip>Create a task first, then press Run on its card.</Tip>}
       <div className="flex flex-wrap items-center gap-1.5" aria-label="How a card moves">
         {RUN_FLOW.map((c, i) => (
@@ -560,7 +560,7 @@ function PipelineDetail({
 }) {
   return (
     <div className="space-y-3">
-      {done && <DoneNote>Start it from the New task panel: pick it in the Pipeline field.</DoneNote>}
+      {done && <DoneNote>Start it from New task: pick it in the Pipeline field.</DoneNote>}
       <div className="flex flex-wrap items-center gap-1.5" aria-hidden>
         {["Planner", "Implementer", "Reviewer"].map((name, i, all) => (
           <span key={name} className="flex items-center gap-1.5">
@@ -670,8 +670,8 @@ const STEP_LEAD: Record<OnboardingStepId, string> = {
   harness: "Agetor drives the coding CLIs you already use. You need at least one installed and signed in.",
   project: "Your agents work in a folder, usually a git repository. A task can use more than one.",
   agent: "An agent is a reusable teammate: a harness, a model and standing instructions. Pick it for any task, or chain several in a pipeline.",
-  task: "A task is a card on the board. Write it in the New task panel on the left.",
-  run: "Run a task and follow it across the board while the agent works.",
+  task: "A task is a card in Tasks, on the right. New task opens the form there.",
+  run: "Run a task and follow its card while the agent works.",
   pipeline: "A pipeline chains your agents so one task flows from planning to building to review.",
 };
 
@@ -884,7 +884,7 @@ function Guide(props: Props & { onCollapse?: () => void }) {
  * The setup guide. Steps are derived elsewhere (`deriveOnboardingSteps`) —
  * this component is presentational plus event wiring. Two layouts: the full
  * guide (a step rail and the selected step's detail) over an empty board, and
- * a slim strip above the columns once tasks exist, which expands in place.
+ * a slim strip above the project once tasks exist, which expands in place.
  */
 export function OnboardingChecklist(props: Props) {
   const { steps, compact, complete, onDismiss } = props;

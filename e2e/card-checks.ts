@@ -7,7 +7,7 @@
  * stay self-contained: no imports, no module-scope values, no closures over
  * anything outside the function body.
  *
- * What it checks, per card (`.cursor-grab[data-task-id]`):
+ * What it checks, per card (`[data-task-id]`):
  *   1. every descendant stays inside the card box (clip-aware, so text a
  *      `truncate` span hides by design is not counted as spilling);
  *   2. every child stays inside its parent's row horizontally;
@@ -230,5 +230,5 @@ export function checkBoardCards(): CardCheckResult[] {
     };
   }
 
-  return [...document.querySelectorAll<HTMLElement>(".cursor-grab[data-task-id], .cursor-default[data-task-id], .cursor-pointer[data-task-id]")].map(checkCard);
+  return [...document.querySelectorAll<HTMLElement>("[data-task-id]")].map(checkCard);
 }

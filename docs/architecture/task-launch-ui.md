@@ -6,7 +6,7 @@ One component and style pattern for every surface that starts a task, so they ca
 
 | Surface | Component | Layout |
 |---|---|---|
-| New Task panel | `kanban/NewTaskForm.tsx` | resizable sidebar (320–560 px, default 384, `ui/resize-handle.tsx`, persisted), sections |
+| New task | `kanban/NewTaskForm.tsx` | fills the Tasks panel while it is open ([crews.md](crews.md#the-screen)), which is resizable (320–560 px, default 352, `ui/resize-handle.tsx`, persisted); sections |
 | New task in a project | `kanban/NewTaskForm.tsx` with `crew` and `onClose` | the same form filling the project screen's Tasks panel ([crews.md](crews.md#the-screen)): a close button in the place of the edge and the resize handle |
 | "Work on this with Agetor" (issue) | `kanban/CreateTaskFromIssueDialog.tsx` | `max-w-4xl` dialog, two columns from `md` (768 px), sections |
 | "Resolve with Agetor" (PR conflicts) | `kanban/ResolveConflictsDialog.tsx` | same shell, the Workspace section is the locked variant |
@@ -93,22 +93,24 @@ Layout chrome lives in `localStorage` through `lib/panel-collapse.ts` and `lib/p
 
 - `agetor:launch:<panel|dialog>:<workspace|agent>:collapsed` — a section's collapsed flag (default open)
 - `agetor:launch:<panel|dialog>:<workspace|agent>:more` — More options open (default closed)
-- `agetor:newTaskPanelWidth` — the panel width (px) — the width the user chose; a narrower window clamps what is shown, never the choice, so a wider window gives it back
-- `agetor:newTaskPanelCollapsed` — the whole panel
+- `agetor:tasksPanelWidth` — the Tasks panel's width (px) — the width the user chose; a narrower window clamps what is shown, never the choice, so a wider window gives it back
+- `agetor:tasksPanelCollapsed` — the whole Tasks panel
+
+**What the form keeps.** The New task form unmounts when it closes and when another page opens, so it leaves everything in a `Draft` in memory, one per project: the texts, the references, the type, the folders with their branches, Isolate, a typed branch name and the harness picks (`restore` of `useTaskLaunch`). Opened again, it is as it was, and it is open again after a visit to Pipelines. A launch closes it and keeps only where the task runs, Isolate and the picks (`afterSubmit`): never a Plan mode, an Agent or a pipeline.
 
 The Git dialogs share the `dialog` surface keys.
 
 ## Test ids and the e2e helper layer
 
-`new-task-panel`, `new-task-panel-resize`, `extension-picker-trigger`, `select-projects-search[-clear]`, `agent-profiles-search[-clear]` (Settings → Agents; `agent-profiles-no-matches`), `launch-section-<workspace|agent>[-toggle|-summary]`, `launch-more-<section>[-region|-note]`, `launch-harness-picker` (+ parts; each row's dot is `launch-harness-status` with `data-tone`), `launch-mode` (`data-mode`, `data-kind`; radios `launch-mode-code|plan`), `launch-mode-variant-picker`, `launch-model-picker`, `launch-refresh-models`, `launch-effort-picker`, `launch-speed[-<tier>|-hint|-note]` (RunPanel's own is `task-speed`), `launch-max-mode-toggle`, `launch-pipeline-picker|summary|change|problem|checking`, `launch-pipelines-loading|error`, `launch-agent-unavailable-hint`, `launch-stack-fallback-hint`, `launch-usage-note`, `launch-run`, `launch-backlog`, `launch-cancel`, `launch-run-blocked-reason`; the dialogs keep `issue-task-submit` / `resolve-conflicts-submit` / `pull-agent-submit` (the review/reply dialog is `pull-agent-dialog`, with `data-purpose`, `pull-agent-comment` and `pull-agent-post-toggle`).
+`tasks-new`, `new-task-panel`, `tasks-panel-resize`, `extension-picker-trigger`, `select-projects-search[-clear]`, `agent-profiles-search[-clear]` (Settings → Agents; `agent-profiles-no-matches`), `launch-section-<workspace|agent>[-toggle|-summary]`, `launch-more-<section>[-region|-note]`, `launch-harness-picker` (+ parts; each row's dot is `launch-harness-status` with `data-tone`), `launch-mode` (`data-mode`, `data-kind`; radios `launch-mode-code|plan`), `launch-mode-variant-picker`, `launch-model-picker`, `launch-refresh-models`, `launch-effort-picker`, `launch-speed[-<tier>|-hint|-note]` (RunPanel's own is `task-speed`), `launch-max-mode-toggle`, `launch-pipeline-picker|summary|change|problem|checking`, `launch-pipelines-loading|error`, `launch-agent-unavailable-hint`, `launch-stack-fallback-hint`, `launch-usage-note`, `launch-run`, `launch-backlog`, `launch-cancel`, `launch-run-blocked-reason`; the dialogs keep `issue-task-submit` / `resolve-conflicts-submit` / `pull-agent-submit` (the review/reply dialog is `pull-agent-dialog`, with `data-purpose`, `pull-agent-comment` and `pull-agent-post-toggle`).
 
-Specs reach a field through `e2e/launch-helpers.ts` (`pickHarness`, `pickModel`, `modelField(scope).expectValue`, `setPrimaryMode`, `pickSpeed`, `openMore`, …) instead of structural XPath; `gotoApp` opens every More options by default (`launchMoreOpen: false` opts out, as `launch-layout.spec.ts` does).
+Specs reach a field through `e2e/launch-helpers.ts` (`openNewTask`, `closeNewTask`, `pickHarness`, `pickModel`, `modelField(scope).expectValue`, `setPrimaryMode`, `pickSpeed`, `openMore`, …) instead of structural XPath; `gotoApp` opens every More options by default (`launchMoreOpen: false` opts out, as `launch-layout.spec.ts` does).
 
 ## Voice dictation on the launch surfaces
 
 The mic is part of every launch surface that has a text field ([dictation.md](dictation.md)); it adds no state to `useTaskLaunch`.
 
 - **Prompt.** The four `PromptComposer` surfaces (New Task, "Work on this with Agetor", Resolve with Agetor, the send box) get a prose mic through the composer's `dictation` prop ([prompt-composer.md](prompt-composer.md)). Each passes project words: New Task and the issue dialog the selected repositories' folder names and base branches (`dictationProjectWords`), Resolve the repository folder and the PR's two branches.
-- **New Task title** is `<Input dictate={titleDictate}>` (kind `title`: line breaks become spaces and the whole trailing run of `.`, `。` and `…` is dropped). The title and prompt each register a `registerSink` sink (`new-task-title`, `new-task-prompt`) in `NewTaskForm`, because the panel's fields unmount when it is collapsed but their state lives in the form: a recording still running or transcribing when the user collapses it lands in the saved prompt or title through the same `formatTranscript` a keystroke at the end of the field would get.
+- **New Task title** is `<Input dictate={titleDictate}>` (kind `title`: line breaks become spaces and the whole trailing run of `.`, `。` and `…` is dropped). The title and prompt each register a `registerSink` sink, per project, in `NewTaskForm`. When the form closes, `registerDraftSinks` takes them over: a recording still running or transcribing lands in the draft it left, through the same `formatTranscript` a keystroke at the end of the field would get.
 - **Layout.** A dictated field sits in a `relative` wrapper. Classes that size or place the field from outside move to `wrapperClassName` (or `textareaWrapperClassName` on the composer); run `e2e/launch-layout.spec.ts` after touching any of them, and keep the launch style rules (`text-2xs` / `text-3xs`, no native select). The mic's accessible name is "Dictate" or "Stop dictation", never exactly "Prompt" or "Title" (`e2e/launch-layout.spec.ts` counts the fields labelled exactly "Title" and "Prompt").
 - **Select repos and folders** has a search mic (`dictate="search"` on its `SearchInput`); Settings → Agents' form has a prose mic on the instructions box.

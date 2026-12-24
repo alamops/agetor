@@ -6,7 +6,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub";
-import { harnessStatus, pickHarness } from "./launch-helpers";
+import { openNewTask, harnessStatus, pickHarness } from "./launch-helpers";
 
 /**
  * E2E coverage for the "Resolve with Agetor" dialog
@@ -738,6 +738,7 @@ test.describe("Resolve with Agetor dialog", () => {
     trackPipelineFixture("", [], [harnessId]);
 
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     const dlg = await openResolveConflictsDialog(page);
 
     // Labelled fields, the model refresh button and the profile picker's "Manage agents…" row.

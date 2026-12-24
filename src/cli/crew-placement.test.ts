@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
-import { crewForFolders, defaultCrewFolder } from "./crew-placement.ts";
+import { crewForFolders } from "../shared/crew.ts";
+import { defaultCrewFolder } from "./crew-placement.ts";
 import type { Crew } from "../shared/crew.ts";
 
 const dir = (...parts: string[]) => path.resolve(path.sep, "code", ...parts);
@@ -27,6 +28,7 @@ test("a task that names only folders joins the one project that has them all", (
   expect(crewForFolders(all, [dir("api")])).toBe(shop);
   expect(crewForFolders(all, [dir("web"), dir("api")])).toBe(shop);
   expect(crewForFolders(all, [dir("web")])).toBeNull(); // two have it
+  expect(crewForFolders(all, [dir("web")], shop.id)).toBe(shop); // and this one is open
   expect(crewForFolders(all, [dir("api"), dir("docs")])).toBeNull();
   expect(crewForFolders(all, [dir("api", "src")])).toBeNull();
   expect(crewForFolders(all, [])).toBeNull();

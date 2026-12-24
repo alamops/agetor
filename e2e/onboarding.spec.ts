@@ -189,8 +189,6 @@ test.describe("onboarding: progressive check-off", () => {
       .poll(() => getPreferences(request, freshBackend).then((p) => p.onboardingDismissed))
       .toBe("false");
 
-    await page.getByTestId("launch-section-workspace-toggle").click();
-    await page.getByRole("button", { name: "Collapse new task panel" }).click();
     const choose = detail(page, "project").getByRole("button", { name: "Choose a repo or folder" });
     const picker = page.getByRole("dialog", { name: "Select repos and folders" });
     for (let attempt = 0; attempt < 2; attempt++) {

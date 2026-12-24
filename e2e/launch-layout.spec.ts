@@ -5,6 +5,8 @@ import path from "node:path";
 import { test, expect, type E2EBackend } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
 import {
+  closeNewTask,
+  openNewTask,
   backlogButton,
   expectModel,
   modelOptionIds,
@@ -65,7 +67,7 @@ test.describe("New Task panel layout", () => {
     const projectName = `layout-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
 
     // More options is closed by default in both sections.
@@ -121,7 +123,7 @@ test.describe("New Task panel layout", () => {
     const projectName = `layout-collapse-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
 
     const workspace = panel.getByTestId("launch-section-workspace-toggle");
@@ -137,6 +139,7 @@ test.describe("New Task panel layout", () => {
     await expect(panel.getByTestId("launch-model-picker")).toHaveCount(0);
 
     await page.reload();
+    await openNewTask(page);
     await expect(panel.getByTestId("launch-section-agent-toggle")).toHaveAttribute("aria-expanded", "false");
     await expect(panel.getByTestId("launch-section-workspace-toggle")).toHaveAttribute("aria-expanded", "false");
     // …and the choice is only the section's: reopening restores the fields.
@@ -148,7 +151,7 @@ test.describe("New Task panel layout", () => {
     const projectName = `layout-note-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await pickModel(panel, "opus-6");
 
@@ -161,6 +164,7 @@ test.describe("New Task panel layout", () => {
     // Open More options stays open across a reload (it is per-surface layout state).
     await panel.getByTestId("launch-more-agent").click();
     await page.reload();
+    await openNewTask(page);
     await expect(panel.getByTestId("launch-more-agent")).toHaveAttribute("aria-expanded", "true");
   });
 
@@ -168,7 +172,7 @@ test.describe("New Task panel layout", () => {
     const projectName = `layout-branch-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await fillNewTask(page, { title: "branch check", prompt: "p" });
     await expect(runTaskButton(panel)).toBeEnabled({ timeout: 20_000 });
@@ -183,16 +187,17 @@ test.describe("New Task panel layout", () => {
     await expect(panel.getByTestId("launch-run-blocked-reason")).toContainText("Fix the branch name first");
   });
 
-  test("the panel resizes by keyboard and by drag, clamps to 320–560, resets on double-click, and persists", async ({ page, freshBackend }) => {
-    await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
-    const handle = panel.getByTestId("new-task-panel-resize");
+  test("the Tasks panel resizes by keyboard and by drag, clamps to 320–560, resets on double-click, and persists", async ({ page, freshBackend }) => {
+    await gotoApp(page, freshBackend.bootBase);
+    const panel = page.getByTestId("tasks-panel");
+    const handle = page.getByTestId("tasks-panel-resize");
     const width = async () => Math.round((await panel.boundingBox())!.width);
 
-    await expect(handle).toHaveAttribute("aria-valuenow", "384");
+    await expect(handle).toHaveAttribute("aria-valuenow", "352");
+    // Its edge is the left one: left makes it wider.
     await handle.focus();
-    await page.keyboard.press("ArrowRight");
-    await expect(handle).toHaveAttribute("aria-valuenow", "400");
+    await page.keyboard.press("ArrowLeft");
+    await expect(handle).toHaveAttribute("aria-valuenow", "368");
     await page.keyboard.press("Home");
     await expect(handle).toHaveAttribute("aria-valuenow", "320");
     await page.keyboard.press("End");
@@ -200,57 +205,45 @@ test.describe("New Task panel layout", () => {
     await expect.poll(width).toBe(560);
 
     await handle.dblclick();
-    await expect(handle).toHaveAttribute("aria-valuenow", "384");
+    await expect(handle).toHaveAttribute("aria-valuenow", "352");
     // The width animates (200 ms); measure the handle only once the panel has settled.
-    await expect.poll(width).toBe(384);
+    await expect.poll(width).toBe(352);
 
-    // Drag: +116 px from the default lands on 500, and survives a reload.
+    // Drag: 148 px wider than the default lands on 500, and survives a reload.
     const box = (await handle.boundingBox())!;
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
-    await page.mouse.move(x + 60, y, { steps: 4 });
-    await page.mouse.move(x + 116, y, { steps: 4 });
+    await page.mouse.move(x - 60, y, { steps: 4 });
+    await page.mouse.move(x - 148, y, { steps: 4 });
     await page.mouse.up();
     await expect(handle).toHaveAttribute("aria-valuenow", "500");
     await page.reload();
-    await expect(panel.getByTestId("new-task-panel-resize")).toHaveAttribute("aria-valuenow", "500");
+    await expect(handle).toHaveAttribute("aria-valuenow", "500");
     await expect.poll(width).toBe(500);
 
-    // A smaller window clamps what is shown (the board keeps 480 px), not what the user chose.
+    // The New task form takes the panel's width.
+    await openNewTask(page);
+    await expect.poll(async () => Math.round((await newTaskPanel(page).boundingBox())!.width)).toBeGreaterThan(490);
+
+    // A smaller window clamps what is shown (the rest keeps 480 px), not what the user chose.
     const full = page.viewportSize()!;
     await page.setViewportSize({ width: 900, height: full.height });
     await expect.poll(width).toBe(420);
     await page.setViewportSize(full);
     await expect.poll(width).toBe(500);
-  });
-
-  test("a session that starts in a narrow window gives the saved width back when the window widens", async ({ page, freshBackend }) => {
-    await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const full = page.viewportSize()!;
-    await page.evaluate(() => localStorage.setItem("agetor:newTaskPanelWidth", "500"));
-    // Start narrow: shown width is limited by the window (900 - 480 board), the saved one is not.
-    await page.setViewportSize({ width: 900, height: full.height });
-    await page.reload();
-    const panel = newTaskPanel(page);
-    const width = async () => Math.round((await panel.boundingBox())!.width);
-    await expect.poll(width).toBe(420);
-    await page.setViewportSize(full);
-    await expect.poll(width).toBe(500);
-    await expect(panel.getByTestId("new-task-panel-resize")).toHaveAttribute("aria-valuenow", "500");
   });
 
   test("a click or a key press that changes nothing, and a reset, never overwrite the saved width in a narrow window", async ({ page, freshBackend }) => {
-    await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
+    await gotoApp(page, freshBackend.bootBase);
     const full = page.viewportSize()!;
-    await page.evaluate(() => localStorage.setItem("agetor:newTaskPanelWidth", "500"));
+    await page.evaluate(() => localStorage.setItem("agetor:tasksPanelWidth", "500"));
     await page.setViewportSize({ width: 900, height: full.height });
     await page.reload();
-    const panel = newTaskPanel(page);
-    const handle = panel.getByTestId("new-task-panel-resize");
-    const saved = () => page.evaluate(() => localStorage.getItem("agetor:newTaskPanelWidth"));
-    // The window limits what is shown (900 - 480 board = 420), and the handle's range with it.
+    const handle = page.getByTestId("tasks-panel-resize");
+    const saved = () => page.evaluate(() => localStorage.getItem("agetor:tasksPanelWidth"));
+    // The window limits what is shown (900 - 480 = 420), and the handle's range with it.
     await expect(handle).toHaveAttribute("aria-valuenow", "420");
     await expect(handle).toHaveAttribute("aria-valuemax", "420");
 
@@ -260,7 +253,7 @@ test.describe("New Task panel layout", () => {
     // Neither is a key that is already at the limit.
     await handle.focus();
     await page.keyboard.press("End");
-    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowLeft");
     expect(await saved()).toBe("500");
     await page.setViewportSize(full);
     await expect(handle).toHaveAttribute("aria-valuenow", "500");
@@ -272,23 +265,20 @@ test.describe("New Task panel layout", () => {
     await expect(handle).toHaveAttribute("aria-valuenow", "320");
     await expect(handle).toHaveAttribute("aria-valuemax", "320");
     await page.setViewportSize(full);
-    await expect(handle).toHaveAttribute("aria-valuenow", "384");
+    await expect(handle).toHaveAttribute("aria-valuenow", "352");
   });
 
-  test("the panel collapses to the rail and back without losing the draft, and stays collapsed after a reload", async ({ page, freshBackend }) => {
+  test("the form keeps every choice when it closes, when the panel is hidden, and across a visit to Pipelines", async ({ page, freshBackend }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
-    const projectName = `layout-rail-${randomUUID().slice(0, 8)}`;
+    const projectName = `layout-draft-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     const projectFolder = createHash("sha1").update(projectName).digest("hex").slice(0, 12);
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
-    const projects = panel.getByTestId("select-projects-button");
-    await expect(projects).toContainText(projectFolder);
+    await expect(panel.getByTestId("select-projects-button")).toContainText(projectFolder);
 
-    // A draft spread over every part of the form: the text fields, the Task section's Type, and
-    // the Agent section's picks (which live in useTaskLaunch, not in the unmounted children).
-    const title = `rail ${randomUUID().slice(0, 8)}`;
+    const title = `draft ${randomUUID().slice(0, 8)}`;
     await fillNewTask(page, { title, prompt: "keep this prompt" });
     // Every pick below differs from its default, so getting it back can't be a reset.
     await expectTaskType(panel, "Task");
@@ -300,36 +290,43 @@ test.describe("New Task panel layout", () => {
     await pickTaskType(panel, "Bug");
     await pickModel(panel, "opus-6");
     await setPrimaryMode(panel, "plan");
+    await openMore(panel, "workspace");
+    await panel.getByTestId("branch-name-input").fill("my/branch");
 
-    const toggle = panel.getByRole("button", { name: "Collapse new task panel", exact: true });
-    await toggle.click();
-    // The rail: 44 px, no form fields and no resize handle (nothing to drop into or drag).
-    const expandToggle = panel.getByRole("button", { name: "Expand new task panel", exact: true });
-    await expect(expandToggle).toHaveAttribute("aria-expanded", "false");
-    await expect(panel.getByPlaceholder("Short description")).toHaveCount(0);
-    await expect(panel.getByTestId("new-task-panel-resize")).toHaveCount(0);
-    await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(44);
+    const expectKept = async () => {
+      await expect(panel.getByPlaceholder("Short description")).toHaveValue(title);
+      await expect(panel.getByTestId("prompt-textarea")).toHaveValue("keep this prompt");
+      await expect(panel.getByTestId("select-projects-button")).toContainText(projectFolder);
+      await expect(panel.getByTestId("branch-name-input")).toHaveValue("my/branch");
+      await expectTaskType(panel, "Bug");
+      await expectModel(panel, "opus-6");
+      await expectPrimaryMode(panel, "plan");
+    };
 
-    // The rail's own "New task" button brings the whole draft back at the default width.
-    await panel.getByRole("button", { name: "New task", exact: true }).click();
-    await expect(panel.getByRole("button", { name: "Collapse new task panel", exact: true })).toHaveAttribute("aria-expanded", "true");
-    await expect(panel.getByPlaceholder("Short description")).toHaveValue(title);
-    await expect(panel.getByTestId("prompt-textarea")).toHaveValue("keep this prompt");
-    await expect(projects).toContainText(projectFolder);
-    await expectTaskType(panel, "Bug");
-    await expectModel(panel, "opus-6");
-    await expectPrimaryMode(panel, "plan");
-    await expect(panel.getByTestId("new-task-panel-resize")).toHaveAttribute("aria-valuenow", "384");
-    await expect.poll(async () => Math.round((await panel.boundingBox())!.width)).toBe(384);
+    await closeNewTask(page);
+    await openNewTask(page);
+    await expectKept();
 
-    // Collapsed is remembered across a reload; the header toggle expands it again.
-    await panel.getByRole("button", { name: "Collapse new task panel", exact: true }).click();
-    await expect(expandToggle).toHaveAttribute("aria-expanded", "false");
+    // The Pipelines page and back: the form is still open.
+    await page.getByTestId("pipelines-button").click();
+    await expect(page.getByTestId("pipelines-page")).toBeVisible();
+    await page.getByTestId("pipelines-back").click();
+    await expect(panel).toBeVisible();
+    await expectKept();
+
+    // Hidden, the panel is a 44 px rail; opening it again brings the draft back.
+    await page.getByRole("button", { name: "Collapse tasks panel", exact: true }).click();
+    await expect(panel).toHaveCount(0);
+    await expect(page.getByTestId("tasks-panel-resize")).toHaveCount(0);
+    await expect.poll(async () => Math.round((await page.getByTestId("tasks-panel").boundingBox())!.width)).toBe(44);
+    await page.getByTestId("tasks-panel").getByRole("button", { name: "Tasks", exact: true }).click();
+    await expectKept();
+
+    // Hidden is remembered across a reload.
+    await page.getByRole("button", { name: "Collapse tasks panel", exact: true }).click();
     await page.reload();
-    await expect(expandToggle).toHaveAttribute("aria-expanded", "false", { timeout: 20_000 });
-    await expect(panel.getByPlaceholder("Short description")).toHaveCount(0);
-    await expandToggle.click();
-    await expect(panel.getByPlaceholder("Short description")).toBeVisible();
+    await page.getByRole("button", { name: "Expand tasks panel", exact: true }).click();
+    await expect(page.getByTestId("tasks-panel-resize")).toBeVisible();
   });
 
   test("a picker opened before its rows load grows to show them when they arrive", async ({ page, freshBackend }) => {
@@ -342,10 +339,10 @@ test.describe("New Task panel layout", () => {
       if (route.request().method() === "GET") await gate;
       await route.continue();
     });
-    const panel = newTaskPanel(page);
     const pop = page.getByTestId("launch-harness-picker-popover");
     try {
       await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
+      const panel = await openNewTask(page);
       await harnessPicker(panel).click();
       await expect(pop).toBeVisible();
       // Opened small: the rows haven't arrived (an empty state, or a fallback row).

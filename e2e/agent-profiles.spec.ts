@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for docs/plans/agent-profiles.md — reusable "Agents" launch
@@ -113,7 +114,7 @@ function auth(backend: E2EBackend): { authorization: string } {
 // ---- Locator helpers (mirror e2e/at-file-autocomplete.spec.ts / e2e/tagged-user-messages.spec.ts) ----
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -121,7 +122,7 @@ function runPanel(page: Page): Locator {
 }
 
 function boardCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 async function openTask(page: Page, title: string): Promise<Locator> {
@@ -384,7 +385,7 @@ test.describe("agent profiles", () => {
     profileId = await getProfileIdByName(request, backend, PROFILE_NAME);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
 
     const title = `agent-profile-launch ${randomUUID()}`;
     await form.getByPlaceholder("Short description").fill(title);
@@ -634,7 +635,7 @@ test.describe("agent profiles", () => {
       .toBe(true);
 
     // New Task picker no longer lists it.
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const picker = form.getByTestId("agent-profile-picker");
     await picker.getByTestId("agent-profile-picker-trigger").click();
     await expect(page.getByTestId("agent-profile-picker-popover")).toBeVisible();

@@ -845,7 +845,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
       <div className="flex h-full w-full flex-col items-center justify-center gap-3 text-sm text-danger">
         <p>{loadError}</p>
         <Button type="button" variant="outline" size="sm" onClick={onBack}>
-          Back to board
+          Back to tasks
         </Button>
       </div>
     );
@@ -889,13 +889,13 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
         data-testid="pipeline-run-header"
         className="flex h-12 shrink-0 items-center gap-3 border-b border-border bg-card px-3"
       >
-        <Tooltip label="Back to board">
+        <Tooltip label="Back to tasks">
           <Button
             type="button"
             variant="ghost"
             size="icon"
             data-testid="pipeline-run-back"
-            aria-label="Back to board"
+            aria-label="Back to tasks"
             onClick={onBack}
             className="size-8 shrink-0"
           >

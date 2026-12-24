@@ -12,6 +12,7 @@ import {
   removeLimitStates,
   seedLimitState,
 } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * Switching accounts inside a stack (TT11, SC9): the RunPanel picker is limited
@@ -282,7 +283,8 @@ test.describe("stack account switching (shared backend)", () => {
     const tag = `hint-${Date.now()}`;
     const { a } = await trainOn(backend, tag, { shared: true });
     await gotoApp(page, backend.bootBase);
-    const form = page.locator("aside").first();
+    await openNewTask(page);
+    const form = page.getByTestId("new-task-panel");
     await pickAccount(form, a);
     // Healthy primary: no hint.
     await expect(form.getByTestId("launch-stack-fallback-hint")).toHaveCount(0);
@@ -298,6 +300,7 @@ test.describe("stack account switching (shared backend)", () => {
     expect(patch.status).toBe(200);
     await page.reload();
     await expect(headerSettingsButton(page)).toBeVisible();
+    await openNewTask(page);
     await pickAccount(form, a);
     const hint = form.getByTestId("launch-stack-fallback-hint");
     await expect(hint).toBeVisible();

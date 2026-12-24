@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { AgentModelMap } from "@/lib/api";
 import { promptByteOverage } from "../../../shared/prompt-limits.ts";
 import { composeLaunchPrompt } from "../../../shared/agent-profile.ts";
@@ -8,8 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Notice } from "@/components/ui/notice";
-import { ResizeHandle } from "@/components/ui/resize-handle";
-import { crewFolderChoices, listedFirst } from "@/lib/crews";
+import { crewFolderChoices, listedFirst, startSelection } from "@/lib/crews";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_TASK_TYPE,
@@ -24,7 +23,9 @@ import {
 import type { Crew } from "../../../shared/crew.ts";
 import { SelectProjectsDialog } from "./SelectProjectsDialog";
 import { useProjectSelection } from "./ProjectSelection";
-import { repositoryFileScopes } from "@/lib/repo-selection";
+import { modeForPrimary } from "@/lib/launch-state";
+import type { LeftPicks } from "@/lib/use-task-launch";
+import { repositoryFileScopes, type RepoSelection } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
 import { TaskTypePicker } from "./TaskTypePicker";
 import { captureDroppedOrPastedItems } from "./ReferencesPicker";
@@ -35,22 +36,8 @@ import { useWorktreeOptions } from "./WorktreeOptions";
 import { TaskLaunchPickers, useTaskLaunch } from "./TaskLaunchPickers";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { LaunchFooter } from "./LaunchFooter";
-import { launchGate, modeForPrimary, submitPicks } from "@/lib/launch-state";
+import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
-import {
-  NEW_TASK_PANEL_COLLAPSED_KEY,
-  readCollapsed,
-  writeCollapsed,
-} from "@/lib/panel-collapse";
-import {
-  NEW_TASK_PANEL_DEFAULT_WIDTH,
-  NEW_TASK_PANEL_MAX_WIDTH,
-  NEW_TASK_PANEL_MIN_BOARD_WIDTH,
-  NEW_TASK_PANEL_MIN_WIDTH,
-  clampNewTaskPanelWidth,
-  readNewTaskPanelWidth,
-  writeNewTaskPanelWidth,
-} from "@/lib/panel-width";
 
 export interface NewTaskFocusRequest {
   target: "project" | "title";
@@ -128,84 +115,71 @@ export interface NewTaskFormProps {
    *  at boot; this prop backs the picker's manual ↻ button for "I just ran
    *  fx login, check now". */
   onRefreshModels: (harnessId?: string) => Promise<void>;
-  /** A fresh object for each checklist click, including repeated requests. */
+  /** What the form opens on: its folder picker or its Title. A fresh object for
+   *  each press, so a repeated one counts again. */
   focusRequest?: NewTaskFocusRequest;
-  /** The v2 project the task will belong to: it offers the project's folders,
-   *  and what is attached to it first. */
-  crew?: Crew | null;
-  /** Given where the form stands in another panel (the project screen's Tasks):
-   *  it fills that panel, with a close button instead of its own edge. */
-  onClose?: () => void;
+  /** The project the task will belong to: it offers the project's folders, and
+   *  what is attached to it first. Null for a task without a project. */
+  crew: Crew | null;
+  /** Closes the form: it fills the Tasks panel while it is open. */
+  onClose: () => void;
 }
 
-/** What was typed and not sent, per project ("" for none): the form unmounts
- *  when its panel closes, and that must not lose a prompt. */
+/** The form as it was left, per project ("" for none). It unmounts when it is
+ *  closed and when another page opens, and none of that may lose a prompt or a
+ *  pick. */
 interface Draft {
   title: string;
   prompt: string;
   inserted: boolean;
   taskType: TaskType;
   references: TaskReference[];
+  repos: RepoSelection[];
+  worktree: { isolate: boolean; branch: string | null };
+  picks: LeftPicks | undefined;
 }
 const drafts = new Map<string, Draft>();
 
+/** What stays for the next task once one is sent: where it runs, and the
+ *  harness picks. A Plan pick, an Agent and a pipeline do not carry over. */
+const afterSubmit = (d: Draft, codeMode: string | undefined): Draft => ({
+  title: "",
+  prompt: "",
+  inserted: false,
+  taskType: DEFAULT_TASK_TYPE,
+  references: [],
+  repos: d.repos,
+  worktree: { isolate: d.worktree.isolate, branch: null },
+  picks: d.picks && { ...d.picks, mode: codeMode ?? d.picks.mode, agentProfileId: null, pipelineId: null },
+});
 
-/** Width of the collapsed icon rail. */
-const RAIL_WIDTH = 44;
+/** `registerSink` id of one of the form's two dictated fields, per project, so
+ *  late words never land in another project's draft. */
+const sinkId = (field: "prompt" | "title", draftKey: string) => `new-task-${field}:${draftKey}`;
 
-/** `registerSink` ids of the panel's two dictated fields (see the sink effect in `NewTaskForm`). */
-const NEW_TASK_PROMPT_SINK = "new-task-prompt";
-const NEW_TASK_TITLE_SINK = "new-task-title";
+/** Words that arrive after the form closed go to what it left behind. */
+function registerDraftSinks(draftKey: string): void {
+  const append = (change: (d: Draft) => Partial<Draft>) => {
+    const left = drafts.get(draftKey);
+    if (left) drafts.set(draftKey, { ...left, ...change(left) });
+  };
+  registerSink(sinkId("prompt", draftKey), (text) => append((d) => ({ prompt: d.prompt + formatTranscript(text, "prose", d.prompt) })));
+  registerSink(sinkId("title", draftKey), (text) => append((d) => ({ title: d.title + formatTranscript(text, "title", d.title) })));
+}
 
-export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSettingsAgents, onOpenPipelines, agentModels, harnessModels, onRefreshModels, focusRequest, crew = null, onClose }: NewTaskFormProps) {
-  // Collapsed = thin icon rail; the board's `flex-1` <main> takes the freed
-  // width on its own. Seeded synchronously from localStorage (lazy initial
-  // state) so a restart repaints in the state the user left it in — an async
-  // read would flash the full-width sidebar first.
-  const [collapsed, setCollapsed] = useState(() =>
-    readCollapsed(NEW_TASK_PANEL_COLLAPSED_KEY),
-  );
-  useEffect(() => {
-    writeCollapsed(NEW_TASK_PANEL_COLLAPSED_KEY, collapsed);
-  }, [collapsed]);
-  // Inside another panel there is no edge to fold to.
-  const folded = collapsed && !onClose;
-  // Resizable width (320–560, default 384), read synchronously for the same
-  // reason as `collapsed`. `resizing` turns the width transition off while a
-  // drag is in flight, so the panel follows the pointer without lag.
-  // The width the user chose (stored, dragged or reset to), limited only to the panel's own
-  // 320-560 range: a smaller window clamps what is shown, never this, so widening the window
-  // again gives the chosen width back, even in a session that started narrow.
-  const [storedWidth] = useState(() => readNewTaskPanelWidth(Number.POSITIVE_INFINITY));
-  const preferredWidth = useRef(storedWidth);
-  const [width, setWidth] = useState(() =>
-    clampNewTaskPanelWidth(storedWidth, typeof window === "undefined" ? 1440 : window.innerWidth),
-  );
-  const [resizing, setResizing] = useState(false);
-  useEffect(() => {
-    // A smaller window re-clamps the panel so the board keeps its room.
-    const onResize = () => setWidth(clampNewTaskPanelWidth(preferredWidth.current, window.innerWidth));
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSettingsAgents, onOpenPipelines, agentModels, harnessModels, onRefreshModels, focusRequest, crew, onClose }: NewTaskFormProps) {
   const asideRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const [choosingProject, setChoosingProject] = useState(false);
   const [spotlight, setSpotlight] = useState(false);
   const spotlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Ignore a stale request when the form remounts.
-  const previousRequest = useRef(focusRequest);
   useEffect(() => {
-    if (previousRequest.current === focusRequest) return;
-    previousRequest.current = focusRequest;
     if (!focusRequest) return;
-    setCollapsed(false);
     if (focusRequest.target === "project") {
       setChoosingProject(true);
       return;
     }
-    // Expansion may need a paint before the Title input exists/lays out —
-    // defer the focus by a frame (same idiom as RunPanel's post-open focus).
+    // Defer the focus by a frame (same idiom as RunPanel's post-open focus).
     requestAnimationFrame(() => {
       titleRef.current?.focus();
     });
@@ -213,6 +187,10 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     setSpotlight(true);
     spotlightTimeoutRef.current = setTimeout(() => setSpotlight(false), 1600);
   }, [focusRequest]);
+  // Ready to type: the button that opened the form is gone with the list.
+  useEffect(() => {
+    if (document.activeElement === document.body) titleRef.current?.focus();
+  }, []);
   useEffect(() => {
     return () => {
       if (spotlightTimeoutRef.current) clearTimeout(spotlightTimeoutRef.current);
@@ -239,6 +217,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // harness refresh and the SSE-driven catalog updates keep reaching it.
   const launchState = useTaskLaunch(true, {
     withPipelines: true,
+    restore: saved?.picks,
     source: { harnesses, agents, stacks, agentModels, harnessModels, refreshModels: onRefreshModels },
   });
   // What is attached to the project comes first in the pickers; the rest stays
@@ -255,23 +234,31 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // OS cwd / home is NOT auto-added as a project. `autoSelect` then promotes
   // the most-recently-added project once the list resolves, so a returning user
   // lands on their previous project without an extra click. After a submit the
-  // selection (and every chosen ref) is kept for the next task.
+  // selection (and every chosen ref) is kept for the next task (`afterSubmit`).
   const { repos, setRepos, workdir, multiRepo } = useProjectSelection({
     autoSelect: crew === null,
-    initial: crew === null ? [] : crewFolderChoices(crew).slice(0, 1),
+    initial: startSelection(crew, saved?.repos ?? []),
   });
   const choices = useMemo(() => (crew === null ? undefined : crewFolderChoices(crew)), [crew]);
   // Owns the isolate toggle (forced for 2+) and the branch-name field state —
   // see `WorktreeOptions.tsx`. Declared before the `fileScope` memo below, which
   // reads `wt.effectiveIsolate`.
-  const wt = useWorktreeOptions({ workdir, title, taskType, forceIsolate: multiRepo });
+  const wt = useWorktreeOptions({ workdir, title, taskType, forceIsolate: multiRepo, initial: saved?.worktree });
   const [references, setReferences] = useState<TaskReference[]>(saved?.references ?? []);
   const draft = useRef<Draft | null>(null);
-  draft.current = { title, prompt, inserted: insertedTextRef.current, taskType, references };
+  const sent = useRef(false);
+  if (!sent.current) draft.current = {
+    title,
+    prompt,
+    inserted: insertedTextRef.current,
+    taskType,
+    references,
+    repos,
+    worktree: { isolate: wt.isolate, branch: wt.branchDirty ? wt.branchOverride : null },
+    picks: launch.picks ?? saved?.picks,
+  };
   useEffect(() => () => {
-    const left = draft.current;
-    if (left && (left.title || left.prompt || left.references.length > 0)) drafts.set(draftKey, left);
-    else drafts.delete(draftKey);
+    if (draft.current) drafts.set(draftKey, draft.current);
   }, [draftKey]);
   const [dragging, setDragging] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -300,23 +287,22 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // `capture` seam doc for why this needs real `useState` dispatchers.
   const capture = usePromptCapture({ textareaRef: promptRef, setPrompt, setReferences });
 
-  // Voice dictation (docs/plans/agetor-whisper.md T10, §7.2). The panel's
-  // fields unmount while it is collapsed but their state lives here, so a
-  // recording that is still running or transcribing when the user collapses it
-  // is delivered through these two sinks: the same formatting typing at the end
-  // of the field would get (`formatTranscript`), through the form's own setters.
+  // Voice dictation (docs/plans/agetor-whisper.md T10, §7.2): the same
+  // formatting typing at the end of the field would get (`formatTranscript`),
+  // through the form's own setters.
   useEffect(() => {
-    const unregisterPrompt = registerSink(NEW_TASK_PROMPT_SINK, (text) =>
+    const unregisterPrompt = registerSink(sinkId("prompt", draftKey), (text) =>
       setPrompt((cur) => cur + formatTranscript(text, "prose", cur)),
     );
-    const unregisterTitle = registerSink(NEW_TASK_TITLE_SINK, (text) =>
+    const unregisterTitle = registerSink(sinkId("title", draftKey), (text) =>
       setTitle((cur) => cur + formatTranscript(text, "title", cur)),
     );
     return () => {
       unregisterPrompt();
       unregisterTitle();
+      registerDraftSinks(draftKey);
     };
-  }, []);
+  }, [draftKey]);
   // The project's names the model is primed with (D10): each selected
   // repository's folder name and the base branch picked for it. The composer
   // adds the `@` file names itself.
@@ -325,12 +311,12 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     [repos],
   );
   const promptDictation = useMemo(
-    () => ({ sinkId: NEW_TASK_PROMPT_SINK, projectWords }),
-    [projectWords],
+    () => ({ sinkId: sinkId("prompt", draftKey), projectWords }),
+    [projectWords, draftKey],
   );
   const titleDictate = useMemo(
-    () => ({ kind: "title" as const, sinkId: NEW_TASK_TITLE_SINK, projectWords }),
-    [projectWords],
+    () => ({ kind: "title" as const, sinkId: sinkId("title", draftKey), projectWords }),
+    [projectWords, draftKey],
   );
 
   // The label the overage warning and the Run gate name: the harness a launch
@@ -414,54 +400,18 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     // those aren't the user's manual picks, and there's no "last used profile"
     // or "last used pipeline" preference (plan D12).
     launch.rememberPicks();
-    setTitle("");
-    onPromptChange("");
-    setReferences([]);
-    capture.clearDropHint();
-    wt.resetAfterSubmit();
-    // The project selection and its per-project refs stay for the next task.
-    launch.setAgentProfileId(null);
-    launch.setPipelineId(null);
-    // A launch always starts in Code: a Plan pick (it sits behind More options)
-    // does not carry over to the next task.
-    const codeMode = modeForPrimary(launch.kind, launch.mode, "code", launch.codeMode);
-    if (codeMode) launch.setMode(codeMode);
-    // Sent: nothing is left to keep when closing unmounts the form.
-    draft.current = null;
-    onClose?.();
-    // Keep the selection, `model`, `effort` and the code variant set on purpose —
-    // the next task should default to the same projects + picks the user just used.
+    if (draft.current) draft.current = afterSubmit(draft.current, modeForPrimary(launch.kind, launch.mode, "code", launch.codeMode) ?? undefined);
+    sent.current = true;
+    onClose();
   };
 
   // Cmd/Ctrl+Enter runs the task from anywhere inside the panel.
   useSubmitShortcut(asideRef, () => submit({ start: true }), gate.canRun);
 
-  const onResizeChange = useCallback((w: number) => {
-    setResizing(true);
-    setWidth(w);
-  }, []);
-  const onResizeCommit = useCallback((w: number) => {
-    setResizing(false);
-    preferredWidth.current = w;
-    setWidth(w);
-    writeNewTaskPanelWidth(w);
-  }, []);
-  const onResizeReset = useCallback(() => {
-    preferredWidth.current = NEW_TASK_PANEL_DEFAULT_WIDTH;
-    // Shown within the window like every other width; the saved one is the plain default.
-    setWidth(clampNewTaskPanelWidth(NEW_TASK_PANEL_DEFAULT_WIDTH, window.innerWidth));
-    writeNewTaskPanelWidth(NEW_TASK_PANEL_DEFAULT_WIDTH);
-  }, []);
-
   // Sidebar-wide drag/drop — anything dropped on the form (not just the
   // ReferencesPicker) gets added to the references list. The inner picker
   // also accepts drops and calls e.stopPropagation, so we don't double up.
-  // While collapsed there is no references list (or prompt caret) on screen to
-  // drop into, so the rail is not a drop target: we skip preventDefault, the
-  // browser keeps its "no drop" cursor, and the drop falls through instead of
-  // silently swallowing the user's file. Expand first, then drop.
   const onAsideDragOver = (e: React.DragEvent) => {
-    if (folded) return;
     if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
     setDragging(true);
@@ -470,7 +420,6 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     if (e.currentTarget === e.target) setDragging(false);
   };
   const onAsideDrop = async (e: React.DragEvent) => {
-    if (folded) return;
     e.preventDefault();
     setDragging(false);
     capture.clearDropHint();
@@ -478,8 +427,6 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     const result = await captureDroppedOrPastedItems(dt, { kind: "drop" });
     capture.handleResult(result);
   };
-
-  const panelWidth = folded ? RAIL_WIDTH : width;
 
   return (
     <aside
@@ -489,26 +436,17 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       onDragOver={onAsideDragOver}
       onDragLeave={onAsideDragLeave}
       onDrop={onAsideDrop}
-      style={onClose ? undefined : { width: panelWidth }}
       className={cn(
-        // Width is the only animated property — <main> next door is flex-1,
-        // so the board reclaims the space in the same frame with no resize
-        // logic on that side. Off while dragging the resize handle.
-        "relative flex h-full flex-col bg-card text-card-foreground",
-        !onClose && "shrink-0 border-r border-border/60",
-        !resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        // `!folded` is belt-and-braces: onAsideDragOver already refuses to
-        // arm `dragging` on the rail, this also drops a stale ring if the
-        // panel is collapsed while one is showing.
-        dragging && !folded && "ring-2 ring-inset ring-primary",
+        "flex h-full flex-col bg-card text-card-foreground",
+        dragging && "ring-2 ring-inset ring-primary",
         // Onboarding "look here" highlight — independent of the drag ring
         // above; the two conditions aren't expected to overlap in practice
         // (drag requires the panel already focused/visible by the user).
         spotlight && "ring-2 ring-info",
       )}
     >
-      {/* Workspace unmounts its controls when collapsed. Keep the onboarding
-          picker independent of that preference and share the form selection. */}
+      {/* The Workspace section unmounts its controls when folded: the picker
+          onboarding opens is independent of it and shares the selection. */}
       {choosingProject && (
         <SelectProjectsDialog
           open
@@ -519,141 +457,82 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
           choices={choices}
         />
       )}
-      {/* VS Code-style collapse control: straddles the border between the
-          sidebar and the board (half of it overhangs into the board's p-4
-          gutter, so it never covers a card). z-20 keeps it above the board and
-          the resize handle (z-10), and below dialogs/overlays (z-50). top-3
-          centers it on the 44px header row ("New task" title). */}
-      {!onClose && <button
-        type="button"
-        onClick={() => setCollapsed((c) => !c)}
-        aria-expanded={!collapsed}
-        aria-label={collapsed ? "Expand new task panel" : "Collapse new task panel"}
-        title={collapsed ? "Expand new task panel" : "Collapse new task panel"}
-        className="absolute -right-2.5 top-3 z-20 flex size-5 items-center justify-center rounded-full border border-border/60 bg-card text-muted-foreground shadow-sm transition-colors hover:bg-accent hover:text-foreground"
-      >
-        {collapsed
-          ? <ChevronRight className="size-3.5" />
-          : <ChevronLeft className="size-3.5" />}
-      </button>}
+      <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-3">
+        <div className="flex items-center gap-1.5">
+          <h2 className="text-sm font-semibold">New task</h2>
+          <InfoTip
+            label="How these fields fit together"
+            text="A task is a unit of agent work. Type, Title and Prompt say what to do. Repos and folders, Branch and Isolate say where — with Isolate on, work happens on a fresh branch in a separate worktree, so your checkout stays clean. Pipeline, Agent, Harness, Model and Effort pick which agent runs it; Mode (under More options) starts in Code. Defaults are sensible — a title, a prompt and a repository or folder are enough to start."
+          />
+        </div>
+        <Button size="icon" variant="ghost" className="-my-1.5 size-7" aria-label="Close new task" title="Close" onClick={onClose}>
+          <X className="size-4" />
+        </Button>
+      </div>
 
-      {!folded && !onClose && (
-        <ResizeHandle
-          testId="new-task-panel-resize"
-          label="Resize new task panel"
-          value={width}
-          min={NEW_TASK_PANEL_MIN_WIDTH}
-          max={Math.max(NEW_TASK_PANEL_MIN_WIDTH, Math.min(NEW_TASK_PANEL_MAX_WIDTH, (typeof window === "undefined" ? 1440 : window.innerWidth) - NEW_TASK_PANEL_MIN_BOARD_WIDTH))}
-          onChange={onResizeChange}
-          onCommit={onResizeCommit}
-          onReset={onResizeReset}
+      <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
+        <TaskTypePicker value={taskType} onChange={setTaskType} />
+
+        <Field controlId="launch-title">
+          <FieldLabel>Title</FieldLabel>
+          <Input
+            id="launch-title"
+            ref={titleRef}
+            placeholder="Short description"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            dictate={titleDictate}
+          />
+        </Field>
+
+        <PromptComposer
+          value={prompt}
+          extensionPickerVariant="launch"
+          firstSkills={crew?.skills}
+          onChange={onPromptChange}
+          onTextInserted={noteTextInserted}
+          agent={launch.effectiveAgent}
+          references={references}
+          onReferencesChange={setReferences}
+          fileScope={fileScope}
+          fileScopes={fileScopes}
+          textareaRef={promptRef}
+          capture={capture}
+          dictation={promptDictation}
+          startingFolder={workdir || undefined}
+          footer={promptOverage && (
+            <Notice tone="warning">
+              This prompt is {Math.ceil(promptOverage.bytes / 1024)} KB — {overageLabel}'s
+              one-shot launch caps prompts at {Math.floor(promptOverage.limit / 1024)} KB. Pick
+              another harness or trim the prompt.
+            </Notice>
+          )}
         />
-      )}
 
-      {/* Clip layer: the contents keep their natural width (rail / form) and get
-          cut off by this box while the aside's width animates, instead of
-          reflowing every field through 200ms of intermediate widths. It can't
-          live on the <aside> itself — that would clip the toggle button's overhang. */}
-      <div className="min-h-0 flex-1 overflow-hidden">
-        {folded ? (
-          /* Icon rail. Deliberately a plain vertical stack: future quick-action
-             icon buttons get appended below the label without touching any of
-             the collapse plumbing. The form itself is unmounted rather than
-             squeezed — every field's state lives in this component (not its
-             children), so nothing the user typed is lost while collapsed. */
-          <div className="flex h-full w-11 flex-col items-center gap-2 py-3">
-            <button
-              type="button"
-              onClick={() => setCollapsed(false)}
-              title="Expand new task panel"
-              className="rounded-md px-1 py-2 text-2xs font-semibold tracking-wide text-muted-foreground transition-colors [writing-mode:vertical-rl] hover:text-foreground"
-            >
-              New task
-            </button>
-          </div>
-        ) : (
-          <div className="flex h-full flex-col" style={onClose ? undefined : { width }}>
-            <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-3">
-              <div className="flex items-center gap-1.5">
-                <h2 className="text-sm font-semibold">New task</h2>
-                <InfoTip
-                  label="How these fields fit together"
-                  text="A task is a unit of agent work. Type, Title and Prompt say what to do. Repos and folders, Branch and Isolate say where — with Isolate on, work happens on a fresh branch in a separate worktree, so your checkout stays clean. Pipeline, Agent, Harness, Model and Effort pick which agent runs it; Mode (under More options) starts in Code. Defaults are sensible — a title, a prompt and a repository or folder are enough to start."
-                />
-              </div>
-              {onClose && (
-                <Button size="icon" variant="ghost" className="-my-1.5 size-7" aria-label="Close new task" title="Close" onClick={onClose}>
-                  <X className="size-4" />
-                </Button>
-              )}
-            </div>
+        {/* One Select Projects control for the whole project/branch
+            section: Projects → per-project Branch rows → Isolate →
+            (More options) Branch name. */}
+        <WorkspaceSection surface="panel" state={wt} repos={repos} onReposChange={setRepos} choices={choices} />
 
-            <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
-              <TaskTypePicker value={taskType} onChange={setTaskType} />
+        {/* "One selection" (plan D1/D5): a picked pipeline replaces the
+            profile picker AND the manual harness/mode/model/effort block
+            with a summary card; a picked profile replaces the manual
+            block with its own card. */}
+        <TaskLaunchPickers
+          launch={launch}
+          layout="sections"
+          surface="panel"
+          onManageProfiles={() => onOpenSettingsAgents()}
+          onManagePipelines={onOpenPipelines}
+        />
+      </div>
 
-              <Field controlId="launch-title">
-                <FieldLabel>Title</FieldLabel>
-                <Input
-                  id="launch-title"
-                  ref={titleRef}
-                  placeholder="Short description"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  dictate={titleDictate}
-                />
-              </Field>
-
-              <PromptComposer
-                value={prompt}
-                extensionPickerVariant="launch"
-                firstSkills={crew?.skills}
-                onChange={onPromptChange}
-                onTextInserted={noteTextInserted}
-                agent={launch.effectiveAgent}
-                references={references}
-                onReferencesChange={setReferences}
-                fileScope={fileScope}
-                fileScopes={fileScopes}
-                textareaRef={promptRef}
-                capture={capture}
-                dictation={promptDictation}
-                startingFolder={workdir || undefined}
-                footer={promptOverage && (
-                  <Notice tone="warning">
-                    This prompt is {Math.ceil(promptOverage.bytes / 1024)} KB — {overageLabel}'s
-                    one-shot launch caps prompts at {Math.floor(promptOverage.limit / 1024)} KB. Pick
-                    another harness or trim the prompt.
-                  </Notice>
-                )}
-              />
-
-              {/* One Select Projects control for the whole project/branch
-                  section: Projects → per-project Branch rows → Isolate →
-                  (More options) Branch name. */}
-              <WorkspaceSection surface="panel" state={wt} repos={repos} onReposChange={setRepos} choices={choices} />
-
-              {/* "One selection" (plan D1/D5): a picked pipeline replaces the
-                  profile picker AND the manual harness/mode/model/effort block
-                  with a summary card; a picked profile replaces the manual
-                  block with its own card. */}
-              <TaskLaunchPickers
-                launch={launch}
-                layout="sections"
-                surface="panel"
-                onManageProfiles={() => onOpenSettingsAgents()}
-                onManagePipelines={onOpenPipelines}
-              />
-            </div>
-
-            <div className="shrink-0 border-t border-border/60 px-4 py-3">
-              <LaunchFooter
-                primary={{ label: "Run task", onClick: () => submit({ start: true }), disabled: !gate.canRun, testId: "launch-run" }}
-                secondary={{ label: "Add to backlog", onClick: () => submit({ start: false }), disabled: !gate.canBacklog, testId: "launch-backlog" }}
-                reason={gate.runBlockedReason}
-              />
-            </div>
-          </div>
-        )}
+      <div className="shrink-0 border-t border-border/60 px-4 py-3">
+        <LaunchFooter
+          primary={{ label: "Run task", onClick: () => submit({ start: true }), disabled: !gate.canRun, testId: "launch-run" }}
+          secondary={{ label: "Add to backlog", onClick: () => submit({ start: false }), disabled: !gate.canBacklog, testId: "launch-backlog" }}
+          reason={gate.runBlockedReason}
+        />
       </div>
     </aside>
   );

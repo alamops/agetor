@@ -3,20 +3,21 @@ import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, openSettingsGeneral, seedHarnessUsage } from "./helpers";
 import type { HarnessQuota } from "../src/shared/types.ts";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for the Cmd/Ctrl+F board-search-focus feature
  * (docs/plans/cmd-f-board-search-focus.md, TT2). Pressing the platform find
  * chord — Meta+F on Mac, Ctrl+F elsewhere, `isFindShortcut` in
  * `src/mainview/lib/find-shortcut.ts` — while no task details panel is open
- * focuses the kanban board's free-text search box
+ * opens and focuses the free-text search box of the Tasks panel
  * (`src/mainview/components/kanban/KanbanFilters.tsx`, `aria-label="Search
  * tasks"`) and selects its contents; while a task's panel is open, the
  * panel's own Cmd/Ctrl+F (`src/mainview/components/kanban/RunPanel.tsx`
  * ~line 1637) owns the chord instead and opens its message-search bar
  * (`aria-label="Search messages"`); modal dialogs and non-escape-only
- * popovers outrank both, per `FIND_SHORTCUT_BLOCKING_LAYERS`. See
- * `App.tsx` ~line 640 for the board-side listener.
+ * popovers outrank both, per `FIND_SHORTCUT_BLOCKING_LAYERS`. The panel's
+ * listener is in `ProjectTasks.tsx`.
  *
  * Modeled on `e2e/font-size.spec.ts`'s harness (real Chromium against the
  * real webview + a per-worker headless Bun backend, `e2e/fixtures.ts`) and
@@ -104,9 +105,9 @@ async function createAndStartFakeClaudeTask(
   return task;
 }
 
-/** The New Task sidebar — always the first `<aside>` in DOM order. */
+/** The New task form. */
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** The run panel's slide-over `<aside>` — the later one in DOM order once a
@@ -132,7 +133,7 @@ async function openTask(page: Page, title: string): Promise<Locator> {
  *  several of the panel's own layers claim first (knowledge gotcha #2) — and
  *  waits for the exit transition to have actually started before returning,
  *  so a chord pressed right after this call is guaranteed to land while the
- *  board (not the panel) owns it. The backdrop button is `fixed inset-0`
+ *  task list (not the panel) owns it. The backdrop button is `fixed inset-0`
  *  (covers the whole viewport), so Playwright's default click point (the
  *  element's bounding-box center) can land underneath the panel `<aside>`
  *  itself — which sits on top in stacking order and intercepts the click —
@@ -146,7 +147,7 @@ async function closeTaskPanel(page: Page): Promise<void> {
   // The panel slides out (`translate-x-full`) and then UNMOUNTS once its exit
   // animation ends (`if (!mountedTask) return null` in RunPanel) — its
   // backdrop button goes with it, and `runPanel()`'s `aside.last()` then
-  // resolves to the New Task sidebar. A bare class check races that unmount
+  // resolves to the Tasks panel. A bare class check races that unmount
   // under load, so "closed" is either state: sliding out, or gone.
   await expect
     .poll(
@@ -174,10 +175,10 @@ async function pressFindChord(page: Page, mod: "Meta" | "Control"): Promise<void
   await page.keyboard.press(`${mod}+KeyF`);
 }
 
-/** The board's free-text filter box (`KanbanFilters.tsx`) — located by its
+/** The Tasks panel's free-text filter box (`KanbanFilters.tsx`) — located by its
  *  accessible name, which also doubles as the stable e2e locator the plan
  *  calls for. */
-function boardSearchBox(page: Page): Locator {
+function searchBox(page: Page): Locator {
   return page.getByRole("textbox", { name: "Search tasks" });
 }
 
@@ -191,22 +192,24 @@ function activeElementSelectionRange(page: Page): Promise<[number | null, number
   });
 }
 
-test.describe("board search: Cmd/Ctrl+F focus", () => {
-  test("(a) bare board: the chord focuses the search box and selects its existing text", async ({
+test.describe("task search: Cmd/Ctrl+F focus", () => {
+  test("(a) no task open: the chord focuses the search box and selects its existing text", async ({
     page,
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const box = boardSearchBox(page);
-
+    const box = searchBox(page);
+    const mod = await shortcutModifier(page);
+    // The search is folded away until it is asked for.
+    await expect(box).toHaveCount(0);
+    await pressFindChord(page, mod);
+    await expect(box).toBeFocused();
     await box.fill("hello");
-    // Drop focus off the box onto neutral board chrome before pressing the
-    // chord, so the assertion below proves the chord itself re-focuses it
-    // rather than it having never lost focus.
-    await page.locator("main").click();
+    // Drop focus off the box before pressing the chord again, so the
+    // assertion below proves the chord itself re-focuses it.
+    await box.blur();
     await expect(box).not.toBeFocused();
 
-    const mod = await shortcutModifier(page);
     await pressFindChord(page, mod);
 
     await expect(box).toBeFocused();
@@ -214,8 +217,9 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
     await expect(box).toHaveValue("hello");
   });
 
-  test("(b) chord from the New Task prompt textarea still jumps to the board box", async ({ page, backend }) => {
+  test("(b) the chord from the New task prompt shows the list again, with its search", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     const textarea = newTaskForm(page).getByTestId("prompt-textarea");
 
     await textarea.click();
@@ -224,10 +228,11 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
     const mod = await shortcutModifier(page);
     await pressFindChord(page, mod);
 
-    await expect(boardSearchBox(page)).toBeFocused();
+    await expect(searchBox(page)).toBeFocused();
+    await expect(newTaskForm(page)).toHaveCount(0);
   });
 
-  test("(c) an open task panel owns the chord; closing it hands the chord back to the board", async ({
+  test("(c) an open task panel owns the chord; closing it hands the chord back to the task search", async ({
     page,
     request,
     backend,
@@ -244,22 +249,22 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
     const messageSearchInput = panel.getByRole("textbox", { name: "Search messages" });
     await expect(messageSearchInput).toBeVisible();
     await expect(messageSearchInput).toBeFocused();
-    await expect(boardSearchBox(page)).not.toBeFocused();
+    await expect(searchBox(page)).toHaveCount(0);
 
     await closeTaskPanel(page);
 
     await pressFindChord(page, mod);
-    await expect(boardSearchBox(page)).toBeFocused();
+    await expect(searchBox(page)).toBeFocused();
   });
 
-  test("(d) an open modal dialog blocks the chord on the board", async ({ page, backend }) => {
+  test("(d) an open modal dialog blocks the chord", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
     const dialog = await openSettingsGeneral(page);
     const mod = await shortcutModifier(page);
 
     await pressFindChord(page, mod);
 
-    await expect(boardSearchBox(page)).not.toBeFocused();
+    await expect(searchBox(page)).toHaveCount(0);
     await expect(dialog).toBeVisible();
 
     // Dialogs close on Escape (`ui/dialog.tsx`) — distinct from the run
@@ -269,9 +274,9 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
     await expect(dialog).not.toBeVisible();
   });
 
-  test("(e) Escape blurs the focused board box but keeps the typed query", async ({ page, backend }) => {
+  test("(e) Escape blurs the focused search box but keeps the typed query", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const box = boardSearchBox(page);
+    const box = searchBox(page);
     const mod = await shortcutModifier(page);
 
     await pressFindChord(page, mod);
@@ -303,13 +308,11 @@ test.describe("board search: Cmd/Ctrl+F focus", () => {
     const popover = page.getByRole("dialog", { name: "Harnesses" });
     await expect(popover).toBeVisible();
 
-    const box = boardSearchBox(page);
-    await box.fill("keep me too");
-
+    const box = searchBox(page);
     const mod = await shortcutModifier(page);
     await pressFindChord(page, mod);
-
     await expect(box).toBeFocused();
+    await box.fill("keep me too");
     await expect(popover).toBeVisible();
 
     await page.keyboard.press("Escape");

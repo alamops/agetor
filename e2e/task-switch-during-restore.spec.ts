@@ -162,13 +162,9 @@ async function openTask(page: Page, title: string): Promise<Locator> {
   return panel;
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab` (drag-handle
- *  styling unique to board cards), so this can't accidentally match text
- *  inside the run panel or a menu. Mirrors `e2e/task-context-menu.spec.ts`'s
- *  identical helper. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 /**

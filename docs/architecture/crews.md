@@ -72,20 +72,21 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 ## The screen
 
-The **Projects** button of the app bar opens it, and pressing it again goes back to the board. `App.tsx` holds it as the view `{kind: "project", crewId}`: no `crewId` is the first project, and null is **Earlier tasks**, the view of the tasks without a project. The board and this screen are the two **home** views: leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to the one that was open last (`goHome`).
+It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. It took the place of the 1.x board; where another doc says "the board", it means the tasks of this screen. `App.tsx` holds it as the view `{kind: "project", crewId}`. A null `crewId` is **Earlier tasks**, the view of the tasks without a project. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one, else on Earlier tasks (`crewToOpen`).
 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when one waits for you |
 | Middle | `ProjectMain`, `EarlierTasks` | Conversation (empty until the orchestrator exists), Setup, and Settings: the limit, archive, delete |
-| Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, on the board's own `TaskCard`. Search and the board's filters sit behind one button, and Cmd/Ctrl+F opens them |
+| Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out.
-- **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none.
+- **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none. The form closes when the task is sent, and keeps what was in it when it is closed before that.
+- **A task from a Git dialog** (an issue, a pull request) goes to a project that has its folders, the open one first, else to Earlier tasks (`crewForFolders`). An imported session goes to Earlier tasks.
 - **A waiting task** shows its place in line, and **Stop waiting** in the place of Run, on the card, in its menu and in the task panel. A queued start that failed says so on the card and in the panel.
-- **A task opens** in the run panel over the screen, and a pipeline's task on its run view, as from the board.
-- **`lib/crews.ts`** keeps the one list of projects. It is read when the screen opens and when the window gets the focus, because the command line can change it too.
+- **A task opens** in the run panel over the screen, and a pipeline's task on its run view.
+- **`lib/crews.ts`** keeps the one list of projects. It is read at launch, again every 2 s until that works, and when the window gets the focus, because the command line can change it too.
 
 ## "What it's for"
 
@@ -118,3 +119,4 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
+| `e2e/tasks-scroll-position.spec.ts`, `e2e/task-search-shortcut.spec.ts` | the Tasks panel's scroll position and its search |

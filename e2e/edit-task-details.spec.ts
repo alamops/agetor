@@ -104,33 +104,12 @@ async function deleteTask(
     .catch(() => { /* best-effort cleanup */ });
 }
 
-/** The board card for an exact title. `cursor-grab` is unique to board
- *  cards (the run panel's `<aside>` never carries it). */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
-}
-
-async function scrollCardIntoView(page: Page, title: string): Promise<void> {
-  const card = taskCard(page, title);
-  await card.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "center" }));
-  await page.evaluate(async () => {
-    const el = document.querySelector(".kanban-scroll");
-    if (!el) return;
-    let last = el.scrollLeft;
-    let stable = 0;
-    while (stable < 5) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      if (el.scrollLeft === last) stable++;
-      else {
-        stable = 0;
-        last = el.scrollLeft;
-      }
-    }
-  });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 async function openTaskMenu(page: Page, title: string): Promise<Locator> {
-  await scrollCardIntoView(page, title);
   await page.getByText(title, { exact: true }).first().click({ button: "right" });
   const menu = page.locator('[data-testid="task-context-menu"]');
   await expect(menu).toBeVisible();
@@ -247,7 +226,6 @@ test.describe("edit task details in the backlog", () => {
     const task = await createTask(request, backend, { title, prompt });
     try {
       await gotoApp(page, backend.bootBase);
-      await scrollCardIntoView(page, title);
       await page.getByText(title, { exact: true }).first().click();
 
       const panel = page.locator("aside").last();

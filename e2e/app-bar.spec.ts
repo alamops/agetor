@@ -13,6 +13,7 @@ import {
   seedLimitState,
 } from "./helpers";
 import type { HarnessQuota } from "../src/shared/types.ts";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * The window app bar (docs/architecture/app-bar.md): one aggregate Harnesses
@@ -254,8 +255,8 @@ test.describe("app bar", () => {
       await expect(button.getByTestId("harnesses-button-meter")).toBeVisible();
       await expect(banner(page).getByRole("button", { name: ACCOUNT_A, exact: true })).toHaveCount(0);
 
-      // The task count lives in the board's filter row, not the bar.
-      await expect(page.getByTestId("board-task-count")).toHaveText(/^\d+ tasks$/);
+      // The task count lives in the Tasks panel, not the bar.
+      await expect(page.getByTestId("tasks-count")).toHaveText(/^\d+ tasks?$/);
       await expect(banner(page).getByText(/\d+ tasks/)).toHaveCount(0);
 
       // Open the panel: stack first, members in order, the backup's cooldown chip.
@@ -465,7 +466,7 @@ test.describe("app bar", () => {
       // Pipelines page: reachable from the menu, and it carries no task count.
       await inject("pipelines");
       await expect(page.getByTestId("pipelines-page")).toBeVisible();
-      await expect(page.getByTestId("board-task-count")).toHaveCount(0);
+      await expect(page.getByTestId("tasks-count")).toHaveCount(0);
       await expect(headerSettingsButton(page)).toBeVisible();
     } finally {
       await cleanup(backend, arranged);
@@ -529,10 +530,10 @@ test.describe("app bar", () => {
     // A press outside closes it and leaves focus where the press put it.
     await button.click();
     await expect(panel).toBeVisible();
-    const search = page.getByRole("textbox", { name: "Search tasks" });
-    await search.click();
+    const outside = page.getByTestId("tasks-new");
+    await outside.click();
     await expect(panel).toBeHidden();
-    await expect(search).toBeFocused();
+    await expect(page.getByTestId("new-task-panel").locator(":focus")).toHaveCount(1);
     await expect(button).not.toBeFocused();
 
     // A press inside does not close it.
@@ -554,6 +555,7 @@ test.describe("app bar", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await installSseInjector(page, "/app/events");
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     const inject = (event: Record<string, unknown>) => injectSseFrame(page, "/app/events", event);
     const menu = (action: unknown) => inject({ type: "menu_action", action, ts: Date.now() });
     const settings = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Settings" }) });
@@ -561,7 +563,7 @@ test.describe("app bar", () => {
     // ⌘, (Ctrl+, off macOS) with focus in the New Task composer opens
     // Settings once; pressing it again leaves the one dialog open, never a
     // toggle back to closed.
-    const composer = page.locator("aside").first().getByTestId("prompt-textarea");
+    const composer = page.getByTestId("new-task-panel").getByTestId("prompt-textarea");
     await composer.click();
     await expect(composer).toBeFocused();
     await page.keyboard.press("ControlOrMeta+Comma");
@@ -623,6 +625,6 @@ test.describe("app bar", () => {
     await expect(page.getByTestId("pipelines-button")).toHaveClass(/(^|\s)bg-secondary(\s|$)/);
     await expect(page.getByTestId("pipelines-button")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("pipelines-page")).toBeVisible();
-    await expect(page.getByTestId("board-task-count")).toHaveCount(0);
+    await expect(page.getByTestId("tasks-count")).toHaveCount(0);
   });
 });

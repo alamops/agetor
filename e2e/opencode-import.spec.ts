@@ -91,7 +91,7 @@ async function taskRuns(request: APIRequestContext, backend: E2EBackend, id: str
 }
 
 function taskCard(page: Page, title: string): Locator {
-  return page.locator('[class*="cursor-grab"]').filter({ hasText: title });
+  return page.locator('[data-task-id]').filter({ hasText: title });
 }
 
 async function openImportDialog(page: Page): Promise<Locator> {

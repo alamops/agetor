@@ -11,9 +11,9 @@ import { useTheme } from "../theme-provider.tsx";
 // fallback only matters in the sliver before RunPanel's effect first runs.
 const PANEL_OFFSET_RIGHT = `calc(var(--run-panel-width, ${RUN_PANEL_DEFAULT_WIDTH}px) + 16px)`;
 
-// The project screen's Tasks panel (`w-[22rem]`, ProjectTasks.tsx) has its New
-// task button in the same corner.
-const TASKS_PANEL_OFFSET_RIGHT = "calc(22rem + 16px)";
+// The project screen's Tasks panel (ProjectTasks.tsx, which publishes its width)
+// has its New task button in the same corner.
+const TASKS_PANEL_OFFSET_RIGHT = "calc(var(--tasks-panel-width, 22rem) + 16px)";
 
 interface Props extends ToasterProps {
   /** True while the right-side RunPanel is mounted. Shifts toasts left so

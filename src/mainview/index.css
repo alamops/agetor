@@ -149,24 +149,6 @@
   body { @apply bg-background text-foreground; }
 }
 
-/* WKWebView hides overlay scrollbars when idle. Force a persistent horizontal
-   scrollbar on the kanban so users always have a hit target to drag. */
-.kanban-scroll::-webkit-scrollbar {
-  height: 10px;
-  -webkit-appearance: none;
-}
-.kanban-scroll::-webkit-scrollbar-track {
-  background: hsl(var(--background));
-}
-.kanban-scroll::-webkit-scrollbar-thumb {
-  background: hsl(var(--muted));
-  border-radius: 9999px;
-  border: 2px solid hsl(var(--background));
-}
-.kanban-scroll::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.6);
-}
-
 /* Markdown rendering for assistant messages in the run panel. Sized to sit
    well next to the surrounding 12px event rows; still compact by design, but
    headings get clear space above and snug space below (margin-top-only, so

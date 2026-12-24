@@ -51,7 +51,8 @@ import { matchPipelineRef } from "../../shared/pipeline.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 import { queuedStartText } from "../../shared/crew.ts";
-import { crewForFolders, defaultCrewFolder } from "../crew-placement.ts";
+import { crewForFolders } from "../../shared/crew.ts";
+import { defaultCrewFolder } from "../crew-placement.ts";
 import { resolveCrew } from "./projects.ts";
 
 export interface AddOpts {

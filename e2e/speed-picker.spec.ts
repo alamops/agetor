@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { modelField, openMore, pickHarness, type PickerHandle } from "./launch-helpers";
+import { openNewTask, modelField, openMore, pickHarness, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for docs/plans/fx-0.0.14-and-cursor-updates.md E2 (D33 flow
@@ -120,7 +120,7 @@ async function createTaskRest(
 }
 
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -135,6 +135,7 @@ async function openTask(page: Page, title: string): Promise<Locator> {
 }
 
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTask(page);
   await pickHarness(newTaskFormPanel(page), label);
 }
 
@@ -280,7 +281,7 @@ test.describe("speed picker", () => {
     await registerProject(backend, projectName);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await selectHarness(page, SPEED_HARNESS.label);
     await selectProject(page, form, projectName);
 
@@ -372,7 +373,7 @@ test.describe("speed picker", () => {
     expect(Object.keys(await getPreferences(request, backend)).filter((k) => k.startsWith("lastFast:"))).toEqual([]);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await selectHarness(page, SPEED_HARNESS.label);
     await newTaskModelSelect(page).expectValue(SOL);
     await openMore(form);
@@ -388,7 +389,7 @@ test.describe("speed picker", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await selectHarness(page, SPEED_HARNESS.label);
     const modelSelect = newTaskModelSelect(page);
     // Discovery is in once the catalogOnly Sol row is listed.
@@ -592,7 +593,7 @@ test.describe("speed picker", () => {
     await patchHarness(backend, "cursor", { enabled: true });
     try {
       await gotoApp(page, backend.bootBase);
-      const form = newTaskFormPanel(page);
+      const form = await openNewTask(page);
       await selectHarness(page, "Cursor");
       const modelSelect = newTaskModelSelect(page);
       await openMore(form);
@@ -648,7 +649,7 @@ test.describe("speed picker", () => {
     await patchHarness(backend, "cursor", { enabled: true });
     try {
       await gotoApp(page, backend.bootBase);
-      const form = newTaskFormPanel(page);
+      const form = await openNewTask(page);
       await selectHarness(page, "Cursor");
 
       // Codex 5.3 has a Fast variant at every effort it offers

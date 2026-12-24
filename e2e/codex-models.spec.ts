@@ -10,7 +10,7 @@ import {
   type FakeCodexModel,
 } from "../src/bun/test-codex-app-server.ts";
 import { AGENT_OPTIONS, CODE_PLAN_MODE, DEFAULT_MODEL } from "../src/shared/types.ts";
-import { expectHarness, modeField, modelField, newTaskPanel, openMore, type PickerHandle } from "./launch-helpers";
+import { openNewTask, expectHarness, modeField, modelField, newTaskPanel, openMore, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for the codex side of docs/plans/dynamic-model-catalog.md:
@@ -111,7 +111,7 @@ async function waitForCodexCatalog(request: APIRequestContext, backend: E2EBacke
 }
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -148,7 +148,7 @@ async function rememberCodexPicks(request: APIRequestContext, backend: E2EBacken
  *  starts in Code even though `lastMode:codex` says `ask`. */
 async function openFormOnCodex(page: Page, backend: E2EBackend, projectName: string): Promise<Locator> {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await expectHarness(form, "Codex");
   await selectProject(page, form, projectName);
   await openMore(form);

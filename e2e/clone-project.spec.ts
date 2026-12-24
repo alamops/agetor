@@ -6,7 +6,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, openSelectProjects } from "./helpers";
-import { modelField } from "./launch-helpers";
+import { openNewTask, modelField } from "./launch-helpers";
 
 /**
  * E2e coverage for docs/plans/clone-repository-launch-pickers.md §5 TT3: the
@@ -78,7 +78,7 @@ const CLONE_URL = "someowner/somerepo";
 const ELI5_TITLE = "ELI5: somerepo";
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").filter({ hasText: "New task" });
+  return page.getByTestId("new-task-panel");
 }
 
 function auth(backend: E2EBackend): { authorization: string } {
@@ -88,7 +88,7 @@ function auth(backend: E2EBackend): { authorization: string } {
 /** Opens the project popover and clicks "Clone repository…", landing on the
  *  open `CloneProjectDialog`. */
 async function openCloneDialog(page: Page): Promise<Locator> {
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await openSelectProjects(page, form);
   const cloneEntry = page.getByTestId("project-clone-open");
   await expect(cloneEntry).toBeVisible({ timeout: CONVERGE_TIMEOUT });
@@ -170,7 +170,7 @@ function uniqueDest(name: string): string {
 test.describe("Clone repository dialog", () => {
   test("naming, switch gating, and empty-URL disables submit", async ({ page, freshBackend }) => {
     await gotoApp(page, freshBackend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     await openSelectProjects(page, form);
 
     const cloneEntry = page.getByTestId("project-clone-open");

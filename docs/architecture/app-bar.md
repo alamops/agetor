@@ -27,7 +27,7 @@ The bar replaced a per-account chip strip. That **reverses** harness-stacks gril
 - `overflow-x: clip` on the header is the last resort: the document never scrolls sideways. The Harnesses button is the one item that shrinks (`min-w-0`, truncating).
 - Icon buttons use `ui/tooltip.tsx`. Accessible names and test ids are unchanged (`Git`, `Import Claude Code sessions and OpenCode sessions`, `Worktrees`, `Pipelines`, `Settings`, `pipelines-button`, `import-claude-sessions-open`). The e2e helper `headerSettingsButton` is the Settings button inside the `banner` landmark.
 - **RunPanel** keeps its full-window backdrop while open, so a press on the bar closes it instead of reaching the bar. The native menu is the way to reach the bar's actions then.
-- The task count (`N tasks`, `X of N tasks`) moved to the board's filter row (`KanbanFilters` `taskCount`, `data-testid="board-task-count"`) and is not on the Pipelines page. The filter row wraps (`flex-wrap`) so it can't widen the document.
+- The task count (`N tasks`, `X of N` under a filter) is in the Tasks panel (`tasks-count`), not in the bar.
 
 ## Collapse ladder and measured fit
 
@@ -64,10 +64,9 @@ The widths come from a **ghost**: an `inert`, `aria-hidden`, invisible copy of t
 
 ## Escape, focus and ⌘F
 
-- The panel is a portaled, non-modal `role="dialog"` carrying `data-popover-open=""` **only while open**, so RunPanel and the board's search box yield Escape to it. It also carries `data-popover-keys="escape-only"`, so ⌘F stays live while it is open (`FIND_SHORTCUT_BLOCKING_LAYERS` excludes it).
+- The panel is a portaled, non-modal `role="dialog"` carrying `data-popover-open=""` **only while open**, so RunPanel and the task search box yield Escape to it. It also carries `data-popover-keys="escape-only"`, so ⌘F stays live while it is open (`FIND_SHORTCUT_BLOCKING_LAYERS` excludes it).
 - Opening moves focus into the panel. It renders `visibility: hidden` until it is measured and placed, and a hidden element can't take focus, so the focus call is its own layout effect keyed on `open` and "placed", not part of the placement effect (a re-placement while open never takes focus back).
 - Its Escape listener is on `document` in the bubble phase (React's root handlers run first), checks `e.defaultPrevented` first, then claims the event. Focus returns to the button only when it was inside the panel. A press outside, a window resize and every action also close it.
-- The Projects button (`projects-button`) opens the project screen ([crews.md](crews.md#the-screen)), and goes back to the board from there. It is in no native menu yet.
 - The Pipelines button is a view switch, not a toggle (pressing it on the Pipelines page stays there), so its active state is `aria-current="page"` alongside the `secondary` variant, never `aria-pressed`.
 - Any `position: fixed` overlay here portals to `document.body`: RunPanel's `<aside>` has a transform, which rebases `fixed` onto itself.
 
@@ -79,6 +78,6 @@ The widths come from a **ghost**: an `inert`, `aria-hidden`, invisible copy of t
 
 ## Test seams
 
-- `data-testid`: `app-bar`, `harnesses-button` (+ `-dot`, `-count`, `-meter`, `-badge`, `-until`), `harnesses-panel`, `harnesses-panel-stack-<id>`, `harnesses-panel-account-<id>`, `harnesses-panel-failover-<taskId>`, `harness-cooldown-chip`, `board-task-count`. The header's `data-fit-step` is the collapse step.
+- `data-testid`: `app-bar`, `harnesses-button` (+ `-dot`, `-count`, `-meter`, `-badge`, `-until`), `harnesses-panel`, `harnesses-panel-stack-<id>`, `harnesses-panel-account-<id>`, `harnesses-panel-failover-<taskId>`, `harness-cooldown-chip`. The header's `data-fit-step` is the collapse step.
 - e2e injects `menu_action` into the webview's own `/app/events` stream (`installSseInjector`, `injectSseFrame`); the native menu itself needs the live smoke (`bun run dev:hmr`, data dir `~/.agetor-dev`).
 - Pure rules are unit-tested (`harness-bar.test.ts`, `app-bar-fit.test.ts`, `app-menu.test.ts`, `src/bun/app-menu.test.ts`); components render statically (`components/app-bar/*.test.tsx`); `e2e/app-bar.spec.ts` covers widths, zoom, the panel and the menu actions.
