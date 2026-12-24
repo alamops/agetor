@@ -325,7 +325,7 @@ import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompl
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
-import { sanitizeReplies } from "./db-core/task-parsers.ts";
+import { draftLength, sanitizeReplies } from "./db-core/task-parsers.ts";
 import { isDictationPreferenceKey } from "../shared/dictation.ts";
 import type { ClaudeExtRoute } from "../shared/claude-ext.ts";
 import { claudeExtAccountSwitchedOff, claudeExtForgetHarness, claudeExtTaskChanged, getClaudeExt } from "./claude-ext/index.ts";
@@ -9488,7 +9488,7 @@ export function startApiServer(
           // The draft rides the 2s /tasks poll, so an unbounded composer paste
           // would bloat every poll response — cap it well above any realistic
           // prompt length.
-          if (replies.reduce((n, r) => n + r.quote.length + r.text.length, text.length) > DRAFT_TEXT_MAX_LENGTH) {
+          if (draftLength(text, replies) > DRAFT_TEXT_MAX_LENGTH) {
             return json(
               { error: `text exceeds ${DRAFT_TEXT_MAX_LENGTH} characters` },
               { status: 400, headers: corsHeaders(req) },

@@ -224,6 +224,10 @@ export const parsePlans = (raw: string): TaskPlan[] => {
   } catch { return []; }
 };
 
+/** What `DRAFT_TEXT_MAX_LENGTH` limits: the text of a draft and everything its replies hold. One count for every write path, so a draft that one accepts the other does too. */
+export const draftLength = (text: string, replies: readonly QuotedReply[] = []): number =>
+  replies.reduce((n, r) => n + r.id.length + r.quote.length + r.text.length, text.length);
+
 /** The well-formed replies of a draft (`TaskDraft.replies`): an entry without an id, a quote or any text is dropped. */
 export const sanitizeReplies = (raw: unknown): QuotedReply[] => {
   if (!Array.isArray(raw)) return [];

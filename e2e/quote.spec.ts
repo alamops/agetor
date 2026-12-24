@@ -332,7 +332,7 @@ test.describe("quote-on-select", () => {
   });
 
   test("written text outlives a click elsewhere and another tab; Escape drops it and leaves the panel open", async ({ page, request, backend }) => {
-    const { select, message } = await openAnswered(page, request, backend);
+    const { prompt, select, message } = await openAnswered(page, request, backend);
     // An empty box goes with a click elsewhere.
     await select();
     await field(page).click();
@@ -358,6 +358,14 @@ test.describe("quote-on-select", () => {
     await expect(box(page)).toHaveCount(0);
     await expect(cards(page)).toHaveCount(0);
     await expect(message).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(runPanel(page)).not.toHaveClass(/translate-x-0/);
+
+    // Out of view, the box is no layer: one Escape closes the panel.
+    await openTask(page, prompt);
+    await select();
+    await field(page).fill("another thought");
+    await runPanel(page).getByRole("tab", { name: "Details" }).click();
     await page.keyboard.press("Escape");
     await expect(runPanel(page)).not.toHaveClass(/translate-x-0/);
   });

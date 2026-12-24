@@ -4,6 +4,7 @@ import { ArrowUp, ChevronDown, TextQuote } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { Textarea } from "@/components/ui/textarea";
+import { finishDictationForSubmit } from "@/lib/dictation/controller";
 import { isDictationSessionElement, useIsDictationSessionTarget } from "@/lib/dictation/store";
 import { isImeKey } from "@/lib/ime-key";
 import { isMacPlatform } from "@/lib/platform";
@@ -122,6 +123,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   // Read by the listeners without re-adding them on every send.
   const blockedRef = useRef(disabled || hidden);
   blockedRef.current = disabled || hidden;
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
 
   const close = useCallback(() => {
     selectedRef.current = null;
@@ -212,7 +215,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
       onSelectionChange();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !visibleRef.current || e.defaultPrevented || isImeKey(e)) return;
+      // A box that is out of view with its tab keeps its text: this Escape is for something else.
+      if (e.key !== "Escape" || !visibleRef.current || hiddenRef.current || e.defaultPrevented || isImeKey(e)) return;
       if (heldRef.current && document.querySelector(LAYERS_ABOVE)) return;
       // Marked as handled: the box can be gone from the document before the panel's own Escape listener looks for it.
       e.preventDefault();
@@ -278,11 +282,27 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   const deliverRef = useRef(deliver);
   deliverRef.current = deliver;
 
+  /** An action picked in the menu. A recording ends first and its last words go in, as with Enter and the send button. */
+  const pick = useCallback((action: ReplyAction) => {
+    const selected = selectedRef.current;
+    const done = finishDictationForSubmit(fieldRef.current);
+    if (!done) {
+      deliverRef.current(action);
+      return;
+    }
+    void done.then((ok) => {
+      // A macrotask later, so React has committed the words. Not delivered when they did not land, or the box is about something else by now.
+      setTimeout(() => {
+        if (ok && selectedRef.current === selected) deliverRef.current(action);
+      }, 0);
+    });
+  }, []);
+
   const menuItems = useMemo((): ContextMenuItem[] => {
     const keys = { enter: "↵", other: isMacPlatform() ? "⌘↵" : "Ctrl+↵" };
     return [
-      { id: "add", label: ACTION_LABEL.add, hint: defaultAction === "add" ? keys.enter : keys.other, onSelect: () => deliverRef.current("add") },
-      { id: "send", label: ACTION_LABEL.send, hint: defaultAction === "send" ? keys.enter : keys.other, disabled: !canSendNow, onSelect: () => deliverRef.current("send") },
+      { id: "add", label: ACTION_LABEL.add, hint: defaultAction === "add" ? keys.enter : keys.other, onSelect: () => pick("add") },
+      { id: "send", label: ACTION_LABEL.send, hint: defaultAction === "send" ? keys.enter : keys.other, disabled: !canSendNow, onSelect: () => pick("send") },
       { type: "separator", id: "separator" },
       {
         type: "submenu",
@@ -297,7 +317,7 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
         })),
       },
     ];
-  }, [defaultAction, preferred, canSendNow]);
+  }, [defaultAction, preferred, canSendNow, pick]);
 
   if (!position) return null;
 
@@ -327,7 +347,7 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
           data-testid="reply-box"
           data-dictation-scope=""
           style={{ position: "fixed", top: position.top, bottom: position.bottom, left: position.left, width: position.width }}
-          className={cn("z-50 flex items-end gap-1 rounded-2xl border border-border bg-card p-1.5 text-card-foreground shadow-xl", hidden && "hidden")}
+          className={cn("z-50 flex items-end gap-1 rounded-2xl border border-border bg-card p-1.5 text-card-foreground shadow-xl focus-within:ring-1 focus-within:ring-ring", hidden && "hidden")}
         >
           <div
             className="flex min-w-0 flex-1"

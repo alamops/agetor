@@ -32,7 +32,8 @@ export function seedReplyDefault(raw: string | undefined): void {
 export function chooseReplyDefault(next: ReplyAction): void {
   chosen = true;
   set(next);
-  void api.setPreference(REPLY_DEFAULT_PREF, next).catch(() => { /* stands until the next launch */ });
+  // No automatic retry: a late replay of this choice could overwrite a newer one.
+  void api.setPreference(REPLY_DEFAULT_PREF, next, { retry: false }).catch(() => { /* stands until the next launch */ });
 }
 
 function subscribe(fn: () => void): () => void {

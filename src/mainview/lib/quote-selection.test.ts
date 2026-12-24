@@ -161,6 +161,12 @@ test("placeReplyBox stays in view when the selection is scrolled out, at the edg
   expect(at(800, 820)).toEqual({ left: 630, bottom: 900 - 700 + REPLY_BOX_GAP });
 });
 
+test("placeReplyBox stays inside a window too low for the box above the foot of the conversation", () => {
+  const low = { ...view, container: { ...view.container, top: 60, bottom: 130 }, viewportHeight: 300 };
+  const { bottom } = placeReplyBox({ ...low, selection: { top: 50, bottom: 200, left: 700, right: 900 } });
+  expect(300 - bottom! - REPLY_BOX_MAX_HEIGHT).toBe(REPLY_BOX_GAP);
+});
+
 test("placeReplyBox keeps clear of the window's sides", () => {
   expect(at(400, 420, 1200, 1270).left).toBe(1280 - 340 - REPLY_BOX_GAP);
   expect(at(400, 420, 0, 10).left).toBe(REPLY_BOX_GAP);

@@ -104,5 +104,7 @@ export function placeReplyBox(a: {
   }
   const below = selection.bottom + REPLY_BOX_GAP;
   if (below + REPLY_BOX_MAX_HEIGHT <= container.bottom) return { left, top: below };
-  return { left, bottom: viewportHeight - container.bottom + REPLY_BOX_GAP };
+  // In a window too low for the box above the foot of the conversation, it covers what is under it rather than leave the window.
+  const lowest = Math.max(REPLY_BOX_GAP, viewportHeight - REPLY_BOX_GAP - REPLY_BOX_MAX_HEIGHT);
+  return { left, bottom: Math.min(viewportHeight - container.bottom + REPLY_BOX_GAP, lowest) };
 }

@@ -1167,6 +1167,22 @@ test.describe("delivery to a task", () => {
     await page.getByTestId("reply-send").click();
     await expect(box).toHaveCount(0, { timeout: CONVERGE });
     await expect(page.getByTestId("reply-card")).toContainText(/why does this fail/i);
+
+    // An action of the menu waits for the last words too.
+    await page.getByTestId("reply-card").getByRole("button", { name: "Remove reply" }).click();
+    await page.evaluate((needle) => {
+      const nodes = [...document.querySelectorAll("[data-evid]")].filter((el) => el.textContent?.includes(needle));
+      window.getSelection()?.selectAllChildren(nodes.at(-1)!);
+    }, reply);
+    // With text in the field the mic is gone: the shortcut records.
+    await field.fill("Tell me");
+    await page.keyboard.press("ControlOrMeta+d");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await page.waitForTimeout(700);
+    await page.getByTestId("reply-menu-button").click();
+    await page.getByTestId("reply-menu-add").click();
+    await expect(box).toHaveCount(0, { timeout: CONVERGE });
+    await expect(page.getByTestId("reply-card")).toContainText(/Tell me why does this fail/i);
     await expect(sendField(page)).toHaveValue("");
     await expect(panel).toHaveClass(/translate-x-0/);
     await expectMicReleased(page);

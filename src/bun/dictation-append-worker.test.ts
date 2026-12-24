@@ -54,7 +54,7 @@ function freshDbPath(): string {
 }
 
 const append = (rpc: Rpc, id: string, text: string) => rpc.op("drafts.append", [id, text]) as Promise<Task | DraftAppendRefused | null>;
-const setDraft = (rpc: Rpc, id: string, draft: { text: string; references: Task["references"] } | null) =>
+const setDraft = (rpc: Rpc, id: string, draft: Task["draft"]) =>
   rpc.call("drafts", "set", [id, draft]) as Promise<Task | null>;
 const getTask = async (rpc: Rpc, id: string) => (await rpc.call("tasks", "get", [id])) as Task | null;
 const draftText = async (rpc: Rpc, id: string) => (await getTask(rpc, id))?.draft?.text ?? null;
@@ -163,6 +163,17 @@ describe("the op's contract", () => {
     const before = (await getTask(rpc, id2))!;
     await append(rpc, id2, "cc");
     expect((await getTask(rpc, id2))!.updatedAt).toBe(before.updatedAt);
+  });
+
+  test("the replies of the draft count toward the cap", async () => {
+    const rpc = newClient(freshDbPath());
+    const id = await newTask(rpc);
+    const reply = { id: "r1", quote: "q", text: "a" };
+    const rest = DRAFT_TEXT_MAX_LENGTH - "r1qa".length;
+    await setDraft(rpc, id, { text: "", references: [], replies: [reply] });
+    expect(await append(rpc, id, "x".repeat(rest + 1))).toEqual({ ok: false, reason: "too-large" });
+    expect((await getTask(rpc, id))!.draft).toEqual({ text: "", references: [], replies: [reply] });
+    expect(((await append(rpc, id, "x".repeat(rest))) as Task).draft!.replies).toEqual([reply]);
   });
 
   test("a single text over the cap is refused even on an empty draft", async () => {
