@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import type { AgentModelMap } from "@/lib/api";
 import { promptByteOverage } from "../../../shared/prompt-limits.ts";
 import { composeLaunchPrompt } from "../../../shared/agent-profile.ts";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { InfoTip } from "@/components/ui/info-tip";
 import { Notice } from "@/components/ui/notice";
 import { ResizeHandle } from "@/components/ui/resize-handle";
+import { crewFolderChoices, listedFirst } from "@/lib/crews";
 import { cn } from "@/lib/utils";
 import {
   DEFAULT_TASK_TYPE,
@@ -19,6 +21,7 @@ import {
   type TaskReference,
   type TaskType,
 } from "../../../shared/types.ts";
+import type { Crew } from "../../../shared/crew.ts";
 import { SelectProjectsDialog } from "./SelectProjectsDialog";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
@@ -53,7 +56,7 @@ export interface NewTaskFocusRequest {
   target: "project" | "title";
 }
 
-interface Props {
+export interface NewTaskFormProps {
   onSubmit: (
     input: {
       title: string;
@@ -88,6 +91,8 @@ interface Props {
        *  sent together); the server resolves the first step's harness for
        *  `agent`, which this form already sends (see `submit`). */
       pipelineId?: string;
+      /** The v2 project the task belongs to. */
+      crewId?: string;
     },
     options: { start: boolean },
   ) => void;
@@ -125,7 +130,24 @@ interface Props {
   onRefreshModels: (harnessId?: string) => Promise<void>;
   /** A fresh object for each checklist click, including repeated requests. */
   focusRequest?: NewTaskFocusRequest;
+  /** The v2 project the task will belong to: it offers the project's folders,
+   *  and what is attached to it first. */
+  crew?: Crew | null;
+  /** Given where the form stands in another panel (the project screen's Tasks):
+   *  it fills that panel, with a close button instead of its own edge. */
+  onClose?: () => void;
 }
+
+/** What was typed and not sent, per project ("" for none): the form unmounts
+ *  when its panel closes, and that must not lose a prompt. */
+interface Draft {
+  title: string;
+  prompt: string;
+  inserted: boolean;
+  taskType: TaskType;
+  references: TaskReference[];
+}
+const drafts = new Map<string, Draft>();
 
 
 /** Width of the collapsed icon rail. */
@@ -135,7 +157,7 @@ const RAIL_WIDTH = 44;
 const NEW_TASK_PROMPT_SINK = "new-task-prompt";
 const NEW_TASK_TITLE_SINK = "new-task-title";
 
-export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSettingsAgents, onOpenPipelines, agentModels, harnessModels, onRefreshModels, focusRequest }: Props) {
+export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSettingsAgents, onOpenPipelines, agentModels, harnessModels, onRefreshModels, focusRequest, crew = null, onClose }: NewTaskFormProps) {
   // Collapsed = thin icon rail; the board's `flex-1` <main> takes the freed
   // width on its own. Seeded synchronously from localStorage (lazy initial
   // state) so a restart repaints in the state the user left it in — an async
@@ -146,6 +168,8 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   useEffect(() => {
     writeCollapsed(NEW_TASK_PANEL_COLLAPSED_KEY, collapsed);
   }, [collapsed]);
+  // Inside another panel there is no edge to fold to.
+  const folded = collapsed && !onClose;
   // Resizable width (320–560, default 384), read synchronously for the same
   // reason as `collapsed`. `resizing` turns the width transition off while a
   // drag is in flight, so the panel follows the pointer without lag.
@@ -194,27 +218,36 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       if (spotlightTimeoutRef.current) clearTimeout(spotlightTimeoutRef.current);
     };
   }, []);
-  const [title, setTitle] = useState("");
-  const [prompt, setPrompt] = useState("");
+  const draftKey = crew?.id ?? "";
+  const [saved] = useState(() => drafts.get(draftKey));
+  const [title, setTitle] = useState(saved?.title ?? "");
+  const [prompt, setPrompt] = useState(saved?.prompt ?? "");
   // Whether a saved prompt went into the prompt (see `RunPanel`'s `insertedTextRef`): such a prompt is not the person's own
   // words. Over once the field is empty.
-  const insertedTextRef = useRef(false);
+  const insertedTextRef = useRef(saved?.inserted ?? false);
   const noteTextInserted = useCallback(() => { insertedTextRef.current = true; }, []);
   const onPromptChange = useCallback((next: string) => {
     if (!next.trim()) insertedTextRef.current = false;
     setPrompt(next);
   }, []);
-  const [taskType, setTaskType] = useState<TaskType>(DEFAULT_TASK_TYPE);
+  const [taskType, setTaskType] = useState<TaskType>(saved?.taskType ?? DEFAULT_TASK_TYPE);
 
   // The launch state — harness / mode / model / effort / speed / max-mode, the
   // agent profile and pipeline "one selection", the remembered per-kind picks and
   // the model catalog — comes from the ONE hook every launch surface shares
   // (`lib/use-task-launch.ts`). The panel feeds it App's live data, so the 15 s
   // harness refresh and the SSE-driven catalog updates keep reaching it.
-  const launch = useTaskLaunch(true, {
+  const launchState = useTaskLaunch(true, {
     withPipelines: true,
     source: { harnesses, agents, stacks, agentModels, harnessModels, refreshModels: onRefreshModels },
   });
+  // What is attached to the project comes first in the pickers; the rest stays
+  // in reach, because this form is the person's own choice.
+  const launch = crew === null ? launchState : {
+    ...launchState,
+    pipelines: listedFirst(launchState.pipelines, (p) => crew.pipelines.some((c) => c.pipelineId === p.id)),
+    profiles: listedFirst(launchState.profiles, (p) => crew.agents.some((c) => c.profileId === p.id)),
+  };
 
   // Combined project selection (single + multi): `repos` is the single source
   // of truth for the selection *and* every per-project base ref, and `workdir`
@@ -223,12 +256,23 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // the most-recently-added project once the list resolves, so a returning user
   // lands on their previous project without an extra click. After a submit the
   // selection (and every chosen ref) is kept for the next task.
-  const { repos, setRepos, workdir, multiRepo } = useProjectSelection({ autoSelect: true });
+  const { repos, setRepos, workdir, multiRepo } = useProjectSelection({
+    autoSelect: crew === null,
+    initial: crew === null ? [] : crewFolderChoices(crew).slice(0, 1),
+  });
+  const choices = useMemo(() => (crew === null ? undefined : crewFolderChoices(crew)), [crew]);
   // Owns the isolate toggle (forced for 2+) and the branch-name field state —
   // see `WorktreeOptions.tsx`. Declared before the `fileScope` memo below, which
   // reads `wt.effectiveIsolate`.
   const wt = useWorktreeOptions({ workdir, title, taskType, forceIsolate: multiRepo });
-  const [references, setReferences] = useState<TaskReference[]>([]);
+  const [references, setReferences] = useState<TaskReference[]>(saved?.references ?? []);
+  const draft = useRef<Draft | null>(null);
+  draft.current = { title, prompt, inserted: insertedTextRef.current, taskType, references };
+  useEffect(() => () => {
+    const left = draft.current;
+    if (left && (left.title || left.prompt || left.references.length > 0)) drafts.set(draftKey, left);
+    else drafts.delete(draftKey);
+  }, [draftKey]);
   const [dragging, setDragging] = useState(false);
   const promptRef = useRef<HTMLTextAreaElement>(null);
   // `@` file-reference scope: a live tree when isolation is off (the agent
@@ -361,6 +405,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
         // construction (the hook's one-selection invariant).
         ...(launch.pipelineId ? { pipelineId: launch.pipelineId } : {}),
         ...(launch.agentProfileId ? { agentProfileId: launch.agentProfileId } : {}),
+        ...(crew ? { crewId: crew.id } : {}),
       },
       { start },
     );
@@ -381,6 +426,9 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     // does not carry over to the next task.
     const codeMode = modeForPrimary(launch.kind, launch.mode, "code", launch.codeMode);
     if (codeMode) launch.setMode(codeMode);
+    // Sent: nothing is left to keep when closing unmounts the form.
+    draft.current = null;
+    onClose?.();
     // Keep the selection, `model`, `effort` and the code variant set on purpose —
     // the next task should default to the same projects + picks the user just used.
   };
@@ -413,7 +461,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // browser keeps its "no drop" cursor, and the drop falls through instead of
   // silently swallowing the user's file. Expand first, then drop.
   const onAsideDragOver = (e: React.DragEvent) => {
-    if (collapsed) return;
+    if (folded) return;
     if (!e.dataTransfer.types.includes("Files")) return;
     e.preventDefault();
     setDragging(true);
@@ -422,7 +470,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     if (e.currentTarget === e.target) setDragging(false);
   };
   const onAsideDrop = async (e: React.DragEvent) => {
-    if (collapsed) return;
+    if (folded) return;
     e.preventDefault();
     setDragging(false);
     capture.clearDropHint();
@@ -431,7 +479,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     capture.handleResult(result);
   };
 
-  const panelWidth = collapsed ? RAIL_WIDTH : width;
+  const panelWidth = folded ? RAIL_WIDTH : width;
 
   return (
     <aside
@@ -441,17 +489,18 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       onDragOver={onAsideDragOver}
       onDragLeave={onAsideDragLeave}
       onDrop={onAsideDrop}
-      style={{ width: panelWidth }}
+      style={onClose ? undefined : { width: panelWidth }}
       className={cn(
         // Width is the only animated property — <main> next door is flex-1,
         // so the board reclaims the space in the same frame with no resize
         // logic on that side. Off while dragging the resize handle.
-        "relative flex h-full shrink-0 flex-col border-r border-border/60 bg-card text-card-foreground",
+        "relative flex h-full flex-col bg-card text-card-foreground",
+        !onClose && "shrink-0 border-r border-border/60",
         !resizing && "transition-[width] duration-200 ease-out motion-reduce:transition-none",
-        // `!collapsed` is belt-and-braces: onAsideDragOver already refuses to
+        // `!folded` is belt-and-braces: onAsideDragOver already refuses to
         // arm `dragging` on the rail, this also drops a stale ring if the
         // panel is collapsed while one is showing.
-        dragging && !collapsed && "ring-2 ring-inset ring-primary",
+        dragging && !folded && "ring-2 ring-inset ring-primary",
         // Onboarding "look here" highlight — independent of the drag ring
         // above; the two conditions aren't expected to overlap in practice
         // (drag requires the panel already focused/visible by the user).
@@ -467,6 +516,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
           value={repos}
           onSave={setRepos}
           isolate={wt.effectiveIsolate}
+          choices={choices}
         />
       )}
       {/* VS Code-style collapse control: straddles the border between the
@@ -474,7 +524,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
           gutter, so it never covers a card). z-20 keeps it above the board and
           the resize handle (z-10), and below dialogs/overlays (z-50). top-3
           centers it on the 44px header row ("New task" title). */}
-      <button
+      {!onClose && <button
         type="button"
         onClick={() => setCollapsed((c) => !c)}
         aria-expanded={!collapsed}
@@ -485,9 +535,9 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
         {collapsed
           ? <ChevronRight className="size-3.5" />
           : <ChevronLeft className="size-3.5" />}
-      </button>
+      </button>}
 
-      {!collapsed && (
+      {!folded && !onClose && (
         <ResizeHandle
           testId="new-task-panel-resize"
           label="Resize new task panel"
@@ -505,7 +555,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
           reflowing every field through 200ms of intermediate widths. It can't
           live on the <aside> itself — that would clip the toggle button's overhang. */}
       <div className="min-h-0 flex-1 overflow-hidden">
-        {collapsed ? (
+        {folded ? (
           /* Icon rail. Deliberately a plain vertical stack: future quick-action
              icon buttons get appended below the label without touching any of
              the collapse plumbing. The form itself is unmounted rather than
@@ -522,8 +572,8 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
             </button>
           </div>
         ) : (
-          <div className="flex h-full flex-col" style={{ width }}>
-            <div className="flex shrink-0 items-center border-b border-border/60 px-4 py-3">
+          <div className="flex h-full flex-col" style={onClose ? undefined : { width }}>
+            <div className="flex shrink-0 items-center justify-between border-b border-border/60 px-4 py-3">
               <div className="flex items-center gap-1.5">
                 <h2 className="text-sm font-semibold">New task</h2>
                 <InfoTip
@@ -531,6 +581,11 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
                   text="A task is a unit of agent work. Type, Title and Prompt say what to do. Repos and folders, Branch and Isolate say where — with Isolate on, work happens on a fresh branch in a separate worktree, so your checkout stays clean. Pipeline, Agent, Harness, Model and Effort pick which agent runs it; Mode (under More options) starts in Code. Defaults are sensible — a title, a prompt and a repository or folder are enough to start."
                 />
               </div>
+              {onClose && (
+                <Button size="icon" variant="ghost" className="-my-1.5 size-7" aria-label="Close new task" title="Close" onClick={onClose}>
+                  <X className="size-4" />
+                </Button>
+              )}
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto px-4 py-3">
@@ -551,6 +606,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
               <PromptComposer
                 value={prompt}
                 extensionPickerVariant="launch"
+                firstSkills={crew?.skills}
                 onChange={onPromptChange}
                 onTextInserted={noteTextInserted}
                 agent={launch.effectiveAgent}
@@ -574,7 +630,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
               {/* One Select Projects control for the whole project/branch
                   section: Projects → per-project Branch rows → Isolate →
                   (More options) Branch name. */}
-              <WorkspaceSection surface="panel" state={wt} repos={repos} onReposChange={setRepos} />
+              <WorkspaceSection surface="panel" state={wt} repos={repos} onReposChange={setRepos} choices={choices} />
 
               {/* "One selection" (plan D1/D5): a picked pipeline replaces the
                   profile picker AND the manual harness/mode/model/effort block

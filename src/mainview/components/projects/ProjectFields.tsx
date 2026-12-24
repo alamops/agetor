@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useState } from "react";
+import { Folder, GitBranch, Pencil, Plus, TriangleAlert, Workflow, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { AgentIcon } from "@/components/kanban/AgentIcon";
+import { SelectProjectsDialog } from "@/components/kanban/SelectProjectsDialog";
+import { SkillsPicker } from "@/components/kanban/SkillsPicker";
+import { useAgentProfiles } from "@/lib/agent-profiles";
+import { api } from "@/lib/api";
+import { usePipelines } from "@/lib/pipelines";
+import { projectRowLabels } from "@/lib/repo-selection";
+import { abbreviateHome } from "@/lib/utils";
+import { CREW_LIMITS, type Crew, type CrewPatch } from "../../../shared/crew.ts";
+import { modelDisplayName } from "../../../shared/model-display.ts";
+import type { AgentStatus, Harness } from "../../../shared/types.ts";
+import { AttachDialog, type Attachable } from "./AttachDialog";
+
+/** What a person selects for a project, before it exists as well as after. */
+export type ProjectSelection = Pick<Crew, "name" | "instructions" | "folders" | "skills" | "pipelines" | "agents">;
+
+export const EMPTY_SELECTION: ProjectSelection = { name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [] };
+
+interface Props {
+  /** Prefix of the control ids: the dialog and the Setup tab can both be there. */
+  idPrefix: string;
+  value: ProjectSelection;
+  onChange: (patch: CrewPatch) => void;
+  harnesses: Harness[];
+  agentStatuses: AgentStatus[];
+  homeDir: string;
+}
+
+// Whether a folder is a Git repository, asked once per folder and window.
+const gitFolders = new Map<string, boolean>();
+
+function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
+  const [, bump] = useState(0);
+  const key = paths.join("\n");
+  useEffect(() => {
+    let gone = false;
+    for (const path of key ? key.split("\n") : []) {
+      if (gitFolders.has(path)) continue;
+      void api
+        .getProjectRepoRoot(path)
+        .then(() => true, () => false)
+        .then((isGit) => {
+          gitFolders.set(path, isGit);
+          if (!gone) bump((n) => n + 1);
+        });
+    }
+    return () => {
+      gone = true;
+    };
+  }, [key]);
+  return gitFolders;
+}
+
+/**
+ * The fields of a project: the New project dialog and the Setup tab are both
+ * this form (docs/architecture/crews.md#the-screen). It keeps nothing itself,
+ * every change goes out through `onChange`.
+ */
+export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatuses, homeDir }: Props) {
+  const { pipelines, loaded: pipelinesLoaded } = usePipelines();
+  const { profiles, loaded: profilesLoaded } = useAgentProfiles();
+  const [pickingFolders, setPickingFolders] = useState(false);
+  const [attaching, setAttaching] = useState<{ kind: Attachable; id: string | null } | null>(null);
+  const paths = useMemo(() => value.folders.map((f) => f.path), [value.folders]);
+  const labels = useMemo(() => projectRowLabels(paths), [paths]);
+  const isGit = useGitFolders(paths);
+  // Skill suggestions come from an account; the project has none of its own.
+  const skillHarness = harnesses.find((h) => h.enabled)?.id ?? null;
+
+  const save = (kind: Attachable, id: string, purpose: string | null) => {
+    if (kind === "pipeline") {
+      const others = value.pipelines.filter((p) => p.pipelineId !== id);
+      const entry = { pipelineId: id, purpose };
+      onChange({ pipelines: others.length < value.pipelines.length ? value.pipelines.map((p) => (p.pipelineId === id ? entry : p)) : [...others, entry] });
+    } else {
+      const others = value.agents.filter((a) => a.profileId !== id);
+      const entry = { profileId: id, purpose };
+      onChange({ agents: others.length < value.agents.length ? value.agents.map((a) => (a.profileId === id ? entry : a)) : [...others, entry] });
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <Field controlId={`${idPrefix}-name`}>
+        <FieldLabel>Name</FieldLabel>
+        <Input
+          id={`${idPrefix}-name`}
+          data-testid="project-name"
+          value={value.name}
+          maxLength={CREW_LIMITS.name}
+          placeholder="Storefront"
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
+      </Field>
+
+      <Field controlId={`${idPrefix}-instructions`}>
+        <FieldLabel>Instructions</FieldLabel>
+        <Textarea
+          id={`${idPrefix}-instructions`}
+          data-testid="project-instructions"
+          value={value.instructions}
+          maxLength={CREW_LIMITS.instructions}
+          rows={4}
+          placeholder="What everyone who works on this project should know."
+          onChange={(e) => onChange({ instructions: e.target.value })}
+          dictate="prose"
+        />
+      </Field>
+
+      <Section title="Repositories and folders" action="Add" testId="project-folders" onAction={() => setPickingFolders(true)} empty="No folders yet. Tasks need at least one.">
+        {value.folders.map((folder, i) => {
+          const git = isGit.get(folder.path);
+          return (
+            <Row
+              key={folder.path}
+              icon={git === false ? <Folder className="size-4" /> : <GitBranch className="size-4" />}
+              title={labels[i]!}
+              detail={abbreviateHome(folder.path, homeDir)}
+              mono
+              note={git === false ? "Reference only" : (folder.base ?? "Current branch")}
+              noteTitle={git === false ? "Not a Git repository: tasks can read it, and work elsewhere" : "The branch new tasks start from"}
+              removeLabel={`Take ${labels[i]} out of the project`}
+              onRemove={() => onChange({ folders: value.folders.filter((f) => f.path !== folder.path) })}
+            />
+          );
+        })}
+      </Section>
+
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-muted-foreground">Skills</span>
+        <SkillsPicker value={value.skills} onChange={(skills) => onChange({ skills })} harnessId={skillHarness} />
+      </div>
+
+      <Section title="Pipelines" action="Attach" testId="project-pipelines" onAction={() => setAttaching({ kind: "pipeline", id: null })} empty="No pipelines attached.">
+        {value.pipelines.map((entry) => {
+          const pipeline = pipelines.find((p) => p.id === entry.pipelineId);
+          const steps = pipeline?.graph.steps.length ?? 0;
+          return (
+            <Row
+              key={entry.pipelineId}
+              icon={<Workflow className="size-4" />}
+              title={pipeline?.name ?? (pipelinesLoaded ? "Deleted pipeline" : "…")}
+              detail={(entry.purpose ?? pipeline?.purpose ?? "").trim() || pipeline?.description || "Doesn't say what it's for yet"}
+              note={pipeline ? `${steps} step${steps === 1 ? "" : "s"}` : undefined}
+              onEdit={pipeline && (() => setAttaching({ kind: "pipeline", id: entry.pipelineId }))}
+              removeLabel={`Detach ${pipeline?.name ?? "the pipeline"}`}
+              onRemove={() => onChange({ pipelines: value.pipelines.filter((p) => p.pipelineId !== entry.pipelineId) })}
+            />
+          );
+        })}
+      </Section>
+
+      <Section title="Agents" action="Attach" testId="project-agents" onAction={() => setAttaching({ kind: "agent", id: null })} empty="No Agents attached.">
+        {value.agents.map((entry) => {
+          const profile = profiles.find((p) => p.id === entry.profileId);
+          const harness = harnesses.find((h) => h.id === profile?.harness);
+          return (
+            <Row
+              key={entry.profileId}
+              icon={harness ? <AgentIcon kind={harness.kind} className="size-4" /> : <TriangleAlert className="size-4 text-warning" />}
+              title={profile?.name ?? (profilesLoaded ? "Deleted Agent" : "…")}
+              detail={(entry.purpose ?? profile?.purpose ?? "").trim() || "Doesn't say what it's for yet"}
+              note={profile && harness ? `${harness.label} · ${modelDisplayName(harness.kind, profile.model)}` : undefined}
+              onEdit={profile && (() => setAttaching({ kind: "agent", id: entry.profileId }))}
+              removeLabel={`Detach ${profile?.name ?? "the Agent"}`}
+              onRemove={() => onChange({ agents: value.agents.filter((a) => a.profileId !== entry.profileId) })}
+            />
+          );
+        })}
+      </Section>
+
+      <SelectProjectsDialog
+        open={pickingFolders}
+        onClose={() => setPickingFolders(false)}
+        description="Tasks of this project may work on what you select. The branch is where they start from."
+        value={value.folders.map((f) => ({ path: f.path, root: null, ...(f.base ? { baseRef: f.base } : {}) }))}
+        onSave={(next) => onChange({ folders: next.map((r) => ({ path: r.path, base: r.baseRef?.trim() || null })) })}
+      />
+      {attaching && (
+        <AttachDialog
+          kind={attaching.kind}
+          id={attaching.id}
+          purpose={
+            attaching.kind === "pipeline"
+              ? (value.pipelines.find((p) => p.pipelineId === attaching.id)?.purpose ?? null)
+              : (value.agents.find((a) => a.profileId === attaching.id)?.purpose ?? null)
+          }
+          pipelines={attaching.id ? pipelines : pipelines.filter((p) => !value.pipelines.some((e) => e.pipelineId === p.id))}
+          profiles={profiles}
+          selectable={profiles.filter((p) => !value.agents.some((e) => e.profileId === p.id))}
+          harnesses={harnesses}
+          agentStatuses={agentStatuses}
+          onClose={() => setAttaching(null)}
+          onSave={(id, purpose) => {
+            save(attaching.kind, id, purpose);
+            setAttaching(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function Section({ title, action, onAction, empty, testId, children }: {
+  title: string;
+  action: string;
+  onAction: () => void;
+  empty: string;
+  testId: string;
+  children: React.ReactNode[];
+}) {
+  return (
+    <section aria-label={title} data-testid={testId} className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
+        <Button type="button" size="sm" variant="outline" onClick={onAction} aria-label={`${action} ${title.toLowerCase()}`}>
+          <Plus className="size-3.5" aria-hidden /> {action}
+        </Button>
+      </div>
+      {children.length === 0 ? (
+        <p className="rounded-md border border-dashed border-border px-3 py-2.5 text-xs text-muted-foreground">{empty}</p>
+      ) : (
+        <ul className="divide-y divide-border rounded-md border border-border">{children}</ul>
+      )}
+    </section>
+  );
+}
+
+function Row({ icon, title, detail, mono = false, note, noteTitle, onEdit, removeLabel, onRemove }: {
+  icon: React.ReactNode;
+  title: string;
+  detail: string;
+  mono?: boolean;
+  note?: string;
+  noteTitle?: string;
+  onEdit?: () => void;
+  removeLabel: string;
+  onRemove: () => void;
+}) {
+  return (
+    <li className="flex items-center gap-2.5 px-3 py-2">
+      <span aria-hidden className="shrink-0 text-muted-foreground">{icon}</span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm" title={title}>{title}</p>
+        <p className={mono ? "truncate font-mono text-2xs text-muted-foreground" : "truncate text-xs text-muted-foreground"} title={detail}>{detail}</p>
+      </div>
+      {note && <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground" title={noteTitle ?? note}>{note}</span>}
+      {onEdit && (
+        <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label={`What ${title} is for`} title="What it's for in this project" onClick={onEdit}>
+          <Pencil className="size-3.5" aria-hidden />
+        </Button>
+      )}
+      <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label={removeLabel} title={removeLabel} onClick={onRemove}>
+        <X className="size-3.5" aria-hidden />
+      </Button>
+    </li>
+  );
+}

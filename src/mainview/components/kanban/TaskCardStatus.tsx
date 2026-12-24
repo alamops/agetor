@@ -1,4 +1,4 @@
-import { Bot, ListTodo, Paperclip, PauseCircle, Terminal } from "lucide-react";
+import { Bot, CircleAlert, Hourglass, ListTodo, Paperclip, PauseCircle, Terminal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCountdown, fxPausedBadgeText, fxPausedBadgeTitle } from "@/lib/fx-auto-resume";
 import { activeCooldown, resolvedTaskModel, stackBadgeStateFor } from "@/lib/stack-badge";
@@ -53,10 +53,16 @@ export function TaskCardIdentity({ task }: { task: Task }) {
 
 /**
  * The status row: quiet counts (icon + number) first, then the chips that
- * carry a colour meaning (account stack, fx pause). Renders nothing, and takes
+ * carry a colour meaning (its project's line, account stack, fx pause). Renders nothing, and takes
  * no gap, when the task has none of them.
  */
-export function TaskCardStatus({ task, stacks, limitStates }: { task: Task; stacks: HarnessStack[]; limitStates: HarnessLimitState[] }) {
+export function TaskCardStatus({ task, stacks, limitStates, queuePlace = null }: {
+  task: Task;
+  stacks: HarnessStack[];
+  limitStates: HarnessLimitState[];
+  /** Its place in its project's line, from 1, where the surface knows it. */
+  queuePlace?: number | null;
+}) {
   // Called unconditionally so hook order is stable whether or not this task is
   // paused right now; it ticks only while an auto-resume time is set.
   const fxAutoResumeCountdown = useCountdown(task.fxRecovery?.autoResume?.at ?? null);
@@ -104,6 +110,18 @@ export function TaskCardStatus({ task, stacks, limitStates }: { task: Task; stac
         >
           {sent.length}
         </CardStat>
+      )}
+      {task.crewQueuedAt != null && (
+        <CardChip tone="neutral" data-testid="task-card-waiting" title="Its project runs as many tasks at once as it may. This one starts by itself when a place is free.">
+          <Hourglass className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">{queuePlace === null ? "Waiting in line" : `Waiting · #${queuePlace} in line`}</span>
+        </CardChip>
+      )}
+      {task.crewStartError && (
+        <CardChip tone="warning" data-testid="task-card-start-error" title={task.crewStartError}>
+          <CircleAlert className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">Didn't start</span>
+        </CardChip>
       )}
       <StackBadge
         state={stackBadgeStateFor(task, stacks)}

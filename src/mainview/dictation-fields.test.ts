@@ -68,6 +68,8 @@ const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
   "pipelines/PipelineEditor.tsx": { conditional: 2 },
   "pipelines/PipelineRunView.tsx": { conditional: 2 },
   "pipelines/StepPanel.tsx": { conditional: 1 },
+  "projects/AttachDialog.tsx": { prose: 1 },
+  "projects/ProjectFields.tsx": { prose: 1 },
   "settings/AgentProfilesSection.tsx": { search: 1 },
   "settings/SavedPromptsSection.tsx": { prose: 1 },
   "worktrees/WorktreesDialog.tsx": { search: 1 },
@@ -177,6 +179,8 @@ const EXCLUSIONS: readonly Exclusion[] = [
   { file: "bundle/ImportBundleDialog.tsx", tag: "Input", hint: 'data-testid="bundle-import-pipeline-name"', count: 1, reason: "an imported pipeline's name" },
   { file: "pipelines/PipelineEditor.tsx", tag: "Input", hint: 'data-testid="pipeline-name"', count: 1, reason: "a pipeline's name" },
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'id="pipeline-step-name-input"', count: 1, reason: "a step's name" },
+  { file: "projects/ProjectFields.tsx", tag: "Input", hint: 'data-testid="project-name"', count: 1, reason: "a project's name" },
+  { file: "projects/ProjectMain.tsx", tag: "Input", hint: 'data-testid="project-limit"', count: 1, reason: "a number: how many tasks run at once" },
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'data-testid="pipeline-step-edge-label"', count: 1, reason: "a transition's label" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-url"', count: 1, reason: "a repository URL: an address" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-dest"', count: 1, reason: "a destination path" },
@@ -1057,6 +1061,7 @@ const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
   { file: "pipelines/HumanStepPanel.tsx", head: /^ {2}const decide = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Accept and Return clear the comment and close the panel after the review request" },
   { file: "pipelines/PipelineRunView.tsx", head: /^ {2}const submit = /m, count: 1, how: /scope\.track\(/, root: /ref=\{scope\.ref\}/, rootCount: 1, why: "Advance awaits the request and the reload that removes the form with its Purpose and Summary boxes" },
   { file: "pipelines/PipelineEditor.tsx", head: /^ {2}const handleSave = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save writes the normalized name, description and graph back after the request, over a box dictated into meanwhile" },
+  { file: "projects/NewProjectDialog.tsx", head: /^ {2}const create = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Create closes the dialog (and its Instructions box, in ProjectFields) after the request" },
   { file: "settings/SavedPromptsSection.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the form (and its Content box) after the request" },
   { file: "kanban/AgentProfileFormDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save pops the form (and its Instructions box) after the request" },
   { file: "kanban/EditTaskDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the dialog (and its title/prompt fields) after the request" },
@@ -1152,6 +1157,9 @@ describe("dictation submits: a form that clears after an await holds the words (
     "kanban/PromptComposer.tsx": { awaits: 9, why: "the shared composer holds no submit of its own: every caller is a row above, and its awaits read files and paste data" },
     "kanban/SelectProjectsDialog.tsx": { awaits: 5, why: "a search box, no submit" },
     "pipelines/StepPanel.tsx": { awaits: 1, why: "the one await is a delete confirmation; edits flow up through onChange and the editor's Save is tracked in PipelineEditor.tsx" },
+    "projects/AttachDialog.tsx": { awaits: 0, why: "Save hands the text over and closes in the same call, nothing is waited for" },
+    "projects/ProjectFields.tsx": { awaits: 2, why: "a form without a submit: every change goes out through onChange, and Create is tracked in NewProjectDialog.tsx" },
+    "projects/ProjectMain.tsx": { awaits: 2, why: "Setup saves itself and never clears a box; the awaits are the delete's confirmation and its request" },
     "settings/AgentProfilesSection.tsx": { awaits: 3, why: "a search box, no submit" },
     "worktrees/WorktreesDialog.tsx": { awaits: 14, why: "a search box over the list, no submit" },
   };
@@ -1160,7 +1168,7 @@ describe("dictation submits: a form that clears after an await holds the words (
   test("every file that has a mic is either tracked above or named as having no submit after an await, and none is listed for a file that is gone (R4-S6)", () => {
     // The primitives (`ui/`, `dictation/`) are the mic itself, not a form that holds one.
     const withMic = Object.entries(REAL)
-      .filter(([rel, src]) => !/^(?:ui|dictation)\//.test(rel) && /\bdictate=|\bdictation=/.test(src))
+      .filter(([rel, src]) => !/^(?:ui|dictation)\//.test(rel) && /\bdictate=|\bdictation=|<ProjectFields\b/.test(src))
       .map(([rel]) => rel)
       .sort();
     expect(withMic.length).toBeGreaterThan(15); // the scan saw the app

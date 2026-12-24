@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Copy, FolderGit2, GitPullRequest, Import, Minus, Settings, Square, Workflow, X, type LucideIcon } from "lucide-react";
+import { Copy, FolderGit2, FolderKanban, GitPullRequest, Import, Minus, Settings, Square, Workflow, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
@@ -21,6 +21,8 @@ export interface AppBarProps {
   limitStates: HarnessLimitState[];
   usage: Record<string, HarnessQuota>;
   tasks: Task[];
+  /** The v2 project screen is showing: its button reads as pressed. */
+  projectsActive: boolean;
   /** The Pipelines page (or a pipeline run) is showing: its button reads as pressed. */
   pipelinesActive: boolean;
   /** Bumped by App when something else took over the screen (a menu action):
@@ -29,6 +31,7 @@ export interface AppBarProps {
   onOpenGit(): void;
   onOpenImportSessions(): void;
   onOpenWorktrees(): void;
+  onToggleProjects(): void;
   onOpenPipelines(): void;
   onOpenSettings(): void;
   onOpenHarnessSettings(): void;
@@ -142,6 +145,15 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
   }, []);
 
   const actions: ActionSpec[] = [
+    {
+      key: "projects",
+      label: "Projects",
+      tooltip: "Projects",
+      icon: FolderKanban,
+      onClick: p.onToggleProjects,
+      testId: "projects-button",
+      pressed: p.projectsActive,
+    },
     {
       key: "git",
       label: "Git",

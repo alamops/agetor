@@ -98,7 +98,7 @@ export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean }): Task
   // appear for one, even though the board never renders a menu for a step
   // row today (D11 hides them from the board).
   const {
-    archived, active, awaiting, openable, gatePending, stoppable,
+    archived, active, awaiting, openable, gatePending, stoppable, waiting,
     isPipelineParent, isStepTask, imported, canMarkDone,
   } = taskActionFlags(task);
 
@@ -119,11 +119,11 @@ export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean }): Task
       entries.push({ action: "edit", label: "Edit details…", group: "primary" });
     }
   }
-  if (!archived && !awaiting && !active && !openable && !imported) {
+  if (!archived && !awaiting && !active && !openable && !imported && !waiting) {
     entries.push({ action: "start", label: "Run", group: "primary" });
   }
-  if (stoppable && !archived) {
-    entries.push({ action: "stop", label: "Stop", group: "primary" });
+  if ((stoppable || waiting) && !archived) {
+    entries.push({ action: "stop", label: waiting ? "Stop waiting" : "Stop", group: "primary" });
   }
   // A resumable fx pause (see TaskFxRecovery) offers its own quick actions
   // right after Stop — "Resume paused response" whenever the task is

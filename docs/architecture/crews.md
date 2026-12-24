@@ -2,7 +2,7 @@
 
 A v2 project is a saved selection of folders, skills, pipelines and Agents, with a name and standing instructions. On screen it is a **project**. In code it is a **crew**, because `Project` and the `projects` table are the saved folders, `orchestrator.ts` is the core's run engine, and a workspace is the root of a multi-repository task. The plan is [crew-stage-2-build.md](../plans/crew-stage-2-build.md).
 
-**What exists so far:** the selection, tasks that belong to a project, the queue, and the command line. No screen shows a project yet.
+**What exists so far:** the selection, tasks that belong to a project, the queue, the command line and the project screen. The board is still home, and the orchestrator does not exist yet.
 
 | File | What it holds |
 |---|---|
@@ -14,6 +14,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit) |
 | `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
 | `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
+| `src/mainview/lib/crews.ts`, `src/mainview/components/projects/` | the screen |
 
 ## The data
 
@@ -69,6 +70,23 @@ Only a start that a person or a command asked for goes through the queue. A mess
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
 
+## The screen
+
+The **Projects** button of the app bar opens it, and pressing it again goes back to the board. `App.tsx` holds it as the view `{kind: "project", crewId}`: no `crewId` is the first project, and null is **Earlier tasks**, the view of the tasks without a project. The board and this screen are the two **home** views: leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to the one that was open last (`goHome`).
+
+| Part | Component | What it does |
+|---|---|---|
+| Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when one waits for you |
+| Middle | `ProjectMain`, `EarlierTasks` | Conversation (empty until the orchestrator exists), Setup, and Settings: the limit, archive, delete |
+| Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, on the board's own `TaskCard`. Search and the board's filters sit behind one button, and Cmd/Ctrl+F opens them |
+
+- **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
+- **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out.
+- **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none.
+- **A waiting task** shows its place in line, and **Stop waiting** in the place of Run, on the card, in its menu and in the task panel. A queued start that failed says so on the card and in the panel.
+- **A task opens** in the run panel over the screen, and a pipeline's task on its run view, as from the board.
+- **`lib/crews.ts`** keeps the one list of projects. It is read when the screen opens and when the window gets the focus, because the command line can change it too.
+
 ## "What it's for"
 
 A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to use it and when not, stored trimmed, empty when nobody wrote one. It is there for the person who picks one for a project, and for the orchestrator, which will choose from it. It is never put in an agent's prompt, and a task's frozen Agent snapshot does not hold it.
@@ -98,3 +116,5 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/bun/crew-tasks.test.ts` | a task's folders, and the queue |
 | `src/bun/host/kill-crew-queue.it.test.ts` | the core is killed with one task running and two waiting, and the order holds |
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
+| `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
+| `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |

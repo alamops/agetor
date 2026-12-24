@@ -2212,6 +2212,8 @@ export const api = {
   // finished; the run row already exists (task-details-blank-while-session-restores.md §3.1).
   // `queued`: no run yet, the task waits for a free place in its project (docs/architecture/crews.md).
   startTask: (id: string) => j<{ runId: string; pending?: true; queued?: undefined } | QueuedStart>(`/tasks/${id}/start`, { method: "POST" }),
+  /** Takes a waiting task out of its project's line. */
+  unqueueTask: (id: string) => j<{ removed: boolean }>(`/tasks/${encodeURIComponent(id)}/unqueue`, { method: "POST" }),
   /** `force: true` bypasses the done-column gate (still rejects an active
    *  run) — used by the Worktrees page's "Archive & delete" flow to archive
    *  a stale worktree's task regardless of its current column. `stopRun:

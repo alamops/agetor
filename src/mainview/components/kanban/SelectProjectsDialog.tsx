@@ -38,6 +38,12 @@ interface Props {
   /** The form's effective Isolate state, for the branch pickers' tooltip. A
    *  draft of 2+ projects is always isolated regardless. */
   isolate?: boolean;
+  /** Offer exactly these, each with the branch it starts from by default: a
+   *  task of a v2 project picks among the project's folders, so there is
+   *  nothing to add, clone or import here. */
+  choices?: readonly RepoSelection[];
+  /** Replaces the text under the title. */
+  description?: string;
 }
 
 /** Branch picker tooltip while the task will run in a worktree. The e2e specs
@@ -78,7 +84,7 @@ export const BASE_REF_OFF_TITLE =
  * result is never applied after the user walked away. Outside clicks do not
  * close it (`closeOnBackdrop={false}`): the draft only changes through Save.
  */
-export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath, isolate = true }: Props) {
+export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath, isolate = true, choices, description }: Props) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [draft, setDraft] = useState<RepoSelection[]>(value);
   const [query, setQuery] = useState("");
@@ -131,11 +137,11 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
   // projects sharing a basename (`/a/api`, `/b/api`) stay distinguishable.
   const displayPaths = useMemo(() => {
     const all = [
-      ...projects.map((project) => project.path),
+      ...(choices ?? projects).map((entry) => entry.path),
       ...draft.map((entry) => entry.path).filter((path) => !projects.some((p) => p.path === path)),
     ];
     return [...new Set(all)];
-  }, [projects, draft]);
+  }, [projects, draft, choices]);
   const labels = useMemo(() => projectRowLabels(displayPaths), [displayPaths]);
   const rowTestIds = useMemo(() => uniqueRepoSlugs(displayPaths), [displayPaths]);
   const projectNames = useMemo(
@@ -168,7 +174,8 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
     if (path === lockedPath || busy) return;
     setConflicts([]);
     const removing = draft.some((entry) => entry.path === path);
-    const original = opened.find((entry) => entry.path === path);
+    const samePath = (entry: RepoSelection) => entry.path === path;
+    const original = opened.find(samePath) ?? choices?.find(samePath);
     setDraft((cur) => {
       if (cur.some((entry) => entry.path === path)) return cur.filter((entry) => entry.path !== path);
       return [...cur, original ? { ...original } : { path, root: null }];
@@ -285,14 +292,16 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
               <FolderGit2 className="size-4" aria-hidden /> Select repos and folders
             </DialogTitle>
             <DialogDescription>
-              Pick one or more repos or folders and the branch each one starts from. Two or more use worktree
-              isolation.
+              {description ??
+                "Pick one or more repos or folders and the branch each one starts from. Two or more use worktree isolation."}
             </DialogDescription>
           </div>
-          <Button size="sm" variant="outline" onClick={() => void addFolder()} disabled={picking || busy}>
-            {picking ? <Loader2 className="size-3.5 animate-spin" /> : <FolderPlus className="size-3.5" />}
-            Add folder
-          </Button>
+          {!choices && (
+            <Button size="sm" variant="outline" onClick={() => void addFolder()} disabled={picking || busy}>
+              {picking ? <Loader2 className="size-3.5 animate-spin" /> : <FolderPlus className="size-3.5" />}
+              Add folder
+            </Button>
+          )}
         </DialogHeader>
 
         <DialogBody className="space-y-3">
@@ -407,7 +416,7 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
             {draft.length} selected
             {draft.length !== dedupeSelections(draft).length ? " (some share a git root)" : ""}
           </span>
-          <div className="flex shrink-0 items-center gap-1">
+          {!choices && <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               data-testid="project-clone-open"
@@ -428,7 +437,7 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
               <Import className="size-3.5" aria-hidden />
               Import sessions…
             </button>
-          </div>
+          </div>}
         </div>
 
         </DialogBody>

@@ -1,0 +1,86 @@
+import { describe, expect, test } from "bun:test";
+import type { Crew, CrewPatch } from "../../shared/crew.ts";
+import type { AgentProfile, Harness, Pipeline, Task } from "../../shared/types.ts";
+import { agentStops, crewActivity, crewFolderChoices, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch } from "./crews.ts";
+
+const task = (over: Partial<Task>): Task => ({ id: "t", column: "ready", pendingInteractionCount: 0, archivedAt: null, ...over }) as Task;
+const harness = (over: Partial<Harness> = {}): Harness => ({ id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true, ...over }) as Harness;
+const profile = (over: Partial<AgentProfile> = {}): AgentProfile => ({ id: "a", name: "Builder", harness: "claude-code", mode: null, ...over }) as AgentProfile;
+
+describe("the Setup tab's saves", () => {
+  test("an empty name waits, and holds nothing else back", () => {
+    expect(sendablePatch({ name: "  ", instructions: "x" })).toEqual({ instructions: "x" });
+    expect(sendablePatch({ name: "Shop" })).toEqual({ name: "Shop" });
+    expect(sendablePatch({ name: "" })).toEqual({});
+  });
+
+  test("what was typed during a save stays to be saved", () => {
+    const sent: CrewPatch = { name: "Sh", instructions: "x" };
+    expect(remainingPatch({ name: "Shop", instructions: "x" }, sent, true)).toEqual({ name: "Shop" });
+  });
+
+  test("a refused list goes back to what is saved; refused text stays", () => {
+    const folders = [{ path: "/gone" }];
+    const sent: CrewPatch = { name: "Taken", folders };
+    expect(remainingPatch({ name: "Taken", folders }, sent, false)).toEqual({ name: "Taken" });
+  });
+});
+
+describe("crewActivity", () => {
+  test("counts per project, leaves out steps and archived tasks, and marks what waits for the person", () => {
+    const activity = crewActivity([
+      task({ id: "1", crewId: "c", column: "running" }),
+      task({ id: "2", crewId: "c", column: "running", pendingInteractionCount: 1 }),
+      task({ id: "3", crewId: "c", column: "running", pipelineParentId: "1" }),
+      task({ id: "4", crewId: "d", column: "blocked", archivedAt: 1 }),
+      task({ id: "5", column: "ready" }),
+    ]);
+    expect(activity.get("c")).toEqual({ running: 2, attention: true });
+    expect(activity.has("d")).toBe(false);
+    expect(activity.get(null)).toEqual({ running: 0, attention: false });
+  });
+});
+
+test("queuePlaces numbers each project's line on its own, in the core's order", () => {
+  const places = queuePlaces([
+    task({ id: "b", crewId: "c", crewQueuedAt: 5 }),
+    task({ id: "a", crewId: "c", crewQueuedAt: 5 }),
+    task({ id: "z", crewId: "c", crewQueuedAt: 2 }),
+    task({ id: "other", crewId: "d", crewQueuedAt: 9 }),
+    task({ id: "not waiting", crewId: "c" }),
+  ]);
+  expect([...places].sort()).toEqual([["a", 2], ["b", 3], ["other", 1], ["z", 1]]);
+});
+
+test("a folder's base travels to the New task form, and none stays absent", () => {
+  const crew = { folders: [{ path: "/a", base: "release" }, { path: "/b", base: null }] } as Crew;
+  expect(crewFolderChoices(crew)).toEqual([{ path: "/a", root: null, baseRef: "release" }, { path: "/b", root: null }]);
+});
+
+test("listedFirst keeps the order inside both parts", () => {
+  expect(listedFirst([1, 2, 3, 4], (n) => n % 2 === 0)).toEqual([2, 4, 1, 3]);
+});
+
+describe("stops for you", () => {
+  const none = new Set<string>();
+
+  test("an Agent asks only in Ask mode, and can't run without a usable harness", () => {
+    expect(agentStops(profile({ mode: "ask" }), [harness()], none)).toEqual({ asks: true, cannotRun: false });
+    expect(agentStops(profile(), [harness()], none)).toEqual({ asks: false, cannotRun: false });
+    expect(agentStops(profile(), [harness({ enabled: false })], none).cannotRun).toBe(true);
+    expect(agentStops(profile(), [], none).cannotRun).toBe(true);
+    expect(agentStops(profile(), [harness()], new Set(["claude-code"])).cannotRun).toBe(true);
+  });
+
+  test("a pipeline names its steps", () => {
+    const steps = [
+      { id: "1", name: "Plan", type: "agent", agentProfileId: "a" },
+      { id: "2", name: "Review", type: "human", agentProfileId: null },
+      { id: "3", name: "Ship", type: "agent", agentProfileId: "asks" },
+      { id: "4", name: "Notes", type: "agent", agentProfileId: null },
+    ];
+    const pipeline = { graph: { steps } } as unknown as Pipeline;
+    expect(pipelineStops(pipeline, [profile(), profile({ id: "asks", mode: "ask" })], [harness()], none))
+      .toEqual({ human: ["Review"], asks: ["Ship"], cannotRun: ["Notes"] });
+  });
+});

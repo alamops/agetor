@@ -35,14 +35,16 @@ export interface ProjectSelectionState {
  * Owns the project selection. `autoSelect` keeps the historical behavior of
  * promoting the most recently added project when the form opens with nothing
  * selected (several e2e flows and returning users rely on it).
+ * `initial` is what is selected at first.
  * `enabled` lets a dialog that is mounted unconditionally skip the fetch until
  * it opens.
  */
 export function useProjectSelection({
   autoSelect = false,
   enabled = true,
-}: { autoSelect?: boolean; enabled?: boolean } = {}): ProjectSelectionState {
-  const [repos, setRepos] = useState<RepoSelection[]>([]);
+  initial = [],
+}: { autoSelect?: boolean; enabled?: boolean; initial?: RepoSelection[] } = {}): ProjectSelectionState {
+  const [repos, setRepos] = useState<RepoSelection[]>(initial);
 
   useEffect(() => {
     if (!autoSelect || !enabled) return;

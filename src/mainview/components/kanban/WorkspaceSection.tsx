@@ -19,6 +19,8 @@ type WorkspaceSectionProps = { surface: LaunchSurface } & (
       repos: RepoSelection[];
       onReposChange: Dispatch<SetStateAction<RepoSelection[]>>;
       lockedPath?: string | null;
+      /** See `SelectProjectsDialog`. */
+      choices?: readonly RepoSelection[];
       locked?: undefined;
     }
   | {
@@ -28,6 +30,7 @@ type WorkspaceSectionProps = { surface: LaunchSurface } & (
       repos?: undefined;
       onReposChange?: undefined;
       lockedPath?: undefined;
+      choices?: undefined;
     }
 );
 
@@ -56,6 +59,7 @@ function LiveWorkspaceSection({
   repos,
   onReposChange,
   lockedPath,
+  choices,
 }: Extract<WorkspaceSectionProps, { state: WorktreeOptionsState }>) {
   const labels = useMemo(() => projectRowLabels(repos.map((r) => r.path)), [repos]);
   const invalid = state.effectiveIsolate && !state.branchValidation.ok;
@@ -81,6 +85,7 @@ function LiveWorkspaceSection({
         repos={repos}
         onReposChange={onReposChange}
         lockedPath={lockedPath}
+        choices={choices}
         renderBranchName={(node) => (
           <MoreOptions surface={surface} section="workspace" notes={notes} tone={invalid ? "danger" : "default"}>
             {node}

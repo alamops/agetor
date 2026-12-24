@@ -27,6 +27,8 @@ export interface TaskActionFlags {
   /** Stop is honoured: a live process, or a pipeline run that is `running`
    *  (or parked on a gate, which Stop dismisses). */
   stoppable: boolean;
+  /** It waits in line for a free place in its project; Stop takes it out. */
+  waiting: boolean;
   isPipelineParent: boolean;
   /** A hidden pipeline step task; its parent owns its lifecycle. */
   isStepTask: boolean;
@@ -63,6 +65,7 @@ export function taskActionFlags(task: Task): TaskActionFlags {
   const stoppable = isPipelineParent
     ? task.pipelineRun?.status === "running" || gatePending || pipelineHasRunningHelpers(task.pipelineRun)
     : active;
+  const waiting = !archived && task.crewQueuedAt != null;
   const canMarkDone = task.column === "review"
     && !archived
     && !gatePending
@@ -75,6 +78,7 @@ export function taskActionFlags(task: Task): TaskActionFlags {
     openable,
     gatePending,
     stoppable,
+    waiting,
     isPipelineParent,
     isStepTask,
     imported: importedSessionOf(task) != null,
@@ -95,7 +99,7 @@ export function canEditTaskDetails(task: Task): boolean {
 }
 
 /** A button the card shows itself. Everything else lives in the `⋯` menu. */
-export type CardAction = "review-gate" | "open" | "answer" | "stop" | "run" | "mark-done";
+export type CardAction = "review-gate" | "open" | "answer" | "stop" | "stop-waiting" | "run" | "mark-done";
 
 /**
  * The card's visible buttons, in display order; `⋯` is always present and not
@@ -110,6 +114,7 @@ export type CardAction = "review-gate" | "open" | "answer" | "stop" | "run" | "m
  * |   no pending interaction              | Stop           |
  * | awaiting (interaction / blocked)      | Answer / Review|
  * | stoppable                             | Stop           |
+ * | waits in its project's line           | Stop waiting, and Open when there is a run |
  * | openable or imported                  | Open           |
  * | otherwise                             | Run            |
  *
@@ -125,6 +130,7 @@ export function cardActions(task: Task): CardAction[] {
   if (f.gatePending) out.push("review-gate", "open");
   else if (f.awaiting && !stopOverAnswer) out.push("answer");
   else if (f.stoppable) out.push("stop");
+  else if (f.waiting) out.push("stop-waiting", ...(f.openable || f.imported ? ["open" as const] : []));
   else if (f.openable || f.imported) out.push("open");
   else out.push("run");
   if (f.canMarkDone) out.push("mark-done");

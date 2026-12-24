@@ -230,5 +230,5 @@ export function checkBoardCards(): CardCheckResult[] {
     };
   }
 
-  return [...document.querySelectorAll<HTMLElement>(".cursor-grab[data-task-id], .cursor-default[data-task-id]")].map(checkCard);
+  return [...document.querySelectorAll<HTMLElement>(".cursor-grab[data-task-id], .cursor-default[data-task-id], .cursor-pointer[data-task-id]")].map(checkCard);
 }
