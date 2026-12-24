@@ -66,6 +66,9 @@ export type TaskRow = {
   // Pipeline helper binding (migration 099): set only on a hidden HELPER task,
   // written only by `tasks.insert`, never by the generic `update` SET clause.
   helper_of_task_id: string | null;
+  crew_id: string | null;
+  crew_queued_at: number | null;
+  crew_start_error: string | null;
   helper_round: number | null;
   helper_profile_id: string | null;
   // Per-task harness-stack failover state (migration 084), `TaskHarnessState`

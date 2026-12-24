@@ -61,7 +61,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, startingTasks, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -354,6 +354,7 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
+import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
 import { BUNDLE_MAX_BYTES, findInvisibleChar } from "../shared/bundle.ts";
 import type { BundleImportOptions } from "../shared/bundle-import.ts";
@@ -1447,7 +1448,7 @@ function parsePipelineDescription(body: Record<string, unknown>): { value: strin
 /** The answer of a route that wrote a crew (`db-core/ops/crew-ops.ts`). */
 function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: number): Response {
   if (result.ok) return json(result.crew, { status: okStatus, headers: corsHeaders(req) });
-  const status = { "name-taken": 409, "not-found": 404, "unknown-item": 400 }[result.code];
+  const status = { "name-taken": 409, busy: 409, "not-found": 404, "unknown-item": 400 }[result.code];
   return json({ error: result.error, code: result.code }, { status, headers: corsHeaders(req) });
 }
 
@@ -6291,6 +6292,8 @@ export function startApiServer(
         POST: authed(async (req) => {
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
+          // Only the app sets the limit: an agent could otherwise lift it for itself.
+          if (input.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           return crewWriteResponse(req, await op("crew.create", [input.value]), 201);
         }),
       },
@@ -6305,10 +6308,14 @@ export function startApiServer(
         PATCH: authed(async (req) => {
           const patch = parseCrewPatch(await req.json().catch(() => null));
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
-          return crewWriteResponse(req, await op("crew.update", [req.params.id, patch.value]), 200);
+          if (patch.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
+          // A higher limit, or none, starts what now fits.
+          if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
+          return crewWriteResponse(req, result, 200);
         }),
         DELETE: authed(async (req) => {
-          const removed = await crews.delete(req.params.id);
+          const removed = await op("crew.delete", [req.params.id]);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
@@ -6913,6 +6920,10 @@ export function startApiServer(
           ) {
             return json({ error: "pipelineId must be a string" }, { status: 400, headers: corsHeaders(req) });
           }
+          // A v2 project (crews.md): `createTask` resolves it and checks the folders.
+          if (body.crewId !== undefined && body.crewId !== null && typeof body.crewId !== "string") {
+            return json({ error: "crewId must be a string" }, { status: 400, headers: corsHeaders(req) });
+          }
           if (body.issueSnapshot !== undefined) {
             if (typeof body.issueSnapshot !== "string") {
               return json({ error: "issueSnapshot must be a string" }, { status: 400, headers: corsHeaders(req) });
@@ -7454,7 +7465,7 @@ export function startApiServer(
             );
           }
           server.timeout(req, 0);
-          const result = await startTask(req.params.id);
+          const result = await startOrQueue(req.params.id);
           // A core about to exit (`freezeLaunches`) answers 503: retry against
           // the next owner, not a bad request.
           const status = !("error" in result)
@@ -7467,6 +7478,14 @@ export function startApiServer(
           return "error" in result
             ? json(result, { status, headers: corsHeaders(req) })
             : json(result, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Take a task that waits for a free place in its project out of the line.
+      "/tasks/:id/unqueue": {
+        POST: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json({ removed: await leaveQueue(req.params.id) }, { headers: corsHeaders(req) });
         }),
       },
 

@@ -2593,6 +2593,17 @@ export interface Task {
    */
   helperProfileId?: string | null;
   /**
+   * Id of the v2 project ({@link Crew}) this task belongs to, or null. Set at
+   * insert, cleared when the project is deleted; never patchable. A pipeline's
+   * hidden tasks don't carry it: they belong to their parent.
+   */
+  crewId?: string | null;
+  /** When the start that waits for a free place in the project was asked for;
+   *  null when the task isn't waiting. Server-managed (the `crew.*` ops). */
+  crewQueuedAt?: number | null;
+  /** Why the queue couldn't start this task, until the next start. Server-managed. */
+  crewStartError?: string | null;
+  /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).
    * Server-managed: written only by `tasks.setHarnessState`'s targeted UPDATE

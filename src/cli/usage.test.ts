@@ -9,7 +9,7 @@ import { USAGE, canonical, usageError, helpFor, parseSpeedFlag } from "./usage.t
 const COMMANDS = [
   "add", "ls", "ps", "show", "start", "send", "commit", "answer", "commands", "logs",
   "files", "cancel", "shell", "edit", "move", "archive", "unarchive", "diff", "rm",
-  "projects", "harness", "profile", "pipeline", "export", "import", "claude", "daemon", "info", "config",
+  "projects", "folders", "harness", "profile", "pipeline", "export", "import", "claude", "daemon", "info", "config",
 ];
 
 test("every dispatched command has a USAGE block whose first line is its usage line", () => {
@@ -29,6 +29,7 @@ test("canonical resolves aliases and passes real names through", () => {
   expect(canonical("harnesses")).toBe("harness");
   expect(canonical("profiles")).toBe("profile");
   expect(canonical("project")).toBe("projects");
+  expect(canonical("folder")).toBe("folders");
   expect(canonical("sent")).toBe("files");
   expect(canonical("commit")).toBe("commit");
 });
@@ -67,6 +68,7 @@ test("helpFor resolves command, subcommand, alias, and falls back", () => {
   expect(helpFor("harness", "rm")).toBe(USAGE["harness"]); // unknown sub → command block
   expect(helpFor("harness", "stack")).toBe(USAGE["harness stack"]); // R7-S4
   expect(helpFor("projects", "add")).toBe(USAGE["projects add"]);
+  expect(helpFor("folders", "add")).toBe(USAGE["folders add"]);
   expect(helpFor(undefined, undefined)).toBeUndefined();
   expect(helpFor("frobnicate", undefined)).toBeUndefined();
 });

@@ -8,10 +8,10 @@ type CrewRow = {
   created_at: number;
   updated_at: number;
   archived_at: number | null;
+  max_parallel: number | null;
 };
 
-/** The reads, and the one write that is a single statement. Everything that
- *  writes a crew and its lists is an op (`ops/crew-ops.ts`). */
+/** The reads. Every write is an op (`ops/crew-ops.ts`). */
 export function makeCrews(conn: Database) {
   const toCrew = (r: CrewRow): Crew => ({
     id: r.id,
@@ -23,6 +23,7 @@ export function makeCrews(conn: Database) {
       .query<CrewPipeline, [string]>(`SELECT pipeline_id AS pipelineId, purpose FROM crew_pipelines WHERE crew_id = ? ORDER BY pos`)
       .all(r.id),
     agents: conn.query<CrewAgent, [string]>(`SELECT profile_id AS profileId, purpose FROM crew_agents WHERE crew_id = ? ORDER BY pos`).all(r.id),
+    maxParallel: r.max_parallel,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -36,9 +37,12 @@ export function makeCrews(conn: Database) {
       const row = conn.query<CrewRow, [string]>(`SELECT * FROM crews WHERE id = ?`).get(id);
       return row ? toCrew(row) : null;
     },
-    /** Its lists go with it (`ON DELETE CASCADE`). */
-    delete(id: string): boolean {
-      return conn.run(`DELETE FROM crews WHERE id = ?`, [id]).changes > 0;
+    /** Ids of the crews with a start that waits for a free place. */
+    waiting(): string[] {
+      return conn
+        .query<{ id: string }, []>(`SELECT DISTINCT crew_id AS id FROM tasks WHERE crew_id IS NOT NULL AND crew_queued_at IS NOT NULL`)
+        .all()
+        .map((r) => r.id);
     },
   };
 }

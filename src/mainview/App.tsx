@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
 import { clampFontSizePercent, COLUMNS, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
+import { queuedStartText } from "../shared/crew.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
 import { Column } from "@/components/kanban/Column";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
@@ -2372,7 +2373,8 @@ function AppInner() {
   // saw. Reads the new branch out of the refresh we already do — no extra GET.
   // Best-effort: if the refresh failed, the 2s poll still shows the real branch.
   const startAndNotifyBranch = useCallback(async (taskId: string, branchBefore: string | null) => {
-    await api.startTask(taskId);
+    const started = await api.startTask(taskId);
+    if (started.queued) toast(`The task is ${queuedStartText(started.position)}.`);
     const list = await refresh();
     if (!branchBefore || !list) return;
     const after = list.find((t) => t.id === taskId);

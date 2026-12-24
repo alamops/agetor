@@ -341,7 +341,8 @@ agetor archive <id>          # archive a done task: removes its worktree, keeps 
 agetor unarchive <id>        # restore an archived task (re-creates its worktree from the branch)
 agetor rm <id> --yes         # delete a task, its worktree and its branch
 agetor clone <url>           # clone a GitHub/GitLab/Bitbucket repo as a new project
-agetor projects <sub>        # list | add <path> | rm <path> | branches <path>
+agetor projects <sub>        # ls | show | add <name> | edit | archive | unarchive | rm (folders, skills, pipelines and Agents, saved together)
+agetor folders <sub>         # list | add <path> | rm <path> | branches <path> (the folders Agetor knows)
 agetor harness <sub>         # list | add | edit | enable | disable | rm | shell
 agetor claude <sub> --task <id>|--harness <id>  # Claude's mcp | plugin | marketplace | skills | permissions | hooks | status | login | …
 agetor sessions [ls|import] # list or import Claude Code and OpenCode sessions started outside Agetor

@@ -9,6 +9,8 @@ import { PipelinePicker } from "@/components/pipelines/PipelinePicker";
 import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import { refreshPipelines } from "@/lib/pipelines";
+import { toast } from "sonner";
+import { queuedStartText } from "../../../shared/crew.ts";
 import { speedNoticeFor } from "../../../shared/model-catalog.ts";
 import { speedLabel } from "../../../shared/speed.ts";
 import { defaultModeFor } from "../../../shared/types.ts";
@@ -468,7 +470,8 @@ export function TaskLaunchPickers({
 export async function createAndStartTask(input: Parameters<typeof api.createTask>[0]): Promise<string> {
   const created = await api.createTask(input);
   try {
-    await api.startTask(created.id);
+    const started = await api.startTask(created.id);
+    if (started.queued) toast(`The task is ${queuedStartText(started.position)}.`);
   } catch (startErr) {
     const detail = startErr instanceof Error ? startErr.message : String(startErr);
     const rolledBack = await api.deleteTask(created.id).then(() => true, () => false);

@@ -320,10 +320,12 @@ const ROWS: Record<ClientMethod, Row> = {
     why: "fake claude driver; /bin/echo stands in for claude",
     call: async () => {
       const res = await client.startTask(fx.taskId);
+      if (res.queued) throw new Error("the task has no project to wait in");
       fx.runId = res.runId;
       return res;
     },
   },
+  unqueueTask: { expect: [200], why: "a task that waits for nothing answers removed: false", call: () => client.unqueueTask(fx.taskId) },
   getRuns: { expect: [200], why: "run history of the started task", call: () => client.getRuns(fx.taskId) },
   rebuildEvents: {
     expect: [200],

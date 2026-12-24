@@ -469,6 +469,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     DELETE: CLI,
   },
   "/tasks/:id/start": { POST: CLI },
+  "/tasks/:id/unqueue": { POST: CLI },
   "/tasks/:id/claude-session/retry": { POST: CLI },
   "/claude-sessions": { GET: CLI },
   "/claude-sessions/recheck": { POST: CLI },

@@ -56,6 +56,7 @@ import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
 import { resumeIncompleteOpencodeImports } from "./opencode-session-import.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { applyHarnessAutoEnable } from "./harness-auto-enable.ts";
+import { initCrewQueue } from "./crew/queue.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
 import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
@@ -652,6 +653,8 @@ startPeriodicDiscovery();
 
 // The boot restore above is done: let the routes through (boot-gate.ts).
 markBootReady();
+// Every run of the last session is known by now, so the lines of the projects can move (crew/queue.ts).
+void initCrewQueue().catch((err) => console.warn("[agetor] could not pick up the project queues:", err));
 // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
 releaseBootLimitSettlements();
 

@@ -171,6 +171,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     taskIds.push(task.id);
 
     const started = await client.startTask(task.id);
+    if (started.queued) throw new Error("the task has no project to wait in");
     const first = await settled(started.runId);
     expect({ status: first.status, text: eventsText(first.id) }).toMatchObject({ status: "succeeded" });
     expect(eventsText(first.id, "assistant")).toContain(`${STUB_REPLY}. You said: look around`);
@@ -232,6 +233,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     });
     taskIds.push(task.id);
     const started = await client.startTask(task.id);
+    if (started.queued) throw new Error("the task has no project to wait in");
     expect((await settled(started.runId)).status).toBe("succeeded");
 
     const beforeSend = stubCalls().length;

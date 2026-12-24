@@ -98,6 +98,9 @@ export const toTaskRow = (r: TaskRow, counts: TaskCounts | undefined, decor: Tas
   helperOfTaskId: r.helper_of_task_id ?? null,
   helperRound: r.helper_round ?? null,
   helperProfileId: r.helper_profile_id ?? null,
+  crewId: r.crew_id ?? null,
+  crewQueuedAt: r.crew_queued_at ?? null,
+  crewStartError: r.crew_start_error ?? null,
   harnessState: parseTaskHarnessState(r.harness_state),
   checkoutBranch: r.checkout_branch ?? null,
   // Multi-repository rows keep their stored set — one entry included, once
@@ -294,8 +297,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           checkout_branch,
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
-          run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed, crew_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM crews WHERE id = ?))`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -333,12 +336,14 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           t.runId, t.createdAt, t.updatedAt, t.archivedAt ?? null,
           opts.createdByCli === true ? 1 : 0,
           opts.typedPrompt !== undefined && opts.typedPrompt === t.prompt ? promptTypedMark(t.prompt, JSON.stringify(t.references ?? [])) : 0,
+          // Read again here: the project may have been deleted since the caller looked.
+          t.crewId ?? null,
         ],
       );
       // Round-trip via `get` so the returned shape carries the computed
       // hasOpenableRun field (false for a brand-new task — but callers
       // that mutate t shouldn't accidentally get a stale shape).
-      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
+      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, crewId: t.crewId ?? null, crewQueuedAt: null, crewStartError: null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
     },
     /** `fast` is excluded from the patch type: it is only the derived echo of
      *  `speed` (the column migration 072 dropped), so a caller changes the tier
@@ -387,6 +392,9 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // join the same skip list: written only by `tasks.insert`, when a helper
       // task is created, and never changed. A generic PATCH must never turn an
       // ordinary task into a helper or detach one from its step.
+      // `crew_id`/`crew_queued_at`/`crew_start_error` (migration 110) join it
+      // too: the first is written by `tasks.insert` and cleared by `crew.delete`,
+      // the other two are the project queue (`crew.*` ops).
       // `checkout_branch` (migration 063) joins the same skip list: it's
       // written only by `tasks.insert` (create time) and
       // `tasks.setCheckoutBranch` below via its own targeted UPDATE. A generic
