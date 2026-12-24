@@ -137,6 +137,24 @@
         "null"
       ]
     },
+    "crewId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "crewQueuedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "crewStartError": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "harnessState": {
       "anyOf": [
         {
