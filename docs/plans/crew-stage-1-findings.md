@@ -2,7 +2,7 @@
 
 What the experiments of stage 1 ("Names and spikes") showed, on 23 December 2026. The scripts are in [`crew-spike/`](crew-spike/README.md). They run the real command-line apps, and most of them Agetor's real core and agent hosts, with a stand-in for the model that reports what it was shown.
 
-**Still open:** the last check of Claude's pushes, and Antigravity, Cursor, Rovo CLI and fx. They need a signed-in account, so they run on the owner's Mac.
+**Still open:** the last check of Claude's pushes, and Antigravity, Cursor, Rovo CLI and fx. They need a signed-in account, so the owner tests them by hand later. Stage 2 doesn't depend on them, stage 3 does.
 
 ## 1. Pipelines: send a finished one back, and run one that was never saved
 

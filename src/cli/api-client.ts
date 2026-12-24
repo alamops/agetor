@@ -48,6 +48,7 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import type { ACCEPT_REPLACE_PARAM, ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import type { DiscoveredModel } from "../shared/model-options.ts";
+import type { Crew, CrewInput, CrewPatch } from "../shared/crew.ts";
 import type { BundleExportResponse } from "../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../shared/bundle-import.ts";
 import type { AnyRequest, AskQuestionsAnswer } from "../bun/interactions.ts";
@@ -1066,6 +1067,25 @@ export class AgetorClient {
    *  keep their frozen run snapshot. */
   deletePipeline(id: string): Promise<void> {
     return this.req("DELETE", `/pipelines/${encodeURIComponent(id)}`);
+  }
+  // ── v2 projects ("crews" in code, docs/architecture/crews.md) ────────────
+  /** `GET /crews`: every project by name, archived ones too. */
+  listCrews(): Promise<Crew[]> {
+    return this.req("GET", "/crews");
+  }
+  getCrew(id: string): Promise<Crew> {
+    return this.req("GET", `/crews/${encodeURIComponent(id)}`);
+  }
+  /** `POST /crews`: 400 for a bad body or something that doesn't exist, 409 for a name in use. */
+  createCrew(input: CrewInput): Promise<Crew> {
+    return this.req("POST", "/crews", input);
+  }
+  /** `PATCH /crews/:id`: a list in the patch replaces the whole list. */
+  updateCrew(id: string, patch: CrewPatch): Promise<Crew> {
+    return this.req("PATCH", `/crews/${encodeURIComponent(id)}`, patch);
+  }
+  deleteCrew(id: string): Promise<void> {
+    return this.req("DELETE", `/crews/${encodeURIComponent(id)}`);
   }
   // ── Agents + Pipelines bundle (docs/plans/agents-pipelines-import-export.md) ──
   /** `POST /bundle/export` — the canonical bundle text for a selection (ids,

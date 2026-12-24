@@ -132,6 +132,7 @@ import type {
   BundleSaveResponse,
   BundleSelection,
 } from "../../shared/bundle.ts";
+import type { Crew, CrewInput, CrewPatch } from "../../shared/crew.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import {
   ACCEPT_REPLACE_PARAM,
@@ -1015,6 +1016,16 @@ export const api = {
     }),
   deletePipeline: (id: string) =>
     j<void>(`/pipelines/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
+  // ── v2 projects ("crews" in code, docs/architecture/crews.md) ──
+  listCrews: () => j<Crew[]>("/crews"),
+  getCrew: (id: string) => j<Crew>(`/crews/${encodeURIComponent(id)}`),
+  createCrew: (input: CrewInput) =>
+    // retry: false, as for pipelines: a replay would hit its own name.
+    j<Crew>("/crews", { method: "POST", body: JSON.stringify(input) }, { retry: false }),
+  updateCrew: (id: string, patch: CrewPatch) =>
+    j<Crew>(`/crews/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteCrew: (id: string) =>
+    j<void>(`/crews/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
   // ── Agents + Pipelines bundle (docs/plans/agents-pipelines-import-export.md K4) ──
   /** The canonical bundle text for a selection, plus its counts and
    *  export-time warnings. Read-only, so a replay is harmless. */

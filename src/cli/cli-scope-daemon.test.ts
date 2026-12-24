@@ -219,6 +219,9 @@ const shutdownRequests: ("stop" | "handoff")[] = [];
 /** The stack created by the row below, for the patch/delete rows. */
 let scopeStackId = "";
 
+/** The project created by the row below, for the read/patch/delete rows. */
+let scopeCrewId = "";
+
 /** An id no row will ever find. */
 const MISSING = "00000000-0000-4000-8000-000000000000";
 
@@ -377,6 +380,23 @@ const ROWS: Record<ClientMethod, Row> = {
     why: "description patch",
     call: () => client.updatePipeline(fx.pipelineId, { description: "scope" }),
   },
+  createCrew: {
+    expect: [200],
+    why: "v2 project over nothing yet",
+    call: async () => {
+      const crew = await client.createCrew({ name: "Scope project" });
+      scopeCrewId = crew.id;
+      return crew;
+    },
+  },
+  listCrews: { expect: [200], why: "v2 project list", call: () => client.listCrews() },
+  getCrew: { expect: [200], why: "the project above", call: () => client.getCrew(scopeCrewId) },
+  updateCrew: {
+    expect: [200],
+    why: "the project above",
+    call: () => client.updateCrew(scopeCrewId, { pipelines: [{ pipelineId: fx.pipelineId }] }),
+  },
+  deleteCrew: { expect: [200], why: "the project above", call: () => client.deleteCrew(scopeCrewId) },
   getPipelineRun: {
     expect: [200],
     why: "an idle (never started) pipeline task still has a run view",

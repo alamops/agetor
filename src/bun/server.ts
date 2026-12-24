@@ -44,6 +44,8 @@ import {
   AgentProfileNameError,
   pipelines,
   PipelineNameError,
+  crews,
+  op,
   dataDir,
   clampWindowByBytes,
   isHiddenContinuationUserText,
@@ -351,6 +353,8 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
+import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
+import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
 import { BUNDLE_MAX_BYTES, findInvisibleChar } from "../shared/bundle.ts";
 import type { BundleImportOptions } from "../shared/bundle-import.ts";
 import {
@@ -1427,6 +1431,13 @@ function parsePipelineDescription(body: Record<string, unknown>): { value: strin
   const lone = loneSurrogateError(body.description, "pipeline description");
   if (lone) return { error: lone };
   return { value: body.description };
+}
+
+/** The answer of a route that wrote a crew (`db-core/ops/crew-ops.ts`). */
+function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: number): Response {
+  if (result.ok) return json(result.crew, { status: okStatus, headers: corsHeaders(req) });
+  const status = { "name-taken": 409, "not-found": 404, "unknown-item": 400 }[result.code];
+  return json({ error: result.error, code: result.code }, { status, headers: corsHeaders(req) });
 }
 
 /**
@@ -6239,6 +6250,38 @@ export function startApiServer(
           // against the way `/harnesses/:id` DELETE must guard against
           // in-use harnesses/profiles.
           const removed = await pipelines.delete(req.params.id);
+          return removed
+            ? json({ ok: true }, { headers: corsHeaders(req) })
+            : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // ── v2 projects ("crews" in code) ──────────────────────────────────
+      // docs/architecture/crews.md. `shared/crew.ts` checks the shape of a
+      // body, the op checks that what it names exists and writes it.
+      "/crews": {
+        GET: authed(async (req) => json(await crews.list(), { headers: corsHeaders(req) })),
+        POST: authed(async (req) => {
+          const input = parseCrewInput(await req.json().catch(() => null));
+          if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
+          return crewWriteResponse(req, await op("crew.create", [input.value]), 201);
+        }),
+      },
+
+      "/crews/:id": {
+        GET: authed(async (req) => {
+          const crew = await crews.get(req.params.id);
+          return crew
+            ? json(crew, { headers: corsHeaders(req) })
+            : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+        PATCH: authed(async (req) => {
+          const patch = parseCrewPatch(await req.json().catch(() => null));
+          if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
+          return crewWriteResponse(req, await op("crew.update", [req.params.id, patch.value]), 200);
+        }),
+        DELETE: authed(async (req) => {
+          const removed = await crews.delete(req.params.id);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
