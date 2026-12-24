@@ -144,12 +144,15 @@ describe("the mic, by state", () => {
     expect(mic()).toContain('title="Dictate (Ctrl+D, or Space in an empty field)"');
   });
 
-  test("starting: Stop dictation with its escape hint, a starting label, the popover marker", () => {
+  test("starting: the press is answered with the recording look at once, no Starting… label and no running timer", () => {
     setRecordingState({ phase: "starting", kind: "prose", targetEl: el });
     const html = mic();
     expect(html).toContain('aria-label="Stop dictation"');
     expect(html).toContain('title="Stop dictation (Escape cancels)"');
-    expect(html).toContain("Starting…");
+    expect(html).toContain('data-testid="dictation-level"');
+    expect(html).toContain('data-testid="dictation-opening"');
+    expect(html).toContain("0:00");
+    expect(html).not.toContain("Starting…");
     expect(html).toContain('data-popover-open=""');
     expect(html).toContain('data-popover-keys="escape-only"');
     expect(html).toContain('data-phase="starting"');

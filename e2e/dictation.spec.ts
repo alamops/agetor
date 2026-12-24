@@ -50,6 +50,8 @@ const CONVERGE = 20_000;
 
 interface FakeMicState {
   mode: "ok" | "denied" | "no-device";
+  /** How long the microphone takes to open (a Bluetooth headset, a permission prompt). */
+  delayMs: number;
   /** getUserMedia calls so far. */
   gets: number;
   /** Every track handed out. The ones still `live` are the microphone left open. */
@@ -73,7 +75,7 @@ declare global {
  */
 async function installFakeMic(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const state: FakeMicState = { mode: "ok", gets: 0, tracks: [] };
+    const state: FakeMicState = { mode: "ok", delayMs: 0, gets: 0, tracks: [] };
     window.__e2eMic = state;
     const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     let source: { ctx: AudioContext; gain: GainNode } | null = null;
@@ -97,6 +99,7 @@ async function installFakeMic(page: Page): Promise<void> {
         state.gets += 1;
         if (state.mode === "denied") throw new DOMException("Permission denied", "NotAllowedError");
         if (state.mode === "no-device") throw new DOMException("Requested device not found", "NotFoundError");
+        if (state.delayMs > 0) await new Promise((r) => setTimeout(r, state.delayMs));
         const { ctx, gain } = tone();
         const dest = ctx.createMediaStreamDestination();
         gain.connect(dest);
@@ -630,6 +633,21 @@ test.describe("recording", () => {
     await page.keyboard.type(" please");
     await expect(field).toHaveValue("Fix the bug and then the tests please");
     expect(await taskCount(request, backend)).toBe(tasksBefore);
+  });
+
+  test("the pill looks like a recording from the press; a microphone that is slow to open says so until it is heard", async ({ page, backend }) => {
+    await openApp(page, backend);
+    const field = promptField(page);
+    await page.evaluate(() => {
+      window.__e2eMic!.delayMs = 3_000;
+    });
+    await micOf(field).click();
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "starting");
+    await expect(pillOf(field).getByTestId("dictation-status")).toHaveText("Starting…");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await expect(pillOf(field).getByTestId("dictation-timer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expectMicReleased(page);
   });
 
   test("S3 hold: pressing and holding past half a second records until release, with no second click", async ({ page, backend }) => {

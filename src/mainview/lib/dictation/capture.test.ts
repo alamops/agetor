@@ -316,15 +316,44 @@ describe("getUserMedia refusals map to a capture error code (7.3)", () => {
     expect(captureSupported(env)).toBe(true);
   });
 
-  test("asks for one mono channel with echo cancellation and noise suppression", async () => {
+  test("asks for one mono channel without echo cancellation or noise suppression (macOS voice processing is slow to open)", async () => {
     const { env, log } = makeEnv();
     const capture = await startCapture({ env });
-    expect(log.gumConstraints).toEqual([{ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }]);
+    expect(log.gumConstraints).toEqual([{ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false } }]);
     capture.cancel();
   });
 });
 
 // ---------------------------------------------------------------- recording
+
+describe("the start does not wait for one thing after another", () => {
+  test("the audio context, the worklet and the output start in the same task as the mic request", async () => {
+    const gate = deferred<unknown>();
+    let modules = 0;
+    const t = makeEnv({ getUserMedia: () => gate.promise, onAddModule: () => modules++, resumeHangs: true });
+    const ac = new AbortController();
+    const p = startCapture({ env: t.env, signal: ac.signal });
+    // No await yet: everything below happened inside the call, so inside the user's press.
+    expect(t.log.gumCalls).toBe(1);
+    expect(t.log.contexts.length).toBe(1);
+    expect(modules).toBe(1);
+    expect(t.log.resumeCalls).toBe(1);
+    ac.abort();
+    gate.resolve(t.stream);
+    await expect(p).rejects.toBeInstanceOf(CaptureError);
+  });
+
+  test("the setup timeout does not run while the permission prompt is up", async () => {
+    const gate = deferred<unknown>();
+    const t = makeEnv({ getUserMedia: () => gate.promise, manualTimers: true });
+    const p = startCapture({ env: t.env });
+    t.advance(60_000);
+    gate.resolve(t.stream);
+    const capture = await p;
+    expect(t.track.stops).toBe(0);
+    capture.cancel();
+  });
+});
 
 describe("recording: 16 kHz mono Int16, held in memory", () => {
   test("opens a 16 kHz context and loads the worklet from a blob", async () => {
@@ -547,7 +576,7 @@ describe("the mic is released on every exit (7.1)", () => {
     const ac = new AbortController();
     const p = startCapture({ env, signal: ac.signal });
     await new Promise((r) => setTimeout(r, 10));
-    expect(log.resumeCalls).toBe(1);
+    expect(log.resumeCalls).toBe(2); // the head start, and again once the mic is there
     expect(track.stops).toBe(0);
     ac.abort();
     const err = await p.catch((e: unknown) => e);
@@ -559,13 +588,30 @@ describe("the mic is released on every exit (7.1)", () => {
   test("an abort while the permission prompt is up releases the stream the moment it arrives", async () => {
     const track = new FakeTrack();
     const gate = deferred<unknown>();
-    const { env } = makeEnv({ getUserMedia: () => gate.promise });
+    const { env, log } = makeEnv({ getUserMedia: () => gate.promise });
     const ac = new AbortController();
     const p = startCapture({ env, signal: ac.signal });
     ac.abort();
+    expect(log.ctxClosed).toBe(1); // the graph prepared meanwhile does not wait for the prompt's answer
+    expect(log.revoked).toEqual(["blob:worklet"]);
     gate.resolve({ getTracks: () => [track], getAudioTracks: () => [track] });
     await expect(p).rejects.toBeInstanceOf(CaptureError);
     expect(track.stops).toBe(1);
+  });
+
+  test("a refused mic closes the audio graph that was prepared while it was asked for", async () => {
+    const { env, log } = makeEnv({ getUserMedia: async () => { throw new DOMException("no", "NotAllowedError"); } });
+    const err = await startCapture({ env }).catch((e: unknown) => e);
+    expect((err as CaptureError).code).toBe("denied");
+    expect(log.contexts.length).toBe(1);
+    expect(log.ctxClosed).toBe(1);
+    expect(log.revoked).toEqual(["blob:worklet"]);
+  });
+
+  test("a refused mic is reported as refused even when the audio graph fails first", async () => {
+    const { env } = makeEnv({ addModuleFails: true, getUserMedia: async () => { throw new DOMException("no", "NotAllowedError"); } });
+    const err = await startCapture({ env }).catch((e: unknown) => e);
+    expect((err as CaptureError).code).toBe("denied");
   });
 
   test("a signal already aborted never reaches getUserMedia", async () => {
@@ -842,8 +888,9 @@ describe("drainCapture falls back to stop() for a capture that has no stopAndDra
 // ---------------------------------------------------------------- a mic that delivers nothing (R-S6)
 
 describe("a microphone that delivers nothing does not look like it is recording (R-S6)", () => {
-  test("blocks of digital silence are kept but are not first audio", async () => {
-    const { env, post } = makeEnv();
+  test("blocks of digital silence from a muted track are kept but are not first audio", async () => {
+    const { env, post, track } = makeEnv();
+    track.muted = true;
     const capture = await startCapture({ env });
     let first = 0;
     capture.onFirstAudio(() => first++);
@@ -972,17 +1019,15 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
   /** `n` worklet blocks (64 ms each) of exact zeros, through the real worklet. */
   const zeros = (n: number): Float32Array => new Float32Array(n * 1024);
 
-  test("exact-zero blocks from a live unmuted track reach onFirstAudio within about two seconds, once", async () => {
+  test("exact-zero blocks from a live unmuted track reach onFirstAudio with the first block, once", async () => {
     const { env, feed, track } = makeEnv();
     const capture = await startCapture({ env });
     expect(track.readyState).toBe("live");
     expect(track.muted).toBe(false);
     let first = 0;
     capture.onFirstAudio(() => first++);
-    feed(zeros(16)); // 1.02 s of exact zeros through the real worklet
-    expect(first).toBe(0);
     expect(capture.hasAudio()).toBe(false);
-    feed(zeros(16)); // 2.05 s in: past the 1.5 s of delivered blocks
+    feed(zeros(1)); // 64 ms of exact zeros through the real worklet
     expect(first).toBe(1);
     expect(capture.hasAudio()).toBe(true);
     feed(zeros(16));
@@ -991,7 +1036,7 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
     let late = 0;
     capture.onFirstAudio(() => late++);
     expect(late).toBe(1);
-    expect(capture.seconds()).toBe(48 * 1024 / SECOND);
+    expect(capture.seconds()).toBe(17 * 1024 / SECOND);
     capture.cancel();
   });
 
@@ -1010,18 +1055,6 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
     capture.cancel();
   });
 
-  test("the zero rule does not read the 1.5 s from the wall clock: sparse blocks count by the audio they carry", async () => {
-    const { env, post } = makeEnv();
-    const capture = await startCapture({ env });
-    let first = 0;
-    capture.onFirstAudio(() => first++);
-    for (let i = 0; i < 23; i++) post(block(0)); // 1.47 s
-    expect(first).toBe(0);
-    post(block(0));
-    expect(first).toBe(1); // 24 blocks = 1.536 s
-    capture.cancel();
-  });
-
   test("a muted track delivering zeros never fires first audio, and muted() says so from the open", async () => {
     const t = makeEnv();
     t.track.muted = true;
@@ -1036,19 +1069,16 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
     capture.cancel();
   });
 
-  test("the zeros only count while the track is unmuted: a mute resets the count, an unmute starts it again", async () => {
+  test("zeros count only while the track is unmuted", async () => {
     const { env, track, feed } = makeEnv();
     const capture = await startCapture({ env });
     let first = 0;
     capture.onFirstAudio(() => first++);
-    feed(zeros(21)); // 1.34 s
     track.mute();
     feed(zeros(48)); // muted: nothing counts
     expect(first).toBe(0);
     track.unmute();
-    feed(zeros(21)); // the 1.34 s before the mute does not carry over (42 blocks would be past the threshold)
-    expect(first).toBe(0);
-    feed(zeros(3));
+    feed(zeros(1));
     expect(first).toBe(1);
     capture.cancel();
   });
@@ -1082,7 +1112,6 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
     let ended = 0;
     capture.onFirstAudio(() => first++);
     capture.onEnded(() => ended++);
-    feed(zeros(16));
     track.end();
     expect(ended).toBe(1);
     feed(zeros(48));
@@ -1096,15 +1125,15 @@ describe("a live, unmuted microphone that delivers blocks is never refused for s
     const capture = await startCapture({ env });
     let first = 0;
     capture.onFirstAudio(() => first++);
-    for (let i = 0; i < 20; i++) post(block(0)); // 1.28 s
     const drained = capture.stopAndDrain!();
-    for (let i = 0; i < 6; i++) post(block(0)); // the grace window carries it past 1.5 s
+    for (let i = 0; i < 2; i++) post(block(0)); // the first blocks arrive inside the grace window
     expect(first).toBe(0);
     advance(150);
     advance(100);
     const pcm = await drained;
-    expect(pcm.length).toBe(26 * 1024);
+    expect(pcm.length).toBe(2 * 1024);
     expect(first).toBe(0);
+    expect(capture.hasAudio()).toBe(true);
   });
 
   test("the 10-minute cap still signals once for a recording of zeros, and first audio fired once on the way", async () => {
