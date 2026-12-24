@@ -237,6 +237,8 @@ history should clean up after itself). Model:
 
 `109_purpose.sql` adds `purpose TEXT NOT NULL DEFAULT ''` to `pipelines` and `agent_profiles`: "What it's for" ([crews.md](crews.md)). Additive. An older Agetor ignores the column and keeps its text, because its statements name their columns.
 
+`110_crew_tasks.sql` adds `max_parallel` to `crews`, and `crew_id`, `crew_queued_at` and `crew_start_error` to `tasks`: a task's project and its place in the project's line ([crews.md](crews.md#the-queue)). All three are server-managed: `crew_id` is written at insert, the other two only by the `crew.*` ops, and `crew.delete` clears them together. `crew_id` has no foreign key. The revision triggers cover them like any task column. Additive. An older Agetor ignores them, and starts a waiting task only when it is asked to.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

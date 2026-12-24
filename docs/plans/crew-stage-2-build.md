@@ -26,7 +26,6 @@ Each one leaves `v2` working. The board stays until the new screen can do its jo
 - Only the app can set the limit. From the CLI token it is refused with `desktop-only`.
 - Deleting a project clears `crew_id` on its tasks in the same op. No task is deleted with it. Archiving one is refused while something in it runs.
 - `createTask` takes a `crewId`. Repositories must be in the project's selection. A folder without Git joins as a reference.
-- The New task form offers the project's repositories, pipelines and Agents, and lists its skills first.
 - `agetor add --project <name>`. Without it the task goes to the only project that has the folder. With none, or more than one, it has no project.
 - The queue. `max_parallel` is empty by default, and then nothing waits. With a limit, a start over it stamps `crew_queued_at` and leaves the task in Ready.
 
@@ -37,6 +36,7 @@ Each one leaves `v2` working. The board stays until the new screen can do its jo
 - A task opens in the right side, on the same `RunPanel` instance. A pipeline task keeps its run view.
 - Search and filters move to the top of the tasks panel.
 - The attach dialog: title, description and purpose of what is being attached. The text can be changed for this project only.
+- The New task form offers the project's repositories, pipelines and Agents, and lists its skills first. A task that waits shows its place in line.
 - The "stops for you" check: a pipeline with a human step says so, and names the steps, before it is attached.
 
 ### 5. The board goes

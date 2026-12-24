@@ -50,6 +50,9 @@ import { agentProfileSummary, asProfileError, matchAgentProfileRef } from "../..
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
+import { queuedStartText } from "../../shared/crew.ts";
+import { crewForFolders, defaultCrewFolder } from "../crew-placement.ts";
+import { resolveCrew } from "./projects.ts";
 
 export interface AddOpts {
   title?: string;
@@ -92,6 +95,9 @@ export interface AddOpts {
    *  — enforced by `assertPipelineFlagCombo`. Resolved to an id via
    *  `matchPipelineRef` in `cmdAdd`. */
   pipeline?: string;
+  /** `--project <id|name>`: the v2 project the task belongs to. `null` is
+   *  `--no-project`. Left out, it is the only project that has the folders. */
+  project?: string | null;
 }
 
 /**
@@ -140,6 +146,8 @@ export function parseAdd(args: string[]): AddOpts {
       case "--issue": o.issue = val(); break;
       case "--profile": o.profile = val(); break;
       case "--pipeline": o.pipeline = val(); break;
+      case "--project": o.project = val(); break;
+      case "--no-project": o.project = null; break;
       default: break;
     }
   }
@@ -259,6 +267,14 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
   const explicit = Boolean(o.title) && Boolean(prompt);
 
   const client = await getClient(flags);
+
+  let crew = o.project ? await resolveCrew(client, o.project) : null;
+  // The project decides the folder when the command doesn't. In a terminal the
+  // wizard asks instead, unless there is nothing to choose.
+  if (crew && !o.workdir?.trim() && o.repos.length === 0) {
+    const asks = chooseAddPath({ explicit, isTTY, json: flags.json }) === "wizard" && !o.issue;
+    if (!asks || crew.folders.length < 2) o.workdir = defaultCrewFolder(crew, process.cwd());
+  }
 
   // `--issue <url>` seeds title/prompt from the issue + its comment thread
   // (same route the app's issue dialogs and New Task form use) and stamps
@@ -400,7 +416,7 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
     }
     input = baseInput(o, o.title, prompt, profileId, pipelineId);
   } else {
-    input = await wizard(client, o, prompt, { issueRepoDir });
+    input = await wizard(client, o, prompt, { issueRepoDir, crewFolders: crew?.folders.map((f) => f.path) });
   }
   if (!input) {
     out("cancelled");
@@ -410,6 +426,18 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
     input.issueUrl = issueUrl;
     input.issueSnapshot = issueSnapshot;
   }
+  if (!crew && o.project === undefined) {
+    const dirs = input.repositories?.map((r) => r.path) ?? (input.workdir ? [input.workdir] : []);
+    // A core from before v2 has no projects, and then the task has none.
+    if (dirs.length > 0) {
+      const crews = await client.listCrews().catch((e: unknown) => {
+        if (e instanceof ApiError && e.status === 404) return [];
+        throw e;
+      });
+      crew = crewForFolders(crews, dirs);
+    }
+  }
+  if (crew) input.crewId = crew.id;
   if (input.references?.length) warnMissingRefs(input.references);
 
   // Match the app's "Run task": create in "ready" when starting immediately.
@@ -443,6 +471,7 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
   let unresolvedRefsWarning: string[] = [];
 
   let started = false;
+  let queuedNote: string | null = null;
   // A failed start (e.g. a pipeline whose step profile was deleted, a
   // logged-out harness, a missing binary) used to be swallowed into a bare
   // `started: false` — the task exists, so the add itself isn't a failure,
@@ -452,8 +481,9 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
   if (o.start) {
     try {
       const startRes = await client.startTask(task.id);
-      started = true;
-      if (startRes.unresolvedRefs?.length) {
+      if (startRes.queued) queuedNote = queuedStartText(startRes.position);
+      else started = true;
+      if (!startRes.queued && startRes.unresolvedRefs?.length) {
         const extensionNames = await discoveredExtensionNames(client, task);
         unresolvedRefsWarning = filterUnresolvedRefs(startRes.unresolvedRefs, { extensionNames, restrictTo });
       }
@@ -486,16 +516,18 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
     const warnings = [issueWarning, collapsedNote, unresolvedWarningLine(unresolvedRefsWarning), startError].filter(
       (w): w is string => Boolean(w),
     );
-    return printJson(warnings.length ? { task, started, warnings } : { task, started });
+    const queued = queuedNote === null ? {} : { queued: true };
+    return printJson(warnings.length ? { task, started, ...queued, warnings } : { task, started, ...queued });
   }
   out(
     `${c.green("✓")} created ${c.dim(task.id.slice(0, 8))} — ${escapeFreeText(task.title)}` +
-      (started ? c.cyan("  ▸ started") : ""),
+      (crew ? c.dim(` in ${escapeControlChars(crew.name)}`) : "") +
+      (started ? c.cyan("  ▸ started") : queuedNote ? c.yellow(`  ${queuedNote}`) : ""),
   );
   if (collapsedNote) out(c.dim(`  note: ${collapsedNote}`));
   if (startError) out(c.yellow(`  ! ${escapeFreeText(startError)}`));
   warnUnresolvedRefs(unresolvedRefsWarning);
-  if (!started) out(c.dim(`  start it: agetor start ${task.id.slice(0, 8)}`));
+  if (!started && !queuedNote) out(c.dim(`  start it: agetor start ${task.id.slice(0, 8)}`));
 }
 
 /**
@@ -514,9 +546,11 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
  */
 export function repositorySetOutcome(
   input: Pick<CreateTaskInput, "repositories">,
-  task: Pick<Task, "repositories">,
+  task: Pick<Task, "repositories"> & Partial<Pick<Task, "references">>,
 ): "ok" | "core-too-old" | "collapsed" {
-  const requested = input.repositories?.length ?? 0;
+  // In a project a folder without Git becomes a reference, not a repository.
+  const referenced = new Set(task.references?.map((r) => r.path));
+  const requested = (input.repositories ?? []).filter((r) => !referenced.has(r.path)).length;
   if (requested < 2) return "ok";
   if (!Array.isArray(task.repositories)) return "core-too-old";
   return task.repositories.length < requested ? "collapsed" : "ok";
@@ -725,7 +759,7 @@ export async function wizard(
   client: AgetorClient,
   o: AddOpts,
   prefilledPrompt: string | undefined,
-  extra: { issueRepoDir?: string } = {},
+  extra: { issueRepoDir?: string; crewFolders?: string[] } = {},
 ): Promise<CreateTaskInput | null> {
   p.intro(c.cyan("New Agetor task"));
 
@@ -972,7 +1006,10 @@ export async function wizard(
       name?: string;
     }>;
     const fixed = issueRepoDir ? path.resolve(issueRepoDir) : null;
-    const offered = fixed ? projects.filter((pr) => path.resolve(pr.path) !== fixed) : projects;
+    const choices = extra.crewFolders
+      ? extra.crewFolders.map((dir) => projects.find((pr) => pr.path === dir) ?? { path: dir })
+      : projects;
+    const offered = fixed ? choices.filter((pr) => path.resolve(pr.path) !== fixed) : choices;
     if (offered.length > 0) {
       // Multi-select is the CLI/TUI half of the owner's full-parity decision
       // (issue #291): one repository keeps today's single-pick flow, 2+ send
@@ -990,7 +1027,8 @@ export async function wizard(
             label: escapeControlChars(pr.name ?? (path.basename(pr.path) || pr.path)),
             hint: escapeControlChars(pr.path),
           })),
-          { value: OTHER, label: "Other (type a path)…" },
+          // A project's tasks work on its own folders only.
+          ...(extra.crewFolders ? [] : [{ value: OTHER, label: "Other (type a path)…" }]),
         ],
         initialValues: fixed ? [] : [offered[0]!.path],
         required: !fixed,
@@ -1013,8 +1051,11 @@ export async function wizard(
         // for base refs a refused combination would throw away.
         assertRepoIsolationCombo({ repos: unique, isolation: o.isolation });
         // The default an empty answer falls back to: `--base-ref` when given
-        // (the task-level default for every entry), else that repository's HEAD.
-        const placeholder = o.baseRef ? `default (${escapeControlChars(o.baseRef)})` : "default (HEAD)";
+        // (the task-level default for every entry), else the branch the project
+        // has for it, else that repository's HEAD.
+        const placeholder = o.baseRef
+          ? `default (${escapeControlChars(o.baseRef)})`
+          : extra.crewFolders ? "default (the project's branch, else HEAD)" : "default (HEAD)";
         for (const selection of unique) {
           const name = path.basename(selection.path.replace(/\/+$/, "")) || selection.path;
           const ref = await p.text({

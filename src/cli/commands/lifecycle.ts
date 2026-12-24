@@ -8,6 +8,7 @@ import { appendReferences } from "../../shared/refs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { findAtTokens } from "../../shared/at-refs.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
+import { queuedStartText } from "../../shared/crew.ts";
 import { importedSessionOf } from "../../shared/imported-session.ts";
 import type { Task, TaskTeardownPreview } from "../../shared/types.ts";
 
@@ -61,6 +62,10 @@ export async function cmdStart(args: string[], flags: Flags): Promise<void> {
   }
   const res = await client.startTask(task.id);
   if (flags.json) return printJson(res);
+  if (res.queued) {
+    out(`${c.yellow("○")} ${c.dim(short)} is ${queuedStartText(res.position)} ${c.dim(`(leave the line: agetor cancel ${short})`)}`);
+    return;
+  }
   if (res.unresolvedRefs?.length) {
     const extensionNames = await discoveredExtensionNames(client, task);
     let tokens = res.unresolvedRefs;
@@ -161,6 +166,12 @@ export async function cmdCancel(args: string[], flags: Flags): Promise<void> {
   if (!ref) throw usageError("cancel");
   const client = await getClient(flags);
   const task = await resolveTask(client, ref);
+  if (task.crewQueuedAt) {
+    const res = await client.unqueueTask(task.id);
+    if (flags.json) return printJson(res);
+    out(res.removed ? `${c.yellow("■")} ${c.dim(task.id.slice(0, 8))} no longer waits` : c.dim("it had already left the line"));
+    return;
+  }
   // A pipeline (parent) task never carries its own `runId` — only its hidden
   // step tasks do, one at a time — so the generic `!task.runId` check below
   // always fails for one even while its run is genuinely active (`column`

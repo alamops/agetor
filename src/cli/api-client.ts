@@ -48,7 +48,7 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import type { ACCEPT_REPLACE_PARAM, ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import type { DiscoveredModel } from "../shared/model-options.ts";
-import type { Crew, CrewInput, CrewPatch } from "../shared/crew.ts";
+import type { Crew, CrewInput, CrewPatch, QueuedStart } from "../shared/crew.ts";
 import type { BundleExportResponse } from "../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../shared/bundle-import.ts";
 import type { AnyRequest, AskQuestionsAnswer } from "../bun/interactions.ts";
@@ -497,11 +497,16 @@ export class AgetorClient {
    *  `@` included) in the task's prompt that didn't resolve to a real file
    *  under the freshly-materialized worktree/workdir — the send-time
    *  expansion contract in docs/architecture/at-file-references.md. Advisory only; the run still starts.
-   *  `pending` (omitted when falsy): spawn hasn't settled yet — run row exists, agent launch continues detached (plan §3.1). */
+   *  `pending` (omitted when falsy): spawn hasn't settled yet — run row exists, agent launch continues detached (plan §3.1).
+   *  `queued`: no run yet, the task waits for a free place in its project (docs/architecture/crews.md). */
   startTask(
     id: string,
-  ): Promise<{ runId: string; unresolvedRefs?: string[]; pending?: true }> {
+  ): Promise<{ runId: string; unresolvedRefs?: string[]; pending?: true; queued?: undefined } | QueuedStart> {
     return this.req("POST", `/tasks/${encodeURIComponent(id)}/start`, undefined, START_TIMEOUT_MS);
+  }
+  /** Take a waiting task out of its project's line. */
+  unqueueTask(id: string): Promise<{ removed: boolean }> {
+    return this.req("POST", `/tasks/${encodeURIComponent(id)}/unqueue`);
   }
   listClaudeSessions(): Promise<ClaudeSessionSummaryList> {
     return this.req("GET", "/claude-sessions", undefined, CLAUDE_SESSIONS_TIMEOUT_MS);
@@ -1315,6 +1320,8 @@ export interface CreateTaskInput {
   column?: string;
   references?: TaskReference[];
   baseRef?: string;
+  /** The v2 project it belongs to (create-only). */
+  crewId?: string;
   /** GitHub/GitLab/Bitbucket issue this task was seeded from (create-only). */
   issueUrl?: string;
   /** Rendered issue + comment-thread snapshot; requires `issueUrl`. */

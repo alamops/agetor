@@ -4,14 +4,15 @@
 
 import { randomUUID } from "node:crypto";
 import { crewNameKey, type Crew, type ParsedCrewPatch } from "../../../shared/crew.ts";
+import type { ColumnId } from "../../../shared/types.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
-/** `name-taken` is the route's 409, `not-found` its 404, `unknown-item` a 400. */
-export type CrewWriteResult =
-  | { ok: true; crew: Crew }
-  | { ok: false; code: "name-taken" | "not-found" | "unknown-item"; error: string };
+type CrewRefusal = "name-taken" | "busy" | "not-found" | "unknown-item";
 
-const refuse = (code: "name-taken" | "not-found" | "unknown-item", error: string): CrewWriteResult => ({ ok: false, code, error });
+/** `name-taken` and `busy` are the route's 409, `not-found` its 404, `unknown-item` a 400. */
+export type CrewWriteResult = { ok: true; crew: Crew } | { ok: false; code: CrewRefusal; error: string };
+
+const refuse = (code: CrewRefusal, error: string): CrewWriteResult => ({ ok: false, code, error });
 
 /** What stops this write, or null. `current` is the crew before it. */
 function refusal({ conn }: OpCtx, patch: ParsedCrewPatch, current: Crew | null): CrewWriteResult | null {
@@ -58,6 +59,37 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
   }
 }
 
+/** What a crew's queue looks like at one moment. */
+export interface CrewQueueState {
+  maxParallel: number | null;
+  /** Task ids that take a place now. */
+  busy: string[];
+  /** Task ids that wait, first in line first. */
+  waiting: string[];
+}
+
+/**
+ * The tasks of a crew that take a place: one per task with a live run (a
+ * question it asks counts, the agent is still there), and one per pipeline,
+ * whatever its number of steps. A pipeline that waits for its human step has
+ * nothing running and takes none. `starting` are the starts that have no run
+ * row yet, which only the calling process knows.
+ */
+function busyTasks({ conn }: OpCtx, crewId: string, starting: string[]): string[] {
+  const running = conn
+    .query<{ id: string }, [string]>(
+      `SELECT t.id FROM tasks t
+        WHERE t.crew_id = ? AND t.archived_at IS NULL AND (
+          t."column" = 'running'
+          OR EXISTS (SELECT 1 FROM runs r WHERE r.id = t.run_id AND r.status = 'running')
+          OR EXISTS (SELECT 1 FROM tasks s JOIN runs r ON r.id = s.run_id WHERE s.pipeline_parent_id = t.id AND r.status = 'running'))`,
+    )
+    .all(crewId)
+    .map((r) => r.id);
+  const member = conn.query(`SELECT 1 FROM tasks WHERE id = ? AND crew_id = ?`);
+  return [...new Set([...running, ...starting.filter((id) => member.get(id, crewId))])];
+}
+
 export const crewOps = {
   "crew.create": defineOp({
     tx: true,
@@ -66,8 +98,8 @@ export const crewOps = {
       if (refused) return refused;
       const id = randomUUID();
       const now = Date.now();
-      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`, [
-        id, input.name, crewNameKey(input.name), input.instructions ?? "", now, now,
+      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+        id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, now, now,
       ]);
       writeLists(ctx, id, input);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
@@ -76,20 +108,94 @@ export const crewOps = {
 
   "crew.update": defineOp({
     tx: true,
-    run: (ctx, id: string, patch: ParsedCrewPatch): CrewWriteResult => {
+    run: (ctx, id: string, patch: ParsedCrewPatch, starting: string[] = []): CrewWriteResult => {
       const current = ctx.modules.crews.get(id);
       if (!current) return refuse("not-found", "not found");
       const refused = refusal(ctx, patch, current);
       if (refused) return refused;
+      if (patch.archived && current.archivedAt === null) {
+        const busy = busyTasks(ctx, id, starting).length;
+        const waiting = ctx.conn.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n FROM tasks WHERE crew_id = ? AND crew_queued_at IS NOT NULL`).get(id)!.n;
+        if (busy + waiting > 0) return refuse("busy", "a project with running or waiting tasks can't be archived");
+      }
       const name = patch.name ?? current.name;
       const now = Date.now();
       // Archiving again keeps the first date.
       const archivedAt = patch.archived === undefined ? current.archivedAt : patch.archived ? (current.archivedAt ?? now) : null;
-      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, updated_at = ? WHERE id = ?`, [
-        name, crewNameKey(name), patch.instructions ?? current.instructions, archivedAt, now, id,
+      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, updated_at = ? WHERE id = ?`, [
+        name, crewNameKey(name), patch.instructions ?? current.instructions, archivedAt,
+        patch.maxParallel === undefined ? current.maxParallel : patch.maxParallel, now, id,
       ]);
       writeLists(ctx, id, patch);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
+    },
+  }),
+
+  /** Its lists go with it (`ON DELETE CASCADE`). Its tasks stay, without a
+   *  project, and a waiting one leaves the line. */
+  "crew.delete": defineOp({
+    tx: true,
+    run: ({ conn }, id: string): boolean => {
+      conn.run(`UPDATE tasks SET crew_id = NULL, crew_queued_at = NULL, crew_start_error = NULL WHERE crew_id = ?`, [id]);
+      return conn.run(`DELETE FROM crews WHERE id = ?`, [id]).changes > 0;
+    },
+  }),
+
+  /** Put a task at the end of its crew's line, in Ready. A task that is in it
+   *  keeps its place. Answers the column it was in, or null: no such task. */
+  "crew.enqueue": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string): ColumnId | null => {
+      const row = conn
+        .query<{ crew_id: string | null; prev: ColumnId }, [string]>(`SELECT crew_id, "column" AS prev FROM tasks WHERE id = ?`)
+        .get(taskId);
+      if (!row?.crew_id) return null;
+      const last = conn.query<{ at: number | null }, [string]>(`SELECT MAX(crew_queued_at) AS at FROM tasks WHERE crew_id = ?`).get(row.crew_id)!.at;
+      const now = Date.now();
+      // Never the same moment as the one before it: the order is the order of the starts.
+      const at = Math.max(now, (last ?? 0) + 1);
+      conn.run(
+        `UPDATE tasks SET crew_queued_at = COALESCE(crew_queued_at, ?), crew_start_error = NULL,
+                "column" = 'ready', archived_at = NULL, updated_at = ? WHERE id = ?`,
+        [at, now, taskId],
+      );
+      return row.prev;
+    },
+  }),
+
+  /** Take a task out of the line. Answers whether it was in it. */
+  "crew.dequeue": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string, error: string | null): boolean => {
+      const was = conn.query(`SELECT 1 FROM tasks WHERE id = ? AND crew_queued_at IS NOT NULL`).get(taskId) !== null;
+      conn.run(
+        `UPDATE tasks SET crew_queued_at = NULL, crew_start_error = ?
+          WHERE id = ? AND (crew_queued_at IS NOT NULL OR crew_start_error IS NOT ?)`,
+        [error, taskId, error],
+      );
+      return was;
+    },
+  }),
+
+  /** The line of one crew. A task that was archived or moved to another column
+   *  since it was put there has left it, so its stamp goes first. */
+  "crew.queueState": defineOp({
+    tx: true,
+    run: (ctx, crewId: string, starting: string[]): CrewQueueState => {
+      const { conn } = ctx;
+      conn.run(
+        `UPDATE tasks SET crew_queued_at = NULL
+          WHERE crew_id = ? AND crew_queued_at IS NOT NULL AND (archived_at IS NOT NULL OR "column" <> 'ready')`,
+        [crewId],
+      );
+      return {
+        maxParallel: conn.query<{ n: number | null }, [string]>(`SELECT max_parallel AS n FROM crews WHERE id = ?`).get(crewId)?.n ?? null,
+        busy: busyTasks(ctx, crewId, starting),
+        waiting: conn
+          .query<{ id: string }, [string]>(`SELECT id FROM tasks WHERE crew_id = ? AND crew_queued_at IS NOT NULL ORDER BY crew_queued_at, id`)
+          .all(crewId)
+          .map((r) => r.id),
+      };
     },
   }),
 };

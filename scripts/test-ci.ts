@@ -134,6 +134,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/kill-oneshot.it.test.ts": 85,
   // The same harness: a one-shot host frozen while the core is killed (§7.2 "Core crash" x F), and a follow-up turn killed mid-turn.
   "src/bun/host/kill-oneshot-more.it.test.ts": 60,
+  "src/bun/host/kill-crew-queue.it.test.ts": 25,
   "src/bun/host/kill-claude.it.test.ts": 60,
   "src/bun/host/kill-claude-host-death.it.test.ts": 70,
   // T82: real hosts on the API port the driver test file also pins (4467), so it never shares a moment with another file using it.
@@ -222,6 +223,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/kill.it.test.ts",
   "src/bun/host/kill-oneshot.it.test.ts",
   "src/bun/host/kill-oneshot-more.it.test.ts",
+  "src/bun/host/kill-crew-queue.it.test.ts",
   "src/bun/host/kill-claude.it.test.ts",
   "src/bun/host/kill-claude-host-death.it.test.ts",
   "src/bun/claude-sdk-driver-rules.test.ts",

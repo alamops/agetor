@@ -15,6 +15,7 @@ export const CREW_LIMITS = {
   purpose: 2_000,
   path: 4_096,
   base: 250,
+  maxParallel: 100,
 } as const;
 
 /** The name of the project that will hold every 1.x task after the upgrade to
@@ -25,7 +26,7 @@ export const EARLIER_TASKS_NAME = "Earlier tasks";
 export interface CrewFolder {
   /** The path of a saved folder, exactly as `Project.path` has it. */
   path: string;
-  /** The branch new tasks start from; null: the repository's default branch. */
+  /** The branch new tasks start from; null: what the folder has checked out. */
   base: string | null;
 }
 
@@ -50,6 +51,8 @@ export interface Crew {
   skills: string[];
   pipelines: CrewPipeline[];
   agents: CrewAgent[];
+  /** How many of its tasks may run at once; null: no limit. */
+  maxParallel: number | null;
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -63,6 +66,8 @@ export interface CrewInput {
   skills?: string[];
   pipelines?: { pipelineId: string; purpose?: string | null }[];
   agents?: { profileId: string; purpose?: string | null }[];
+  /** Only the app may set it. */
+  maxParallel?: number | null;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
@@ -78,7 +83,19 @@ export interface ParsedCrewPatch {
   skills?: string[];
   pipelines?: CrewPipeline[];
   agents?: CrewAgent[];
+  maxParallel?: number | null;
   archived?: boolean;
+}
+
+/** What a start answers when the task has to wait for a free place. */
+export interface QueuedStart {
+  queued: true;
+  /** Its place in the project's line, from 1. */
+  position: number;
+}
+
+export function queuedStartText(position: number): string {
+  return `waiting for a free place in its project, ${position === 1 ? "next in line" : `number ${position} in line`}`;
 }
 
 type Parsed<T> = { value: T } | { error: string };
@@ -177,6 +194,14 @@ function parseAgent(raw: unknown): Parsed<CrewAgent> {
   return { value: { profileId: entry.profileId, purpose: purpose.value } };
 }
 
+function parseMaxParallel(raw: unknown): Parsed<number | null> {
+  if (raw === null) return { value: null };
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > CREW_LIMITS.maxParallel) {
+    return { error: `maxParallel must be a whole number from 1 to ${CREW_LIMITS.maxParallel}, or null for no limit` };
+  }
+  return { value: raw };
+}
+
 /**
  * Check a `PATCH /crews/:id` body. Only the shape: that a folder, a pipeline
  * or an Agent exists is checked by the write itself, in the same transaction.
@@ -185,7 +210,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
   const body = record(raw);
   if (!body) return { error: "invalid body" };
   const out: ParsedCrewPatch = {};
-  const take = <K extends keyof ParsedCrewPatch>(key: K, parse: (value: unknown) => Parsed<NonNullable<ParsedCrewPatch[K]>>): string | null => {
+  const take = <K extends keyof ParsedCrewPatch>(key: K, parse: (value: unknown) => Parsed<Exclude<ParsedCrewPatch[K], undefined>>): string | null => {
     if (body[key] === undefined) return null;
     const parsed = parse(body[key]);
     if ("error" in parsed) return parsed.error;
@@ -199,6 +224,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("skills", (v) => parseList(v, "skills", parseSkill, (s) => s)) ??
     take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
+    take("maxParallel", parseMaxParallel) ??
     take("archived", (v) => (typeof v === "boolean" ? { value: v } : { error: "archived must be true or false" }));
   return error ? { error } : { value: out };
 }

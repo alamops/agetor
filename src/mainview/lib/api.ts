@@ -132,7 +132,7 @@ import type {
   BundleSaveResponse,
   BundleSelection,
 } from "../../shared/bundle.ts";
-import type { Crew, CrewInput, CrewPatch } from "../../shared/crew.ts";
+import type { Crew, CrewInput, CrewPatch, QueuedStart } from "../../shared/crew.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import {
   ACCEPT_REPLACE_PARAM,
@@ -2210,7 +2210,8 @@ export const api = {
   deleteTask: (id: string) => j<void>(`/tasks/${id}`, { method: "DELETE" }),
   // `pending: true` (optional): the server returned before the agent spawn
   // finished; the run row already exists (task-details-blank-while-session-restores.md §3.1).
-  startTask: (id: string) => j<{ runId: string; pending?: true }>(`/tasks/${id}/start`, { method: "POST" }),
+  // `queued`: no run yet, the task waits for a free place in its project (docs/architecture/crews.md).
+  startTask: (id: string) => j<{ runId: string; pending?: true; queued?: undefined } | QueuedStart>(`/tasks/${id}/start`, { method: "POST" }),
   /** `force: true` bypasses the done-column gate (still rejects an active
    *  run) — used by the Worktrees page's "Archive & delete" flow to archive
    *  a stale worktree's task regardless of its current column. `stopRun:

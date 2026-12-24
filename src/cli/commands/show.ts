@@ -113,6 +113,12 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
   if (hs?.lastMove?.reason === "switch-now" && harnessStackBannerMode(hs) === "moved") {
     out(`  ${label("switch")} ${escapeFreeText(harnessMoveNote(hs.lastMove, task.agent))} ${c.dim(`(${new Date(hs.lastMove.at).toLocaleString()})`)}`);
   }
+  if (task.crewId) {
+    const crew = await client.getCrew(task.crewId).catch(() => null);
+    const waiting = task.crewQueuedAt ? c.yellow("  waiting for a free place") : "";
+    out(`  ${label("project")} ${escapeControlChars(crew?.name ?? task.crewId)}${waiting}`);
+    if (task.crewStartError) out(c.yellow(`    ⚠ didn't start: ${escapeFreeText(task.crewStartError)}`));
+  }
   out(`  ${label("workdir")} ${c.dim(escapeControlChars(task.workdir))}`);
   // `isMultiRepoTask`, not a count: a multi task left with one repository
   // (issue #291) still prints its repository block.

@@ -2,15 +2,18 @@
 
 A v2 project is a saved selection of folders, skills, pipelines and Agents, with a name and standing instructions. On screen it is a **project**. In code it is a **crew**, because `Project` and the `projects` table are the saved folders, `orchestrator.ts` is the core's run engine, and a workspace is the root of a multi-repository task. The plan is [crew-stage-2-build.md](../plans/crew-stage-2-build.md).
 
-**What exists so far:** the selection, its storage and its routes. No task belongs to a project yet, and no screen or command shows one.
+**What exists so far:** the selection, tasks that belong to a project, the queue, and the command line. No screen shows a project yet.
 
 | File | What it holds |
 |---|---|
 | `src/shared/crew.ts` | the types, the limits, `parseCrewInput` / `parseCrewPatch`, `matchCrewRef`, `EARLIER_TASKS_NAME` |
-| `src/bun/db-core/crews.ts` | the reads and the delete |
-| `src/bun/db-core/ops/crew-ops.ts` | `crew.create` and `crew.update` |
-| `src/bun/migrations/108_crews.sql` | `crews`, `crew_folders`, `crew_skills`, `crew_pipelines`, `crew_agents` |
-| `src/bun/server.ts` | `/crews` and `/crews/:id` |
+| `src/bun/db-core/crews.ts` | the reads |
+| `src/bun/db-core/ops/crew-ops.ts` | `crew.create`, `crew.update`, `crew.delete`, and the line: `crew.enqueue`, `crew.dequeue`, `crew.queueState` |
+| `src/bun/crew/task-folders.ts` | `resolveCrewFolders`: what a new task works on |
+| `src/bun/crew/queue.ts` | the queue: `startOrQueue`, `leaveQueue`, `lookAtQueueSoon`, `initCrewQueue` |
+| `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit) |
+| `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
+| `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
 
 ## The data
 
@@ -18,8 +21,9 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 |---|---|
 | `name` | Trimmed, at most 80 characters, unique in any case. "Earlier tasks" is refused: it names the view of tasks without a project, and the project that takes the 1.x tasks at the upgrade |
 | `instructions` | At most 20,000 characters |
-| `folders` | A saved folder's path, and an optional `base` branch. Null means the repository's default branch |
+| `folders` | A saved folder's path, and an optional `base` branch. Null means what the folder has checked out |
 | `skills` | Bare names, normalized as an Agent's skills are |
+| `maxParallel` | How many of its tasks may run at once. Null, the default, is no limit. Only the app may set it |
 | `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null |
 
 Each list holds at most 50 entries, in the user's order. An entry that is there twice is refused, because the two could carry different texts.
@@ -30,7 +34,40 @@ Each list holds at most 50 entries, in the user's order. An entry that is there 
 - **A list in a `PATCH` replaces the whole list.** A key that is absent changes nothing.
 - **A new folder must be a saved one.** The route compares paths as text and never opens them, so it needs no path gate for the command line. A folder that later leaves the saved list stays in the projects that had it, and sending that selection back still works.
 - **Deleting a pipeline or an Agent is never blocked**, and takes it off every project (`ON DELETE CASCADE`).
-- **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too.
+- **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too. A project with a running, starting or waiting task can't be archived.
+- **Deleting a project deletes no task.** The same op clears the project from its tasks, and one that waits leaves the line.
+
+## Tasks
+
+`POST /tasks` takes a `crewId`, and only then: it is not in `ALLOWED_PATCH_FIELDS`. An unknown or archived project is refused. Everything else a task has works as it does without a project.
+
+A task works on folders of its project. It names them as any task does (`repositories`, or `workdir`), and each one must be in the project as it is written there. Naming none, or another one, is refused, and the answer lists the project's folders.
+
+- **A Git folder is a repository** of the task. It starts from its own pin, then the task's `baseRef`, then the project's `base` for that folder, then `HEAD`.
+- **A folder without Git is a reference** beside the repositories. When none of the named folders is a repository, the first is the working directory.
+
+Three task columns are server-managed, and no write to them goes through the generic update: `crew_id`, `crew_queued_at` (when it got in line) and `crew_start_error` (why its queued start failed).
+
+## The queue
+
+A project may limit how many of its tasks run at once. A start over the limit doesn't fail: the task goes to Ready, `crew_queued_at` is stamped, and `POST /tasks/:id/start` answers `{queued: true, position}` with no `runId`. A task without a project, or in a project without a limit, never waits.
+
+- **What takes a place:** a task with a live run or one that is starting, and a pipeline as one, whatever its number of steps. Helpers and steps are never counted or queued on their own.
+- **The order** is `crew_queued_at`, then the id. Two starts never get the same moment.
+- **One lock per project.** Counting, claiming and getting in line happen under it, so two starts can't both take the last place. `startTask`'s own claim is still the last word on one task.
+- **When it looks:** after a start settles, on every `run-status` and `column` event while something waits, after the limit changes, and every five seconds while something waits, in case an event was missed.
+- **A start that fails** takes the task out of the line, with the reason in `crew_start_error`, and the next one goes.
+- **Leaving the line:** `POST /tasks/:id/unqueue` answers `{removed}`. A task that is archived, deleted or moved out of Ready leaves it too.
+- **A restart keeps it.** The line is only in the database, and `initCrewQueue` looks at it after `markBootReady()`, so a run that is still alive already counts. While Agetor quits (`launchesFrozen`) nothing starts, and the tasks keep their places.
+
+Only a start that a person or a command asked for goes through the queue. A message to a task that has a session resumes it at once, over the limit if need be, because a person is talking to it.
+
+## The command line
+
+- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`. A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
+- **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
+- **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
+- **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
 
 ## "What it's for"
 
@@ -42,12 +79,22 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, and `GET`, `PATCH` and `DELETE /crews/:id`, for the app and the command line. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, and `POST /tasks/:id/unqueue`, for the app and the command line. No phone may call them.
 
 | Answer | When |
 |---|---|
 | 400 | A body of the wrong shape, or `unknown-item`: a folder that isn't saved, a pipeline or an Agent that doesn't exist |
+| 403 `desktop-only` | The command line sent `maxParallel` |
 | 404 `not-found` | No such project |
 | 409 `name-taken` | Another project has the name |
+| 409 `busy` | Archiving a project with a running, starting or waiting task |
 
-Tests: `src/shared/crew.test.ts` for the shape, `src/bun/crews-endpoint.test.ts` for the rest.
+## Tests
+
+| File | What it checks |
+|---|---|
+| `src/shared/crew.test.ts` | the shape of a body |
+| `src/bun/crews-endpoint.test.ts` | the routes |
+| `src/bun/crew-tasks.test.ts` | a task's folders, and the queue |
+| `src/bun/host/kill-crew-queue.it.test.ts` | the core is killed with one task running and two waiting, and the order holds |
+| `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |

@@ -23,6 +23,7 @@ import { cmdSwitchAccount } from "./commands/switch-account.ts";
 import { cmdAgentProfile } from "./commands/agent-profile.ts";
 import { cmdPipeline } from "./commands/pipeline.ts";
 import { cmdExport, cmdImport, printableLines } from "./commands/bundle.ts";
+import { cmdFolders } from "./commands/folders.ts";
 import { cmdProjects } from "./commands/projects.ts";
 import { cmdClone } from "./commands/clone.ts";
 import { cmdSessions } from "./commands/sessions.ts";
@@ -81,7 +82,8 @@ Commands:
                       asks before importing in a terminal (--yes skips)
   clone <url>         clone a repository as a new project (--provider, --dest, --no-eli5)
   sessions [ls|import]  list or import Claude Code or OpenCode sessions started outside Agetor
-  projects <sub>      list | add | rm | branches (project folders)
+  projects <sub>      list | show | add | edit | archive | unarchive | rm projects
+  folders <sub>       list | add | rm | branches (the folders Agetor knows)
   config [k] [v]      view / set core preferences (defaultHarness, last model…)
   compact [--yes]     VACUUM the database to reclaim disk (blocks the core while it runs)
   help                show this help
@@ -244,6 +246,9 @@ async function main(): Promise<void> {
     case "projects":
     case "project":
       return cmdProjects(args, flags);
+    case "folders":
+    case "folder":
+      return cmdFolders(args, flags);
     case "clone":
       return cmdClone(args, flags);
     case "sessions":

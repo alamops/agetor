@@ -1,0 +1,210 @@
+// POSIX-only test suite (shell stubs, POSIX paths).
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
+// `agetor projects`, `agetor folders` and a project's tasks from the command
+// line (docs/architecture/crews.md#the-command-line), against an in-process
+// `startApiServer()` with the CLI token. Same setup as `bundle-daemon.test.ts`.
+import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { AgetorClient } from "./api-client.ts";
+import type { Flags } from "./context.ts";
+import { rmTestDataDir } from "../bun/test-data-dir.ts";
+import type { Crew } from "../shared/crew.ts";
+import type { Task } from "../shared/types.ts";
+
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cli-crew-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.AGETOR_API_PORT = "4577";
+process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
+process.env.AGETOR_CLAUDE_DRIVER = "fake";
+
+import * as realContext from "./context.ts";
+import * as realOutput from "./output.ts";
+
+const realContextSnapshot = { ...realContext };
+const realOutputSnapshot = { ...realOutput };
+
+let client: AgetorClient;
+let lines: string[] = [];
+let notes: string[] = [];
+let json: unknown[] = [];
+
+if (!AGETOR_WINDOWS_SKIP) {
+  void mock.module("./context.ts", () => ({ ...realContextSnapshot, getClient: async () => client }));
+  const plain = (s: string) => s;
+  void mock.module("./output.ts", () => ({
+    ...realOutputSnapshot,
+    isTTY: false,
+    c: { dim: plain, bold: plain, red: plain, green: plain, yellow: plain, cyan: plain, gray: plain, magenta: plain, blue: plain },
+    out: (msg = "") => void lines.push(msg),
+    errln: (msg = "") => void notes.push(msg),
+    printJson: (data: unknown) => void json.push(data),
+  }));
+  afterAll(() => {
+    void mock.module("./context.ts", () => realContextSnapshot);
+    void mock.module("./output.ts", () => realOutputSnapshot);
+  });
+}
+
+const { cmdProjects, looksLikePath } = await import("./commands/projects.ts");
+const { cmdFolders } = await import("./commands/folders.ts");
+const { cmdAgentProfile } = await import("./commands/agent-profile.ts");
+const { cmdAdd } = await import("./commands/add.ts");
+const { cmdCancel, cmdStart } = await import("./commands/lifecycle.ts");
+const { cmdShow } = await import("./commands/show.ts");
+
+const flags = (over: Partial<Flags> = {}): Flags => ({ json: false, plain: true, noDaemon: true, ...over });
+const words = (line: string) => line.split(" ");
+
+function repo(name: string): string {
+  const dir = path.join(realpathSync(DATA_DIR), "code", name);
+  mkdirSync(dir, { recursive: true });
+  Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
+  Bun.spawnSync(["git", "-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "--allow-empty", "-q", "-m", "init"]);
+  Bun.spawnSync(["git", "-C", dir, "branch", "develop"]);
+  return dir;
+}
+
+let server: { stop: () => void };
+let db: typeof import("../bun/db.ts").db;
+let api: string;
+let web: string;
+
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
+  ({ db } = await import("../bun/db.ts"));
+  const { startApiServer } = await import("../bun/server.ts");
+  const { CLI_TOKEN } = await import("../bun/api-config.ts");
+  const { AgetorClient: RealAgetorClient } = await import("./api-client.ts");
+  server = startApiServer() as unknown as { stop: () => void };
+  client = new RealAgetorClient({ port: 4577, token: CLI_TOKEN });
+  api = repo("api");
+  web = repo("web");
+});
+
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
+  for (const task of await client.listTasks()) await client.deleteTask(task.id).catch(() => {});
+  server?.stop?.();
+  rmTestDataDir(DATA_DIR);
+});
+
+beforeEach(async () => {
+  lines = [];
+  notes = [];
+  json = [];
+  if (AGETOR_WINDOWS_SKIP) return;
+  for (const crew of await client.listCrews()) await client.deleteCrew(crew.id);
+  for (const dir of [api, web]) await client.addProject(dir);
+});
+
+async function addTask(...args: string[]): Promise<Task> {
+  json = [];
+  await cmdAdd(["--title", "T", "--prompt", "do it", "--agent", "claude-code", ...args], flags({ json: true }));
+  return (json[0] as { task: Task }).task;
+}
+
+test("an argument is a path only when it is written like one", () => {
+  for (const arg of [".", "..", "./shop", "~", "~/shop", path.resolve("shop")]) expect(looksLikePath(arg)).toBe(true);
+  for (const arg of ["shop", "Web shop", "api/web that does not exist", ".net"]) expect(looksLikePath(arg)).toBe(false);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a project is created, shown, changed, archived and deleted from the command line", async () => {
+  await cmdAgentProfile(["add", "Reviewer", "--harness", "claude-code", "--model", "opus-5.5", "--purpose", "Reviews changes"], flags());
+  await cmdProjects(["add", "Shop", "--folder", `${api}=develop`, "--folder", web, "--skill", "/release", "--profile", "reviewer", "--instructions", "Small steps."], flags());
+  expect(lines.join("\n")).toContain("created project Shop");
+  let [crew] = await client.listCrews();
+  expect(crew!.folders).toEqual([{ path: api, base: "develop" }, { path: web, base: null }]);
+  expect(crew!.skills).toEqual(["release"]);
+  expect(crew!.agents).toHaveLength(1);
+
+  lines = [];
+  await cmdProjects(["show", crew!.id.slice(0, 8)], flags());
+  const shown = lines.join("\n");
+  for (const part of ["Small steps.", `${api} from develop`, "Reviewer: Reviews changes", "tasks at once: no limit"]) expect(shown).toContain(part);
+
+  // Adding again keeps the branch, and --no- takes out.
+  await cmdProjects(["edit", "shop", "--name", "Store", "--folder", api, "--no-folder", web, "--no-skill", "release", "--no-profile", "Reviewer"], flags());
+  [crew] = await client.listCrews();
+  expect(crew).toMatchObject({ name: "Store", folders: [{ path: api, base: "develop" }], skills: [], agents: [], instructions: "Small steps." });
+  await expect(cmdProjects(["edit", "store", "--no-folder", web], flags())).rejects.toThrow(/not in this project/);
+  await expect(cmdProjects(["edit", "store", "--agent", "x"], flags())).rejects.toThrow(/usage: agetor projects edit/);
+  await expect(cmdProjects(["show", "nope"], flags())).rejects.toThrow(/projects: Store/);
+
+  await cmdProjects(["archive", "store"], flags());
+  lines = [];
+  await cmdProjects(["ls"], flags());
+  expect(lines.join("\n")).toContain("no projects yet");
+  await cmdProjects(["ls", "--all"], flags());
+  expect(lines.join("\n")).toContain("Store (archived)");
+  await cmdProjects(["unarchive", "store"], flags());
+
+  lines = [];
+  await cmdProjects(["rm", "store"], flags());
+  expect(lines.join("\n")).toContain("refusing to delete without --yes");
+  process.exitCode = 0;
+  expect(await client.listCrews()).toHaveLength(1);
+  await cmdProjects(["rm", "store", "--yes"], flags());
+  expect(await client.listCrews()).toHaveLength(0);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("the old 'projects' spellings still reach the folders, except the one that would delete", async () => {
+  await cmdFolders(["rm", web], flags());
+  await cmdProjects(["add", web], flags());
+  expect(notes.join("\n")).toContain("agetor folders add");
+  expect((await client.listProjects()).map((p) => p.path)).toContain(web);
+  await cmdProjects(["branches", web], flags());
+  expect(lines.join("\n")).toContain("develop");
+  await expect(cmdProjects(["rm", web], flags())).rejects.toThrow(/agetor folders rm/);
+  expect((await client.listProjects()).map((p) => p.path)).toContain(web);
+  expect(await client.listCrews()).toHaveLength(0);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a new task goes to its project", async () => {
+  await cmdProjects(["add", "Shop", "--folder", `${api}=develop`, "--folder", web], flags());
+  const shop = (await client.listCrews())[0]!;
+
+  // The only project that has the folder, and the project's branch.
+  const found = await addTask("--workdir", api);
+  expect(found).toMatchObject({ crewId: shop.id, baseBranch: "develop" });
+  expect((await addTask("--workdir", api, "--no-project")).crewId).toBeNull();
+  expect((await addTask("--repo", api, "--repo", web, "--project", "shop")).repositories?.map((r) => r.path)).toEqual([api, web]);
+
+  // No folder named, and the command doesn't run in one of them.
+  await expect(addTask("--project", "shop")).rejects.toThrow(/several folders/);
+  await cmdProjects(["edit", "shop", "--no-folder", web], flags());
+  expect((await addTask("--project", "shop")).workdir).toBe(api);
+  await expect(addTask("--project", "shop", "--workdir", web)).rejects.toThrow(web);
+
+  // Two projects have it: the task has none rather than a guess.
+  await cmdProjects(["add", "Other", "--folder", api], flags());
+  expect((await addTask("--workdir", api)).crewId).toBeNull();
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a start over the limit says it waits, and cancel leaves the line", async () => {
+  await cmdProjects(["add", "Shop", "--folder", api], flags());
+  const shop: Crew = (await client.listCrews())[0]!;
+  // A place that is taken: a running task of the project. The limit is set in the app only.
+  const busy = await addTask("--project", "shop");
+  db.run(`UPDATE tasks SET "column" = 'running' WHERE id = ?`, [busy.id]);
+  db.run(`UPDATE crews SET max_parallel = 1 WHERE id = ?`, [shop.id]);
+  await expect(cmdProjects(words("edit shop --max 3"), flags())).rejects.toThrow(/usage/);
+
+  lines = [];
+  await cmdAdd(["--title", "Second", "--prompt", "x", "--project", "shop", "--start"], flags());
+  expect(lines.join("\n")).toContain("next in line");
+  const waiting = (await client.listTasks()).find((t) => t.title === "Second")!;
+  expect(waiting.crewQueuedAt).not.toBeNull();
+
+  lines = [];
+  await cmdShow([waiting.id], flags());
+  expect(lines.join("\n")).toMatch(/Shop\s+waiting for a free place/);
+
+  lines = [];
+  await cmdStart([waiting.id], flags());
+  expect(lines.join("\n")).toContain("next in line");
+  await cmdCancel([waiting.id], flags());
+  expect(lines.join("\n")).toContain("no longer waits");
+  expect((await client.getTask(waiting.id)).crewQueuedAt).toBeNull();
+  db.run(`UPDATE tasks SET "column" = 'ready' WHERE id = ?`, [busy.id]);
+});

@@ -194,6 +194,7 @@ function makeClient(thread: GitHubIssueThreadResult) {
       getIssueThreadCalls.push({ path, number });
       return { ok: true as const, ...thread };
     },
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return { id: nextTaskId, title: input.title } as unknown as Task;
@@ -225,6 +226,7 @@ function createdTask(id: string, input: CreateTaskInput, keep?: number): Task {
 function makePlainClient() {
   const createTaskCalls: CreateTaskInput[] = [];
   const client = {
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return createdTask("plain-task-id", input);
@@ -263,6 +265,7 @@ function makeProfileClient(profiles: AgentProfile[]) {
       listAgentProfilesCalls++;
       return profiles;
     },
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return { id: "profile-task-id", title: input.title } as unknown as Task;
@@ -299,6 +302,7 @@ function makePipelineClient(pipelines: Pipeline[]) {
       listPipelinesCalls++;
       return pipelines;
     },
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return { id: "pipeline-task-id", title: input.title } as unknown as Task;
@@ -409,6 +413,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue with several --repo entries tr
       getIssueThreadCalls.push({ path: dir, number });
       return { ok: true as const, ...(dir === "/tmp/b-repo" ? thread : other) };
     },
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return createdTask("multi-issue", input);
@@ -440,6 +445,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: --issue tries the --repo set after an 
       getIssueThreadCalls.push({ path: dir, number });
       return { ok: true as const, ...(dir === "/tmp/b-repo" ? thread : other) };
     },
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return createdTask("workdir-and-repo", input);
@@ -1804,6 +1810,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: an older core that ignores repositorie
   const startTaskCalls: string[] = [];
   currentClient = {
     // A pre-multi-repository core drops the unknown field: no `repositories`.
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return { id: "oldcore-task-id", title: input.title, workdir: input.workdir } as unknown as Task;
@@ -1823,6 +1830,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: an older core that ignores repositorie
 test.skipIf(AGETOR_WINDOWS_SKIP)("cmdAdd: selections the core collapsed to one git root get a note, not an error (review S18)", async () => {
   outputs.length = 0;
   currentClient = {
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => createdTask("collapsed-task", input, 1),
   } as unknown as AgetorClient;
   await cmdAdd(["--title", "T", "--prompt", "P", "--repo", "/tmp/mono/a", "--repo", "/tmp/mono/b"], flags());
@@ -1869,6 +1877,7 @@ function makeWizardClient(projects: Array<{ path: string; name?: string }>) {
     listAgentProfiles: async () => [] as AgentProfile[],
     listProjects: async () => projects,
     setPreference: async () => true,
+    listCrews: async () => [],
     createTask: async (input: CreateTaskInput) => {
       createTaskCalls.push(input);
       return { id: "wizard-task-id", title: input.title } as unknown as Task;
@@ -2280,6 +2289,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("add antigravity: the default mode follows 
         if (!row) throw new ApiError(404, { error: "not found" }, "not found");
         return row;
       },
+      listCrews: async () => [],
       createTask: async (input: CreateTaskInput) => {
         createTaskCalls.push(input);
         return createdTask("agy-task-id", input);

@@ -236,6 +236,8 @@ function needsCell(t: Task): string {
   // the step task it works for.
   if (t.helperOfTaskId) parts.push(c.dim(`helper of ${escapeControlChars(t.helperOfTaskId.slice(0, 8))}`));
   else if (t.pipelineParentId) parts.push(c.dim(`step of ${t.pipelineParentId.slice(0, 8)}`));
+  if (t.crewQueuedAt) parts.push(c.yellow("waiting for a free place"));
+  else if (t.crewStartError) parts.push(c.yellow("didn't start"));
   // Multi-repository task (issue #291): the card has no single workdir line,
   // so name the count here.
   // A multi task left with one repository still says so ("1 repo").

@@ -14,6 +14,7 @@ import {
   preferences,
   agentProfiles,
   pipelines,
+  crews,
   harnessSessionHandoffs,
   queuedInputs,
   IMPORTED_CLAUDE_HELD_ELSEWHERE,
@@ -323,6 +324,7 @@ import {
   withTaskPrepareLock,
   type PreparedWorkdir,
 } from "./worktree.ts";
+import { resolveCrewFolders } from "./crew/task-folders.ts";
 import {
   resolveRepositorySet,
   branchesPinnedByOtherTasks,
@@ -1332,6 +1334,11 @@ export function publishGlobalEvent(e: GlobalEvent): void {
  *  (`\r\n`) from a clipboard paste. */
 function normalizeUserText(s: string): string {
   return s.replace(/\r\n?/g, "\n");
+}
+
+/** Broadcast a move that an op already wrote (`crew.enqueue`). */
+export async function announceColumn(taskId: string, column: ColumnId, prev: ColumnId): Promise<void> {
+  if (prev !== column) await emitGlobal({ kind: "column", taskId, runId: null, column, prev, ts: Date.now() });
 }
 
 /**
@@ -2591,6 +2598,12 @@ export function liveRunTaskIds(): string[] {
  */
 export function launchesInFlight(): number {
   return startingTaskIds.size;
+}
+
+/** Ids of the tasks whose start is claimed but may have no run row yet: a
+ *  project's queue counts them as taking a place (`crew/queue.ts`). */
+export function startingTasks(): string[] {
+  return [...startingTaskIds];
 }
 
 /** Poll cadence of `waitForLaunchesToSettle`. */
@@ -13763,6 +13776,14 @@ export async function createTask(
   if (typeof input.prompt === "string" && isHiddenContinuationUserText(input.prompt)) {
     return { error: HIDDEN_CONTINUATION_REFUSAL };
   }
+  const crewId = typeof input.crewId === "string" ? input.crewId.trim() || null : null;
+  if (crewId) {
+    const crew = await crews.get(crewId);
+    if (!crew) return { error: "unknown project" };
+    const folders = await resolveCrewFolders(crew, input, async (path) => (await repoRoot(path)) !== null);
+    if ("error" in folders) return folders;
+    input = { ...input, ...folders.value };
+  }
   const now = Date.now();
   // Only the trimmed, explicitly-provided workdir counts as user intent. We
   // still fall back to process.cwd() for the task itself so direct API
@@ -14320,6 +14341,7 @@ export async function createTask(
     pipelineRun: pipeline ? { ...initialPipelineRunState(pipeline), snapshot: customSnapshot } : null,
     pipelineParentId: null,
     pipelineStepId: null,
+    crewId,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.

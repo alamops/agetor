@@ -12,6 +12,7 @@ import {
 } from "../../shared/fx-recovery.ts";
 import { userMessageLines, type PlainLine } from "../../shared/user-message.ts";
 import { COMPACTION_SUMMARY_LABEL, compactionSummaryLine } from "../../shared/compaction.ts";
+import { queuedStartText } from "../../shared/crew.ts";
 import { pipelineStepProgress, splitHandoffMessage } from "../../shared/pipeline.ts";
 import { mayContainHandoffOpenTag } from "../../shared/handoff-locator.ts";
 import { HANDOFF_DIGEST_LABEL, collapseHandoffPromptSpans, handoffDigestLine } from "../../shared/handoff-digest.ts";
@@ -560,7 +561,7 @@ export function Dashboard({
       }
       void client
         .startTask(selected.id)
-        .then(() => setStatus(`▸ started pipeline ${sid}`))
+        .then((res) => setStatus(res.queued ? `○ ${sid} is ${queuedStartText(res.position)}` : `▸ started pipeline ${sid}`))
         .catch((e) => setStatus(`! ${(e as Error).message}`));
       return;
     }
@@ -572,6 +573,10 @@ export function Dashboard({
         void (async () => {
           try {
             const res = await client.startTask(task.id);
+            if (res.queued) {
+              setStatus(`○ ${sid} is ${queuedStartText(res.position)}`);
+              return;
+            }
             if (res.unresolvedRefs?.length) {
               // The discovery set may not be warmed yet — this task may never
               // have been composed to (`getExtensionNames` fails open to an
@@ -595,6 +600,14 @@ export function Dashboard({
       } else {
         setStatus(`finished — continue with: agetor send ${sid}`);
       }
+    }
+    if (input === "x" && selected && selected.crewQueuedAt) {
+      const sid = selected.id.slice(0, 8);
+      void client
+        .unqueueTask(selected.id)
+        .then(() => setStatus(`■ ${sid} no longer waits`))
+        .catch((e) => setStatus(`! ${(e as Error).message}`));
+      return;
     }
     if (input === "x" && selected && selected.pipelineId) {
       // A pipeline parent never carries its own `runId` — stop it through

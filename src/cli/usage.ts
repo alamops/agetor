@@ -40,6 +40,11 @@ export const USAGE: Record<string, string> = {
                         single agent — cannot combine with --profile or any
                         of --agent/--model/--mode/--effort/--speed/--fast/
                         --max-mode
+    --project <id|name>  the project the task belongs to (agetor projects ls):
+                        its folders are the ones the task may use, and without
+                        --workdir it is the one you are in, or its only one.
+                        Left out, it is the only project that has the folders;
+                        --no-project gives it none
     --type <t>         task | subtask | epic | feature | bug | spike
     --ref <path>       attach a file/folder reference (repeatable)
     --issue <url>      seed title/prompt from a GitHub/GitLab issue + its thread
@@ -65,7 +70,7 @@ export const USAGE: Record<string, string> = {
   start: `usage: agetor start <task-id>
 
   Run a not-yet-run task. A finished task continues via 'send'; a running one
-  stops via 'cancel'.`,
+  stops via 'cancel'. In a project with a limit it may wait for a free place.`,
 
   send: `usage: agetor send <task-id> <message…> [--ref <path> …]
 
@@ -137,6 +142,7 @@ export const USAGE: Record<string, string> = {
   cancel: `usage: agetor cancel <task-id>
 
   Stop the active run. The session stays alive for follow-ups (claude-code).
+  A task that waits for a free place in its project leaves the line instead.
   On a pipeline task, stops every currently-active step execution instead.`,
 
   shell: `usage: agetor shell <task-id> [--repo <name>] [--print]
@@ -196,9 +202,16 @@ export const USAGE: Record<string, string> = {
 
   Delete a task, its worktree, and its branch. --yes skips the confirmation.`,
 
-  projects: `usage: agetor projects <ls | add <path> [--name <n>] | rm <path> | branches <path>>
+  projects: `usage: agetor projects <ls [--all] | show <ref> | add <name> [flags] | edit <ref> [flags] | archive <ref> | unarchive <ref> | rm <ref> --yes>
 
-  Manage the registered project folders shown in the new-task picker.`,
+  Manage projects: a saved selection of folders, skills, pipelines and profiles
+  that tasks are started in. <ref> is a project's name or id. Deleting one
+  keeps its tasks. The number of tasks that may run at once is set in the app.
+  The saved folders themselves are under 'agetor folders'.`,
+
+  folders: `usage: agetor folders <ls | add <path> [--name <n>] | rm <path> | branches <path>>
+
+  Manage the folders Agetor knows: projects and the new-task picker offer them.`,
 
   clone: `usage: agetor clone <url> [--provider github|gitlab|bitbucket] [--dest <path>] [--no-eli5]
 
@@ -304,10 +317,23 @@ export const USAGE: Record<string, string> = {
 
   // Subcommand-keyed blocks ("<cmd> <sub>") back both `agetor <cmd> <sub> --help`
   // and that subcommand's bad-argument error. Trivial subcommands (harness
-  // enable/disable/rm, projects rm/branches) fall back to the command block.
-  "projects add": `usage: agetor projects add <path> [--name <name>]
+  // enable/disable/rm, folders rm/branches) fall back to the command block.
+  "folders add": `usage: agetor folders add <path> [--name <name>]
 
-  Register a project folder (shown in the new-task workdir picker).`,
+  Add a folder to the list projects and the new-task picker offer.`,
+
+  "projects add": `usage: agetor projects add <name> [--folder <path[=branch]>]… [--skill <name>]… [--pipeline <ref>]… [--profile <ref>]… [--instructions <text> | --instructions-file <file|->]
+
+  Create a project. A folder must be a saved one ('agetor folders add <path>').
+    --folder <path[=branch]>  a folder its tasks may work on, and the branch
+                              they start from (default: the one checked out)
+    --skill, --pipeline, --profile  what its tasks may use (repeatable)
+    --instructions            standing instructions of the project`,
+
+  "projects edit": `usage: agetor projects edit <ref> [--name <name>] [--folder <path[=branch]> | --no-folder <path>]… [--skill <name> | --no-skill <name>]… [--pipeline <ref> | --no-pipeline <ref>]… [--profile <ref> | --no-profile <ref>]… [--instructions <text> | --instructions-file <file|->]
+
+  Change a project. Each flag adds to its list, and its --no- form takes out.
+  Tasks that run already keep what they started with.`,
 
   "harness add": `usage: agetor harness add <id> --label <label> [--kind claude-code] [--home <abs>] [--bin <abs>] [--env KEY=VAL …] [--profile-mcp | --no-profile-mcp]
 
@@ -939,6 +965,7 @@ const ALIASES: Record<string, string> = {
   profiles: "profile",
   pipelines: "pipeline",
   project: "projects",
+  folder: "folders",
   sent: "files",
 };
 
