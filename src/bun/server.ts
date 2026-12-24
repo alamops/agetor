@@ -76,7 +76,8 @@ import {
   runArchivedHistoryRetentionPass,
 } from "./retention.ts";
 import { advancePipeline, cancelPipelineRun, helperStatus, isPipelineStepTask, requestDelegation, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
-import { handlePipelineMcp, MAX_BODY_BYTES, verifyStepToken, type PipelineMcpDeps } from "./pipeline-mcp.ts";
+import { MAX_BODY_BYTES } from "./agent-mcp.ts";
+import { handlePipelineMcp, verifyLeadToken, verifyStepToken, type PipelineMcpDeps } from "./pipeline-mcp.ts";
 import { effectiveContent, planSlug } from "./task-plans.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { claudeJsonDirFor, effectiveHome, expandHomePath, harnessStacks, StackChangedError, StackInputError, validateInput as validateStackInput } from "./harness-stacks.ts";
@@ -355,6 +356,9 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
+import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
+import { deleteLead, followCrewChange, messageLead } from "./crew/lead.ts";
+import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
 import { BUNDLE_MAX_BYTES, findInvisibleChar } from "../shared/bundle.ts";
@@ -1452,6 +1456,14 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
   const status = { "name-taken": 409, busy: 409, "not-found": 404, "unknown-item": 400 }[result.code];
   return json({ error: result.error, code: result.code }, { status, headers: corsHeaders(req) });
 }
+
+/** The orchestrator of a project goes with it: nobody starts, archives, moves or deletes that task by itself. */
+function crewLeadRefusal(req: Request): Response {
+  return json({ error: "this is the orchestrator of a project — act on the project", code: "crew-lead" }, { status: 409, headers: corsHeaders(req) });
+}
+
+/** What may be changed on an orchestrator's own task. Its title and place follow the project; its harness and mode stay. */
+const CREW_LEAD_PATCH_FIELDS: ReadonlySet<string> = new Set(["model", "effort", "speed", "maxMode"]);
 
 /**
  * The trimmed `Task.pipelineRun` variant `GET /tasks` ships (M-S3, see the
@@ -6310,16 +6322,46 @@ export function startApiServer(
           const patch = parseCrewPatch(await req.json().catch(() => null));
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
           if (patch.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          const before = await crews.get(req.params.id);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
+          if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),
         DELETE: authed(async (req) => {
+          // Ending the orchestrator's session can take longer than the idle timeout.
+          server.timeout(req, 0);
+          await deleteLead(req.params.id);
           const removed = await op("crew.delete", [req.params.id]);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // A message to the project's orchestrator (docs/architecture/crew-lead.md).
+      // The first one makes it. `agent`, `model` and `effort` choose who that is.
+      "/crews/:id/messages": {
+        POST: authed(async (req) => {
+          const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+          const bad = (error: string) => json({ error }, { status: 400, headers: corsHeaders(req) });
+          const text = typeof body?.text === "string" ? body.text : "";
+          if (!text.trim()) return bad("text required");
+          if (text.length > CREW_MESSAGE_MAX) return bad(`text must be ${CREW_MESSAGE_MAX} characters or fewer`);
+          for (const key of ["agent", "model", "effort"]) {
+            const value = body?.[key];
+            if (value !== undefined && !(typeof value === "string" && value.trim()) && !(key === "effort" && value === null)) return bad(`${key} must be a string`);
+          }
+          const result = await messageLead(req.params.id, {
+            text,
+            ...(typeof body?.agent === "string" ? { agent: body.agent } : {}),
+            ...(typeof body?.model === "string" ? { model: body.model } : {}),
+            ...(body?.effort !== undefined ? { effort: body.effort as string | null } : {}),
+            ...(typedByPerson(req, body?.typed) ? { typed: true } : {}),
+          });
+          if (result.ok) return json(result, { headers: corsHeaders(req) });
+          return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, { status: result.status, headers: corsHeaders(req) });
         }),
       },
 
@@ -7057,6 +7099,7 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
+          if (before.crewLeadOf && Object.keys(patch).some((k) => !CREW_LEAD_PATCH_FIELDS.has(k))) return crewLeadRefusal(req);
           // A pipeline step task's `column` is managed entirely by the
           // pipeline runner (D9, docs/plans/pipelines.md) — it flips as the
           // step's own run settles, and letting a direct PATCH drag it to a
@@ -7370,6 +7413,7 @@ export function startApiServer(
           // there is no pipeline task left to redirect to, so refusing here
           // would leave the row permanently undeletable (orphan cleanup).
           const existing = await tasks.get(req.params.id);
+          if (existing?.crewLeadOf) return crewLeadRefusal(req);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
               { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
@@ -7459,6 +7503,7 @@ export function startApiServer(
           // asked for. Same orphan exemption as DELETE/archive: a step
           // whose parent row is gone has no pipeline left to redirect to.
           const existing = await tasks.get(req.params.id);
+          if (existing?.crewLeadOf) return crewLeadRefusal(req);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
               { error: `${hiddenTaskNoun(existing)} is managed by its pipeline — retry the pipeline task instead` },
@@ -7625,6 +7670,7 @@ export function startApiServer(
           // parent (D9, docs/plans/pipelines.md). M7: same orphan exemption
           // too.
           const existing = await tasks.get(req.params.id);
+          if (existing?.crewLeadOf) return crewLeadRefusal(req);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
               { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
@@ -7684,6 +7730,7 @@ export function startApiServer(
           // archive/unarchive lifecycle belongs to its pipeline parent, and
           // an orphaned step (parent row gone) is the one exemption.
           const existing = await tasks.get(req.params.id);
+          if (existing?.crewLeadOf) return crewLeadRefusal(req);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
               { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
@@ -7955,6 +8002,25 @@ export function startApiServer(
           // the idle timeout. Opted out only once the body is in.
           server.timeout(req, 0);
           return handlePipelineMcp(body, { stepTaskId: req.params.stepTaskId }, pipelineMcpDeps);
+        }),
+        GET: authed(mcpMethodNotAllowed),
+        DELETE: authed(mcpMethodNotAllowed),
+      },
+
+      // MCP endpoint of a project's orchestrator (`list_setup`, `list_tasks`,
+      // `read_task`). The walker lets in only the token of `:leadTaskId`.
+      "/mcp/project/:leadTaskId": {
+        POST: authed(async (req) => {
+          const body = await readBodyCapped(req, MAX_BODY_BYTES);
+          if (body === null) {
+            return json(
+              { jsonrpc: "2.0", id: null, error: { code: -32600, message: "request body too large" } },
+              { status: 413, headers: corsHeaders(req) },
+            );
+          }
+          // Reading what a task changed runs git.
+          server.timeout(req, 0);
+          return handleLeadMcp(body, { leadTaskId: req.params.leadTaskId });
         }),
         GET: authed(mcpMethodNotAllowed),
         DELETE: authed(mcpMethodNotAllowed),
@@ -9793,10 +9859,15 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
-          return json(
-            await sendInput(req.params.id, line, { bounded: true, ...(typedByPerson(req, body.typed) ? { typed: true } : {}) }),
-            { headers: corsHeaders(req) },
-          );
+          const typed = typedByPerson(req, body.typed) ? { typed: true } : {};
+          // An orchestrator whose first run never got a session starts over with its brief.
+          const run = await runs.get(req.params.id);
+          const crewId = run ? (await tasks.get(run.taskId))?.crewLeadOf : null;
+          if (crewId) {
+            const sent = await messageLead(crewId, { text: line, ...typed });
+            return json(sent.ok ? { delivered: true, runId: sent.runId, ...(sent.pending ? { pending: true } : {}), ...(sent.unresolvedRefs ? { unresolvedRefs: sent.unresolvedRefs } : {}) } : { delivered: false, reason: sent.error }, { headers: corsHeaders(req) });
+          }
+          return json(await sendInput(req.params.id, line, { bounded: true, ...typed }), { headers: corsHeaders(req) });
         }),
       },
 
@@ -10761,6 +10832,7 @@ export function startApiServer(
       gate: gateCallerPath,
       notAvailableHeadless,
       verifyStepToken,
+      verifyLeadToken,
     }), deps.ready, native ? BOOT_GATE_EXEMPT_ALWAYS : [...BOOT_GATE_EXEMPT_ALWAYS, ...BOOT_GATE_EXEMPT_HEADLESS]) as unknown as ServedRoutes;
   setServedRoutes(servedRoutesObject);
 

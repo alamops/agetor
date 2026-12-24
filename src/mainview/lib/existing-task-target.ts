@@ -47,14 +47,15 @@ export function existingTaskUnavailableReason(task: Task): string | null {
 
 /**
  * The tasks the picker offers: every task that is neither archived nor a
- * pipeline's hidden step or helper (a pipeline is picked by its parent). Same
+ * pipeline's hidden step or helper (a pipeline is picked by its parent) nor a
+ * project's orchestrator, which changes no files. Same
  * project first, then the busiest columns, newest first within each.
  */
 export function existingTaskCandidates(tasks: Task[], projectPath: string | null): Task[] {
   const rank = (t: Task) => COLUMN_ORDER.indexOf(t.column);
   const sameProject = (t: Task) => taskTouchesProject(t, projectPath);
   return tasks
-    .filter((t) => t.archivedAt == null && t.pipelineParentId == null && t.helperOfTaskId == null)
+    .filter((t) => t.archivedAt == null && t.pipelineParentId == null && t.helperOfTaskId == null && t.crewLeadOf == null)
     .sort((a, b) => {
       const p = Number(sameProject(b)) - Number(sameProject(a));
       if (p !== 0) return p;

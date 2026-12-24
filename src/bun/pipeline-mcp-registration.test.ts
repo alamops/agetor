@@ -33,7 +33,7 @@ process.env.AGETOR_DATA_DIR = OWN_DATA_DIR;
 const {
   PIPELINE_MCP_MIN_CLI_VERSION,
   PIPELINE_MCP_TOKEN_ENV,
-  codexConfigDefinesPipelineServer,
+  codexConfigDefinesServer,
   acpMcpServer,
   claudeMcpArgs,
   codexMcpArgs,
@@ -140,7 +140,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
       // Unparsable, but the table header is plain to see.
       'broken = = 1\n[mcp_servers.pipeline]\n',
     ]) {
-      expect({ text, clash: codexConfigDefinesPipelineServer(text) }).toEqual({ text, clash: true });
+      expect({ text, clash: codexConfigDefinesServer(text) }).toEqual({ text, clash: true });
     }
     for (const text of [
       "",
@@ -148,7 +148,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
       '[mcp_servers.pipeline-ci]\ncommand = "x"\n',
       '# [mcp_servers.pipeline]\nmodel = "x"\n',
     ]) {
-      expect({ text, clash: codexConfigDefinesPipelineServer(text) }).toEqual({ text, clash: false });
+      expect({ text, clash: codexConfigDefinesServer(text) }).toEqual({ text, clash: false });
     }
   });
 
@@ -161,7 +161,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
       '[ mcp_servers . "pipeline" ]\nurl = "http://x"\n',
       "  [mcp_servers.'pipeline'.env]\nA = \"1\"\n",
     ]) {
-      expect({ text, clash: codexConfigDefinesPipelineServer(broken + text) }).toEqual({ text, clash: true });
+      expect({ text, clash: codexConfigDefinesServer(broken + text) }).toEqual({ text, clash: true });
     }
     for (const text of [
       '[mcp_servers.pipeline-ci]\ncommand = "x"\n',
@@ -170,7 +170,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
       '# [mcp_servers.pipeline]\n',
       'note = "mcp_servers.pipeline"\n',
     ]) {
-      expect({ text, clash: codexConfigDefinesPipelineServer(broken + text) }).toEqual({ text, clash: false });
+      expect({ text, clash: codexConfigDefinesServer(broken + text) }).toEqual({ text, clash: false });
     }
   });
 

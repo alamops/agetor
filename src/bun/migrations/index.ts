@@ -147,6 +147,7 @@ import m107 from "./107_claude_mcp_approvals_by_definition.sql" with { type: "te
 import m108 from "./108_crews.sql" with { type: "text" };
 import m109 from "./109_purpose.sql" with { type: "text" };
 import m110 from "./110_crew_tasks.sql" with { type: "text" };
+import m111 from "./111_crew_lead.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -278,4 +279,5 @@ export const migrations: Migration[] = [
   { id: "108_crews", sql: m108 },
   { id: "109_purpose", sql: m109 },
   { id: "110_crew_tasks", sql: m110 },
+  { id: "111_crew_lead", sql: m111 },
 ];

@@ -59,6 +59,10 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
     why: "resolves the worktrees folder itself, the core's own under the data directory, so that a worktree has one key; nothing below it",
     sites: ['import { realpathSync } from "node:fs";', "return realpathSync(given) + folder.slice(given.length);"],
   },
+  "src/bun/crew/lead.ts": {
+    why: "resolves an orchestrator's own folder, which the core just made under the data directory",
+    sites: ['import { mkdirSync, realpathSync, rmSync } from "node:fs";', "await trust.add([realpathSync(folder)], TRUST_SOURCE_RAN_HERE);"],
+  },
   "src/bun/worktree.ts": {
     why: "resolves WORKTREES_DIR, the core's own folder under the data directory, and nothing below it",
     sites: [

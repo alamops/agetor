@@ -1,6 +1,9 @@
 /**
  * How one launch of a pipeline step registers the `pipeline` MCP server with
- * its harness (docs/architecture/security.md, docs/architecture/pipelines.md).
+ * its harness (docs/architecture/security.md, docs/architecture/pipelines.md),
+ * and the launch of a project's orchestrator its own (crew-lead.md). What is
+ * said of a step below holds for both, except that an orchestrator without its
+ * tools is not started.
  * The exact shapes are the ones
  * `docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md` proved.
  *
@@ -24,12 +27,13 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS } from "../shared/crew-lead.ts";
 import { PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
 import type { AgentKind } from "../shared/types.ts";
 import { getApiPort } from "./api-config.ts";
 import { registerLogSecret } from "./core-log.ts";
 import { dataDir } from "./db-path.ts";
-import { PIPELINE_MCP_ROUTE } from "./route-policy.ts";
+import { LEAD_MCP_ROUTE, PIPELINE_MCP_ROUTE } from "./route-policy.ts";
 
 /** The oldest CLI of a kind its registration is trusted on. codex 0.166.0 is
  *  the one proven live with all three `-c` keys
@@ -48,8 +52,7 @@ export const PIPELINE_MCP_MIN_CLI_VERSION: Partial<Record<AgentKind, string>> = 
  * refuses to start at all ("url is not supported for stdio"), and over an HTTP
  * one our token and the user's own headers would end up in one server.
  */
-export function codexConfigDefinesPipelineServer(text: string): boolean {
-  const name = PIPELINE_MCP_SERVER_NAME;
+export function codexConfigDefinesServer(text: string, name = PIPELINE_MCP_SERVER_NAME): boolean {
   try {
     const servers = (Bun.TOML.parse(text) as { mcp_servers?: unknown }).mcp_servers;
     return typeof servers === "object" && servers !== null && Object.hasOwn(servers, name);
@@ -63,6 +66,28 @@ export function codexConfigDefinesPipelineServer(text: string): boolean {
 /** The variable codex reads the step token from (`bearer_token_env_var`). */
 export const PIPELINE_MCP_TOKEN_ENV = "PIPELINE_MCP_TOKEN";
 
+/** One of Agetor's own servers, as a launch registers it. */
+export interface AgentMcpServer {
+  name: string;
+  /** Its tools, pre-approved for the launch. */
+  tools: readonly string[];
+  /** The variable codex reads the token from. */
+  tokenEnv: string;
+}
+
+export const PIPELINE_MCP_SERVER: AgentMcpServer = {
+  name: PIPELINE_MCP_SERVER_NAME,
+  tools: Object.values(PIPELINE_MCP_TOOLS).map((t) => t.name),
+  tokenEnv: PIPELINE_MCP_TOKEN_ENV,
+};
+
+/** What the orchestrator of a project gets instead (docs/architecture/crew-lead.md). */
+export const LEAD_MCP_SERVER: AgentMcpServer = {
+  name: LEAD_MCP_SERVER_NAME,
+  tools: Object.values(LEAD_TOOLS).map((t) => t.name),
+  tokenEnv: "PROJECT_MCP_TOKEN",
+};
+
 /** The status line of a launch whose registration failed: the step's prompt
  *  names the tool, so the transcript has to say it isn't there. */
 export const PIPELINE_MCP_SETUP_FAILED_STATUS =
@@ -75,10 +100,16 @@ export function pipelineMcpUrl(stepTaskId: string): string {
   return `http://127.0.0.1:${getApiPort()}${route}`;
 }
 
+/** The same for a project's orchestrator. */
+export function leadMcpUrl(leadTaskId: string): string {
+  const route = LEAD_MCP_ROUTE.replace(":leadTaskId", encodeURIComponent(leadTaskId));
+  return `http://127.0.0.1:${getApiPort()}${route}`;
+}
+
 /** claude-code argv. Both flags take several values, so whatever follows them
  *  must be another flag or the `--` before the prompt. */
-export function claudeMcpArgs(configPath: string): string[] {
-  const tools = Object.values(PIPELINE_MCP_TOOLS).map((t) => `mcp__${PIPELINE_MCP_SERVER_NAME}__${t.name}`);
+export function claudeMcpArgs(configPath: string, server = PIPELINE_MCP_SERVER): string[] {
+  const tools = server.tools.map((name) => `mcp__${server.name}__${name}`);
   return ["--mcp-config", configPath, "--allowedTools", ...tools];
 }
 
@@ -91,14 +122,14 @@ export function claudeMcpArgs(configPath: string): string[] {
  *  tools never see the token; a dotted `set` key adds to the user's own `set`
  *  table rather than replacing it, as an `exclude` list would (checked on
  *  codex 0.166.0, the floor for this tool). */
-export function codexMcpArgs(url: string): string[] {
-  const key = `mcp_servers.${PIPELINE_MCP_SERVER_NAME}`;
+export function codexMcpArgs(url: string, server = PIPELINE_MCP_SERVER): string[] {
+  const key = `mcp_servers.${server.name}`;
   return [
     // A JSON string is a valid TOML basic string for an ASCII URL.
     "-c", `${key}.url=${JSON.stringify(url)}`,
-    "-c", `${key}.bearer_token_env_var="${PIPELINE_MCP_TOKEN_ENV}"`,
+    "-c", `${key}.bearer_token_env_var="${server.tokenEnv}"`,
     "-c", `${key}.default_tools_approval_mode="approve"`,
-    "-c", `shell_environment_policy.set.${PIPELINE_MCP_TOKEN_ENV}=""`,
+    "-c", `shell_environment_policy.set.${server.tokenEnv}=""`,
   ];
 }
 
@@ -154,18 +185,19 @@ function writePrivateFile(target: string, data: string): void {
 export function pipelineMcpRegistration(
   kind: AgentKind,
   mcp: { url: string; token: string; stepTaskId: string },
+  server = PIPELINE_MCP_SERVER,
 ): PipelineMcpLaunchPieces {
   registerLogSecret(mcp.token);
   if (kind === "claude-code") {
     const file = registrationPaths(mcp.stepTaskId).claude;
     const headers = { Authorization: `Bearer ${mcp.token}` };
-    writePrivateFile(file, JSON.stringify({ mcpServers: { [PIPELINE_MCP_SERVER_NAME]: { type: "http", url: mcp.url, headers } } }));
+    writePrivateFile(file, JSON.stringify({ mcpServers: { [server.name]: { type: "http", url: mcp.url, headers } } }));
     return { claudeConfigPath: file };
   }
   if (kind === "codex") {
     const file = registrationPaths(mcp.stepTaskId).codex;
     const quoted = `'${mcp.token.replace(/'/g, "'\\''")}'`;
-    writePrivateFile(file, `export ${PIPELINE_MCP_TOKEN_ENV}=${quoted}\n`);
+    writePrivateFile(file, `export ${server.tokenEnv}=${quoted}\n`);
     return { envFile: file };
   }
   return {};

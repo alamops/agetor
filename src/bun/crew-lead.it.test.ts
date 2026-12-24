@@ -1,0 +1,137 @@
+// POSIX-only test suite (shell/process stubs, POSIX paths or permissions).
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
+/**
+ * The orchestrator of a project (docs/architecture/crew-lead.md) through the
+ * real launcher and a real detached host, on the Claude stub: what it may use,
+ * what it may read, what the user is asked to trust, and what it keeps between
+ * messages.
+ */
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+
+setDefaultTimeout(90_000);
+
+const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-it-")));
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "CLAUDE_STUB_LOG", "AGETOR_HOST_STATE_CHECK_MS"]);
+const dir = (name: string): string => {
+  const d = path.join(ROOT, name);
+  mkdirSync(d, { recursive: true });
+  return d;
+};
+process.env.AGETOR_DATA_DIR = dir("data");
+process.env.HOME = dir("home");
+process.env.CLAUDE_CONFIG_DIR = dir("claude");
+process.env.CODEX_HOME = dir("codex");
+process.env.CLAUDE_STUB_LOG = path.join(ROOT, "stub.log");
+process.env.AGETOR_CLAUDE_ARGS = "";
+process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
+delete process.env.AGETOR_CLAUDE_DRIVER;
+writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}");
+const { claudeStubPath, readStubLog } = await import("./fixtures/claude/index.ts");
+process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
+
+const { op } = await import("./db-async.ts");
+const { projects, runs, tasks, trust, db } = await import("./db.ts");
+const { dataDir } = await import("./db-path.ts");
+const orch = await import("./orchestrator.ts");
+const { messageLead, deleteLead, followCrewChange } = await import("./crew/lead.ts");
+const registry = await import("./host/registry.ts");
+const interactions = await import("./interactions.ts");
+const { trustCardId } = await import("./claude-cards.ts");
+
+afterAll(async () => {
+  for (const h of await registry.listHosts(dataDir).catch(() => [])) await registry.stopHost(dataDir, h.id, { force: true }).catch(() => undefined);
+  db.run(`DELETE FROM crews`);
+  db.run(`DELETE FROM projects`);
+  restoreEnv();
+  rmTestDataDir(process.env.AGETOR_DATA_DIR ?? "");
+});
+
+async function until(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 1_500; i++) {
+    if (await check()) return;
+    await Bun.sleep(20);
+  }
+  throw new Error(`never happened: ${what}`);
+}
+
+/** The sessions that were started, without the runs of `claude` that only ask it for its models. */
+const launches = (): string[][] =>
+  readStubLog(process.env.CLAUDE_STUB_LOG!).flatMap((e) => (e.dir === "argv" && "argv" in e && (e.argv as string[]).includes("--mcp-config") ? [e.argv as string[]] : []));
+/** Every value of a flag, written `--flag value` or `--flag=value`. */
+const valuesOf = (argv: string[], flag: string): string[] =>
+  argv.flatMap((a, i) => (a === flag ? [argv[i + 1]!] : a.startsWith(`${flag}=`) ? [a.slice(flag.length + 1)] : []));
+const valueOf = (argv: string[], flag: string): string | undefined => valuesOf(argv, flag)[0];
+
+async function crewOn(folders: string[]) {
+  for (const f of folders) projects.upsert(f, path.basename(f));
+  const made = await op("crew.create", [{ name: `p-${folders.length}-${Date.now()}`, folders: folders.map((p) => ({ path: p, base: null })) }]);
+  if (!made.ok) throw new Error(made.error);
+  return made.crew;
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the project's folders, once the user trusts them", async () => {
+  const shop = dir("shop");
+  const crew = await crewOn([shop]);
+  const sent = await messageLead(crew.id, { text: "hello" });
+  if (!sent.ok) throw new Error(sent.error);
+  // The card names the project's folder, not the empty one the session works in.
+  await until("the trust card", () => interactions.findTmuxPromptById(trustCardId(sent.runId)) !== null);
+  const card = interactions.findTmuxPromptById(trustCardId(sent.runId))!;
+  expect(card.paneText).toContain(shop);
+  expect(card.paneText).not.toContain(path.join("crews", crew.id));
+  expect(launches()).toHaveLength(0);
+  expect(await orch.answerTrustCard(trustCardId(sent.runId), { key: "1" })).toEqual({ ok: true });
+  await until("the first turn ends", () => runs.get(sent.runId)?.status === "succeeded");
+
+  const [argv] = launches();
+  expect(valueOf(argv!, "--tools")).toBe("Read,Grep,Glob,AskUserQuestion");
+  expect(valueOf(argv!, "--permission-mode")).toBe("default");
+  expect(valueOf(argv!, "--add-dir")).toBe(shop);
+  expect(argv).toContain("--strict-mcp-config");
+  expect(argv).not.toContain("--chrome");
+  const config = JSON.parse(readFileSync(valueOf(argv!, "--mcp-config")!, "utf8")) as { mcpServers: Record<string, { url: string }> };
+  expect(Object.keys(config.mcpServers)).toEqual(["project_tools"]);
+  expect(config.mcpServers.project_tools!.url).toEndWith(`/mcp/project/${sent.taskId}`);
+  expect(valueOf(argv!, "--allowedTools")).toBe("mcp__project_tools__list_setup,mcp__project_tools__list_tasks,mcp__project_tools__read_task");
+  expect(valueOf(argv!, "--session-id")).toBe(runs.get(sent.runId)!.claudeSessionId!);
+
+  // The next message goes into the same session: nothing is launched for it.
+  const next = await messageLead(crew.id, { text: "and now?" });
+  if (!next.ok) throw new Error(next.error);
+  await until("the second turn ends", () => runs.get(next.runId)?.status === "succeeded");
+  expect(launches()).toHaveLength(1);
+
+  // A folder the project gets is read by the session that starts with the next message, the conversation kept.
+  const api = dir("api");
+  await trust.add([api], "card");
+  projects.upsert(api, "api");
+  const changed = await op("crew.update", [crew.id, { folders: [{ path: shop, base: null }, { path: api, base: null }] }, []]);
+  if (!changed.ok) throw new Error(changed.error);
+  await followCrewChange(crew, changed.crew);
+  const third = await messageLead(crew.id, { text: "read the new one" });
+  if (!third.ok) throw new Error(third.error);
+  await until("the third turn ends", () => runs.get(third.runId)?.status === "succeeded");
+  expect(launches()).toHaveLength(2);
+  const resumed = launches()[1]!;
+  expect(valuesOf(resumed, "--add-dir")).toEqual([shop, api]);
+  expect(valueOf(resumed, "--resume")).toBe(runs.get(sent.runId)!.claudeSessionId!);
+
+  await deleteLead(crew.id);
+  expect(tasks.get(sent.taskId)).toBeNull();
+  expect((await registry.findHostsOfTask(dataDir, sent.taskId)).owned).toEqual([]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a project without folders asks for no trust: the session's own folder is Agetor's", async () => {
+  const crew = await crewOn([]);
+  const before = launches().length;
+  const sent = await messageLead(crew.id, { text: "hello" });
+  if (!sent.ok) throw new Error(sent.error);
+  await until("the turn ends", () => runs.get(sent.runId)?.status === "succeeded");
+  expect(launches()).toHaveLength(before + 1);
+  await deleteLead(crew.id);
+});

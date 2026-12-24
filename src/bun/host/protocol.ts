@@ -127,6 +127,8 @@ export interface ClaudeLaunch {
    *  Holds the pipeline `mcp-config` file and whatever `AGETOR_CLAUDE_ARGS` parsed to. */
   extraArgs: Record<string, string | null>;
   allowedTools: string[];
+  /** The only built-in tools of this session (a project's orchestrator); absent: all of Claude Code's. */
+  tools?: string[];
   /** SDK `settings` object. Its `env` layer carries the two command limits; the last two are the launch hold: project
    *  servers that wait for approval, and connectors hidden for a plugin's own server. Both add to the user's own lists. */
   settings: {

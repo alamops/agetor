@@ -26,6 +26,7 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 18, Clone repository | [clone-repository.md](clone-repository.md) |
 | item 19, Pipelines | [pipelines.md](pipelines.md) |
 | New with v2 (no old section): projects, "crews" in code | [crews.md](crews.md) |
+| New with v2 (no old section): a project's orchestrator, its "lead" in code | [crew-lead.md](crew-lead.md) |
 | item 20, Agents + Pipelines bundle | [bundle.md](bundle.md) |
 | item 21, Native notifications | [notifications.md](notifications.md) |
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |

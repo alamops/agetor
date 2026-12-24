@@ -39,6 +39,12 @@ describe("crewActivity", () => {
     expect(activity.has("d")).toBe(false);
     expect(activity.get(null)).toEqual({ running: 0, attention: false });
   });
+
+  test("an orchestrator is not a running task, but a question of it marks its project", () => {
+    const lead = { crewLeadOf: "c", column: "running" } as const;
+    expect(crewActivity([task(lead)]).get("c")).toEqual({ running: 0, attention: false });
+    expect(crewActivity([task({ ...lead, pendingInteractionCount: 1 })]).get("c")).toEqual({ running: 0, attention: true });
+  });
 });
 
 test("queuePlaces numbers each project's line on its own, in the core's order", () => {

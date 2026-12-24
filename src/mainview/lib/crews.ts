@@ -213,15 +213,17 @@ export interface CrewActivity {
 }
 
 /** The activity of every project, keyed by its id; `null` holds the tasks
- *  without one. Hidden pipeline steps speak through their parent. */
+ *  without one. Hidden pipeline steps speak through their parent. The
+ *  orchestrator is no task: it can wait for the person, but isn't counted. */
 export function crewActivity(tasks: readonly Task[]): Map<string | null, CrewActivity> {
   const out = new Map<string | null, CrewActivity>();
   for (const task of tasks) {
     if (task.pipelineParentId != null || task.archivedAt != null) continue;
-    const key = task.crewId ?? null;
+    const lead = task.crewLeadOf != null;
+    const key = task.crewLeadOf ?? task.crewId ?? null;
     const entry = out.get(key) ?? { running: 0, attention: false };
     const flags = taskActionFlags(task);
-    if (task.column === "running") entry.running += 1;
+    if (task.column === "running" && !lead) entry.running += 1;
     if (flags.awaiting || flags.gatePending) entry.attention = true;
     out.set(key, entry);
   }

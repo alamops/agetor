@@ -208,7 +208,7 @@ export function buildSdkOptions(launch: HostLaunch, claude: ClaudeLaunch, wiring
     spawnClaudeCodeProcess: wiring.spawn,
     permissionMode: claude.permissionMode,
     systemPrompt: { type: "preset", preset: "claude_code" },
-    tools: { type: "preset", preset: "claude_code" },
+    tools: claude.tools ? [...claude.tools] : { type: "preset", preset: "claude_code" },
     settingSources: [...claude.settingSources],
     toolConfig: { askUserQuestion: { previewFormat: "markdown" } },
     perTaskStopAffordance: false,

@@ -2,7 +2,7 @@
 
 A v2 project is a saved selection of folders, skills, pipelines and Agents, with a name and standing instructions. On screen it is a **project**. In code it is a **crew**, because `Project` and the `projects` table are the saved folders, `orchestrator.ts` is the core's run engine, and a workspace is the root of a multi-repository task. The plan is [crew-stage-2-build.md](../plans/crew-stage-2-build.md).
 
-**What exists so far:** the selection, tasks that belong to a project, the queue, the command line and the project screen. The board is still home, and the orchestrator does not exist yet.
+**What exists so far:** the selection, tasks that belong to a project, the queue, the command line and the project screen. The project screen is home. The orchestrator a project talks through is [crew-lead.md](crew-lead.md).
 
 | File | What it holds |
 |---|---|
@@ -35,8 +35,8 @@ Each list holds at most 50 entries, in the user's order. An entry that is there 
 - **A list in a `PATCH` replaces the whole list.** A key that is absent changes nothing.
 - **A new folder must be a saved one.** The route compares paths as text and never opens them, so it needs no path gate for the command line. A folder that later leaves the saved list stays in the projects that had it, and sending that selection back still works.
 - **Deleting a pipeline or an Agent is never blocked**, and takes it off every project (`ON DELETE CASCADE`).
-- **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too. A project with a running, starting or waiting task can't be archived.
-- **Deleting a project deletes no task.** The same op clears the project from its tasks, and one that waits leaves the line.
+- **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too. A project with a running, starting or waiting task can't be archived; an orchestrator at work is stopped.
+- **Deleting a project deletes no task.** The same op clears the project from its tasks, and one that waits leaves the line. Its orchestrator is not one of its tasks: it goes first, with its chat ([crew-lead.md](crew-lead.md#its-life)).
 
 ## Tasks
 

@@ -16,6 +16,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const {
+  CREW_LEAD_CLAUDE_TOOLS,
   ClaudeLaunchError,
   buildClaudeLaunch,
   claudeLimits,
@@ -111,9 +112,16 @@ describe("buildClaudeLaunch, row by row of plan §3.6", () => {
     for (const raw of ["--bare", "-p", "stray", "--print", "--output-format json", "--input-format=stream-json"]) {
       expect(() => buildClaudeLaunch({ ...base, claudeArgs: raw })).toThrow(ClaudeLaunchError);
     }
-    expect(() => buildClaudeLaunch({ ...base, claudeArgs: "--mcp-config /x", pipelineMcp: { configPath: "/p", allowedTools: [] } })).toThrow(/pipeline step sets itself/);
+    expect(() => buildClaudeLaunch({ ...base, claudeArgs: "--mcp-config /x", pipelineMcp: { configPath: "/p", allowedTools: [] } })).toThrow(/this launch sets itself/);
     // without a pipeline step the user's --mcp-config is theirs
     expect(buildClaudeLaunch({ ...base, claudeArgs: "--mcp-config /x" }).extraArgs).toEqual({ "mcp-config": "/x" });
+  });
+
+  test("a project's orchestrator gets its own tools and servers only, whatever AGETOR_CLAUDE_ARGS adds", () => {
+    const l = buildClaudeLaunch({ ...base, claudeArgs: "--tools Bash --allowedTools Bash Write", tools: CREW_LEAD_CLAUDE_TOOLS });
+    expect(l.tools).toEqual(["Read", "Grep", "Glob", "AskUserQuestion"]);
+    expect(l.extraArgs).toEqual({ "strict-mcp-config": null });
+    expect("tools" in buildClaudeLaunch(base)).toBe(false);
   });
 
   test("flags the launch owns are refused in AGETOR_CLAUDE_ARGS with a message that says so", () => {

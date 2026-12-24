@@ -94,11 +94,16 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { delegationChannelFor, PIPELINE_MCP_SERVER_NAME, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
-import { stepTokenFor } from "./pipeline-mcp.ts";
+import { isCrewLeadKind, withProjectBrief } from "../shared/crew-lead.ts";
+import { delegationChannelFor, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
 import {
-  codexConfigDefinesPipelineServer,
+  type AgentMcpServer,
+  codexConfigDefinesServer,
+  LEAD_MCP_SERVER,
+  leadMcpUrl,
   PIPELINE_MCP_MIN_CLI_VERSION,
+  PIPELINE_MCP_SERVER,
   PIPELINE_MCP_SETUP_FAILED_STATUS,
   pipelineMcpRegistration,
   pipelineMcpUrl,
@@ -324,6 +329,7 @@ import {
   withTaskPrepareLock,
   type PreparedWorkdir,
 } from "./worktree.ts";
+import { composeBrief } from "./crew/lead-brief.ts";
 import { resolveCrewFolders } from "./crew/task-folders.ts";
 import {
   resolveRepositorySet,
@@ -339,6 +345,7 @@ import {
   claudeTrustPromptText,
   ensureClaudeTrust,
   trustAnswerForLabel,
+  trustRepositoriesOf,
   withdrawClaudeTrust,
   withdrawClaudeTrustForTask,
   type ClaudeTrustGrant,
@@ -2254,6 +2261,11 @@ export async function withTaskRepositoryRoots(
   opts: SpawnAgentArgs["opts"],
 ): Promise<SpawnAgentArgs["opts"]> {
   const task = await tasks.get(taskId);
+  if (task?.crewLeadOf) {
+    // A project's orchestrator reads in every folder of the project and works in none.
+    const folders = ((await crews.get(task.crewLeadOf))?.folders ?? []).map((f) => f.path).filter((p) => existsSync(p));
+    return { ...opts, lead: true, extraDirectories: folders };
+  }
   if (!task || !isMultiRepoTask(task)) return opts;
   // Only checkouts that exist right now: a repository whose checkout is gone
   // (its source repository was deleted, a hand-removed directory) would make
@@ -2273,24 +2285,25 @@ export async function withTaskRepositoryRoots(
 const CODEX_CONFIG_MAX_BYTES = 1024 * 1024;
 
 /**
- * Why this launch must not register the `pipeline` server, or null. Fails open:
+ * Why this launch must not register one of Agetor's own MCP servers, or null. Fails open:
  * an unreadable version or config says nothing (codex itself reads the same
  * files and reports its own errors). The config text is only parsed, never
  * logged: it can hold other servers' secrets.
  */
-async function pipelineMcpBlocker(args: SpawnAgentArgs): Promise<string | null> {
+async function agentMcpBlocker(args: SpawnAgentArgs, server: AgentMcpServer): Promise<string | null> {
   const { harness } = args;
+  const what = `the ${server.name} tool`;
   const floor = PIPELINE_MCP_MIN_CLI_VERSION[harness.kind];
   if (floor && cliVersionSatisfies(await cachedCliVersion(harness).catch(() => null), floor) === false) {
-    return `the pipeline tool needs version ${floor} or later of this agent's CLI`;
+    return `${what} needs version ${floor} or later of this agent's CLI`;
   }
   if (harness.kind !== "codex") return null;
   // Both through `readTaskDirFile`: either file can be a symlink (a user's own
   // dotfile, or one an agent planted), which only a disclaimed child may follow.
   for (const dir of [codexHomeFor(harness), join(args.cwd, ".codex")]) {
     const config = await readTaskDirFile(join(dir, "config.toml"), CODEX_CONFIG_MAX_BYTES);
-    if (config.kind === "ok" && codexConfigDefinesPipelineServer(config.text)) {
-      return `the codex config already defines an MCP server named "${PIPELINE_MCP_SERVER_NAME}", so the pipeline tool wasn't added`;
+    if (config.kind === "ok" && codexConfigDefinesServer(config.text, server.name)) {
+      return `the codex config already defines an MCP server named "${server.name}", so ${what} wasn't added`;
     }
   }
   return null;
@@ -2304,21 +2317,28 @@ async function pipelineMcpBlocker(args: SpawnAgentArgs): Promise<string | null> 
  * step prompt is composed from). The step token is minted and its file written
  * here, on every launch.
  *
- * A registration that fails, or that {@link pipelineMcpBlocker} refuses, leaves
+ * A registration that fails, or that {@link agentMcpBlocker} refuses, leaves
  * the launch without the tool and says so in the transcript: the step prompt
- * also names the `<delegate>` block.
+ * also names the `<delegate>` block. The orchestrator of a project gets its own
+ * server instead, and is not started without it: it could only guess.
  */
 async function pipelineMcpFor(
   args: SpawnAgentArgs,
 ): Promise<NonNullable<SpawnAgentArgs["opts"]>["pipelineMcp"]> {
   const kind = args.harness.kind;
-  if (delegationChannelFor(kind) !== "mcp") return undefined;
   const task = await tasks.get(args.taskId);
+  if (task?.crewLeadOf) {
+    const blocker = isCrewLeadKind(kind) ? await agentMcpBlocker(args, LEAD_MCP_SERVER) : `${args.harness.label} can't lead a project yet`;
+    if (blocker) throw new Error(blocker);
+    const mcp = { url: leadMcpUrl(task.id), token: leadTokenFor(task.id), stepTaskId: task.id };
+    return { ...mcp, server: LEAD_MCP_SERVER, ...pipelineMcpRegistration(kind, mcp, LEAD_MCP_SERVER) };
+  }
+  if (delegationChannelFor(kind) !== "mcp") return undefined;
   if (!task?.pipelineParentId || !task.pipelineStepId || task.helperOfTaskId) return undefined;
   const snapshot = (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot;
   const step = snapshot?.graph.steps.find((s) => s.id === task.pipelineStepId);
   if (!step?.subagents.profileIds.some((id) => snapshot?.profiles[id])) return undefined;
-  const blocker = await pipelineMcpBlocker(args);
+  const blocker = await agentMcpBlocker(args, PIPELINE_MCP_SERVER);
   if (blocker) {
     args.onChunk("status", `${blocker}; delegate with a block instead`);
     return undefined;
@@ -3371,8 +3391,11 @@ async function startTaskInner(
   // before the references block, and a single-repository launch is
   // byte-identical to before because the block is null there. The pipeline
   // runner's step budget composes through the same shared helper.
+  // The orchestrator of a project gets its brief in the same place (docs/architecture/crew-lead.md).
+  const crew = task.crewLeadOf ? await crews.get(task.crewLeadOf) : null;
+  const brief = crew ? await composeBrief(crew) : null;
   const composeForRun = (text: string): string =>
-    composeRunPrompt(effective, text, { multiRepo, repositories: prepared.repositories });
+    brief !== null ? withProjectBrief(brief, text) : composeRunPrompt(effective, text, { multiRepo, repositories: prepared.repositories });
   const expandedOverage = promptByteOverage(
     harness.kind,
     appendReferences(composeForRun(expandedPrompt), task.references),
@@ -11768,6 +11791,14 @@ export async function findLastSessionIdForHarness(taskId: string, column: Sessio
   return await findSessionIdForHarness(taskId, column, harnessId);
 }
 
+/** Whether the next message of `task` continues a conversation its current harness still has. Only for the kinds that can
+ *  lead a project: another kind has no session here. */
+export async function hasSessionToContinue(task: Task): Promise<boolean> {
+  const kind = (await resolveHarness(taskHarnessId(task)))?.kind;
+  const column = kind ? harnessSessionColumnFor(kind) : null;
+  return column !== null && (await lastSessionIdForTask(task, column)) !== null;
+}
+
 /** {@link findLastSessionIdForHarness} for the task's current harness. */
 async function lastSessionIdForTask(task: Task, column: SessionIdColumn): Promise<string | null> {
   return await findLastSessionIdForHarness(task.id, column, taskHarnessId(task));
@@ -13730,6 +13761,8 @@ export interface CreateTaskInternal {
    * and `agentProfileId`.
    */
   customPipeline?: { name: string; graph: PipelineGraph; maxSteps?: number };
+  /** The project this task is the orchestrator of (`crew/lead.ts`). Not reachable from a route. */
+  leadOf?: string;
 }
 
 /** Marks a `pipelineId` that names no saved pipeline. */
@@ -14342,6 +14375,7 @@ export async function createTask(
     pipelineParentId: null,
     pipelineStepId: null,
     crewId,
+    crewLeadOf: internal.leadOf ?? null,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.
@@ -14481,7 +14515,7 @@ function enqueueArchiveTeardown(
     // synchronous call returned".
     await endHostsOfTask(cur.id, kind, "the task was archived", { teardown: promise });
     // After the session is gone: nothing is left to read the step's token files.
-    if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
+    if (cur.pipelineStepId || cur.crewLeadOf) await releasePipelineMcp(cur.id);
     // S64: ending a host is not proof its agent stopped. While one is not verified gone the worktree stays: archiving
     // again, or the next boot's sweep, removes it once it is.
     if (!cur.pipelineParentId && await agentMayStillWork(cur.id)) {
@@ -15397,7 +15431,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     await killTerminalsForTask(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
-    if (task.pipelineStepId) await releasePipelineMcp(taskId);
+    if (task.pipelineStepId || task.crewLeadOf) await releasePipelineMcp(taskId);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
     // row is being deleted as part of the parent's own cascade.
@@ -16521,8 +16555,7 @@ async function claudeTrustGrantFor(taskId: string, runId: string): Promise<Claud
   if (pendingCancelRunIds.has(runId)) throw new ClaudeTrustWithdrawnError();
   const task = await tasks.get(taskId);
   if (!task) throw new Error("the task no longer exists");
-  const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
-  const res = await ensureClaudeTrust({ taskId, runId, repositories, workdir: task.workdir });
+  const res = await ensureClaudeTrust({ taskId, runId, repositories: await trustRepositoriesOf(task), workdir: task.workdir });
   // The lookup above runs git and sh children (up to 10 s each) and a Stop that lands meanwhile finds no waiter to
   // withdraw: `cancelRun` records it in `pendingCancelRunIds` and nothing else. It is read again here, before a card is
   // shown for a run the user already stopped (a "Trust" answer to it would store trust nobody asked for, and the start
@@ -16667,7 +16700,7 @@ async function sdkStartRunForPrompt(
   // changed) is obsolete: it would send the old text, or wait in the queue for ever and reach the tray as a second draft, so
   // it goes and the message is saved again. A second one for the same text goes too.
   const launchRows = (await listForTask(task.id)).filter((m) => m.source === "launch" && m.state === "queued");
-  const typed = !expanded.startsWith(`<${AGENT_INSTRUCTIONS_TAG}>`) && await taskPromptTyped(task);
+  const typed = !expanded.startsWith(`<${AGENT_INSTRUCTIONS_TAG}>`) && !task.crewLeadOf && await taskPromptTyped(task);
   const waiting = launchRows.find((m) => m.raw === task.prompt && m.expanded === expanded && m.typed === typed);
   for (const stale of launchRows) if (stale !== waiting) await removeQueued(stale.id).catch(() => false);
   const row = waiting ?? await enqueueMessage({ taskId: task.id, harnessId, source: "launch", raw: task.prompt, expanded, ...(typed ? { typed: true } : {}) });

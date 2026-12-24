@@ -37,7 +37,7 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
-import { runs, trust } from "./db-async.ts";
+import { crews, runs, trust } from "./db-async.ts";
 import type { RunHostFields } from "./db-core/runs.ts";
 import { retryWorktreeRace } from "./git-worktree-race.ts";
 import { IS_WINDOWS } from "./platform.ts";
@@ -643,15 +643,22 @@ async function decideFolders(folders: readonly string[]): Promise<{ targets: Tru
 }
 
 /**
+ * The folders the user has to trust for a task besides its `workdir`, asked by every launch and by {@link isClaudeTrusted}.
+ * A project's orchestrator works in an empty folder Agetor made for it: what counts for it is the project's own folders.
+ */
+export async function trustRepositoriesOf(task: Pick<Task, "repositories" | "multiRepo" | "crewLeadOf">): Promise<string[]> {
+  if (task.crewLeadOf) return ((await crews.get(task.crewLeadOf))?.folders ?? []).map((f) => f.path);
+  return isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
+}
+
+/**
  * Whether every repository of a Claude task (or its folder) is trusted already: the decision of `ensureClaudeTrust` and nothing
  * else of it. It records no path, asks no one and makes no grant, so it lets nothing launch. False when any folder is not
  * trusted and on any failure. The one trust check of the Claude extensions manager (`claude-ext/`).
  */
-export async function isClaudeTrusted(task: Pick<Task, "workdir" | "repositories" | "multiRepo">): Promise<boolean> {
+export async function isClaudeTrusted(task: Pick<Task, "workdir" | "repositories" | "multiRepo" | "crewLeadOf">): Promise<boolean> {
   try {
-    // The same folders as the orchestrator's `claudeTrustGrantFor`.
-    const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
-    const folders = trustFolders({ repositories, workdir: task.workdir });
+    const folders = trustFolders({ repositories: await trustRepositoriesOf(task), workdir: task.workdir });
     if (folders.length === 0) return false;
     return (await decideFolders(folders)).decision.kind === "trusted";
   } catch {
