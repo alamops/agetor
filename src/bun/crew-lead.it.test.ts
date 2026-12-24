@@ -19,13 +19,14 @@ const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-it-"
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "CLAUDE_STUB_LOG", "AGETOR_HOST_STATE_CHECK_MS"]);
 const dir = (name: string): string => {
   const d = path.join(ROOT, name);
-  mkdirSync(d, { recursive: true });
+  mkdirSync(d);
   return d;
 };
-process.env.AGETOR_DATA_DIR = dir("data");
-process.env.HOME = dir("home");
-process.env.CLAUDE_CONFIG_DIR = dir("claude");
-process.env.CODEX_HOME = dir("codex");
+for (const name of ["data", "home", "claude", "codex"]) dir(name);
+process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
+process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.CLAUDE_STUB_LOG = path.join(ROOT, "stub.log");
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
