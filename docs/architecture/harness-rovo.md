@@ -43,7 +43,7 @@ The prompt travels as a text content block over stdio. Driver version 1 sends th
 requests in order.
 
 1. `initialize` requests ACP version 1 and advertises no client filesystem or terminal operations.
-2. A first turn uses `session/new` with the task working directory and an empty MCP list.
+2. A first turn uses `session/new` with the task working directory and an empty MCP list. The orchestrator of a project gets Agetor's server there, when `initialize` says the CLI takes HTTP MCP, and Agetor answers its permission requests ([crew-lead.md](crew-lead.md#what-it-may-do)).
    A follow-up uses `session/load` with the previous id from the same harness, only
    when the agent advertises `loadSession`. The driver ignores history updates before
    the session reply. A failed load fails the turn so a follow-up cannot silently

@@ -20,6 +20,7 @@
 //   CURSOR_FAKE_CAPTURE    a file that receives one `{label, msg}` line per inbound message (label
 //                          `in`, in arrival order) and per `ask-result` / `permission-result`
 //   CURSOR_FAKE_EXIT_FILE  `ask-exit` ends the process with code 1 once this file exists
+//   CURSOR_FAKE_GATE_FILE  `permission` asks once this file exists
 //   CURSOR_FAKE_EOF_LINGER_MS  how long the stub lives after its stdin closes (default 0: it leaves as soon as nothing
 //                          else keeps it). An agent whose host was killed outlives its pipes; a test of the step that
 //                          ends such a leftover sets this high, so that only that step can end it in time. When set, how
@@ -303,6 +304,8 @@ function runCursorAcpStub(): void {
       return;
     }
     if (scenario === "permission") {
+      const gate = process.env.CURSOR_FAKE_GATE_FILE;
+      while (gate && !fs.existsSync(gate)) await new Promise((r) => setTimeout(r, 20));
       const result = await request("session/request_permission", {
         sessionId: "sess-new",
         toolCall: { toolCallId: "sh-1", title: "Run ls", kind: "execute" },
@@ -385,7 +388,7 @@ function runCursorAcpStub(): void {
       return;
     }
     if (msg.method === "initialize") {
-      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+      send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } } });
       return;
     }
     if (msg.method === "session/new") {

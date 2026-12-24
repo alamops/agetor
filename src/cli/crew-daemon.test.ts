@@ -228,7 +228,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator is written to and rea
   // The same task goes on, and it is in no list of tasks.
   expect((await client.listTasks()).filter((t) => t.crewLeadOf === crew!.id)).toHaveLength(1);
 
-  await cmdProjects(["say", "shop", '__agetor_fake_claude_tool__[ask_user:{"questions":[{"question":"Which one?"}]}]'], flags());
+  await cmdProjects(["say", "shop", '__agetor_fake_claude_tool__[ask_question:{"questions":[{"question":"Which one?"}]}]'], flags());
   while ((await client.pendingInteractions(lead.id)).length === 0) await Bun.sleep(20);
   lines = [];
   await cmdProjects(["chat", "shop", "--no-follow"], flags());
@@ -245,7 +245,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the harness, model and effort of an orchestrat
   await cmdProjects(["lead", "atelier"], flags({ json: true }));
   expect(json.at(-1)).toEqual({ agent: "claude-code", model: "opus-5.5", effort: "low", next: null });
   await expect(cmdProjects(["lead", "atelier", "--mode", "auto"], flags())).rejects.toThrow(/usage: agetor projects lead/);
-  await expect(cmdProjects(["lead", "atelier", "--agent", "gemini"], flags())).rejects.toThrow(/can't lead a project yet/);
+  await expect(cmdProjects(["lead", "atelier", "--agent", "nope"], flags())).rejects.toThrow(/unknown harness "nope"/);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a project's notes are listed, added, changed and taken away", async () => {

@@ -585,9 +585,8 @@ test.describe("agent profile picker in the shared launch dialogs", () => {
 
     // Overage warning label naming the profile's harness: not asserted here
     // — reaching it would require an instructions/prompt combination large
-    // enough to trip `promptByteOverage` for claude-code, which has no
-    // meaningfully small cap to aim at deterministically (unlike gemini's
-    // 4096-byte argv budget) without an unreasonably large fixture string.
+    // enough to trip `promptByteOverage`: claude-code has no limit, and
+    // gemini's is 8 MiB.
   });
 
   test("Escape closes the profile popover first, a second Escape closes the dialog underneath it", async ({

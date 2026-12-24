@@ -3,15 +3,20 @@
  * its harness (docs/architecture/security.md, docs/architecture/pipelines.md),
  * and the launch of a project's orchestrator its own (crew-lead.md). What is
  * said of a step below holds for both, except that an orchestrator without its
- * tools is not started.
+ * tools asks for them in its replies (crew-lead.md#without-the-tools).
  * The exact shapes are the ones
  * `docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md` proved.
  *
  * The step token never goes in argv or a URL:
- *   - claude-code reads it from a 0600 JSON file named on `--mcp-config`;
+ *   - claude-code and copilot read it from a 0600 JSON file named on
+ *     `--mcp-config` / `--additional-mcp-config`;
  *   - codex reads it from a variable that the launching `sh` sources from a
  *     0600 env file and deletes before it starts codex (codex-exec.ts);
- *   - fx takes it in the ACP session params, on the child's stdin.
+ *   - fx takes it in the ACP session params, on the child's stdin
+ *     (`acp-mcp.ts`), and so do Antigravity, Cursor and Rovo CLI;
+ *   - Gemini and OpenCode read it from a settings file in the orchestrator's
+ *     own folder (`crew/lead-config.ts`). A step works in the user's folders,
+ *     where no such file can be put, so it delegates with the block there.
  *
  * The files are `<dataDir>/pipeline-mcp.<stepTaskId>.…`, rewritten at every
  * launch and removed by `releasePipelineMcp`; boot reconciliation sweeps what a
@@ -44,6 +49,9 @@ import { LEAD_MCP_ROUTE, PIPELINE_MCP_ROUTE } from "./route-policy.ts";
 export const PIPELINE_MCP_MIN_CLI_VERSION: Partial<Record<AgentKind, string>> = {
   "claude-code": "2.0.0",
   codex: "0.166.0",
+  // Tried on 1.0.129 and 0.74.1 (docs/plans/crew-stage-1-findings.md).
+  copilot: "1.0.0",
+  gemini: "0.74.0",
 };
 
 /**
@@ -133,35 +141,35 @@ export function codexMcpArgs(url: string, server = PIPELINE_MCP_SERVER): string[
   ];
 }
 
-/** The HTTP `mcpServers` entry of an ACP session request. */
-export interface AcpMcpServerHttp {
-  type: "http";
-  name: string;
-  url: string;
-  headers: Array<{ name: string; value: string }>;
-}
-
-export function acpMcpServer(url: string, token: string): AcpMcpServerHttp {
-  return { type: "http", name: PIPELINE_MCP_SERVER_NAME, url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] };
+/** copilot argv. The orchestrator of a project gets only its tools and the ones that read (`lead`). */
+export function copilotMcpArgs(configPath: string, server = PIPELINE_MCP_SERVER, lead = false): string[] {
+  const own = server.tools.map((name) => `${server.name}-${name}`);
+  return [
+    "--additional-mcp-config", `@${configPath}`,
+    "--allow-tool", server.name,
+    ...(lead ? ["--available-tools", ...own, "view", "grep", "glob"] : []),
+  ];
 }
 
 /** The files a launch needs on disk; empty for a kind that needs none. */
 export interface PipelineMcpLaunchPieces {
-  claudeConfigPath?: string;
+  /** claude-code and copilot. */
+  configPath?: string;
+  /** codex. */
   envFile?: string;
 }
 
 /** The two files one step can have. The id becomes a file name and comes from
  *  the database, which any same-user process can write. */
-function registrationPaths(stepTaskId: string): { claude: string; codex: string } {
+function registrationPaths(stepTaskId: string): { config: string; codex: string } {
   if (!/^[A-Za-z0-9_-]+$/.test(stepTaskId)) throw new Error("the step task id can't name a file");
   const stem = path.join(dataDir, `pipeline-mcp.${stepTaskId}`);
-  return { claude: `${stem}.claude.json`, codex: `${stem}.codex.env` };
+  return { config: `${stem}.claude.json`, codex: `${stem}.codex.env` };
 }
 
 /** Write a new 0600 file and rename it into place, so a link planted at the
  *  target is replaced, never written through. */
-function writePrivateFile(target: string, data: string): void {
+export function writePrivateFile(target: string, data: string): void {
   const tmp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
   const fd = openSync(tmp, "wx", 0o600);
   try {
@@ -188,11 +196,11 @@ export function pipelineMcpRegistration(
   server = PIPELINE_MCP_SERVER,
 ): PipelineMcpLaunchPieces {
   registerLogSecret(mcp.token);
-  if (kind === "claude-code") {
-    const file = registrationPaths(mcp.stepTaskId).claude;
+  if (kind === "claude-code" || kind === "copilot") {
+    const file = registrationPaths(mcp.stepTaskId).config;
     const headers = { Authorization: `Bearer ${mcp.token}` };
     writePrivateFile(file, JSON.stringify({ mcpServers: { [server.name]: { type: "http", url: mcp.url, headers } } }));
-    return { claudeConfigPath: file };
+    return { configPath: file };
   }
   if (kind === "codex") {
     const file = registrationPaths(mcp.stepTaskId).codex;

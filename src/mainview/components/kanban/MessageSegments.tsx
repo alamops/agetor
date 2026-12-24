@@ -40,7 +40,7 @@ import {
   type TagSegment,
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
-import { newsHeadlines, PROJECT_BRIEF_TAG } from "../../../shared/crew-lead.ts";
+import { newsHeadlines, PROJECT_BRIEF_TAG, type ToolBlockCall } from "../../../shared/crew-lead.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -274,19 +274,33 @@ export function AgentInstructionsBlock({ body, brief = false }: { body: string; 
 /** What an orchestrator was told by itself: a line for each thing that happened,
  *  and the message as it was sent behind a fold. */
 export function ProjectNewsBlock({ body }: { body: string }) {
+  return <FoldedLines testId="project-news-block" title="What the orchestrator was sent" lines={newsHeadlines(body)} body={body} />;
+}
+
+/** The end of a reply in which an orchestrator asks for its tools
+ *  (docs/architecture/crew-lead.md#without-the-tools): their names, and what it
+ *  wrote behind a fold. */
+export function ToolRequestBlock({ calls, body }: { calls: readonly ToolBlockCall[] | null; body: string }) {
+  let line = "Its tools did not load";
+  if (calls === null) line = "Asked for tools in a way that can't be read";
+  else if (calls.length > 0) line = `Asked for ${[...new Set(calls.map((c) => c.tool))].join(", ")}`;
+  return <FoldedLines testId="tool-request-block" title="What the orchestrator wrote" lines={[line]} body={body} />;
+}
+
+function FoldedLines({ testId, title, lines, body }: { testId: string; title: string; lines: readonly string[]; body: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div data-testid="project-news-block" data-state={open ? "expanded" : "collapsed"} className="my-1 rounded-md border border-border bg-muted/30">
+    <div data-testid={testId} data-state={open ? "expanded" : "collapsed"} className="my-1 rounded-md border border-border bg-muted/30">
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        title="What the orchestrator was sent"
+        title={title}
         className="flex w-full items-start gap-1.5 px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted/40"
       >
         <ChevronRight className={cn("mt-0.5 size-3 shrink-0 transition-transform", open && "rotate-90")} aria-hidden />
         <span className="flex min-w-0 flex-col gap-0.5">
-          {newsHeadlines(body).map((headline, i) => <span key={i} className="[overflow-wrap:anywhere]">{headline}</span>)}
+          {lines.map((line, i) => <span key={i} className="[overflow-wrap:anywhere]">{line}</span>)}
         </span>
       </button>
       {open && <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-border px-2 py-1.5 font-mono text-2xs text-muted-foreground">{body.trim()}</pre>}

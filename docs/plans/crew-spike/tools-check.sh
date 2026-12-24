@@ -3,7 +3,7 @@
 #
 #   docs/plans/crew-spike/tools-check.sh <empty dir>
 #
-# <empty dir> must not be under a folder others can write to, such as /tmp: Gemini then ignores its settings file.
+# <empty dir> must be new: the Gemini part writes a settings file in it.
 # Needs stand-in-model.ts on port 7805, ../pipeline-subagents-v2-spike/mcp_stub.py on port 7802 with
 # MCP_STUB_TOKEN=sekret, and the command-line apps on PATH. The answers say what the tool returned ("Tool said: pong").
 # Nothing of this shell reaches an agent: no sign-in, no home folder. Not product code.
@@ -54,8 +54,8 @@ id=$(cat /proc/sys/kernel/random/uuid)
 echo "C-1 ASK-PING" | copilot_ --session-id "$id"; echo "C-2 ASK-PING" | copilot_ --resume "$id"
 
 echo "== Gemini"
-echo '{"security":{"auth":{"selectedType":"gemini-api-key"}},"tools":{"core":["read_file","glob","grep_search","mcp_agetor_ping"]},"mcpServers":{"agetor":{"httpUrl":"'$mcp'","headers":{"Authorization":"Bearer sekret"},"trust":true}}}' > "$dir/gemini.json"
-gemini_() { clean GEMINI_API_KEY=x GOOGLE_GEMINI_BASE_URL=$model GEMINI_CLI_SYSTEM_SETTINGS_PATH="$dir/gemini.json" \
+mkdir -p .gemini; echo '{"security":{"auth":{"selectedType":"gemini-api-key"}},"tools":{"core":["read_file","glob","grep_search","mcp_agetor_ping"]},"mcpServers":{"agetor":{"httpUrl":"'$mcp'","headers":{"Authorization":"Bearer sekret"},"trust":true}}}' > .gemini/settings.json
+gemini_() { clean GEMINI_API_KEY=x GOOGLE_GEMINI_BASE_URL=$model GEMINI_CLI_TRUST_WORKSPACE=true \
   gemini -m gemini-3.1-pro-preview --skip-trust --output-format stream-json "$@" 2>&1 | said; }
 id=$(cat /proc/sys/kernel/random/uuid)
 echo "C-1 ASK-PING" | gemini_ --session-id "$id"; echo "C-2 ASK-PING" | gemini_ --resume "$id"

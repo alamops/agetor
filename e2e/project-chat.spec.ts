@@ -109,7 +109,11 @@ test.describe("A project's chat", () => {
   test("a reply that came while another project was open is marked until it is read", async ({ page, freshBackend }) => {
     await project(freshBackend, "Billing");
     const { crew } = await project(freshBackend, "Storefront");
+    // The fake answers at once: the page must hear the end of the turn, and know whose it was.
+    await call(freshBackend, "POST", `/crews/${crew.id}/lead`, {});
+    const connected = page.waitForResponse((r) => new URL(r.url()).pathname === "/events");
     await gotoApp(page, freshBackend.bootBase);
+    await connected;
     await row(page, "Billing").click();
     await expect(row(page, "Billing")).toHaveAttribute("aria-current", "page");
     await call(freshBackend, "POST", `/crews/${crew.id}/messages`, { text: `How is it going? ${TOOL}[list_setup:{}]` });
@@ -179,7 +183,7 @@ test.describe("A project's chat", () => {
     await project(freshBackend, "Storefront");
     await gotoApp(page, freshBackend.bootBase);
     const ask = { questions: [{ question: "Which currency?", options: [{ label: "Euro" }, { label: "Dollar" }] }] };
-    await box(page).fill(`${TOOL}[ask_user:${JSON.stringify(ask)}]`);
+    await box(page).fill(`${TOOL}[ask_question:${JSON.stringify(ask)}]`);
     await box(page).press("Enter");
     const card = log(page).getByTestId("ask-questions-card");
     await expect(card).toContainText("The orchestrator is asking");
@@ -200,12 +204,38 @@ test.describe("A project's chat", () => {
     await expect(news).toContainText("→ Euro");
   });
 
-  test("with no harness that can lead, the chat says so and leads to the settings", async ({ page, freshBackend }) => {
-    for (const id of ["claude-code", "codex"]) await call(freshBackend, "PATCH", `/harnesses/${id}`, { enabled: false });
+  test("without its tools it asks for them in a reply, which shows as a line, and goes on with the answers", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill(`__agetor_fake_claude_reply__I look at the tasks.\n\n<project_tools>\n[{"tool": "list_tasks", "arguments": {}}]\n</project_tools>`);
+    await box(page).press("Enter");
+    const asked = log(page).getByTestId("tool-request-block");
+    await expect(asked).toHaveText("Asked for list_tasks");
+    await expect(log(page).locator(".agetor-md").filter({ hasText: /^I look at the tasks\.$/ })).toBeVisible();
+    await asked.getByRole("button").click();
+    await expect(asked).toContainText('"arguments": {}');
+    const news = log(page).getByTestId("project-news-block");
+    await expect(news).toHaveText("Answered the orchestrator: list_tasks", { timeout: 20_000 });
+    await news.getByRole("button").click();
+    await expect(news).toContainText("This project has no tasks.");
+  });
+
+  test("Rovo CLI can lead too, and the chat says what its own settings can allow", async ({ page, freshBackend }) => {
+    await call(freshBackend, "PATCH", "/harnesses/rovo", { enabled: true });
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await expect(chat(page).getByTestId("lead-loose")).toHaveCount(0);
+    await chat(page).getByTestId("lead-harness").selectOption("rovo");
+    await expect(chat(page).getByTestId("lead-loose")).toContainText("if your own Rovo settings allow it");
+  });
+
+  test("with no harness on, the chat says so and leads to the settings", async ({ page, freshBackend }) => {
+    const { harnesses } = await call<{ harnesses: { id: string; enabled: boolean }[] }>(freshBackend, "GET", "/harnesses");
+    for (const { id } of harnesses.filter((h) => h.enabled)) await call(freshBackend, "PATCH", `/harnesses/${id}`, { enabled: false });
     await project(freshBackend, "Storefront");
     await gotoApp(page, freshBackend.bootBase);
     const error = page.getByTestId("project-chat-error");
-    await expect(error).toContainText("turn on Claude Code or Codex");
+    await expect(error).toContainText("turn on a harness in Settings");
     await call(freshBackend, "PATCH", "/harnesses/claude-code", { enabled: true });
     await error.getByRole("button", { name: "Try again" }).click();
     await expect(chat(page).getByTestId("project-chat-empty")).toBeVisible();

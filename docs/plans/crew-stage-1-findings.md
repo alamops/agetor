@@ -44,7 +44,7 @@ All five harnesses that run here can do it. "No shell" means that the model is n
 | Claude Code 2.1.357 | Yes | Yes | Yes, only Read, Grep and Glob are left | `tools`, `mcpServers` and `allowedTools` in the SDK options |
 | Codex 0.180 | Yes | Yes | Shell off. `apply_patch` is still offered, and the read-only sandbox refuses it | `features.shell_tool=false`, `features.unified_exec=false`, `sandbox_mode="read-only"`. The model finds the tool through Codex's own tool search |
 | Copilot 1.0.129 | Yes | Yes | Yes | `--available-tools` with an exact list |
-| Gemini 0.74.1 | Yes | Yes | Yes | A settings file in `GEMINI_CLI_SYSTEM_SETTINGS_PATH`. **Gemini skips the file, and with it the shell lock, when a parent folder is writable by others.** Agetor must check the folder first and refuse to start |
+| Gemini 0.74.1 | Yes | Yes | Yes | A settings file. The check used `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, and passed because it ran as root: **Gemini skips a system file that root doesn't own, and with it the shell lock.** Stage 3 found this and uses `.gemini/settings.json` in the orchestrator's own folder with `GEMINI_CLI_TRUST_WORKSPACE=true`, which was checked as an ordinary user |
 | OpenCode 1.19.6 | Yes | Yes | Yes | `OPENCODE_CONFIG_CONTENT` with `"*": "deny"` and the allowed tools |
 | OpenCode 2 beta | Yes | Yes, in a running server | Yes, `execute` must be denied too | **The server forgets the tool when it restarts**, so Agetor registers it before each turn |
 | fx | Open | Open | Open | Its hosts are blocked here. It took a tool in an earlier spike |

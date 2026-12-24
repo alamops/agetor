@@ -10,8 +10,8 @@
 import type { Crew } from "../../shared/crew.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, randomHandoffNonce } from "../../shared/pipeline.ts";
-import { COLUMNS, type ColumnId } from "../../shared/types.ts";
-import { handleMcp, toolText, type ToolAnswer } from "../agent-mcp.ts";
+import { COLUMNS, type ColumnId, type Task } from "../../shared/types.ts";
+import { handleMcp, type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { crews, tasks } from "../db-async.ts";
 import { listPendingForTask } from "../interactions.ts";
 import { ASK_USER_ARGS, askUser, CLOSE_QUESTION_ARGS, closeQuestion } from "./asks.ts";
@@ -20,6 +20,7 @@ import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
 import { SEARCH_CHAT_ARGS, searchChat, WRITE_NOTE_ARGS, writeNote } from "./memory.ts";
 import { START_TASK_ARGS, startTaskTool } from "./start.ts";
+import { leadConnected } from "./tool-contact.ts";
 
 const LIST_DEFAULT = 50;
 const LIST_MAX = 200;
@@ -91,29 +92,34 @@ const READ_TASK_ARGS = {
   required: ["taskId"],
 };
 
-/** Answer one POST to an orchestrator's MCP route. */
-export async function handleLeadMcp(body: unknown, ctx: { leadTaskId: string }): Promise<Response> {
-  const lead = await tasks.get(ctx.leadTaskId);
-  const crewId = lead?.crewLeadOf;
+/** The tools of the orchestrator `lead`. */
+export function leadTools(lead: Task): McpTool[] {
   /** Read again for every call: the user can change the project meanwhile. */
   const inProject = (run: (args: Record<string, unknown>, crew: Crew) => Promise<ToolAnswer>) => async (args: Record<string, unknown>) => {
-    const crew = crewId ? await crews.get(crewId) : null;
+    const crew = await crews.get(lead.crewLeadOf!);
     return crew ? run(args, crew) : toolText("this project no longer exists", true);
   };
+  return [
+    { ...LEAD_TOOLS.listSetup, inputSchema: NO_ARGS, call: inProject((_args, crew) => listSetup(crew)) },
+    { ...LEAD_TOOLS.listTasks, inputSchema: LIST_TASKS_ARGS, call: inProject(listTasks) },
+    { ...LEAD_TOOLS.readTask, inputSchema: READ_TASK_ARGS, call: inProject(readTask) },
+    { ...LEAD_TOOLS.startTask, inputSchema: START_TASK_ARGS, call: inProject((args, crew) => startTaskTool(args, crew, lead)) },
+    { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead)) },
+    { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
+    { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject(readGit) },
+    { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead)) },
+    { ...LEAD_TOOLS.searchChat, inputSchema: SEARCH_CHAT_ARGS, call: inProject((args) => searchChat(args, lead)) },
+  ];
+}
+
+/** Answer one POST to an orchestrator's MCP route. */
+export async function handleLeadMcp(body: unknown, ctx: { leadTaskId: string }): Promise<Response> {
+  leadConnected(ctx.leadTaskId);
+  const lead = await tasks.get(ctx.leadTaskId);
   return handleMcp(body, {
     name: LEAD_MCP_SERVER_NAME,
     instructions: LEAD_MCP_INSTRUCTIONS,
-    tools: [
-      { ...LEAD_TOOLS.listSetup, inputSchema: NO_ARGS, call: inProject((_args, crew) => listSetup(crew)) },
-      { ...LEAD_TOOLS.listTasks, inputSchema: LIST_TASKS_ARGS, call: inProject(listTasks) },
-      { ...LEAD_TOOLS.readTask, inputSchema: READ_TASK_ARGS, call: inProject(readTask) },
-      { ...LEAD_TOOLS.startTask, inputSchema: START_TASK_ARGS, call: inProject((args, crew) => startTaskTool(args, crew, lead!)) },
-      { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead!)) },
-      { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
-      { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject(readGit) },
-      { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead!)) },
-      { ...LEAD_TOOLS.searchChat, inputSchema: SEARCH_CHAT_ARGS, call: inProject((args) => searchChat(args, lead!)) },
-    ],
+    tools: lead?.crewLeadOf ? leadTools(lead) : [],
     failureText: "the request could not be completed; try again",
   });
 }

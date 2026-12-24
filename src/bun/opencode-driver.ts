@@ -215,6 +215,9 @@ export interface OpencodeServerTurnArgs {
   model: string | null;
   /** A variant id, `"auto"` or null (no variant). */
   effort: string | null;
+  /** The orchestrator of a project (docs/architecture/crew-lead.md): the agent of its folder's settings file, whose own rules
+   *  say what it may do, and the MCP server that file names. */
+  lead?: { agent: string; server: string; url: string };
   /** Used only when a fresh session is created (at most 100 code points). */
   title?: string | null;
   resumeSessionId?: string | null;
@@ -492,6 +495,9 @@ let timings = {
   inboxCancelWaitMs: 2000,
   readyMs: DEFAULT_READY_MS,
   connectMs: DEFAULT_CONNECT_MS,
+  /** How long an orchestrator's settings file may take to be read, and its tools to connect. */
+  leadSetupMs: 10_000,
+  leadSettleMs: 500,
 };
 
 const TERMINAL_EVENTS = new Set([
@@ -2367,9 +2373,32 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     return awaitReady(sub.ready);
   }
 
+  /** Wait until the server has read the settings file that was just written for an orchestrator, and has tried its tools. Without
+   *  the agent in it nothing would keep the turn from changing files, so it fails. Without the tools it goes on. */
+  async function awaitLeadSetup(c: OpencodeClient, lead: NonNullable<OpencodeServerTurnArgs["lead"]>): Promise<void> {
+    const until = Date.now() + timings.leadSetupMs;
+    for (let waited = false; ; waited = true) {
+      const config = await c.folderConfig(a.cwd);
+      const known = (config === null || config.includes(lead.url)) && (await c.hasAgent(a.cwd, lead.agent));
+      if (known && ["connected", "failed"].includes((await c.mcpStatus(a.cwd, lead.server)) ?? "")) {
+        // The agent gets the tools a moment after the connection, and nothing says when (20 to 50 ms on 2.2.0).
+        if (waited) await new Promise((resolve) => setTimeout(resolve, timings.leadSettleMs));
+        return;
+      }
+      if (inactive()) throw new Error("the turn was stopped");
+      if (Date.now() > until) {
+        if (known) return;
+        throw new Error("OpenCode did not load the settings of the orchestrator");
+      }
+      activity();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
   /** The session this turn runs in: resumed, reconciled with the task's settings, or fresh. */
   async function ensureSession(c: OpencodeClient, s: Extract<StartSpec, { kind: "spawn" }>): Promise<string> {
-    const agent = mode === "plan" ? "plan" : "build";
+    if (a.lead) await awaitLeadSetup(c, a.lead);
+    const agent = a.lead?.agent ?? (mode === "plan" ? "plan" : "build");
     if (s.resumeSessionId) {
       const existing = await c.getSession(s.resumeSessionId);
       if (existing) {
@@ -2384,7 +2413,7 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
       ...(title ? { title } : {}),
       agent,
       ...(modelRef ? { model: modelRef } : {}),
-      ...(mode === "ask" ? { permissions: [ASK_RULE] } : {}),
+      ...(mode === "ask" && !a.lead ? { permissions: [ASK_RULE] } : {}),
     });
     const id = str(isRec(created) ? created.id : null);
     if (!id) throw new Error("OpenCode returned a session without an id");
@@ -2401,6 +2430,7 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
       const same = m.providerID === modelRef.providerID && m.id === modelRef.id && (modelRef.variant === undefined || m.variant === modelRef.variant);
       if (!same) await c.switchModel(id, modelRef);
     }
+    if (a.lead) return;
     const asking = hasAskRule(cur.permissions);
     if (mode === "ask" && !asking) {
       const rules = Array.isArray(cur.permissions) ? (cur.permissions as OpencodePermissionRule[]) : [];

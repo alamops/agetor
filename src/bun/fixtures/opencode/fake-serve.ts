@@ -62,6 +62,7 @@
  * are the fake's best guess; everything else follows a recorded transcript.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 type J = Record<string, any>;
@@ -1323,6 +1324,16 @@ export async function startFakeOpencodeServer(opts: FakeOpencodeOptions = {}): P
 
     if (method === "GET" && path === "/api/info") {
       return jsonResponse(200, { version, pid: process.pid, urls: [serverUrl], paths: { tmp: "/tmp/fake-opencode" }, capabilities: { persistentPty: true } });
+    }
+    // The settings file of a folder, its agents and its MCP servers, read again for every request (the real server watches it).
+    if (method === "GET" && (path === "/api/config" || path === "/api/mcp" || path.startsWith("/api/agent/"))) {
+      const file = join(url.searchParams.get("location[directory]") ?? "/", "opencode.json");
+      const config: J = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+      if (path === "/api/config") return jsonResponse(200, { data: [{ path: file, info: config }] });
+      if (path === "/api/mcp") return jsonResponse(200, { data: Object.keys(config.mcp?.servers ?? {}).map((name) => ({ name, status: { status: "connected" } })) });
+      const id = decodeURIComponent(path.slice("/api/agent/".length));
+      const known = ["build", "plan"].includes(id) || config.agents?.[id];
+      return known ? jsonResponse(200, { data: { id } }) : jsonResponse(404, { _tag: "AgentNotFoundError", message: `Agent not found: ${id}` });
     }
     if (method === "GET" && path === "/api/event") return eventStream();
     if (method === "GET" && path === "/api/session/active") {

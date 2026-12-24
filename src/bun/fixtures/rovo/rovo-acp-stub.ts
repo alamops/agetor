@@ -25,7 +25,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { id, method, params, result } = JSON.parse(line);
   if (process.env.ROVO_STUB_LOG) appendFileSync(process.env.ROVO_STUB_LOG, line + "\n");
   if (method === "initialize") {
-    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: scenario !== "no-load" } } });
+    send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: scenario !== "no-load", mcpCapabilities: { http: true } } } });
   } else if (method === "session/new") {
     if (scenario === "unauth") send({ id, error: { code: -32000, message: "Authentication required" } });
     else send({ id, result: { sessionId } });

@@ -1341,7 +1341,7 @@ export const PIPELINE_MCP_TOOLS = {
 /** Harness kinds whose launch can register a per-launch MCP server (proven by
  *  `docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md`). Every other
  *  kind delegates with the text block. */
-export const PIPELINE_MCP_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "codex", "fx"]);
+export const PIPELINE_MCP_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "codex", "copilot", "fx"]);
 
 /** The one decision both the step prompt and the launch registration read, so
  *  a prompt never describes a tool the launch didn't register. */

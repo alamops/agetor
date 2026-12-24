@@ -31,14 +31,14 @@ export const LEAD_TOOLS = {
       + "Name what it runs on: one of the project's pipelines, or one of its Agents.",
   },
   askUser: {
-    name: "ask_user",
+    name: "ask_question",
     description:
       "Ask the user something that is theirs to decide. It shows a card in this chat and returns at once: "
       + "the answer comes later, as a message. Ask everything you need in one call.",
   },
   closeQuestion: {
     name: "close_question",
-    description: "Take back a card of `ask_user` that needs no answer any more, for example because the user answered it in the chat.",
+    description: "Take back a card of `ask_question` that needs no answer any more, for example because the user answered it in the chat.",
   },
   readGit: {
     name: "git_read",
@@ -69,12 +69,6 @@ export const LEAD_TOOLS = {
 export const isPrepared = (task: Task): boolean =>
   task.crewReason != null && task.column === "backlog" && task.runId === null && !task.pipelineRun?.startedAt && task.archivedAt == null;
 
-/** The kinds that can be an orchestrator: Agetor can give these its tools and
- *  keep them from changing files. The others follow in stage 3's last part. */
-export const CREW_LEAD_KINDS: readonly AgentKind[] = ["claude-code", "codex"];
-
-export const isCrewLeadKind = (kind: AgentKind): boolean => CREW_LEAD_KINDS.includes(kind);
-
 /** How a notification or a toast names an orchestrator, whose task has the project's name as its title. */
 export const LEAD_SUBTITLE = "Orchestrator";
 export const LEAD_REPLIED = "New reply";
@@ -82,6 +76,19 @@ export const LEAD_FAILED = "No reply: the run failed";
 
 /** The mode an orchestrator always runs in: it reads, and asks for the rest. */
 export const CREW_LEAD_MODE = "ask";
+
+/** What that mode is called where `ask` means something else: Antigravity's lets files be changed, and Cursor's has no
+ *  tools of ours. There it runs as an ordinary agent whose requests Agetor answers (`crew/lead-permission.ts`). */
+const LEAD_MODES: Partial<Record<AgentKind, string>> = { antigravity: "askAll", cursor: "agent" };
+export const crewLeadMode = (kind: AgentKind): string => LEAD_MODES[kind] ?? CREW_LEAD_MODE;
+
+/** The agent OpenCode runs an orchestrator as (`crew/lead-config.ts`). */
+export const LEAD_AGENT = "project_lead";
+
+/** Said beside the choice of a harness that runs, without asking, what the user's own settings of it allow. */
+export const CREW_LEAD_LOOSE: Partial<Record<AgentKind, string>> = {
+  rovo: "Rovo CLI can change files here if your own Rovo settings allow it without asking.",
+};
 
 /** Longest message to an orchestrator, in characters. */
 export const CREW_MESSAGE_MAX = 100_000;
@@ -145,6 +152,43 @@ export function newsHeadlines(body: string): string[] {
   return lines;
 }
 
+/**
+ * How an orchestrator uses its tools when its harness did not load them: its
+ * reply ends with this block, a JSON list of calls, and the answers come as
+ * news (docs/architecture/crew-lead.md#without-the-tools).
+ */
+export const TOOL_BLOCK_TAG = "project_tools";
+const TOOL_BLOCK = new RegExp(`(?:^|\\n)[ \\t]*<${TOOL_BLOCK_TAG}>((?:(?!<${TOOL_BLOCK_TAG}>)[\\s\\S])*)</${TOOL_BLOCK_TAG}>[\\s\`]*$`);
+const TOOL_BLOCK_CALLS = 16;
+
+export interface ToolBlockCall {
+  tool: string;
+  arguments: Record<string, unknown>;
+}
+
+/** The block at the end of a reply: what stands before it, and its calls, or null when they can't be read. */
+export function parseToolBlock(text: string): { before: string; calls: ToolBlockCall[] | null } | null {
+  const found = text.includes(`</${TOOL_BLOCK_TAG}>`) ? TOOL_BLOCK.exec(text) : null;
+  if (!found) return null;
+  const before = text.slice(0, found.index).replace(/\s*```\w*\s*$/, "").trimEnd();
+  const body = found[1]!.trim().replace(/^```\w*\s*|\s*```$/g, "");
+  if (!body) return { before, calls: [] };
+  try {
+    const list = [JSON.parse(body) as unknown].flat();
+    if (list.length > TOOL_BLOCK_CALLS) return { before, calls: null };
+    return {
+      before,
+      calls: list.map((entry) => {
+        const { tool, arguments: args = {} } = entry as Partial<ToolBlockCall>;
+        if (typeof tool !== "string" || typeof args !== "object" || args === null || Array.isArray(args)) throw new Error("not a call");
+        return { tool, arguments: args };
+      }),
+    };
+  } catch {
+    return { before, calls: null };
+  }
+}
+
 /** The first words of the `status` line the core writes into the chat where the orchestrator wrote a note. */
 export const CREW_NOTE_STATUS = { added: "New project note: ", changed: "Changed a project note: " } as const;
 
@@ -181,5 +225,5 @@ export function parseCrewTaskNotice(data: string): CrewTaskNotice | null {
 
 /** Longest texts of `start_task`, in characters. */
 export const START_TASK_LIMITS = { key: 80, title: 200, brief: 50_000, reason: 1_000 } as const;
-/** What one `ask_user` card may hold. */
+/** What one `ask_question` card may hold. */
 export const ASK_USER_LIMITS = { questions: 4, options: 8, question: 1_000, header: 40, label: 120, description: 400 } as const;

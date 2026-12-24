@@ -207,6 +207,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/claude-ext/routes.test.ts",
   "src/bun/orchestrator-claude-ext.test.ts",
   "src/bun/crew-lead.it.test.ts",
+  "src/bun/crew-lead-acp.it.test.ts",
   "src/bun/claude-ext/it-live-session.test.ts",
   "src/bun/claude-ext/it-launch.test.ts",
   "src/bun/claude-ext/it-account.test.ts",

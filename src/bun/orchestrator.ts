@@ -35,7 +35,9 @@ import {
   opencodeDriverHooks,
   opencodeEffectiveServerFor,
   opencodeServerTurnOf,
+  isFakeDriver,
   opencodeTransportOfTurn,
+  type AgentRunOptions,
   OPENCODE_ASK_DRIVER_OFF_STATUS,
   OPENCODE_ASK_NEEDS_V2_STATUS,
   type LaunchedAgent,
@@ -94,7 +96,7 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { crewFileScopes, isCrewLeadKind, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
+import { crewFileScopes, crewLeadMode, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
 import { splitNamedScopePath } from "../shared/file-scope.ts";
 import { delegationChannelFor, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
 import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
@@ -190,6 +192,8 @@ import {
   registerAntigravityAskQuestions,
   registerCursorAskQuestions,
   registerFxPermission,
+  setPermissionPolicy,
+  type PermissionPolicy,
   registerTmuxPrompt,
   setBroadcaster,
   setResolvedBroadcaster,
@@ -330,8 +334,12 @@ import {
   withTaskPrepareLock,
   type PreparedWorkdir,
 } from "./worktree.ts";
+import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import { composeBrief } from "./crew/lead-brief.ts";
+import { writeLeadConfig } from "./crew/lead-config.ts";
+import { leadPermissionPolicy } from "./crew/lead-permission.ts";
 import { resolveCrewFolders } from "./crew/task-folders.ts";
+import { leadLaunched } from "./crew/tool-contact.ts";
 import {
   resolveRepositorySet,
   branchesPinnedByOtherTasks,
@@ -2264,8 +2272,7 @@ export async function withTaskRepositoryRoots(
   const task = await tasks.get(taskId);
   if (task?.crewLeadOf) {
     // A project's orchestrator reads in every folder of the project and works in none.
-    const folders = ((await crews.get(task.crewLeadOf))?.folders ?? []).map((f) => f.path).filter((p) => existsSync(p));
-    return { ...opts, lead: true, extraDirectories: folders };
+    return { ...opts, lead: true, extraDirectories: await projectFoldersOf(task) };
   }
   if (!task || !isMultiRepoTask(task)) return opts;
   // Only checkouts that exist right now: a repository whose checkout is gone
@@ -2280,6 +2287,11 @@ export async function withTaskRepositoryRoots(
     extraDirectories: materialized.map((r) => r.worktreePath),
     codexWorkspaceRepos: materialized.map((r) => ({ worktreePath: r.worktreePath, repoPath: r.path })),
   };
+}
+
+/** The folders of the project an orchestrator leads that are there now. */
+async function projectFoldersOf(lead: Task): Promise<string[]> {
+  return ((await crews.get(lead.crewLeadOf!))?.folders ?? []).map((f) => f.path).filter((p) => existsSync(p));
 }
 
 /** Largest codex `config.toml` read to look for a server-name clash. */
@@ -2320,20 +2332,11 @@ async function agentMcpBlocker(args: SpawnAgentArgs, server: AgentMcpServer): Pr
  *
  * A registration that fails, or that {@link agentMcpBlocker} refuses, leaves
  * the launch without the tool and says so in the transcript: the step prompt
- * also names the `<delegate>` block. The orchestrator of a project gets its own
- * server instead, and is not started without it: it could only guess.
+ * also names the `<delegate>` block.
  */
-async function pipelineMcpFor(
-  args: SpawnAgentArgs,
-): Promise<NonNullable<SpawnAgentArgs["opts"]>["pipelineMcp"]> {
+async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pipelineMcp"]> {
   const kind = args.harness.kind;
   const task = await tasks.get(args.taskId);
-  if (task?.crewLeadOf) {
-    const blocker = isCrewLeadKind(kind) ? await agentMcpBlocker(args, LEAD_MCP_SERVER) : `${args.harness.label} can't lead a project yet`;
-    if (blocker) throw new Error(blocker);
-    const mcp = { url: leadMcpUrl(task.id), token: leadTokenFor(task.id), stepTaskId: task.id };
-    return { ...mcp, server: LEAD_MCP_SERVER, ...pipelineMcpRegistration(kind, mcp, LEAD_MCP_SERVER) };
-  }
   if (delegationChannelFor(kind) !== "mcp") return undefined;
   if (!task?.pipelineParentId || !task.pipelineStepId || task.helperOfTaskId) return undefined;
   const snapshot = (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot;
@@ -2352,6 +2355,38 @@ async function pipelineMcpFor(
     args.onChunk("status", PIPELINE_MCP_SETUP_FAILED_STATUS);
     return undefined;
   }
+}
+
+/**
+ * What only a project's orchestrator is launched with (docs/architecture/crew-lead.md#who-leads-it): its own MCP server,
+ * and what keeps it from changing anything on this harness. Its settings file is written even when its tools can't be
+ * registered; a file that can't be written fails the launch.
+ */
+async function leadLaunchOpts(args: SpawnAgentArgs, folders: readonly string[]): Promise<AgentRunOptions> {
+  const { harness, taskId, cwd } = args;
+  const { kind } = harness;
+  const server = LEAD_MCP_SERVER;
+  const mcp = { url: leadMcpUrl(taskId), token: leadTokenFor(taskId), stepTaskId: taskId };
+  writeLeadConfig(kind, { cwd, folders, mcp, server, opencodeMajor: opencodeMajor(args.opts?.cliVersion) });
+  const permissionPolicy = leadPermissionPolicy(folders, cwd);
+  setPermissionPolicy(taskId, permissionPolicy);
+  // OpenCode's server holds one connection to the tools for all turns, and a stand-in for a harness holds none.
+  if (!isFakeDriver(kind) && !(kind === "opencode" && opencodeTransportOfTurn(args.opts?.cliVersion) === "server")) leadLaunched(taskId);
+  const blocker = await agentMcpBlocker(args, server);
+  if (blocker) args.onChunk("status", blocker);
+  return {
+    mode: crewLeadMode(kind),
+    permissionPolicy,
+    ...(blocker ? {} : { pipelineMcp: { ...mcp, server, ...pipelineMcpRegistration(kind, mcp, server) } }),
+  };
+}
+
+/** The options of a launch, with what its task adds to them. */
+async function launchOptsFor(args: SpawnAgentArgs): Promise<AgentRunOptions | undefined> {
+  const opts = await withTaskRepositoryRoots(args.taskId, args.opts);
+  if (opts?.lead) return { ...opts, ...(await leadLaunchOpts(args, opts.extraDirectories ?? [])) };
+  const pipelineMcp = await pipelineMcpFor(args);
+  return pipelineMcp ? { ...opts, pipelineMcp } : opts;
 }
 
 /**
@@ -2407,10 +2442,7 @@ async function spawnAgentOrFail(
   opts: SpawnAgentOrFailOptions = {},
 ): Promise<{ agent: LaunchedAgent; message?: undefined } | { agent: null; message: string }> {
   try {
-    const rootedOpts = await withTaskRepositoryRoots(args.taskId, args.opts);
-    const pipelineMcp = await pipelineMcpFor(args);
-    const baseOpts = pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts;
-    const spawnArgs: SpawnAgentArgs = { ...args, opts: baseOpts };
+    const spawnArgs: SpawnAgentArgs = { ...args, opts: await launchOptsFor(args) };
     // A launch the registry refuses while an earlier host of the task has not left waits for it, with no end of its own
     // (§7.8); a Stop, a delete, an archive or a run that is no longer the task's ends the wait.
     spawnArgs.launchCancelled ??= () => launchWaitCancelled(args.taskId, args.runId);
@@ -6293,11 +6325,22 @@ async function harnessLabelOf(harnessId: string): Promise<string> {
   return (await resolveHarness(harnessId))?.label ?? harnessId;
 }
 
+/** The kinds whose session can move between the accounts of a stack. */
 function harnessSessionColumnFor(kind: AgentKind): SessionIdColumn | null {
-  if (kind === "claude-code") return "claude_session_id";
-  if (kind === "codex") return "codex_session_id";
-  return null;
+  return kind === "claude-code" || kind === "codex" ? SESSION_COLUMN[kind] : null;
 }
+
+const SESSION_COLUMN: Record<AgentKind, SessionIdColumn> = {
+  "claude-code": "claude_session_id",
+  codex: "codex_session_id",
+  cursor: "cursor_session_id",
+  gemini: "gemini_session_id",
+  antigravity: "antigravity_session_id",
+  fx: "fx_session_id",
+  opencode: "opencode_session_id",
+  copilot: "copilot_session_id",
+  rovo: "rovo_session_id",
+};
 
 /**
  * A manual stack move (or a prepare-time move) changed the account behind a
@@ -10005,7 +10048,7 @@ function movedOffKind(snap: TaskSnapshot, kind: AgentKind, onlyKind: AgentKind |
  * (measured from the call). Only the cheap `run not found` / `task not found`
  * refusals are answered synchronously; everything after them — the codex CLI
  * floor check, `pendingTeardown`, the pipeline-step guard, the worktree
- * restore, `@`-expansion, the argv-overage re-check and the per-kind dispatch
+ * restore, `@`-expansion, the prompt-length re-check and the per-kind dispatch
  * (including claude's `claude --resume` mint, which has taken 5-30s in
  * practice) — runs as `sendInputInner`, raced against the budget. Settled in
  * time → its result is returned unchanged. Otherwise this resolves
@@ -10396,7 +10439,7 @@ async function sendInputInner(
 
   // Re-check the argv-launch budget AFTER expansion, mirroring `startTask`'s
   // pre-check (R5, code review): expanding a handful of short `@tokens` into
-  // long absolute paths can push a follow-up over gemini's one-shot argv cap
+  // long absolute paths can push a follow-up over what gemini reads
   // even though the raw text the user typed comfortably fit under it. Must
   // run before the per-kind dispatch below — once a kind's `send*Turn` is
   // called it may already queue behind (or fold into) a live session with no
@@ -11197,7 +11240,7 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string, queu
       // See the matching comment in spawnCodexTurnNow: spawnAgentOrFail already
       // failed this run and attachDoneHandler never runs, so the queue goes to the tray rather
       // than resurface out of order on a later turn. Reachable in practice via
-      // GEMINI_PROMPT_ARGV_MAX_BYTES on a long follow-up.
+      // GEMINI_PROMPT_MAX_BYTES on a long follow-up.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
@@ -11753,7 +11796,8 @@ function writeOpencodeTurnOpening(
 ): OpencodeTransport {
   const transport = opencodeTransportOfTurn(cliVersion);
   onChunk("status", opencodeTurnBreadcrumb(harness, task, cliVersion, transport));
-  if (transport === "run" && (task.mode ?? defaultModeFor("opencode")) === "ask") {
+  // An orchestrator's agent never asks: what it may do is in its settings file.
+  if (transport === "run" && !task.crewLeadOf && (task.mode ?? defaultModeFor("opencode")) === "ask") {
     // OpenCode 1.x can't show approvals at all; on 2.x only the (switched-off) server driver can.
     onChunk("status", opencodeMajor(cliVersion) === 1 ? OPENCODE_ASK_NEEDS_V2_STATUS : OPENCODE_ASK_DRIVER_OFF_STATUS);
   }
@@ -11813,12 +11857,11 @@ async function atPathResolver(task: Task): Promise<typeof resolveAtPathsInTaskDi
 
 /**
  * The session the next message of `task` would go on in, or null when it would start one or would go back to one that has
- * not seen the last turns, which another harness did. Only for the kinds that can lead a project: another kind has no
- * session here.
+ * not seen the last turns, which another harness did.
  */
 export async function sessionToContinue(task: Task): Promise<{ column: SessionIdColumn; id: string } | null> {
   const kind = (await resolveHarness(taskHarnessId(task)))?.kind;
-  const column = kind ? harnessSessionColumnFor(kind) : null;
+  const column = kind ? SESSION_COLUMN[kind] : null;
   const id = column && (await lastSessionIdForTask(task, column));
   return column && id && id === (await runs.newestSessionId(task.id)) ? { column, id } : null;
 }
@@ -15478,6 +15521,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
     if (task.pipelineStepId || task.crewLeadOf) await releasePipelineMcp(taskId);
+    setPermissionPolicy(taskId, null);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
     // row is being deleted as part of the parent's own cascade.
@@ -17403,12 +17447,11 @@ async function relaunchRun(task: Task, row: StaleRunRow, kind: AgentKind, messag
       ...(kind === "opencode" ? { cliVersion: await cachedCliVersion(harness), opencodeServer: task.opencodeServer, title: task.title } : {}),
     },
   };
-  const rootedOpts = await withTaskRepositoryRoots(row.task_id, args.opts);
-  const pipelineMcp = await pipelineMcpFor(args);
+  const opts = await launchOptsFor(args);
   let started: SpawnedAgent;
   try {
     bootLaunch.beforeSpawn?.(); // test seam: it can fail the launch, and launches nothing itself
-    started = await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
+    started = await spawnAgent({ ...args, opts });
   } catch (err) {
     if (!(err instanceof LaunchCancelledError)) throw err;
     // A run with a handle (a supervised restart) is settled by that handle's own done handler, and only by it (N31).
@@ -17913,6 +17956,13 @@ function readyAcp(
   return null;
 }
 
+/** What {@link leadLaunchOpts} gave the turn of an orchestrator that is followed again. */
+async function leadReattachOpts(task: Task, cwd: string): Promise<{ mcpServers: AcpMcpServerHttp[]; permissionPolicy: PermissionPolicy }> {
+  const permissionPolicy = leadPermissionPolicy(await projectFoldersOf(task), cwd);
+  setPermissionPolicy(task.id, permissionPolicy);
+  return { mcpServers: [acpMcpServer(leadMcpUrl(task.id), leadTokenFor(task.id), LEAD_MCP_SERVER.name)], permissionPolicy };
+}
+
 /** Follow an ACP run's host again with the driver of its kind (a log replay from record 1, then live); null when the run has no usable host state. */
 async function reattachAcpKind(
   row: StaleRunRow,
@@ -17923,12 +17973,15 @@ async function reattachAcpKind(
 ): Promise<AcpHandle | null> {
   const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => void recordRunSessionId(row.id, harness.kind, id) };
   const cwd = task.worktreePath ?? task.workdir;
+  // Asked again, not frozen with the host: its token is not kept in a file.
+  const lead = task.crewLeadOf ? await leadReattachOpts(task, cwd) : null;
   // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
   // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
   switch (harness.kind) {
     case "rovo": {
       const r = await reattachRovoOnHost({
         ...common,
+        ...(lead ? { mcpServers: lead.mcpServers } : {}),
         logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, resumeSessionId: row.rovo_session_id },
       });
       return readyAcp(row.id, hostId, r);
@@ -17937,6 +17990,7 @@ async function reattachAcpKind(
       const r = await reattachCursorOnHost({
         ...common,
         registerAsk: (a) => registerCursorAskQuestions(a),
+        ...(lead ? { mcpServers: lead.mcpServers, decidePermission: lead.permissionPolicy } : {}),
         logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, mode: task.mode ?? null, model: task.model ?? DEFAULT_MODEL.cursor, resumeSessionId: null },
       });
       return readyAcp(row.id, hostId, r);
@@ -17946,6 +18000,7 @@ async function reattachAcpKind(
         ...common,
         onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
+        ...(lead ? { mcpServers: async () => lead.mcpServers } : {}),
         logOnlyFallback: {
           taskId: row.task_id,
           runId: row.id,
@@ -17972,6 +18027,7 @@ async function reattachAcpKind(
         redactStrings: antigravityRedactStrings(childEnv(harness.env)),
         ...antigravityHooksFor(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
+        ...(lead ? { mcpServers: lead.mcpServers } : {}),
         logOnlyFallback: {
           taskId: row.task_id,
           runId: row.id,

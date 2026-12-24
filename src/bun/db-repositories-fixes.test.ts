@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { AgentProfileSnapshot, Task, TaskRepository } from "../shared/types.ts";
 import { repositoriesForTask } from "../shared/multi-repo.ts";
-import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
+import { GEMINI_PROMPT_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import.
@@ -174,7 +174,7 @@ describe("S22: a single-repository row derives its entry through repositoriesFor
   });
 });
 
-describe("N8: a pipeline step's argv budget includes the Repositories: block", () => {
+describe("N8: a pipeline step's prompt length includes the Repositories: block", () => {
   const profile = {
     harnessKind: "gemini",
     instructions: "",
@@ -185,13 +185,13 @@ describe("N8: a pipeline step's argv budget includes the Repositories: block", (
   test("a prompt that fits alone but not with the block is over budget for a multi-repository step", async () => {
     const { stepLaunchPromptOverage } = await import("./pipeline-runner.ts");
     // Exactly at the cap on its own: no overage without the block.
-    const prompt = "x".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES);
+    const prompt = "x".repeat(GEMINI_PROMPT_MAX_BYTES);
     expect(stepLaunchPromptOverage(profile, prompt, [], { multiRepo: false, repositories: [repos[0]!] })).toBeNull();
     expect(stepLaunchPromptOverage(profile, prompt, [], undefined)).toBeNull();
     const over = stepLaunchPromptOverage(profile, prompt, [], { multiRepo: true, repositories: repos });
     expect(over).not.toBeNull();
-    expect(over!.limit).toBe(GEMINI_PROMPT_ARGV_MAX_BYTES);
-    expect(over!.bytes).toBeGreaterThan(GEMINI_PROMPT_ARGV_MAX_BYTES);
+    expect(over!.limit).toBe(GEMINI_PROMPT_MAX_BYTES);
+    expect(over!.bytes).toBeGreaterThan(GEMINI_PROMPT_MAX_BYTES);
     // A one-repository multi step carries the block too (decided by the task).
     expect(stepLaunchPromptOverage(profile, prompt, [], { multiRepo: true, repositories: [repos[0]!] })).not.toBeNull();
   });

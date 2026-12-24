@@ -17,11 +17,12 @@ import {
 } from "../shared/opencode.ts";
 import { compactionStatusLine } from "../shared/compaction.ts";
 import { fxRecoverySummaryLine } from "../shared/fx-recovery.ts";
-import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
-import { stripProjectBrief } from "../shared/crew-lead.ts";
+import { delegationChannelFor, DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
+import { LEAD_AGENT, LEAD_MCP_SERVER_NAME, stripProjectBrief } from "../shared/crew-lead.ts";
 import { CREW_LEAD_CLAUDE_TOOLS } from "./claude-sdk-options.ts";
-import { acpMcpServer, claudeMcpArgs, codexMcpArgs, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
-import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
+import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
+import { claudeMcpArgs, codexMcpArgs, copilotMcpArgs, PIPELINE_MCP_SERVER, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
+import { GEMINI_PROMPT_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import { openContinuationRun } from "./claude-session-tailer.ts";
 import { buildClaudeSessionEnv, claudeReadRootsForLaunch, pinClaudeConfigDir } from "./claude-launch-env.ts";
@@ -66,7 +67,7 @@ import { spawnRovoOnHost } from "./rovo-acp.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
 import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
 import { deliveredHook, hostIdHook, markLaunchDelivered, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
-import { answerFxPermission, registerAskQuestions, registerCursorAskQuestions, registerFxPermission, resolveAskQuestions, type AskQuestion } from "./interactions.ts";
+import { answerFxPermission, registerAskQuestions, registerCursorAskQuestions, registerFxPermission, resolveAskQuestions, type AskQuestion, type PermissionPolicy } from "./interactions.ts";
 import type { ClaudeAnswer } from "./host/protocol.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
@@ -119,25 +120,8 @@ export interface AgentCommand {
   };
 }
 
-/**
- * Gemini's prompt rides in argv and its turn is one-shot (the process ends
- * with the turn), so there's no live session to hand an oversized prompt to
- * after launch. `buildCommand` throws above this budget instead of silently
- * mis-delivering a truncated prompt.
- *
- * Gemini's `--help` notes `-p`'s value is "Appended to input on stdin (if
- * any)", which suggests a stdin-based large-prompt path might exist (mirror
- * codex's stdin delivery, avoiding the argv cap entirely) — but this was
- * unverified as of this cap's introduction (the live API was returning 503s
- * during the spike that would have confirmed it). Follow up and remove this
- * cap in favor of stdin delivery once confirmed; until then, fail loudly
- * rather than guess at unverified CLI behavior.
- *
- * Lives in `src/shared/prompt-limits.ts` (the webview/CLI need it too, to
- * pre-check an issue-task prompt before ever calling createTask) and is
- * re-exported here so existing importers of `./agents.ts` keep resolving.
- */
-export { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
+/** Re-exported for the importers of `./agents.ts`. */
+export { GEMINI_PROMPT_MAX_BYTES } from "../shared/prompt-limits.ts";
 
 export interface AgentRunOptions {
   /** Friendly mode id; see AGENT_OPTIONS in shared/types.ts. */
@@ -254,30 +238,33 @@ export interface AgentRunOptions {
    */
   modelIsDefault?: boolean;
   /**
-   * claude-code, codex and fx: register the `pipeline` MCP server for this
-   * launch, so a pipeline step can ask for helpers. Set only by the
+   * Register the `pipeline` MCP server for this launch, so a pipeline step can
+   * ask for helpers, or the `project_tools` one of a project's orchestrator. Set only by the
    * orchestrator's spawn choke point, after `pipelineMcpRegistration` wrote the
-   * file the kind reads the token from (`claudeConfigPath` for claude-code,
-   * `envFile` for codex; fx takes the token in its ACP session params). The
-   * token never goes in argv or env. Every other kind ignores it.
+   * file the kind reads the token from (`configPath` for claude-code and copilot,
+   * `envFile` for codex, a settings file in the orchestrator's own folder for
+   * gemini and opencode; the ACP kinds take the token in their session params).
+   * The token never goes in argv or env.
    */
   pipelineMcp?: {
     url: string;
     token: string;
     /** The task the token belongs to. */
     stepTaskId: string;
-    claudeConfigPath?: string;
+    configPath?: string;
     envFile?: string;
     /** Which of Agetor's servers it is; absent: a pipeline step's. */
     server?: AgentMcpServer;
   };
   /**
-   * claude-code and codex: this is the orchestrator of a project
-   * (docs/architecture/crew-lead.md). It gets only tools that read, whatever
-   * the task's mode says: Claude a fixed list of them, Codex the read-only
-   * sandbox of its CLI.
+   * This is the orchestrator of a project (docs/architecture/crew-lead.md). It
+   * gets only tools that read, whatever the task's mode says: Claude and
+   * Copilot a fixed list of them, Codex the read-only sandbox of its CLI,
+   * Gemini, OpenCode and Cursor the settings file in its own folder.
    */
   lead?: boolean;
+  /** What a harness that asks before it uses a tool is answered for an orchestrator (`crew/lead-permission.ts`). */
+  permissionPolicy?: PermissionPolicy;
 }
 
 // Friendly claude-code model ids (`opus-5.5`) and the exact strings the CLI
@@ -717,7 +704,7 @@ export function buildCommand(
 
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     // No `--strict-mcp-config`: the user's own MCP servers stay.
-    if (opts.pipelineMcp?.claudeConfigPath) args.push(...claudeMcpArgs(opts.pipelineMcp.claudeConfigPath, opts.pipelineMcp.server));
+    if (opts.pipelineMcp?.configPath) args.push(...claudeMcpArgs(opts.pipelineMcp.configPath, opts.pipelineMcp.server));
     // Speed → Fast mode, for this process only: `fastMode` in the `--settings`
     // layer (verified: `initialize` reports `fast_mode_state: "on"`), never a
     // write to the user's `~/.claude/settings.json`. Only on a model the CLI
@@ -807,6 +794,8 @@ export function buildCommand(
     // Structured streaming: `--output-format stream-json` emits NDJSON
     // events on stdout (tailed by the driver, same shape claude/codex use).
     args.push("--output-format", "stream-json");
+    // Without it every turn opens with a warning about the colors of a terminal.
+    env.COLORTERM ??= "truecolor";
 
     // Session flow mirrors claude's pre-generated-uuid pattern (see
     // AgentRunOptions.sessionId doc): agetor self-issues the uuid via
@@ -829,7 +818,11 @@ export function buildCommand(
     // and every agetor task runs in a fresh worktree path that's inherently
     // untrusted on first run.
     const mode = opts.mode ?? defaultModeFor(harness.kind);
-    if (mode === "auto") {
+    if (opts.lead) {
+      // Its settings file lists the tools it has. Gemini's plan mode would keep it from using ours, and its usual mode
+      // refuses what would need a yes here. The file is read only in a folder that is trusted before the start.
+      env.GEMINI_CLI_TRUST_WORKSPACE = "true";
+    } else if (mode === "auto") {
       args.push("--yolo");
     } else {
       args.push("--approval-mode", "plan");
@@ -846,20 +839,15 @@ export function buildCommand(
     // user-typed future model — see `DEFAULT_EFFORT.gemini` comment in
     // shared/types.ts).
 
-    // Prompt rides in argv (`-p <prompt>`) — no confirmed stdin-only
-    // delivery path exists yet (see GEMINI_PROMPT_ARGV_MAX_BYTES). Gemini's
-    // one-shot launch has no fallback for an oversized prompt, so fail loudly above the safe budget instead of
-    // silently mis-delivering a truncated prompt.
+    // The prompt is not in argv: it goes to gemini's stdin, which makes the
+    // turn a one-shot as `-p` did. Gemini cuts what it reads there, so a
+    // prompt above GEMINI_PROMPT_MAX_BYTES fails here instead.
     if (!prompt) {
       throw new Error("prompt is required for gemini");
     }
-    if (Buffer.byteLength(prompt, "utf8") > GEMINI_PROMPT_ARGV_MAX_BYTES) {
-      throw new Error(
-        `prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes — gemini's one-shot launch has no `
-          + `deferred-paste fallback for an oversized prompt (see GEMINI_PROMPT_ARGV_MAX_BYTES)`,
-      );
+    if (Buffer.byteLength(prompt, "utf8") > GEMINI_PROMPT_MAX_BYTES) {
+      throw new Error(`prompt exceeds ${GEMINI_PROMPT_MAX_BYTES} bytes, the most gemini reads`);
     }
-    args.push("-p", prompt);
 
     return { cmd: args, env: Object.keys(env).length ? env : undefined };
   }
@@ -1011,6 +999,8 @@ export function buildCommand(
       const mode = opts.mode ?? defaultModeFor(harness.kind);
       if (mode === "auto") {
         args.push("--auto");
+      } else if (opts.lead) {
+        args.push("--agent", LEAD_AGENT);
       } else if (mode === "plan") {
         args.push("--agent", "plan");
       }
@@ -1081,6 +1071,8 @@ export function buildCommand(
       args.push("--allow-all");
     }
     args.push("--usage-output-file", copilotUsagePath(opts.runId));
+    if (opts.pipelineMcp?.configPath) args.push(...copilotMcpArgs(opts.pipelineMcp.configPath, opts.pipelineMcp.server, opts.lead));
+    else if (opts.lead) args.push("--available-tools", "view", "grep", "glob");
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     args.push(...extra);
 
@@ -2642,6 +2634,8 @@ export const FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_mcp_
  *  with what came back. For a project's orchestrator. Fails the run when the
  *  launch registered no server or a call is refused. */
 export const FAKE_CLAUDE_TOOL_PROMPT_MARKER = "__agetor_fake_claude_tool__";
+/** This turn answers with the text behind the marker. */
+export const FAKE_CLAUDE_REPLY_PROMPT_MARKER = "__agetor_fake_claude_reply__";
 /** The turn stays open until it is stopped: a helper for the cascade tests. */
 export const FAKE_HELPER_HANG_MARKER = "__agetor_fake_helper_hang__";
 
@@ -2981,6 +2975,12 @@ async function makeFakeAgent(
           resolveDone(1);
         }
       })();
+    });
+  } else if (prompt.includes(FAKE_CLAUDE_REPLY_PROMPT_MARKER)) {
+    after(5, () => onChunk("assistant", prompt.slice(prompt.indexOf(FAKE_CLAUDE_REPLY_PROMPT_MARKER) + FAKE_CLAUDE_REPLY_PROMPT_MARKER.length)));
+    after(10, () => {
+      onChunk("status", "turn complete");
+      resolveDone(0);
     });
   } else if (delegateTurn?.phase === "delegate" && delegateTurn.channel === "block") {
     // See FAKE_CLAUDE_DELEGATE_PROMPT_MARKER. Ahead of the hang and handoff
@@ -4439,11 +4439,16 @@ export function buildFxLaunchOptions(args: SpawnAgentArgs, built: AgentCommand):
     speed: opts.speed ?? null,
     profileMcpServers: harness.profileMcpServers !== false,
     model: opts.model ?? undefined,
-    ...(opts.pipelineMcp ? { mcpServers: [acpMcpServer(opts.pipelineMcp.url, opts.pipelineMcp.token)] } : {}),
+    ...acpServersOf(harness.kind, opts),
     onChunk,
     onSessionId,
     onSteerDropped,
   };
+}
+
+/** The `mcpServers` of a launch of a harness that speaks ACP. A step of a pipeline gets them only where it delegates with a tool. */
+function acpServersOf(kind: AgentKind, { lead, pipelineMcp }: AgentRunOptions): { mcpServers?: AcpMcpServerHttp[] } {
+  return pipelineMcp && (lead || delegationChannelFor(kind) === "mcp") ? { mcpServers: [acpMcpServer(pipelineMcp.url, pipelineMcp.token, (pipelineMcp.server ?? PIPELINE_MCP_SERVER).name)] } : {};
 }
 
 /** The Ask/Auto/Plan mode the server driver understands; an unknown id reads as Ask (a card per request, never a silent allow). */
@@ -4513,6 +4518,7 @@ function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): Spawn
     spawnOpencodeServerTurn({
       ...opencodeServerBaseArgs({ taskId, runId, harness, cwd, mode: opts.mode, model: opts.model, effort: opts.effort, onChunk, onSessionId, hooks: opencodeTurnHooks }),
       prompt,
+      ...(opts.lead && opts.pipelineMcp ? { lead: { agent: LEAD_AGENT, server: LEAD_MCP_SERVER_NAME, url: opts.pipelineMcp.url } } : {}),
       title: opts.title ?? null,
       resumeSessionId: opts.resumeSessionId ?? null,
       ...(onPromptAccepted ? { onPromptAccepted } : {}),
@@ -4653,8 +4659,8 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
     model: toClaudeModelArg(model),
     effort,
     extraDirectories: opts.extraDirectories,
-    pipelineMcp: opts.pipelineMcp?.claudeConfigPath
-      ? { configPath: opts.pipelineMcp.claudeConfigPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.claudeConfigPath, opts.pipelineMcp.server).slice(3) }
+    pipelineMcp: opts.pipelineMcp?.configPath
+      ? { configPath: opts.pipelineMcp.configPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.configPath, opts.pipelineMcp.server).slice(3) }
       : null,
     ...(opts.lead ? { tools: CREW_LEAD_CLAUDE_TOOLS } : {}),
     fast,
@@ -4668,8 +4674,9 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
   return agent;
 }
 
-function isFakeOneshotDriver(kind: AgentKind): boolean {
+export function isFakeDriver(kind: AgentKind): boolean {
   switch (kind) {
+    case "claude-code": return process.env.AGETOR_CLAUDE_DRIVER === "fake";
     case "codex": return process.env.AGETOR_CODEX_DRIVER === "fake";
     case "gemini": return process.env.AGETOR_GEMINI_DRIVER === "fake";
     case "copilot": return process.env.AGETOR_COPILOT_DRIVER === "fake";
@@ -4678,7 +4685,6 @@ function isFakeOneshotDriver(kind: AgentKind): boolean {
     case "rovo": return process.env.AGETOR_ROVO_DRIVER === "fake";
     case "fx": return process.env.AGETOR_FX_DRIVER === "fake";
     case "antigravity": return process.env.AGETOR_ANTIGRAVITY_DRIVER === "fake";
-    default: return false;
   }
 }
 
@@ -4819,7 +4825,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
 
   // A fake one-shot driver reads its message at once: no host takes it, so nothing else would mark it delivered.
-  if (args.messageId !== undefined && isFakeOneshotDriver(harness.kind)) await markLaunchDelivered(args.messageId, runId);
+  if (args.messageId !== undefined && isFakeDriver(harness.kind)) await markLaunchDelivered(args.messageId, runId);
 
   if (harness.kind === "claude-code") {
     if (process.env.AGETOR_CLAUDE_DRIVER === "fake") {
@@ -4881,7 +4887,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
 
   if (harness.kind === "rovo") {
     const built = buildCommand(harness, prompt, opts);
-    if (isFakeOneshotDriver("rovo")) {
+    if (isFakeDriver("rovo")) {
       onSessionId?.(opts.resumeSessionId ?? `fake-rovo-session-${taskId}`);
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: "ask", cwd });
     }
@@ -4892,6 +4898,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       firstMsg: m.messageId,
       promptText: prompt,
       resumeSessionId: opts.resumeSessionId ?? null,
+      ...acpServersOf(harness.kind, opts),
       onChunk,
       onSessionId,
     }));
@@ -4947,6 +4954,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId,
       // The card's id is a function of the run and the request (`cursorCardId`): a replay makes the same card.
       registerAsk: (a) => registerCursorAskQuestions(a),
+      ...acpServersOf(harness.kind, opts),
+      ...(opts.permissionPolicy ? { decidePermission: opts.permissionPolicy } : {}),
     }));
   }
 
@@ -4977,6 +4986,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
+      promptText: prompt,
+      messageId: h.messageId,
       onChunk,
       onSessionId,
       onLaunched: h.onLaunched,
@@ -5016,6 +5027,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId,
       // The card's id is a function of the run and the request (`antigravityCardId`): a replay makes the same card.
       registerPermission: (a) => registerFxPermission(a),
+      ...acpServersOf(harness.kind, opts),
       ...args.antigravityHooks,
     }));
   }

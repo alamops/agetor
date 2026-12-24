@@ -390,9 +390,9 @@ test("a pipeline that is blocked, waits for a review or is done is news, and onl
 const card = (crew: Crew): AskQuestionsRequest | undefined => interactions.activeAskQuestionsForTask(leadOf(crew).id)[0];
 const ASK = { questions: [{ question: "Which currency?", header: "Currency", options: [{ label: "Euro" }, { label: "Dollar", description: "US" }] }] };
 
-test("ask_user shows a card that outlives the turn, a stop and a restart, and the answer comes as a message", async () => {
+test("ask_question shows a card that outlives the turn, a stop and a restart, and the answer comes as a message", async () => {
   const crew = await makeCrew();
-  expect(await use(crew, "ask_user", ASK)).toContain("The answer comes as a message");
+  expect(await use(crew, "ask_question", ASK)).toContain("The answer comes as a message");
   const shown = card(crew)!;
   expect(shown).toMatchObject({ source: "crew", questions: [{ question: "Which currency?", header: "Currency" }] });
   const hanging = await say(crew, HANG);
@@ -417,13 +417,13 @@ test("ask_user shows a card that outlives the turn, a stop and a restart, and th
 
 test("a card can be skipped by the user and taken back by the orchestrator, and goes away with an archived project", async () => {
   const crew = await makeCrew();
-  await use(crew, "ask_user", ASK);
+  await use(crew, "ask_question", ASK);
   await ok(call("POST", `/ask-questions/${card(crew)!.id}/answer`, { skip: true }));
   await until("it is told", () => told(crew).length === 1);
   expect(told(crew)[0]).toContain("- The user skipped your question.");
   await until("nothing is owed", () => owed(crew).length === 0);
 
-  await use(crew, "ask_user", { questions: [{ question: "Anything else?" }] });
+  await use(crew, "ask_question", { questions: [{ question: "Anything else?" }] });
   const open = card(crew)!;
   await ok(call("PATCH", `/crews/${crew.id}`, { archived: true }));
   expect(card(crew)).toBeUndefined();
@@ -445,7 +445,7 @@ test("questions the card can't show are refused", async () => {
     [{ questions: [{ question: "a", options: [{ label: "x" }, { label: "x" }] }] }, "the same label"],
     [{ questions: [{ question: "a".repeat(1_001) }] }, "question must be 1000 characters or fewer"],
   ] as const) {
-    expect(await use(crew, "ask_user", args)).toContain(said);
+    expect(await use(crew, "ask_question", args)).toContain(said);
   }
   expect(card(crew)).toBeUndefined();
 });
@@ -508,4 +508,76 @@ test("search_chat finds old messages by their words, and shows what stands aroun
   expect(await use(other, "search_chat", { around: id })).toContain("no message with that id");
   expect(await use(other, "search_chat", { words: "sqlite" })).not.toContain("Should we use");
   expect(await use(other, "search_chat", {})).toContain("say which words");
+});
+
+// ── without the tools ───────────────────────────────────────────────────────
+
+const block = (body: unknown) => `__agetor_fake_claude_reply__Let me look.\n<project_tools>${typeof body === "string" ? body : JSON.stringify(body)}</project_tools>`;
+
+test("tools asked for at the end of a reply are run once, and answered as the next message", async () => {
+  const crew = await makeCrew();
+  await ended(await say(crew, block([{ tool: "start_task", arguments: START }, { tool: "list_tasks" }, { tool: "no_such" }, { tool: "read_task", arguments: {} }])));
+  const [message] = await until("it is told", () => told(crew).length > 0 && told(crew));
+  const id = prepared("k1")!;
+  expect(message).toMatch(/^<project_news id="[^"]+">\n- Answered the orchestrator: start_task, list_tasks, no_such, read_task\n\n/);
+  expect(message).toContain(`Answer of list_tasks:\n1 task. `);
+  expect(message).toContain(`### Fix the cart\nid: ${id}`);
+  expect(message).toContain("Answer of no_such, which failed:\nthere is no such tool");
+  expect(message).toContain("Answer of read_task, which failed:\ntaskId is required");
+  await until("nothing is owed", () => owed(crew).length === 0);
+  await restart();
+  await quiet();
+  expect(told(crew)).toHaveLength(1);
+});
+
+test("a reply that asked for tools just before the core ended is answered by the next one", async () => {
+  const crew = await makeCrew();
+  news.__resetCrewNewsForTest();
+  await ended(await say(crew, block([{ tool: "list_tasks" }])));
+  await quiet();
+  expect(told(crew)).toHaveLength(0);
+  await restart();
+  await until("it is told", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain("This project has no tasks.");
+});
+
+test("calls that can't be read are explained three times, not for ever", async () => {
+  const crew = await makeCrew();
+  for (const times of [1, 2, 3, 3]) {
+    await ended(await say(crew, block("list_tasks please")));
+    if (times === told(crew).length) await quiet();
+    else await until("it is told", () => told(crew).length === times);
+    await until("nothing is owed", () => owed(crew).length === 0);
+    await until("it is idle", () => mod.tasks.get(leadOf(crew).id)?.column !== "running");
+  }
+  expect(told(crew)).toHaveLength(3);
+  expect(told(crew)[0]).toContain("Your block could not be read.");
+  // One that can be read starts the count again.
+  await ended(await say(crew, block([{ tool: "list_tasks" }])));
+  await until("it is told", () => told(crew).length === 4);
+});
+
+test("a harness that never connected to its tools is told so once in a session", async () => {
+  const contact = await import("./crew/tool-contact.ts");
+  const crew = await makeCrew();
+  await ended(await say(crew, "hello"));
+  const hang = await say(crew, HANG);
+  contact.leadLaunched(hang.taskId);
+  await ok(call("POST", `/runs/${hang.runId}/cancel`));
+  await quiet();
+  expect(told(crew)).toHaveLength(0);
+
+  await ended(await say(crew, "hi"));
+  await until("it is told", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain("The tools did not load.");
+  expect(told(crew)[0]).toContain("start_task: ");
+  await until("nothing is owed", () => owed(crew).length === 0);
+  await ended(await say(crew, "and now?"));
+  await quiet();
+  expect(told(crew)).toHaveLength(1);
+  // It can say so itself: the empty block.
+  const other = await makeCrew({ name: "Other" });
+  await ended(await say(other, block("")));
+  await until("it is told", () => told(other).length === 1);
+  expect(told(other)[0]).toContain("The tools did not load.");
 });

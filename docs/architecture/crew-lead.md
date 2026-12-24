@@ -6,14 +6,18 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 
 | File | What it holds |
 |---|---|
-| `src/shared/crew-lead.ts` | the tools' names and descriptions, the kinds that can lead, the brief's tag, the names `@` knows the folders by |
+| `src/shared/crew-lead.ts` | the tools' names and descriptions, the mode it runs in, the brief's tag, the block of a harness without the tools, the names `@` knows the folders by |
 | `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteLead` |
 | `src/bun/crew/session.ts` | who leads and in which session: `applyChoice`, `applyNext`, `needsNewSession`, `startSession` |
 | `src/bun/crew/handover.ts` | the chat until now, for a new session |
 | `src/bun/crew/lead-brief.ts` | `composeBrief`, `describeSetup`, the MCP instructions |
 | `src/bun/crew/lead-tools.ts` | the tools behind `/mcp/project/:leadTaskId` |
+| `src/bun/crew/lead-config.ts` | the settings file Gemini, OpenCode and Cursor read from its folder |
+| `src/bun/crew/lead-permission.ts` | what a harness that asks before it uses a tool is answered |
+| `src/bun/crew/tool-block.ts`, `tool-contact.ts` | the tools without MCP |
+| `src/bun/acp-mcp.ts` | its server in the session of a harness that speaks ACP |
 | `src/bun/crew/start.ts` | `start_task` |
-| `src/bun/crew/asks.ts` | `ask_user`, `close_question`, and the answers |
+| `src/bun/crew/asks.ts` | `ask_question`, `close_question`, and the answers |
 | `src/bun/crew/news.ts` | what it is told without asking |
 | `src/bun/crew/memory.ts` | `write_note`, `search_chat` |
 | `src/bun/crew/git-read.ts` | `git_read` |
@@ -35,7 +39,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has everything a task has: runs, saved events, question cards, a queue for messages, an agent host that outlives the app. What is different:
 
 - `crewId` is null. It takes no place in the project's queue, isn't counted as running, and is left out of the project's task list, `agetor ls`, the TUI and the Git dialog's "existing task" list. A question it asks does mark its project as waiting for the person.
-- It works in `<dataDir>/crews/<projectId>/`, an empty folder, with isolation `none` and the mode `ask`.
+- It works in `<dataDir>/crews/<projectId>/`, a folder that holds at most the settings file of its harness, with isolation `none` and the mode `ask`.
 - Its title is the project's name and follows it.
 - `Task.crewLeadOf` is written only at insert, through `createTask`'s internal `leadOf`. No route reaches it.
 
@@ -43,8 +47,8 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 
 `POST /crews/:id/messages` takes `{text, agent?, model?, effort?, typed?}` and answers `{taskId, runId, pending?}`.
 
-- **The first message makes the lead**, unless `POST /crews/:id/lead` has. That route takes `{agent?, model?, effort?}` and answers the task. The app calls it when the chat opens, because the draft in the box and what is picked beside it are kept on the task. The answer to a project with no harness that can lead is `400 {code: "no-lead-harness"}`.
-- **`agent`, `model` and `effort` choose who leads**, on both routes. Without them it is Claude Code, else the first harness that is on and can lead. Another harness starts from its own default model and effort, and another model from its default effort. They can change at any time ([Who leads it](#who-leads-it)).
+- **The first message makes the lead**, unless `POST /crews/:id/lead` has. That route takes `{agent?, model?, effort?}` and answers the task. The app calls it when the chat opens, because the draft in the box and what is picked beside it are kept on the task. The answer with no harness turned on is `400 {code: "no-lead-harness"}`.
+- **`agent`, `model` and `effort` choose who leads**, on both routes. Without them it is Claude Code, else the first harness that is on. Every kind can lead. Another harness starts from its own default model and effort, and another model from its default effort. They can change at any time ([Who leads it](#who-leads-it)).
 - **One message at a time for each project** (`withLeadLock`, which the news take too), so two first messages can't make two leads. The unique index is the last word.
 - **A message continues the session** when the lead has a live run, or one session that saw the last turn and isn't full. Otherwise it starts one (`startSession`), with the brief and the chat until now in front ([A new session](#a-new-session)).
 - `POST /runs/:id/input` on one of its runs goes the same way.
@@ -99,16 +103,27 @@ The project can change after the brief went out, and a session can lose its firs
 
 ## What it may do
 
-It reads, and it prepares tasks that the user starts. Nothing in its session can change a file or reach the network with a tool of its own:
+It reads, and it prepares tasks that the user starts. How the rest is kept from it depends on the harness (`leadLaunchOpts` in `orchestrator.ts`):
 
-| Harness | Limit |
-|---|---|
-| Claude Code | `tools` is `Read, Grep, Glob` (`CREW_LEAD_CLAUDE_TOOLS`), and `--strict-mcp-config` leaves only Agetor's own server. `--tools` and `--allowedTools` in `AGETOR_CLAUDE_ARGS` are dropped for it. `AskUserQuestion` is left out because its question would hold the turn: `ask_user` holds nothing |
-| Codex | `--sandbox read-only`, whatever the row's mode says. Codex reads files through its shell, so it keeps the shell, and the sandbox refuses writes and the network. MCP servers in the user's own Codex config still load, with whatever they can do |
+| Harness | Limit | Its tools |
+|---|---|---|
+| Claude Code | `tools` is `Read, Grep, Glob` (`CREW_LEAD_CLAUDE_TOOLS`), and `--strict-mcp-config` leaves only Agetor's own server. `--tools` and `--allowedTools` in `AGETOR_CLAUDE_ARGS` are dropped for it. `AskUserQuestion` is left out because its question would hold the turn: `ask_question` holds nothing | `--mcp-config` |
+| Codex | `--sandbox read-only`, whatever the row's mode says. Codex reads files through its shell, so it keeps the shell, and the sandbox refuses writes and the network. MCP servers in the user's own Codex config still load, with whatever they can do | `-c mcp_servers…` |
+| GitHub Copilot | `--available-tools` names `view`, `grep`, `glob` and Agetor's tools. Nothing else exists for it | `--additional-mcp-config` |
+| Gemini CLI | `tools.core` in its settings file is the whole list of what it has | the same file |
+| OpenCode | its settings file defines the agent `project_lead`, which is denied everything but reading, searching, Agetor's tools and the project's folders. `.env` files are denied too | the same file |
+| Antigravity, fx | they ask before they use a tool, and Agetor answers | ACP `mcpServers` |
+| Cursor | the same, and its settings file denies commands and writing | ACP `mcpServers` |
+| Rovo CLI | the same as Antigravity. What the user's own Rovo settings allow never asks, and the chat says so (`CREW_LEAD_LOOSE`) | ACP `mcpServers` |
 
-The other kinds can't lead yet (`CREW_LEAD_KINDS`): they need a way to take the tools, or a check on every call.
+**Where Agetor answers** (`judgeLeadRequest`): its own tools and reading inside the project's folders are allowed, each time once. A request to run, edit, delete or move something is refused. On anything else, such as a file outside the folders, an address on the internet or a search of the web, the user gets the harness's own card. A title that holds more than the tool's name is not taken for one of its tools, because the agent may have written the rest. Cursor has no such card, so there it is refused. The policy is registered per task (`setPermissionPolicy` in `interactions.ts`), again when a restarted core follows the run, and applies before a card is made. Cursor's host answers permission requests by itself for other tasks, and for a lead it leaves them to the core. It runs in the mode `crewLeadMode` names: `ask`, but `askAll` on Antigravity and `agent` on Cursor, where `ask` means something else.
 
-The project's folders are passed as extra directories to Claude, and Codex's sandbox reads everywhere. When the folders change, an idle Claude session is ended, and the next message resumes the conversation with the new ones. A session at work keeps the old ones, and asks before it reads elsewhere.
+**The settings file** (`writeLeadConfig`) lies in the lead's own folder, so nothing of the user's is touched: `.gemini/settings.json`, `opencode.json` or `.cursor/cli.json`. It is 0600, because Gemini's and OpenCode's hold the token, is written before a launch when it changed, and goes with the folder. A file that can't be written fails the launch, because it is also what limits the harness.
+
+- Gemini reads a folder's settings only when the folder is trusted before it starts, so a lead is launched with `GEMINI_CLI_TRUST_WORKSPACE=true`. (A settings file for the whole system would be the other way in, and Gemini ignores one that root doesn't own.)
+- OpenCode 1.x and 2.x read different shapes, so the file is written for the version that runs. A server that runs already reads the file again when it changes. The driver waits until it has (`awaitLeadSetup`), gives it half a second to hand the agent its new tools, and fails the turn when the agent isn't there, because nothing else would keep the turn from changing files.
+
+The project's folders are passed as extra directories to Claude and Copilot, are in the settings files of Gemini and OpenCode, and Codex's sandbox reads everywhere. When the folders change, an idle Claude session is ended, and the next message resumes the conversation with the new ones. A session at work keeps the old ones, and asks before it reads elsewhere.
 
 **Trust.** Claude is only started where the user trusts the folder ([agent-host.md](agent-host.md)). For a lead the question is about the project's folders. Its own folder is empty and made by Agetor, so it is stored as trusted when it is made.
 
@@ -122,14 +137,31 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 | `list_tasks` | id, title, status, what it waits for, who does it, branches and pull requests. By `status` and `search`, 50 at a time, archived ones only when asked |
 | `read_task` | one task: what it was asked, what it asks the user, its pipeline's steps with their handoffs, its last answer, the files it changed |
 | `start_task` | the id of the task it prepared ([Starting tasks](#starting-tasks)) |
-| `ask_user`, `close_question` | that the card is on the screen, or gone ([Questions](#questions)) |
+| `ask_question`, `close_question` | that the card is on the screen, or gone ([Questions](#questions)) |
 | `write_note` | the id of the note it wrote, or that one is gone ([Notes](#notes)) |
 | `search_chat` | old messages of the chat ([Old messages](#old-messages)) |
 | `git_read` | issues and pull requests ([Reading Git](#reading-git)) |
 
 - A task of another project, or of none, is "no task with that id".
 - **What an agent wrote is fenced.** In `read_task` the prompt, answers, handoffs, questions and paths stand between two markers with a random token, as a helper's results do ([pipelines.md](pipelines.md)). Only the title, the state, the branch and the pull requests stand outside, cut to one line.
-- A lead whose tools can't be registered is not started: the run fails with the reason. It could only guess about the work.
+- When the tools can't be registered, for example because the CLI is too old, the chat gets a line with the reason and the lead starts [without them](#without-the-tools).
+
+### Without the tools
+
+A harness can start and never load the tools: a policy of the user's company forbids MCP servers, or the CLI is too old. Then the lead asks for them in its replies. It ends a reply with a block, and the core runs the calls and sends the answers as news:
+
+```
+<project_tools>
+[{"tool": "list_tasks", "arguments": {}}]
+</project_tools>
+```
+
+- **How it is noticed.** Every request to the lead's route marks the harness as connected (`tool-contact.ts`). When a turn has ended well and none came since the launch, the lead is told once in that session that its tools did not load, with the description of each. It can also say so itself, with an empty block: the brief tells it to. OpenCode 2.x keeps its connection between turns, so there only the empty block counts. After a restart nothing is known and nothing is said.
+- **Only the end of a reply counts** (`parseToolBlock`), so talking about a block asks for nothing. At most 16 calls fit in one.
+- **Once for each reply.** The answers are saved as the event `tool-answers:<run>`, and a reply that has one is not read again. A block written just before the app closed is read at the next start.
+- **A block that can't be read** is answered with the description again, three times in a row at most.
+- **It takes more turns,** and each of them counts as a reply, with its notification.
+- In the chat the block is one line, "Asked for list_tasks", with what it wrote behind a fold (`ToolRequestBlock`).
 
 ## Starting tasks
 
@@ -148,7 +180,7 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 
 ## Questions
 
-`ask_user` shows a card with up to four questions, each with options, text, or both, and returns at once. `AskQuestionsRequest.source` is `"crew"`.
+`ask_question` shows a card with up to four questions, each with options, text, or both, and returns at once. `AskQuestionsRequest.source` is `"crew"`. (It isn't called `ask_user`, because Gemini drops any tool of that name when nobody sits at its terminal.)
 
 - **No turn waits for it.** The lead works on, the user can write to it, and the card outlives the turn, Stop and the app: it is a row of `crew_asks`, and `showOpenAsks` puts the open ones back at boot. `cancelPendingForTask` leaves it alone.
 - **The answer is news.** `POST /ask-questions/:id/answer` closes the row and saves the answer as an event in one write (`crew.closeAsk`). The answers have to fit the questions, else the route answers 400 and the card stays. `{skip: true}` is told as skipped.
@@ -201,4 +233,4 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app.

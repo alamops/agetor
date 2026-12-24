@@ -3478,10 +3478,10 @@ const handoffBlock = (extra: Record<string, unknown> = {}): string =>
   `<handoff>\n${JSON.stringify({ schemaVersion: 1, summary: "done", next: null, ...extra })}\n</handoff>`;
 
 describe("delegation channel", () => {
-  test("only claude-code, codex and fx register the server; every other kind uses the block", () => {
-    expect([...PIPELINE_MCP_KINDS].sort()).toEqual(["claude-code", "codex", "fx"]);
-    for (const kind of ["claude-code", "codex", "fx"] as const) expect(delegationChannelFor(kind)).toBe("mcp");
-    for (const kind of ["cursor", "gemini", "antigravity", "opencode", "copilot"] as const) {
+  test("only claude-code, codex, copilot and fx register the server; every other kind uses the block", () => {
+    expect([...PIPELINE_MCP_KINDS].sort()).toEqual(["claude-code", "codex", "copilot", "fx"]);
+    for (const kind of ["claude-code", "codex", "copilot", "fx"] as const) expect(delegationChannelFor(kind)).toBe("mcp");
+    for (const kind of ["cursor", "gemini", "antigravity", "opencode", "rovo"] as const) {
       expect(delegationChannelFor(kind)).toBe("block");
     }
   });

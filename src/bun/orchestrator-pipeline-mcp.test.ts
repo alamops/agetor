@@ -212,7 +212,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
         stepTaskId: step.id,
       });
     }
-    expect(registered).toEqual(["claude-code", "codex", "fx"]);
+    expect(registered).toEqual(["claude-code", "codex", "fx", "copilot"]);
     expect(registered).toEqual(kinds.filter((kind) => delegationChannelFor(kind) === "mcp"));
     await releasePipelineMcp(step.id);
   });

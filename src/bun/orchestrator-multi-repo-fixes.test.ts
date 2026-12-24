@@ -335,13 +335,15 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("S3: a start refused after the prepare still re
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
   const { uniqueRepoSlugs } = await import("../shared/multi-repo.ts");
+  const { GEMINI_PROMPT_MAX_BYTES } = await import("../shared/prompt-limits.ts");
   harnesses.setEnabled("gemini", true);
   const a = await makeRepo("budget-a");
   const b = await makeRepo("budget-b");
   const [nameA] = uniqueRepoSlugs([a, b]);
   // Short `@` tokens that expand to long absolute paths under the workspace:
-  // the raw prompt fits gemini's argv cap, the expanded one doesn't.
-  const prompt = Array.from({ length: 60 }, () => `@${nameA}/README`).join(" ");
+  // with the list of repositories the raw prompt fits what gemini reads, the expanded one doesn't.
+  const refs = Array.from({ length: 60 }, () => `@${nameA}/README`).join(" ");
+  const prompt = `${"x".repeat(GEMINI_PROMPT_MAX_BYTES - refs.length - 2_000)} ${refs}`;
   const created = await createTask({
     title: "budget refusal multi",
     prompt,

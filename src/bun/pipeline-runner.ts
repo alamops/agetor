@@ -82,10 +82,10 @@ import {
   classifyStepResponse,
   composeHandoffReminder,
   composeHelperPrompt,
+  clipHelperSummary,
   composeHelperResultsMessage,
   HELPER_BLOCKED_ERROR_PREFIX,
   HELPER_NO_HANDOFF_ERROR,
-  clipHelperSummary,
   composeStepPrompt,
   delegationChannelFor,
   deriveRunStatus,
@@ -99,7 +99,6 @@ import {
   nextRunSeq,
   normalizeHandoff,
   outgoingSteps,
-  agentFacingHelperError,
   executionHasRunningHelpers,
   parseDelegateBlock,
   pendingHumanSteps,
@@ -1296,7 +1295,7 @@ async function enterHumanGate(
 
 /**
  * Whether a step prompt, wrapped exactly as `startTaskInner` will launch it,
- * is over the step harness's argv budget (gemini today; null for an uncapped
+ * is over what the step harness reads (gemini today; null for an uncapped
  * kind). The wrapping is `composeRunPrompt` — the profile's
  * instructions/skills preamble, then the `Repositories:` block a
  * multi-repository task adds (the step shares the parent's repository set,
@@ -1322,7 +1321,7 @@ export function stepLaunchPromptOverage(
  * {@link renderHandoffFile}, which wraps the JSON with the untrusted-content
  * warning), composes the step's prompt (D10 — `composeStepPrompt`, which
  * enforces its own 16 KB inline-handoff budget; re-composed with
- * `inlineHandoff: false` on top of that if the gemini argv cap would
+ * `inlineHandoff: false` on top of that if gemini's limit would
  * otherwise be blown once wrapped for launch), inserts the hidden step task
  * (frozen profile fields copied straight from the snapshot — this task will
  * never go through `effectiveAgentProfile`'s "live" branch, see the guard
@@ -1513,7 +1512,7 @@ async function launchStep(
   let composed = composeStepPrompt({ ...composeArgs, inlineHandoff: true });
   // m12/D10: measure the SAME wrapping `startTaskInner` will actually launch
   // with, not the raw step prompt on its own, since any wrapper can push a
-  // borderline prompt over gemini's argv cap even when the unwrapped text
+  // borderline prompt over gemini's limit even when the unwrapped text
   // doesn't. See `stepLaunchPromptOverage`.
   if (stepLaunchPromptOverage(profile, composed, references, parent)) {
     composed = composeStepPrompt({ ...composeArgs, inlineHandoff: false });
@@ -5198,36 +5197,6 @@ function scheduleDeliveryRetry(parentId: string, taskId: string): boolean {
   return true;
 }
 
-/** The results message, cut down step by step for a harness that takes its
- *  prompt on argv (gemini's cap). The last step also collapses the rejected
- *  requests into a count, so no run of long names can keep it over. */
-function resultsMessageFor(round: DelegationRound, stepName: string, kind: AgentKind): string {
-  let text = composeHelperResultsMessage(round, stepName);
-  const cut = (max: number, persona: number, rejected: DelegationRound["rejected"]): string =>
-    composeHelperResultsMessage({
-      ...round,
-      helpers: round.helpers.map((h) => ({
-        taskId: h.taskId,
-        profileId: h.profileId,
-        persona: clip(h.persona, persona),
-        task: clip(h.task, max),
-        status: h.status,
-        ...(h.summary ? { summary: clipHelperSummary(h.summary, h.error, max) } : {}),
-        ...(h.error ? { error: clip(agentFacingHelperError(h.error), max) } : {}),
-      })),
-      rejected,
-    }, clip(stepName, 80));
-  const rejected = round.rejected.map((r) => ({ persona: clip(r.persona, 40), reason: clip(r.reason, 80) }));
-  for (const max of [1000, 300, 100, 0]) {
-    if (!promptByteOverage(kind, text)) return text;
-    text = cut(max, 40, rejected);
-  }
-  if (!promptByteOverage(kind, text)) return text;
-  return cut(0, 12, rejected.length > 0
-    ? [{ persona: "", reason: `${rejected.length} requests were rejected` }]
-    : []);
-}
-
 /**
  * Under the parent lock: the oldest complete round the idle step is owed, if
  * one can go out now. Whatever makes it wait (the step is live, held or asking
@@ -5253,8 +5222,7 @@ async function claimDelivery(parentId: string, taskId: string): Promise<PendingD
   // The step already handed off: its settle takes that, not more results.
   const canDelegate = stepPersonas(run, activeEntry.stepId).length > 0;
   if (await findHandoffSupplier(taskId, historyEntry, new Map(), undefined, canDelegate)) return null;
-  const kind = (await tasks.get(taskId))?.agentProfile?.harnessKind ?? "claude-code";
-  const text = resultsMessageFor(round, stepNameById(run.snapshot.graph, activeEntry.stepId), kind);
+  const text = composeHelperResultsMessage(round, stepNameById(run.snapshot.graph, activeEntry.stepId));
   deliveriesInFlight.add(taskId);
   return { parentId, taskId, seq: activeEntry.seq, roundSeq: round.seq, runId: row.id, text };
 }
@@ -5709,7 +5677,6 @@ export const __forTest = {
     reviewResumeSend = fn;
   },
   parsedRunResponse,
-  resultsMessageFor,
   helperOutcome,
   setBeforeStaleCancel(hook: (() => Promise<void>) | null): void {
     beforeStaleCancel = hook;

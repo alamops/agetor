@@ -10,7 +10,7 @@ import { openNewTask } from "./launch-helpers";
  * the `AgentProfilePicker` popover's own UX (empty state, search, keyboard
  * nav, clear, Escape), the "Manage agents…" deep link into Settings, the
  * gemini prompt-argv overage warning with the injected preamble (plan §2's
- * "Gemini argv budget" note — both raw and expanded budgets must include the
+ * "Gemini prompt limit" note — both raw and expanded budgets must include the
  * preamble), the unavailable-harness hint rendered inside the picker's
  * "selected" branch, an empty-profile launch (no injected block at all —
  * `composeLaunchPrompt`'s no-op passthrough, plan D3), the task-details
@@ -57,8 +57,6 @@ const ALPHA_NAME = "Alpha";
 const BETA_NAME = "Beta";
 const GAMMA_NAME = "Gamma";
 const ALPHA_INSTRUCTIONS = "Investigate thoroughly before making any change.";
-// Comfortably over gemini's 4096-byte one-shot argv cap once the preamble
-// wrapper + a short prompt are added on top (plan §2 "Gemini argv budget").
 const GAMMA_INSTRUCTIONS = "g".repeat(4000);
 const CLAUDE_MODEL = "opus-5.5"; // DEFAULT_MODEL["claude-code"] (src/shared/types.ts)
 const GEMINI_MODEL = "gemini-3.1-pro-preview";
@@ -466,29 +464,13 @@ test.describe("agent profiles: launch surfaces", () => {
     ).toBeVisible({ timeout: CONVERGE_TIMEOUT });
   });
 
-  test("Gemini overage: warning names Gemini's cap with the preamble included; absent for an empty profile", async ({
-    page,
-    backend,
-  }) => {
+  test("a long prompt for Gemini shows no warning: it is read from stdin, not from the command line", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
     const form = await openNewTask(page);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
-    await textarea.fill("p".repeat(300));
-
+    await textarea.fill("p".repeat(20_000));
     await selectProfileInForm(form, gammaId);
-    await expect(form).toContainText("This prompt is");
-    await expect(form).toContainText("Gemini CLI's");
-    // Math.floor(GEMINI_PROMPT_ARGV_MAX_BYTES / 1024) === 4 — deterministic
-    // regardless of the exact (ceil'd) "This prompt is N KB" figure above,
-    // since GAMMA_INSTRUCTIONS alone (4000 bytes) already dwarfs the cap.
-    await expect(form).toContainText("caps prompts at 4 KB");
-    await expect(form).toContainText("Pick another harness or trim the prompt.");
-
-    // Same prompt, empty-instructions/no-skills profile: `composeLaunchPrompt`
-    // is a no-op passthrough (plan D3), so the byte count is just the raw
-    // 300-byte prompt — no warning, regardless of kind.
-    await selectProfileInForm(form, betaId);
     await expect(form.getByText("This prompt is", { exact: false })).toHaveCount(0);
   });
 
