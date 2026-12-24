@@ -2,7 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { directWindowsArgv, resolveCmdShim } from "./windows-command.ts";
+import {
+  directWindowsArgv,
+  parseWindowsCodexMsixRegistryOutput,
+  resolveCmdShim,
+} from "./windows-command.ts";
 
 const onWindows = process.platform === "win32";
 
@@ -56,5 +60,26 @@ describe.skipIf(!onWindows)("Windows .cmd shim resolution", () => {
   test("a non-shim argv is returned unchanged", () => {
     expect(directWindowsArgv(["git", "status"])).toEqual(["git", "status"]);
     expect(resolveCmdShim("C:\\Windows\\System32\\cmd.exe")).toBeNull();
+  });
+});
+
+describe("parseWindowsCodexMsixRegistryOutput", () => {
+  test("extracts OpenAI.Codex MSIX codex.exe paths sorted newest version first", () => {
+    const sample = [
+      "",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\Other.App_1.0.0_x64__abc",
+      "    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\Other.App_1.0.0_x64__abc",
+      "",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1000.1.0_x64__2p2nqsd0c76g0",
+      "    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1000.1.0_x64__2p2nqsd0c76g0",
+      "",
+      "HKEY_CURRENT_USER\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0",
+      "    PackageRootFolder    REG_SZ    C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0",
+    ].join("\r\n");
+
+    expect(parseWindowsCodexMsixRegistryOutput(sample)).toEqual([
+      "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1218.5643.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+      "C:\\Program Files\\WindowsApps\\OpenAI.Codex_26.1000.1.0_x64__2p2nqsd0c76g0\\app\\resources\\codex.exe",
+    ]);
   });
 });

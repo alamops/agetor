@@ -14,6 +14,13 @@ import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Util
 import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
+import {
+  applyWindowsWindowChrome,
+  enableWindowsDpiAwareness,
+  resetWindowsMaximizeState,
+  resolveWindowsAppIconPath,
+  toggleWindowsMaximize,
+} from "./windows-desktop.ts";
 import { revealPath } from "./reveal-path.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
@@ -282,6 +289,9 @@ function registerWindowsUrlScheme(): void {
   }
 }
 registerWindowsUrlScheme();
+if (IS_WINDOWS) {
+  enableWindowsDpiAwareness();
+}
 
 // Learn which tasks still have an entry from a previous run, so opening one
 // removes it without spawning the helper for every other task.
@@ -322,6 +332,18 @@ const native: ApiNative = {
   showNotification: (n) => taskNotifier.post(n),
   removeTaskNotification: (r) => taskNotifier.remove(r),
   focusWindow: () => focusMainWindow(),
+  ...(IS_WINDOWS
+    ? {
+        toggleWindowZoom: () => {
+          const win = getMainWindow();
+          if (!win) return null;
+          return {
+            ok: true as const,
+            maximized: toggleWindowsMaximize(win, () => Screen.getAllDisplays()),
+          };
+        },
+      }
+    : {}),
   quit: () => Utils.quit(),
   updates: {
     snapshot: () => getUpdateSnapshot(),
@@ -370,6 +392,7 @@ try {
     now: () => Date.now(),
     isPidAlive,
     portListening: (port) => portAcceptsConnections(port),
+    precheckExistingOwner: IS_WINDOWS,
     log: (m) => console.log(m),
   });
 } catch (e) {
@@ -974,6 +997,10 @@ const windowLifecycle = makeWindowLifecycle({
     const url = await getMainViewUrl();
     const theme = await resolveThemePreference();
     const fontSize = await resolveFontSizePreference();
+    const isDarkWindow = theme !== "light";
+    if (IS_WINDOWS && isDarkWindow && !process.env.WEBVIEW2_DEFAULT_BACKGROUND_COLOR) {
+      process.env.WEBVIEW2_DEFAULT_BACKGROUND_COLOR = "FF09090B";
+    }
     // The native views:// scheme handler refuses URLs that carry a fragment
     // or query — it treats the part after the scheme as a literal file path,
     // so `views://mainview/index.html#api=…` resolves to a non-existent file
@@ -1071,6 +1098,13 @@ const windowLifecycle = makeWindowLifecycle({
       frame: safeFrame,
     });
     setMainWindow(mainWindow);
+    if (IS_WINDOWS) {
+      const applyChrome = () => applyWindowsWindowChrome({ dark: isDarkWindow });
+      applyChrome();
+      setTimeout(applyChrome, 80);
+      setTimeout(applyChrome, 350);
+      setTimeout(applyChrome, 1200);
+    }
     console.log("[agetor] main window ready");
   },
 });
@@ -1108,7 +1142,14 @@ Electrobun.events.on(
 // Window focus is authoritative for the notification policy once seen (src/bun/presence.ts): the webview of a backgrounded or
 // occluded window may not get to report. Filtered to our main window like move/resize above.
 Electrobun.events.on("focus", (e: { data: { id: number } }) => {
-  if (getMainWindow()?.id === e.data.id) setNativeWindowFocus(true);
+  if (getMainWindow()?.id === e.data.id) {
+    setNativeWindowFocus(true);
+    if (IS_WINDOWS) {
+      void resolveThemePreference()
+        .then((theme) => applyWindowsWindowChrome({ dark: theme !== "light" }))
+        .catch(() => {});
+    }
+  }
 });
 Electrobun.events.on("blur", (e: { data: { id: number } }) => {
   if (getMainWindow()?.id === e.data.id) setNativeWindowFocus(false);
@@ -1124,6 +1165,7 @@ Electrobun.events.on("close", (e: { data: { id: number } }) => {
   if (getMainWindow()?.id === e.data.id) {
     setMainWindow(null);
     setNativeWindowFocus(false);
+    if (IS_WINDOWS) resetWindowsMaximizeState();
     // The closed window's last report named a selected task; with no webview left it would never be unselected.
     clearWebviewPresence();
   }
@@ -1215,9 +1257,12 @@ Electrobun.events.on("open-url", (e: { data: { url: string } }) => {
 function installTray(): void {
   if (IS_MAC) return;
   try {
+    const trayImage = IS_WINDOWS
+      ? (resolveWindowsAppIconPath() ?? "views://mainview/splash-logo.png")
+      : "views://mainview/splash-logo.png";
     const tray = new Tray({
       title: "Agetor",
-      image: "views://mainview/splash-logo.png",
+      image: trayImage,
       width: 16,
       height: 16,
       template: false,

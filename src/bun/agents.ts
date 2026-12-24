@@ -33,6 +33,7 @@ import { claudeProjectDirName, jsonlPathFor, rememberClaudeCwd } from "./claude-
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
+import { findWindowsCodexMsixBin } from "./windows-command.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
 import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
@@ -394,7 +395,12 @@ export function resolveBin(harness: Harness): string {
       break;
   }
   if (override) return override;
-  return Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
+  const onPath = Bun.which(fallback, { PATH: process.env.PATH });
+  if (onPath) return onPath;
+  if (harness.kind === "codex") {
+    return findWindowsCodexMsixBin() ?? fallback;
+  }
+  return fallback;
 }
 
 const warnedUnknownKinds = new Set<string>();
