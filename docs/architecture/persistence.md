@@ -231,6 +231,10 @@ history should clean up after itself). Model:
 - The rounds themselves are not columns: they live in the parent's `pipeline_run` JSON, as `history[].delegations` (absent on an execution that never delegated). The parser (`db-core/task-parsers.ts`) drops a round without a `seq` or a `nonce` and reads an unknown helper status as `failed`, so one bad field never loses track of launched helpers. `responseKind` gains `delegate`.
 - No schema change goes with Antigravity's subagent tabs: they are `subagents` rows with parent kind `antigravity_subagent`.
 
+## Projects of v2 (migration 108)
+
+`108_crews.sql` adds `crews` and its four lists, `crew_folders`, `crew_skills`, `crew_pipelines` and `crew_agents`; the feature is [crews.md](crews.md). The lists go with their crew, and with the pipeline or Agent they point at (`ON DELETE CASCADE`). `crew_folders.path` has no foreign key to `projects`, so taking a folder off the saved list changes no project. Additive, with no change to `tasks` and no revision trigger.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

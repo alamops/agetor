@@ -1,0 +1,171 @@
+// Route tests for v2 projects (docs/architecture/crews.md): what a write
+// checks, that it is all or nothing, and what a delete elsewhere does to it.
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Crew } from "../shared/crew.ts";
+import { rmTestDataDir } from "./test-data-dir.ts";
+
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crews-endpoint-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.AGETOR_API_PORT = "5497";
+const BASE = "http://127.0.0.1:5497";
+
+let server: { stop: () => void };
+let appToken: string;
+let cliToken: string;
+let mod: typeof import("./db.ts");
+let pipelineId: string;
+let profileId: string;
+
+beforeAll(async () => {
+  mod = await import("./db.ts");
+  const api = await import("./api-config.ts");
+  const { startApiServer } = await import("./server.ts");
+  server = startApiServer() as unknown as { stop: () => void };
+  appToken = api.API_TOKEN;
+  cliToken = api.CLI_TOKEN;
+});
+
+afterAll(() => {
+  server?.stop?.();
+  mod.db.run(`DELETE FROM crews`);
+  mod.db.run(`DELETE FROM pipelines`);
+  mod.db.run(`DELETE FROM agent_profiles`);
+  rmTestDataDir(DATA_DIR);
+});
+
+beforeEach(() => {
+  mod.db.run(`DELETE FROM crews`);
+  mod.db.run(`DELETE FROM pipelines`);
+  mod.db.run(`DELETE FROM agent_profiles`);
+  mod.db.run(`DELETE FROM projects`);
+  mod.projects.upsert("/repos/shop", "shop");
+  mod.projects.upsert("/repos/api", "api");
+  profileId = mod.agentProfiles.insert({
+    name: "Builder", harness: "claude-code", model: "claude-opus-4-7", effort: null, mode: "auto",
+    speed: "off", maxMode: false, instructions: "", skills: [],
+  }).id;
+  pipelineId = mod.pipelines.insert({
+    name: "Bug fix",
+    graph: { steps: [{ id: "s1", name: "Fix", instructions: "", agentProfileId: profileId, position: { x: 0, y: 0 } }], edges: [], startStepId: "s1" } as never,
+  }).id;
+});
+
+const call = (method: string, route: string, body?: unknown, token = appToken) =>
+  fetch(`${BASE}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+async function create(body: Record<string, unknown> = {}): Promise<Crew> {
+  const res = await call("POST", "/crews", { name: "Storefront", ...body });
+  expect(res.status).toBe(201);
+  return (await res.json()) as Crew;
+}
+
+test("a project comes back as it was saved, in the order it was sent", async () => {
+  const crew = await create({
+    instructions: "Small pull requests.",
+    folders: [{ path: "/repos/shop", base: "main" }, { path: "/repos/api" }],
+    skills: ["/zeta", "alpha"],
+    pipelines: [{ pipelineId, purpose: "Bugs" }],
+    agents: [{ profileId }],
+  });
+  expect(crew).toMatchObject({
+    name: "Storefront",
+    instructions: "Small pull requests.",
+    folders: [{ path: "/repos/shop", base: "main" }, { path: "/repos/api", base: null }],
+    skills: ["zeta", "alpha"],
+    pipelines: [{ pipelineId, purpose: "Bugs" }],
+    agents: [{ profileId, purpose: null }],
+    archivedAt: null,
+  });
+  expect(await (await call("GET", `/crews/${crew.id}`)).json()).toEqual(crew);
+  expect(await (await call("GET", "/crews")).json()).toEqual([crew]);
+});
+
+test("a patch changes only what it names, and a list replaces the whole list", async () => {
+  const crew = await create({ instructions: "Keep", folders: [{ path: "/repos/shop" }], skills: ["a", "b"] });
+  const res = await call("PATCH", `/crews/${crew.id}`, { skills: ["c"] });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ name: "Storefront", instructions: "Keep", folders: crew.folders, skills: ["c"] });
+});
+
+test("a refused write changes nothing, even when most of it is fine", async () => {
+  const crew = await create({ skills: ["a"] });
+  for (const bad of [{ pipelines: [{ pipelineId: "gone" }] }, { agents: [{ profileId: "gone" }] }, { folders: [{ path: "/repos/unsaved" }] }]) {
+    const res = await call("PATCH", `/crews/${crew.id}`, { name: "Changed", skills: ["z"], ...bad });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: "unknown-item" });
+  }
+  expect(await (await call("GET", `/crews/${crew.id}`)).json()).toEqual(crew);
+  expect((await call("POST", "/crews", { name: "New", agents: [{ profileId: "gone" }] })).status).toBe(400);
+  expect(((await (await call("GET", "/crews")).json()) as Crew[]).length).toBe(1);
+});
+
+test("names are unique in any case, and a project can change the case of its own", async () => {
+  const first = await create();
+  const taken = await call("POST", "/crews", { name: " STOREFRONT " });
+  expect(taken.status).toBe(409);
+  expect(await taken.json()).toMatchObject({ code: "name-taken" });
+  const other = await create({ name: "Other" });
+  expect((await call("PATCH", `/crews/${other.id}`, { name: "storefront" })).status).toBe(409);
+  expect((await call("PATCH", `/crews/${first.id}`, { name: "StoreFront" })).status).toBe(200);
+});
+
+test("a folder that left the saved list stays selected, but can't be selected anew", async () => {
+  const crew = await create({ folders: [{ path: "/repos/shop" }] });
+  mod.projects.delete("/repos/shop");
+  const same = await call("PATCH", `/crews/${crew.id}`, { folders: [{ path: "/repos/api" }, { path: "/repos/shop", base: "dev" }] });
+  expect(same.status).toBe(200);
+  expect(((await same.json()) as Crew).folders.map((f) => f.path)).toEqual(["/repos/api", "/repos/shop"]);
+  expect((await call("POST", "/crews", { name: "Other", folders: [{ path: "/repos/shop" }] })).status).toBe(400);
+});
+
+test("deleting a pipeline or an Agent takes it off the project", async () => {
+  const crew = await create({ pipelines: [{ pipelineId }], agents: [{ profileId }] });
+  expect((await call("DELETE", `/pipelines/${pipelineId}`)).status).toBe(200);
+  expect(mod.agentProfiles.delete(profileId)).toBeTruthy();
+  expect(await (await call("GET", `/crews/${crew.id}`)).json()).toMatchObject({ pipelines: [], agents: [] });
+});
+
+test("an edited pipeline stays attached", async () => {
+  const crew = await create({ pipelines: [{ pipelineId, purpose: "Bugs" }] });
+  expect((await call("PATCH", `/pipelines/${pipelineId}`, { description: "New text" })).status).toBe(200);
+  expect(mod.crews.get(crew.id)!.pipelines).toEqual([{ pipelineId, purpose: "Bugs" }]);
+});
+
+test("archiving twice keeps the first date, and it can be undone", async () => {
+  const crew = await create();
+  const once = (await (await call("PATCH", `/crews/${crew.id}`, { archived: true })).json()) as Crew;
+  expect(once.archivedAt).toBeGreaterThan(0);
+  await Bun.sleep(3);
+  const twice = (await (await call("PATCH", `/crews/${crew.id}`, { archived: true })).json()) as Crew;
+  expect(twice.archivedAt).toBe(once.archivedAt);
+  const back = (await (await call("PATCH", `/crews/${crew.id}`, { archived: false })).json()) as Crew;
+  expect(back.archivedAt).toBeNull();
+});
+
+test("a delete takes the lists with it, and the saved things stay", async () => {
+  const crew = await create({ folders: [{ path: "/repos/shop" }], skills: ["a"], pipelines: [{ pipelineId }], agents: [{ profileId }] });
+  expect((await call("DELETE", `/crews/${crew.id}`)).status).toBe(200);
+  expect((await call("DELETE", `/crews/${crew.id}`)).status).toBe(404);
+  for (const table of ["crew_folders", "crew_skills", "crew_pipelines", "crew_agents"]) {
+    expect(mod.db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n).toBe(0);
+  }
+  expect(mod.pipelines.get(pipelineId)).not.toBeNull();
+  expect(mod.agentProfiles.get(profileId)).not.toBeNull();
+  expect(mod.projects.get("/repos/shop")).not.toBeNull();
+});
+
+test("the command line can use the routes, and an unknown project is a 404", async () => {
+  const res = await call("POST", "/crews", { name: "From the CLI", folders: [{ path: "/repos/shop" }] }, cliToken);
+  expect(res.status).toBe(201);
+  expect((await call("GET", "/crews/nope", undefined, cliToken)).status).toBe(404);
+  expect((await call("PATCH", "/crews/nope", { name: "x" }, cliToken)).status).toBe(404);
+  expect((await call("POST", "/crews", "text")).status).toBe(400);
+  expect((await fetch(`${BASE}/crews`)).status).toBe(401);
+});

@@ -10,20 +10,23 @@ Each one leaves `v2` working. The board stays until the new screen can do its jo
 
 ### 1. Projects in the core
 
-- A migration with `crews`, `crew_folders`, `crew_skills`, `crew_pipelines` and `crew_agents`, the `purpose` column on `pipelines` and `agent_profiles`, and `crew_id` and `crew_queued_at` on `tasks`. The tables that only the orchestrator uses (`crew_events`, `crew_asks`, `crew_pulls`) come with stages 3 and 4, so no unused table ships.
+- A migration with `crews`, `crew_folders`, `crew_skills`, `crew_pipelines` and `crew_agents`. Every other table and column comes in the pull request that first uses it, with a migration of its own, so nothing unused ships.
 - `db-core/crews.ts` for reads, and `db-core/ops/crew-ops.ts` for writes. Saving a project writes its row and its four lists in one op.
-- Routes under `/crews`: list, read, create, change, archive and delete. The CLI may call them, except for the limit, which only the app can set. A change of any limit from the CLI token is refused with `desktop-only`.
-- `crew_id` and `crew_queued_at` are server-managed: not in `ALLOWED_PATCH_FIELDS`, written by their own statements.
-- Deleting a project clears `crew_id` on its tasks in the same op. No task is deleted with it.
+- Routes under `/crews`: list, read, create, change, archive and delete. The app and the CLI may call them.
+- A project named "Earlier tasks" is refused, because the upgrade needs the name.
 
 ### 2. "What it's for", and attaching
 
+- The `purpose` column on `pipelines` and `agent_profiles`.
 - A text area on the pipeline editor and the Agent form, `--purpose` on the matching commands, and the field in the export file. It is optional there, so a file without it still imports, and a file that has none stays as it is today.
 - The attach dialog: title, description and purpose of what is being attached. The text can be changed for this project only.
 - The "stops for you" check: a pipeline with a human step says so, and names the steps, before it is attached.
 
 ### 3. Starting tasks in a project
 
+- `crew_id` and `crew_queued_at` on `tasks`, and `max_parallel` on `crews`. The two task columns are server-managed: not in `ALLOWED_PATCH_FIELDS`, written by their own statements.
+- Only the app can set the limit. From the CLI token it is refused with `desktop-only`.
+- Deleting a project clears `crew_id` on its tasks in the same op. No task is deleted with it. Archiving one is refused while something in it runs.
 - `createTask` takes a `crewId`. Repositories must be in the project's selection. A folder without Git joins as a reference.
 - The New task form offers the project's repositories, pipelines and Agents, and lists its skills first.
 - `agetor add --project <name>`. Without it the task goes to the only project that has the folder. With none, or more than one, it has no project.

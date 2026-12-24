@@ -14,6 +14,7 @@ import { remoteOps } from "./remote-ops.ts";
 import { queuedInputOps } from "./queued-inputs.ts";
 import { trustOps } from "./trust.ts";
 import { claudeExtOps } from "./claude-ext.ts";
+import { crewOps } from "./crew-ops.ts";
 
 export { defineOp };
 export type { OpCtx, OpDef };
@@ -48,6 +49,7 @@ export const ops = {
   ...queuedInputOps,
   ...trustOps,
   ...claudeExtOps,
+  ...crewOps,
 };
 
 export type OpRegistry = typeof ops;

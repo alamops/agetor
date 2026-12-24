@@ -1,0 +1,222 @@
+/**
+ * Projects of Agetor v2 (docs/architecture/crews.md): a saved selection of
+ * folders, skills, pipelines and Agents, with a name and standing
+ * instructions. In code a project is a "crew", because `Project` is already a
+ * saved folder. Pure and dependency-light: the server, the webview and the CLI
+ * all import it.
+ */
+import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "./agent-profile.ts";
+
+export const CREW_LIMITS = {
+  name: 80,
+  instructions: 20_000,
+  /** Folders, skills, pipelines and Agents: each list on its own. */
+  list: 50,
+  purpose: 2_000,
+  path: 4_096,
+  base: 250,
+} as const;
+
+/** The name of the project that will hold every 1.x task after the upgrade to
+ *  2.0, and until then of the view of tasks without a project. No other
+ *  project may take it. */
+export const EARLIER_TASKS_NAME = "Earlier tasks";
+
+export interface CrewFolder {
+  /** The path of a saved folder, exactly as `Project.path` has it. */
+  path: string;
+  /** The branch new tasks start from; null: the repository's default branch. */
+  base: string | null;
+}
+
+export interface CrewPipeline {
+  pipelineId: string;
+  /** What it's for in this project; null: the pipeline's own text. */
+  purpose: string | null;
+}
+
+export interface CrewAgent {
+  /** A saved Agent (`AgentProfile.id`). */
+  profileId: string;
+  /** What it's for in this project; null: the Agent's own text. */
+  purpose: string | null;
+}
+
+export interface Crew {
+  id: string;
+  name: string;
+  instructions: string;
+  folders: CrewFolder[];
+  skills: string[];
+  pipelines: CrewPipeline[];
+  agents: CrewAgent[];
+  createdAt: number;
+  updatedAt: number;
+  archivedAt: number | null;
+}
+
+/** Body of `POST /crews`. In a list entry `base` / `purpose` may be left out. */
+export interface CrewInput {
+  name: string;
+  instructions?: string;
+  folders?: { path: string; base?: string | null }[];
+  skills?: string[];
+  pipelines?: { pipelineId: string; purpose?: string | null }[];
+  agents?: { profileId: string; purpose?: string | null }[];
+}
+
+/** Body of `PATCH /crews/:id`. A list replaces the whole list. */
+export interface CrewPatch extends Partial<CrewInput> {
+  archived?: boolean;
+}
+
+/** A checked body: every list normalized, absent keys left out. */
+export interface ParsedCrewPatch {
+  name?: string;
+  instructions?: string;
+  folders?: CrewFolder[];
+  skills?: string[];
+  pipelines?: CrewPipeline[];
+  agents?: CrewAgent[];
+  archived?: boolean;
+}
+
+type Parsed<T> = { value: T } | { error: string };
+
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+/** Half of a UTF-16 pair: SQLite would store another text than the one sent. */
+const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+export function crewNameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function parseText(value: unknown, what: string, max: number): Parsed<string> {
+  if (typeof value !== "string") return { error: `${what} must be a string` };
+  if (value.length > max) return { error: `${what} must be ${max} characters or fewer` };
+  if (value.includes("\0") || LONE_SURROGATE_RE.test(value)) return { error: `${what} contains characters that are not text` };
+  return { value };
+}
+
+function parseName(value: unknown): Parsed<string> {
+  const text = parseText(typeof value === "string" ? value.trim() : value, "name", CREW_LIMITS.name);
+  if ("error" in text) return text;
+  if (!text.value) return { error: "name required" };
+  if (CONTROL_CHAR_RE.test(text.value)) return { error: "name must not contain control characters" };
+  if (crewNameKey(text.value) === crewNameKey(EARLIER_TASKS_NAME)) {
+    return { error: `"${EARLIER_TASKS_NAME}" is kept for the tasks without a project` };
+  }
+  return text;
+}
+
+/** Empty text means the same as none: "use its own text". */
+function parsePurpose(value: unknown, what: string): Parsed<string | null> {
+  if (value === undefined || value === null) return { value: null };
+  const text = parseText(value, what, CREW_LIMITS.purpose);
+  if ("error" in text) return text;
+  return { value: text.value.trim() || null };
+}
+
+/** One list of a body. An entry named twice is refused, not merged: the two
+ *  could carry different texts, and picking one would drop the other unseen. */
+function parseList<T>(value: unknown, what: string, one: (entry: unknown) => Parsed<T>, keyOf: (entry: T) => string): Parsed<T[]> {
+  if (!Array.isArray(value)) return { error: `${what} must be a list` };
+  if (value.length > CREW_LIMITS.list) return { error: `a project can have at most ${CREW_LIMITS.list} ${what}` };
+  const out: T[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const parsed = one(entry);
+    if ("error" in parsed) return parsed;
+    const key = keyOf(parsed.value);
+    if (seen.has(key)) return { error: `${what}: "${key}" is there twice` };
+    seen.add(key);
+    out.push(parsed.value);
+  }
+  return { value: out };
+}
+
+const record = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+function parseFolder(raw: unknown): Parsed<CrewFolder> {
+  const entry = record(raw);
+  if (!entry) return { error: "each folder must be an object with a path" };
+  const path = parseText(entry.path, "folder path", CREW_LIMITS.path);
+  if ("error" in path) return path;
+  if (!path.value.trim()) return { error: "folder path required" };
+  if (entry.base === undefined || entry.base === null || entry.base === "") return { value: { path: path.value, base: null } };
+  const base = parseText(entry.base, "folder base", CREW_LIMITS.base);
+  if ("error" in base) return base;
+  const branch = base.value.trim();
+  if (!branch) return { value: { path: path.value, base: null } };
+  // It ends up as an argument of git, where a leading dash is an option.
+  if (branch.startsWith("-") || CONTROL_CHAR_RE.test(branch)) return { error: `"${branch}" is not a branch name` };
+  return { value: { path: path.value, base: branch } };
+}
+
+function parseSkill(raw: unknown): Parsed<string> {
+  const text = parseText(raw, "skill", AGENT_PROFILE_LIMITS.skillName);
+  if ("error" in text) return text;
+  const name = normalizeSkillName(text.value);
+  return name ? { value: name } : { error: "skill name required" };
+}
+
+function parsePipeline(raw: unknown): Parsed<CrewPipeline> {
+  const entry = record(raw);
+  if (!entry || typeof entry.pipelineId !== "string" || !entry.pipelineId) return { error: "each pipeline must be an object with a pipelineId" };
+  const purpose = parsePurpose(entry.purpose, "pipeline purpose");
+  if ("error" in purpose) return purpose;
+  return { value: { pipelineId: entry.pipelineId, purpose: purpose.value } };
+}
+
+function parseAgent(raw: unknown): Parsed<CrewAgent> {
+  const entry = record(raw);
+  if (!entry || typeof entry.profileId !== "string" || !entry.profileId) return { error: "each Agent must be an object with a profileId" };
+  const purpose = parsePurpose(entry.purpose, "Agent purpose");
+  if ("error" in purpose) return purpose;
+  return { value: { profileId: entry.profileId, purpose: purpose.value } };
+}
+
+/**
+ * Check a `PATCH /crews/:id` body. Only the shape: that a folder, a pipeline
+ * or an Agent exists is checked by the write itself, in the same transaction.
+ */
+export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
+  const body = record(raw);
+  if (!body) return { error: "invalid body" };
+  const out: ParsedCrewPatch = {};
+  const take = <K extends keyof ParsedCrewPatch>(key: K, parse: (value: unknown) => Parsed<NonNullable<ParsedCrewPatch[K]>>): string | null => {
+    if (body[key] === undefined) return null;
+    const parsed = parse(body[key]);
+    if ("error" in parsed) return parsed.error;
+    out[key] = parsed.value;
+    return null;
+  };
+  const error =
+    take("name", parseName) ??
+    take("instructions", (v) => parseText(v, "instructions", CREW_LIMITS.instructions)) ??
+    take("folders", (v) => parseList(v, "folders", parseFolder, (f) => f.path)) ??
+    take("skills", (v) => parseList(v, "skills", parseSkill, (s) => s)) ??
+    take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
+    take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
+    take("archived", (v) => (typeof v === "boolean" ? { value: v } : { error: "archived must be true or false" }));
+  return error ? { error } : { value: out };
+}
+
+/** Check a `POST /crews` body: a patch that must have a name. */
+export function parseCrewInput(raw: unknown): Parsed<ParsedCrewPatch & { name: string }> {
+  const parsed = parseCrewPatch(raw);
+  if ("error" in parsed) return parsed;
+  const { name, archived, ...rest } = parsed.value;
+  if (name === undefined) return { error: "name required" };
+  if (archived !== undefined) return { error: "a new project can't start archived" };
+  return { value: { name, ...rest } };
+}
+
+/** Resolve a typed `<id|name>`: an exact id first, then the name in any case.
+ *  Names are unique, so there is never more than one hit. */
+export function matchCrewRef(crews: Crew[], ref: string): { crew: Crew } | { error: string } {
+  const typed = ref.trim();
+  const crew = crews.find((c) => c.id === typed) ?? crews.find((c) => crewNameKey(c.name) === crewNameKey(typed));
+  return crew ? { crew } : { error: `unknown project "${typed}"` };
+}

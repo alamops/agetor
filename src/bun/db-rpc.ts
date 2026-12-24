@@ -341,6 +341,7 @@ function inProcessClient(base: Base, noteRev: (rev: number) => void): DbRpc {
         savedPrompts: m.savedPrompts,
         agentProfiles: m.agentProfiles,
         pipelines: m.pipelines,
+        crews: m.crews,
         runs: m.runs,
         subagents: m.subagents,
         opencodeStoppedChildren: m.opencodeStoppedChildren,
