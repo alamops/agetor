@@ -18,6 +18,7 @@ import {
   stepMatchIndex,
 } from "./event-search.ts";
 import { AGETOR_PASTE_LEAD_IN } from "../../shared/user-message.ts";
+import { crewTaskStatus } from "../../shared/crew-lead.ts";
 import { composeHarnessStackContinuationPrompt } from "../../shared/harness-stack.ts";
 
 type Ev = { stream: RunEventStream; data: string };
@@ -57,6 +58,11 @@ test("searchableEventText: suppressed internal status sentinels are never search
   expect(searchableEventText("status", `${FX_SESSION_TITLE_STATUS_PREFIX}Refactor the login flow`)).toBeNull();
   // Ordinary status text is unaffected.
   expect(searchableEventText("status", "session ended: host gone")).toBe("session ended: host gone");
+});
+
+test("searchableEventText: the card of a prepared task matches its title", () => {
+  expect(searchableEventText("status", crewTaskStatus({ taskId: "t1", title: "Fix the cart" }))).toBe("Fix the cart");
+  expect(searchableEventText("status", "crew-task: {")).toBeNull();
 });
 
 test("searchableEventText: a harness-swap divider matches its formatted notice, not the raw payload", () => {

@@ -202,7 +202,7 @@ export const USAGE: Record<string, string> = {
 
   Delete a task, its worktree, and its branch. --yes skips the confirmation.`,
 
-  projects: `usage: agetor projects <ls [--all] | show <ref> | say <ref> <message…> | chat <ref> | add <name> [flags] | edit <ref> [flags] | archive <ref> | unarchive <ref> | rm <ref> --yes>
+  projects: `usage: agetor projects <ls [--all] | show <ref> | say <ref> <message…> | chat <ref> | answer <ref> | add <name> [flags] | edit <ref> [flags] | archive <ref> | unarchive <ref> | rm <ref> --yes>
 
   Manage projects: a saved selection of folders, skills, pipelines and profiles
   that tasks are started in. <ref> is a project's name or id. Deleting one
@@ -345,6 +345,11 @@ export const USAGE: Record<string, string> = {
 
   Print the conversation with the project's orchestrator and follow it.
   --no-follow prints what is there and exits.`,
+
+  "projects answer": `usage: agetor projects answer <ref> [--skip]
+
+  Answer what the project's orchestrator asked you. --skip leaves its questions
+  unanswered, and it goes on by itself.`,
 
   "harness add": `usage: agetor harness add <id> --label <label> [--kind claude-code] [--home <abs>] [--bin <abs>] [--env KEY=VAL …] [--profile-mcp | --no-profile-mcp]
 

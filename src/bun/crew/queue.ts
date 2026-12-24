@@ -10,6 +10,7 @@
  */
 import type { QueuedStart } from "../../shared/crew.ts";
 import { crews, op, tasks } from "../db-async.ts";
+import { keyedLock } from "./keyed-lock.ts";
 import {
   announceColumn,
   isTaskRunLive,
@@ -28,22 +29,13 @@ const waitingCrews = new Set<string>();
 /** Tasks this module is starting, until the row says how it went. They take a
  *  place, and a second look at the line must not start them again. */
 const launching = new Set<string>();
-const locks = new Map<string, Promise<unknown>>();
 const lookSoon = new Set<string>();
 let recheck: ReturnType<typeof setInterval> | null = null;
 let stopEvents: (() => void) | null = null;
 
 /** One look or start at a time for each crew, so two of them can't both take
  *  the last place. */
-function withCrewLock<T>(crewId: string, run: () => Promise<T>): Promise<T> {
-  const next = (locks.get(crewId) ?? Promise.resolve()).then(run, run);
-  const tail = next.catch(() => {});
-  locks.set(crewId, tail);
-  void tail.then(() => {
-    if (locks.get(crewId) === tail) locks.delete(crewId);
-  });
-  return next;
-}
+const withCrewLock = keyedLock();
 
 /** Start a task that has a place. `startTask` claims the task before its first
  *  await, so the place is taken when this returns. */

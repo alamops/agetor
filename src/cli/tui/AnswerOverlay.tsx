@@ -14,6 +14,7 @@ import {
   planOpencodePermissionReply,
 } from "../answer-logic.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
+import { askCanBeSkipped } from "../../shared/ask-draft.ts";
 import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues } from "../../shared/cursor-ask.ts";
 import { sanitizeDrop } from "./paste.ts";
 import {
@@ -313,7 +314,7 @@ export function AnswerOverlay({
         // A form question shows "✎ Other" only where it takes typed text.
         const hasOther = !form || q.allowCustom === true;
         const otherIndex = hasOther ? q.options.length : -1; // the appended "✎ Other" row
-        const skipIndex = req.source === "cursor" || form ? q.options.length + (hasOther ? 1 : 0) : -1;
+        const skipIndex = askCanBeSkipped(req.source) ? q.options.length + (hasOther ? 1 : 0) : -1;
         if (skipIndex >= 0 && cursor === skipIndex && (key.return || input === " ")) {
           if (form && req.allowReason) {
             setReasonFor("skip");
@@ -555,10 +556,10 @@ function optionLabels(req: AnyRequest | null, qIndex: number): string[] {
       ];
     }
     const labels = [
-      ...options.map((option) => req.source === "cursor" ? cursorAskOptionChoiceLabel(option, options) : option.label),
+      ...options.map((option) => req.source === "cursor" ? cursorAskOptionChoiceLabel(option, options) : escapeFreeText(option.label)),
       OTHER,
     ];
-    if (req.source === "cursor") labels.push(SKIP);
+    if (askCanBeSkipped(req.source)) labels.push(SKIP);
     return labels;
   }
   if (req.kind === "fx_permission") {

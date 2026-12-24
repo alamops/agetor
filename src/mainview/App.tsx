@@ -44,6 +44,7 @@ import { activeLeaveGuard } from "@/lib/leave-guard";
 import { crewActivity, crewToOpen, readLastProject, useCrews, writeLastProject } from "@/lib/crews";
 import { EarlierTasks } from "@/components/projects/EarlierTasks";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
+import type { TaskCardWiring } from "@/components/projects/ChatTaskCard";
 import { ProjectMain } from "@/components/projects/ProjectMain";
 import { ProjectSidebar } from "@/components/projects/ProjectSidebar";
 import { ProjectTasks } from "@/components/projects/ProjectTasks";
@@ -2638,6 +2639,23 @@ function AppInner() {
   const openTaskMenu = useCallback((t: Task, pos: { x: number; y: number }) => {
     setTaskMenu({ task: t, isOpen: t.id === selectedIdRef.current, x: pos.x, y: pos.y });
   }, []);
+  const selectedTaskId = selected?.id ?? null;
+  const menuTaskId = taskMenu?.task.id ?? null;
+  // One for the cards of the Tasks panel and those in the project's chat.
+  const taskCards = useMemo<TaskCardWiring>(() => ({
+    homeDir,
+    stacks: harnessStacks,
+    limitStates: harnessLimitStates,
+    selectedTaskId,
+    menuTaskId,
+    onStart: start,
+    onCancel: stopFromBoard,
+    onOpen: openTask,
+    onOpenAttention: openAttention,
+    onReviewPipeline: reviewPipelineFromBoard,
+    onMarkDone: markDone,
+    onContextMenu: openTaskMenu,
+  }), [homeDir, harnessStacks, harnessLimitStates, selectedTaskId, menuTaskId, start, stopFromBoard, openTask, openAttention, reviewPipelineFromBoard, markDone, openTaskMenu]);
   const closeTaskMenu = useCallback(() => setTaskMenu(null), []);
   // The task the menu was opened for got deleted (by this client or another
   // one) while the menu was still open — close it rather than leave a menu
@@ -3051,6 +3069,8 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       homeDir={homeDir}
                       chat={{
                         lead: openLead,
+                        tasks: nonStepTasks,
+                        taskCards,
                         active: selected === null,
                         stickyUserMessages,
                         agentModels,
@@ -3085,18 +3105,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   renderFilters={renderFilters}
                   renderNewTask={!crewsLoaded || openCrew?.archivedAt != null ? null : (close, focus) => <NewTaskForm {...newTaskProps} focusRequest={focus} crew={openCrew} onClose={close} />}
                   newTaskRequest={newTaskFocus}
-                  homeDir={homeDir}
-                  stacks={harnessStacks}
-                  limitStates={harnessLimitStates}
-                  selectedTaskId={selected?.id ?? null}
-                  menuTaskId={taskMenu?.task.id ?? null}
-                  onStart={start}
-                  onCancel={stopFromBoard}
-                  onOpen={openTask}
-                  onOpenAttention={openAttention}
-                  onReviewPipeline={reviewPipelineFromBoard}
-                  onMarkDone={markDone}
-                  onContextMenu={openTaskMenu}
+                  {...taskCards}
                 />
               </motion.div>
             )}

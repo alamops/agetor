@@ -56,6 +56,8 @@ import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
 import { resumeIncompleteOpencodeImports } from "./opencode-session-import.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { applyHarnessAutoEnable } from "./harness-auto-enable.ts";
+import { showOpenAsks } from "./crew/asks.ts";
+import { initCrewNews } from "./crew/news.ts";
 import { initCrewQueue } from "./crew/queue.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
 import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
@@ -655,6 +657,8 @@ startPeriodicDiscovery();
 markBootReady();
 // Every run of the last session is known by now, so the lines of the projects can move (crew/queue.ts).
 void initCrewQueue().catch((err) => console.warn("[agetor] could not pick up the project queues:", err));
+// Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).
+void showOpenAsks().then(initCrewNews).catch((err) => console.warn("[agetor] could not pick up the project orchestrators:", err));
 // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
 releaseBootLimitSettlements();
 

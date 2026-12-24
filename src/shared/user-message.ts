@@ -22,7 +22,7 @@
 // `diff-selection.ts`.
 import { REFS_HEADING } from "./refs.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "./agent-profile.ts";
-import { PROJECT_BRIEF_TAG } from "./crew-lead.ts";
+import { newsHeadlines, PROJECT_BRIEF_TAG, PROJECT_NEWS_TAG } from "./crew-lead.ts";
 import { HANDOFF_REMINDER_MARKER, isHandoffReminderMarker } from "./pipeline.ts";
 import { isHarnessStackContinuation, stripHarnessStackContinuation } from "./harness-stack.ts";
 
@@ -682,6 +682,7 @@ export const MACHINE_TAGS: ReadonlySet<string> = new Set([
   "bash-input",
   "bash-stdout",
   "bash-stderr",
+  PROJECT_NEWS_TAG,
 ]);
 
 /** True iff `segments` is non-empty and every segment is a tag whose name is
@@ -1212,6 +1213,10 @@ function segmentPlainLines(segments: readonly MessageSegment[]): PlainLine[] {
     }
     if (seg.name === PROJECT_BRIEF_TAG) {
       lines.push({ label: "brief›", text: seg.body.trim(), tone: "tag" });
+      continue;
+    }
+    if (seg.name === PROJECT_NEWS_TAG) {
+      for (const headline of newsHeadlines(seg.body)) lines.push({ label: "news›", text: headline, tone: "machine" });
       continue;
     }
     lines.push({ label: `${seg.name}${seg.attrs ? ` ${seg.attrs}` : ""}›`, text: seg.body.trim(), tone: "tag" });

@@ -20,6 +20,8 @@ import {
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
+import { showOpenAsks } from "./crew/asks.ts";
+import { initCrewNews } from "./crew/news.ts";
 import { initCrewQueue } from "./crew/queue.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -619,6 +621,8 @@ export async function runDaemon(): Promise<void> {
   markBootReady();
   // Every run of the last session is known by now, so the lines of the projects can move (crew/queue.ts).
   void initCrewQueue().catch((err) => daemonLog(`could not pick up the project queues: ${err instanceof Error ? err.message : String(err)}`));
+  // Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).
+  void showOpenAsks().then(initCrewNews).catch((err) => daemonLog(`could not pick up the project orchestrators: ${err instanceof Error ? err.message : String(err)}`));
   // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
   releaseBootLimitSettlements();
 

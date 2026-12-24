@@ -12,6 +12,7 @@
 // `data-evid` DOM attribute is keyed on too.
 import { formatHarnessSwapNotice, isHarnessStackContinuation, parseHarnessSwapNotice } from "../../shared/harness-stack.ts";
 import { HARNESS_SWAP_STATUS_PREFIX, isInternalStatusSentinel, type RunEventStream } from "../../shared/types.ts";
+import { CREW_TASK_STATUS_PREFIX, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
 import { isImageSourceMetaBreadcrumb } from "../../shared/attachments.ts";
 import { normalizeDeliveredUserText } from "../../shared/user-message.ts";
 import { isHiddenToolEvent } from "../../shared/tool-visibility.ts";
@@ -110,6 +111,9 @@ export function searchableEventText(
         // search must index what is actually rendered, not just the sentence.
         return notice ? `${formatHarnessSwapNotice(notice)} (${notice.position}/${notice.count})` : null;
       }
+      // The card of a task the orchestrator prepared: its title is what the
+      // line itself holds of it.
+      if (data.startsWith(CREW_TASK_STATUS_PREFIX)) return parseCrewTaskNotice(data)?.title ?? null;
       // Claude's synthetic "[Image: source: <path>]" breadcrumbs are
       // suppressed by the log renderer (`renderEvent` in RunPanel returns no
       // block for them — the attachment shows as a thumbnail chip on the user

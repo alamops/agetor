@@ -357,6 +357,7 @@ import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profil
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
+import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead, type LeadChoice } from "./crew/lead.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
@@ -8757,6 +8758,15 @@ export function startApiServer(
             if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
             if (!sent.ok) return json({ error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
             return json({ ok: true }, { headers: corsHeaders(req) });
+          }
+          if (pending && pending.source === "crew") {
+            // A question of a project's orchestrator: the answer is saved and goes out as a message (crew/asks.ts).
+            const problem = body.skip === true ? null : answersProblem(pending.questions, sanitised);
+            if (problem) return json({ error: problem }, { status: 400, headers: corsHeaders(req) });
+            const answer = body.skip === true
+              ? { skipped: true as const }
+              : { answers: sanitised.map((a) => ({ selected: a.selected, ...(a.custom?.trim() ? { custom: a.custom.trim() } : {}) })) };
+            return json({ ok: (await answerCrewAsk(req.params.id, answer)) !== null }, { headers: corsHeaders(req) });
           }
           if (pending && pending.source === "antigravity") {
             // An ACP elicitation form: the answer body is the OpenCode one, and

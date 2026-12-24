@@ -68,7 +68,7 @@ import {
   opencodePermissionOptionBlocked,
 } from "@/lib/opencode-interactions";
 import { cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues, cursorAskToolFooter } from "../../../shared/cursor-ask.ts";
-import { askDraftAnswered, askTextPlaceholder, toggleAskPick, type AskDraft } from "../../../shared/ask-draft.ts";
+import { askCanBeSkipped, askDraftAnswered, askTextPlaceholder, toggleAskPick, type AskDraft } from "../../../shared/ask-draft.ts";
 import { foldToolUseRevisions, supersededToolUseIndexes } from "../../../shared/tool-use-revisions.ts";
 import { isMacPlatform } from "@/lib/platform";
 import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut, PROJECT_CHAT_SELECTOR } from "@/lib/find-shortcut";
@@ -240,14 +240,15 @@ import { deriveTodoProgress, type TodoProgress } from "@/lib/todo-progress";
 import { TodoProgressCard } from "./TodoProgressCard";
 import { PlanDialog, PlanStatusBadge } from "./PlanDialog";
 import { ASSISTANT_MD_COMPONENTS, ExternalLink, MD_URL_TRANSFORM, MdImageScopeContext, EMPTY_MD_IMAGE_SCOPE, type MdImageScope } from "./md-components";
-import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
+import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, ProjectNewsBlock, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
 import { CompactionSummaryBlock } from "./CompactionSummaryBlock";
 import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue } from "@/components/handoff/handoff-context";
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
 import type { Crew } from "../../../shared/crew.ts";
-import { crewFileScopes, isCrewLeadKind } from "../../../shared/crew-lead.ts";
+import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
+import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
 
@@ -3216,6 +3217,10 @@ function RunPanelBody({
     return () => document.removeEventListener("keydown", onKey);
   }, [searchOpen, closeSearch, inChat, open]);
 
+  /** The cards a turn waits for. A question of a project's orchestrator holds
+   *  nothing up: it works on, and the user can write to it. */
+  const holdingCards = interactions.filter((it) => !(it.kind === "ask_questions" && it.source === "crew")).length;
+
   /** Indicator mode for the bottom-pinned heartbeat. A follow-up sent while
    *  the agent is working is folded into the active run (the backend pastes it
    *  into the live session — no new run row), so there's only ever one
@@ -3229,9 +3234,9 @@ function RunPanelBody({
       const s = subagentList.find((x) => x.id === activeStream);
       return s?.status === "running" ? "active" : "off";
     }
-    if (interactions.length > 0) return "off";
+    if (holdingCards > 0) return "off";
     return runs.some((r) => r.status === "running") ? "active" : "off";
-  }, [activeStream, subagentList, interactions.length, runs]);
+  }, [activeStream, subagentList, holdingCards, runs]);
 
   /** Summary for the "Holding in running" line on the Main stream: the turn
    *  itself has resolved (no run is `running`, no interaction card is up) but
@@ -3245,7 +3250,7 @@ function RunPanelBody({
   const holdSummary = useMemo(() => {
     if (activeStream !== "main") return null;
     if (task.column !== "running") return null;
-    if (interactions.length > 0) return null;
+    if (holdingCards > 0) return null;
     if (runs.some((r) => r.status === "running")) return null;
     if (!anySubagentRunning(subagentList)) return null;
     const running = subagentList.filter((s) => s.status === "running");
@@ -3267,7 +3272,7 @@ function RunPanelBody({
     if (workflows > 0) parts.push(`${workflows} workflow${workflows > 1 ? "s" : ""}`);
     if (agents > 0) parts.push(`${agents} agent${agents > 1 ? "s" : ""}`);
     return parts.length > 0 ? `Holding in running — ${parts.join(" · ")} still active` : null;
-  }, [activeStream, task.column, interactions.length, runs, subagentList]);
+  }, [activeStream, task.column, holdingCards, runs, subagentList]);
 
   // The run-status RunEventList uses to gate its bottom heartbeat. On a
   // background-agent tab this must reflect THAT subagent's status, not the main
@@ -3359,8 +3364,8 @@ function RunPanelBody({
   // message typed while a card is open in the queue, shows it as queued and
   // sends it once the card is answered (`sdkSendGate` → "card"), so Send stays
   // open for it and `claudeCardOpen` only changes the placeholder.
-  const claudeCardOpen = interactions.length > 0 && kind === "claude-code";
-  const modalPending = cardBlocksSend(kind, interactions.length);
+  const claudeCardOpen = holdingCards > 0 && kind === "claude-code";
+  const modalPending = cardBlocksSend(kind, holdingCards);
 
   const [input, setInput] = useState("");
   const [sendRefs, setSendRefs] = useState<TaskReference[]>([]);
@@ -5448,7 +5453,7 @@ function RunPanelBody({
   const panelStatus = taskPanelStatus({
     column: task.column,
     archived,
-    pendingInteractions: interactions.length,
+    pendingInteractions: canControl ? holdingCards : interactions.length,
     canControl,
     queued: task.crewQueuedAt != null,
     latestRun,
@@ -8204,12 +8209,15 @@ const RunEventList = memo(function RunEventList({
     };
     const renderEvent = (e: RunEvent, key: string, evid: number): React.ReactNode[] => {
       switch (e.stream) {
-        case "user":
+        case "user": {
           // A harness-stack continuation prompt is Agetor's own hidden send,
           // not the user's words. Normalize first: claude's JSONL twin of the
           // pasted prompt is `<pasted_content>`-wrapped, so only an exact raw
           // check would leak the hidden prompt as a visible bubble.
-          if (isHarnessStackContinuation(normalizeDeliveredUserText(e.data))) return [];
+          const said = normalizeDeliveredUserText(e.data);
+          if (isHarnessStackContinuation(said)) return [];
+          const news = projectNewsBody(said);
+          if (news !== null) return [wrap(key, evid, <ProjectNewsBlock body={news} />)];
           return [
             wrap(
               key,
@@ -8218,6 +8226,7 @@ const RunEventList = memo(function RunEventList({
               stickyUserMessages ? "sticky top-0 z-10" : undefined,
             ),
           ];
+        }
         case "assistant": {
           // A primitive (`"used" | "not-used" | null`), so `AssistantBlock`'s
           // `memo` holds across renders.
@@ -8301,6 +8310,10 @@ const RunEventList = memo(function RunEventList({
               ),
             ];
           }
+          if (e.data.startsWith(CREW_TASK_STATUS_PREFIX)) {
+            const notice = parseCrewTaskNotice(e.data);
+            return notice ? [wrap(key, evid, <ChatTaskCard notice={notice} />)] : [];
+          }
           if (isInternalStatusSentinel(e.data)) return [];
           return [wrap(key, evid, <StatusDivider text={e.data} />)];
         case "stderr":
@@ -8351,7 +8364,8 @@ const RunEventList = memo(function RunEventList({
         const e = normalised[i]!;
         const key = stableEventKey(e);
         const before = (interactionByIndex.get(i) ?? []).map(renderInteraction);
-        if (e.stream === "user") {
+        // News heads no section: what the user asked last stays in view.
+        if (e.stream === "user" && projectNewsBody(normalizeDeliveredUserText(e.data)) === null) {
           items.push({ kind: "turn", key, header: renderEvent(e, key, i)[0] ?? null, before });
         } else {
           items.push({ kind: "body", key, nodes: [...before, ...renderEvent(e, key, i)] });
@@ -10706,6 +10720,12 @@ function TaskDetails({
               </>
             )}
 
+            {task.crewReason && (
+              <>
+                <dt className="text-muted-foreground">Prepared because</dt>
+                <dd className="[overflow-wrap:anywhere]" data-testid="task-details-reason">{task.crewReason}</dd>
+              </>
+            )}
             <dt className="text-muted-foreground">Repository or folder</dt>
             <dd className="min-w-0 truncate font-mono" title={task.workdir}>
               {abbreviateHome(task.workdir, homeDir)}
@@ -11237,7 +11257,9 @@ export function AskQuestionsCard({
   }, [req.id, req.questions, req.source, req.allowReason, opencode]);
 
   const cursor = req.source === "cursor";
-  const agentName = form ? formAgent : cursor ? "Cursor" : "Claude";
+  const lead = req.source === "crew";
+  const canSkip = askCanBeSkipped(req.source);
+  const agentName = form ? formAgent : cursor ? "Cursor" : lead ? "the orchestrator" : "Claude";
 
   // Every question needs a pick, or text where the question takes text, before
   // Review or submit.
@@ -11288,7 +11310,7 @@ export function AskQuestionsCard({
       // The server validates an answer against the questions it registered
       // (an unknown option, text on a field that takes none, an empty answer).
       // The card stays up so the user can fix it.
-      if (e instanceof ApiError && e.status === 400 && (form || cursor)) {
+      if (e instanceof ApiError && e.status === 400 && canSkip) {
         toast.error(e.message || `${agentName} could not accept this answer`);
         return;
       }
@@ -11306,13 +11328,13 @@ export function AskQuestionsCard({
   };
 
   const skipNow = async () => {
-    if (submitting || (req.source !== "cursor" && !form)) return;
+    if (submitting || !canSkip) return;
     setSubmitting(true);
     try {
       // Only an OpenCode card carries a reason; empty sends no text at all (the
       // route refuses one on an Antigravity card).
       const res = await api.skipAskQuestions(req.id, opencode ? skipReason : undefined);
-      if (!res.ok) toast.error(`Skip didn't reach ${form ? formAgent : "Cursor"}`);
+      if (!res.ok) toast.error(`Skip didn't reach ${agentName}`);
       onResolved(req.id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -11341,7 +11363,9 @@ export function AskQuestionsCard({
       ? `${formAgent} is asking`
       : cursor
         ? cursorAskCardHeading(req.delivery, req.followupCause)
-        : "Claude is asking";
+        : lead
+          ? "The orchestrator is asking"
+          : "Claude is asking";
 
   const displayPick = (qi: number, key: string): string =>
     askPickLabel(req.source, req.questions[qi]?.options ?? [], key);
@@ -11391,7 +11415,7 @@ export function AskQuestionsCard({
               <Button variant="ghost" size="sm" onClick={() => setPhase("answer")} disabled={submitting}>
                 ← Back
               </Button>
-              {cursor && (
+              {canSkip && !form && (
                 <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
                   Skip
                 </Button>
@@ -11483,7 +11507,7 @@ export function AskQuestionsCard({
             </div>
           )}
           <div className="mt-3 flex items-center justify-between">
-            {cursor || form ? (
+            {canSkip ? (
               <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
                 Skip
               </Button>

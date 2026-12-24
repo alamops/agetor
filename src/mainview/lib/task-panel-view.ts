@@ -141,10 +141,14 @@ export function gitStateLines(status: Pick<TaskGitStatus, "ignored" | "hasChange
 
 /** What a pending card asks of the person, for the "Waiting for you" bar. */
 export function interactionAsk(
-  items: readonly ({ kind: "ask_questions" } | { kind: "tmux_prompt"; paneText: string } | { kind: "fx_permission" })[],
+  items: readonly ({ kind: "ask_questions"; source?: string } | { kind: "tmux_prompt"; paneText: string } | { kind: "fx_permission" })[],
   isPlanPrompt: (paneText: string) => boolean,
 ): string {
   if (items.length === 0) return "";
+  // Nothing waits for one of these, so it isn't "waiting on" anybody.
+  if (items.every((it) => it.kind === "ask_questions" && it.source === "crew")) {
+    return items.length > 1 ? `The orchestrator asked you ${items.length} questions` : "The orchestrator asked you something";
+  }
   if (items.length > 1) return `The agent is waiting on ${items.length} answers from you`;
   const it = items[0]!;
   switch (it.kind) {

@@ -1135,6 +1135,27 @@ export async function fetchBranch(dir: string, branch: string): Promise<{ ok: bo
 }
 
 /**
+ * The ref a task starts from when it should start from what the team has, not
+ * from what the user has checked out: `branch` (null: the default branch) as
+ * `origin` has it now. Without a remote, or when it can't be reached, it is
+ * the copy this computer has, and `note` says so.
+ */
+export async function freshBase(dir: string, branch: string | null): Promise<{ ref: string; note: string | null }> {
+  const root = (await repoRoot(dir)) ?? dir;
+  const name = branch?.trim().replace(/^origin\//, "") || (await resolveDefaultBranchName(root));
+  if (!name) return { ref: "HEAD", note: "its default branch isn't known, so the task starts from the branch it has checked out" };
+  if (!(await git(["remote", "get-url", "origin"], root)).ok) {
+    return { ref: name, note: `it has no remote, so the task starts from the local ${name}` };
+  }
+  const fetched = await fetchBranch(root, name);
+  const tracked = await resolveRef(root, `refs/remotes/origin/${name}`);
+  return {
+    ref: tracked ? `origin/${name}` : name,
+    note: fetched.ok ? null : `${name} could not be fetched, so the task starts from the copy this computer has`,
+  };
+}
+
+/**
  * Fast-forward a single local `branch` in the repo containing `dir` to its
  * upstream. Always fast-forward-only, so a pull never creates a merge commit or
  * leaves conflicts in the user's repo — a diverged branch fails with a clear

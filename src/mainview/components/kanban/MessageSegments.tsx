@@ -40,7 +40,7 @@ import {
   type TagSegment,
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
-import { PROJECT_BRIEF_TAG } from "../../../shared/crew-lead.ts";
+import { newsHeadlines, PROJECT_BRIEF_TAG } from "../../../shared/crew-lead.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -267,6 +267,29 @@ export function AgentInstructionsBlock({ body, brief = false }: { body: string; 
           </ReactMarkdown>
         </div>
       )}
+    </div>
+  );
+}
+
+/** What an orchestrator was told by itself: a line for each thing that happened,
+ *  and the message as it was sent behind a fold. */
+export function ProjectNewsBlock({ body }: { body: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div data-testid="project-news-block" data-state={open ? "expanded" : "collapsed"} className="my-1 rounded-md border border-border bg-muted/30">
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        title="What the orchestrator was sent"
+        className="flex w-full items-start gap-1.5 px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted/40"
+      >
+        <ChevronRight className={cn("mt-0.5 size-3 shrink-0 transition-transform", open && "rotate-90")} aria-hidden />
+        <span className="flex min-w-0 flex-col gap-0.5">
+          {newsHeadlines(body).map((headline, i) => <span key={i} className="[overflow-wrap:anywhere]">{headline}</span>)}
+        </span>
+      </button>
+      {open && <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t border-border px-2 py-1.5 font-mono text-2xs text-muted-foreground">{body.trim()}</pre>}
     </div>
   );
 }

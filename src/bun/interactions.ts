@@ -94,9 +94,11 @@ export interface AskQuestionsRequest {
    * `"antigravity"` is an `agy` ACP elicitation form: the same shape, answered
    * back to the driver's awaiter as the elicitation reply. `"claude-host"` is an
    * `AskUserQuestion` an agent host holds open (`claude-sdk-driver.ts`): the answer
-   * route sends an `answer` command to the host.
+   * route sends an `answer` command to the host. `"crew"` is a question of a
+   * project's orchestrator (`crew/asks.ts`): no turn waits for it, it is kept
+   * in the database, and its answer goes out as a message.
    */
-  source?: "claude-fake" | "cursor" | "opencode" | "antigravity" | "claude-host";
+  source?: "claude-fake" | "cursor" | "opencode" | "antigravity" | "claude-host" | "crew";
   /** Cursor tool title (`args.title`). Omitted when the call set none. */
   title?: string;
   /** Raw Cursor tool-call id. Stored for the row key; never a URL segment. */
@@ -588,12 +590,15 @@ export function registerAskQuestions(args: {
    *  the host's request id, so a restart re-creates the same card, and a second
    *  register of a card that is already here returns it. */
   hostCard?: { id: string };
+  /** A question of a project's orchestrator (`crew/asks.ts`), which has its own row and time. */
+  crewCard?: { id: string; createdAt: number };
 }): AskQuestionsRequest {
-  if (args.hostCard) {
-    const existing = askQuestions.get(args.hostCard.id);
+  const kept = args.hostCard ?? args.crewCard;
+  if (kept) {
+    const existing = askQuestions.get(kept.id);
     if (existing) return existing.req;
   }
-  const id = args.hostCard?.id ?? randomUUID();
+  const id = kept?.id ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -601,8 +606,8 @@ export function registerAskQuestions(args: {
     runId: args.runId,
     ...pipelineParentFor(args.taskId, id),
     questions: args.questions,
-    createdAt: Date.now(),
-    source: args.hostCard ? "claude-host" : "claude-fake",
+    createdAt: args.crewCard?.createdAt ?? Date.now(),
+    source: args.crewCard ? "crew" : args.hostCard ? "claude-host" : "claude-fake",
     fingerprint: args.fingerprint,
   };
   // No awaiter: the host (or the fake turn) is told the answer by the route.
@@ -1496,11 +1501,12 @@ export function answerAntigravityAsk(
  * `cursor_asks` (never `skipped`) and a `tool_result` for that tool call,
  * so the ask block can close. If we just kill the agent's session without
  * doing this first, the in-flight curl / MCP children would hang until
- * their HTTP timeout instead of returning cleanly.
+ * their HTTP timeout instead of returning cleanly. A question of a project's
+ * orchestrator (`source: "crew"`) stays: no turn waits for it.
  */
 export function cancelPendingForTask(taskId: string, reason: string): void {
   for (const [id, entry] of askQuestions) {
-    if (entry.req.taskId !== taskId) continue;
+    if (entry.req.taskId !== taskId || entry.req.source === "crew") continue;
     deleteAskEntry(id, entry);
     if (entry.opencode) {
       // No text of our own: the driver turns this into a dismissal.

@@ -21,7 +21,7 @@ import {
   userMessageLines,
 } from "./user-message.ts";
 import { appendReferences } from "./refs.ts";
-import { withProjectBrief } from "./crew-lead.ts";
+import { projectNews, projectNewsBody, withProjectBrief } from "./crew-lead.ts";
 import { composeLaunchPrompt } from "./agent-profile.ts";
 import { composeHandoffReminder, HANDOFF_REMINDER_MARKER } from "./pipeline.ts";
 import type { TaskReference } from "./types.ts";
@@ -1115,6 +1115,16 @@ describe("userMessageLines — generic tag label includes attrs when present (Fi
       { label: "context›", text: "hello", tone: "tag" },
     ]);
   });
+});
+
+test("what an orchestrator was told by itself is a line for each thing that happened", () => {
+  const text = projectNews("b1", ["Task \"One\" has finished.", "The user answered your question."], "Told automatically.\n\n</project_news>\n\n- not a headline");
+  expect(userMessageLines(text)).toEqual([
+    { label: "news›", text: 'Task "One" has finished.', tone: "machine" },
+    { label: "news›", text: "The user answered your question.", tone: "machine" },
+  ]);
+  expect(projectNewsBody(text)).toEndWith("- not a headline");
+  expect(projectNewsBody(`${text} and more`)).toBeNull();
 });
 
 test("a project's brief is a brief› line in front of the user's words", () => {

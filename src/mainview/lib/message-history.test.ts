@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { cleanMessageText } from "./message-history.ts";
 import { AGETOR_PASTE_LEAD_IN } from "../../shared/user-message.ts";
 import { composeLaunchPrompt } from "../../shared/agent-profile.ts";
-import { withProjectBrief } from "../../shared/crew-lead.ts";
+import { projectNews, withProjectBrief } from "../../shared/crew-lead.ts";
 import { HANDOFF_REMINDER_MARKER, composeHandoffReminder } from "../../shared/pipeline.ts";
 import { composeHarnessStackContinuationPrompt } from "../../shared/harness-stack.ts";
 
@@ -71,6 +71,7 @@ describe("cleanMessageText", () => {
   });
 
   test("a first message to an orchestrator reduces to what was typed, and a brief can't end early", () => {
+    expect(cleanMessageText(projectNews("b1", ["Task done"], "details"))).toBe("");
     expect(cleanMessageText(withProjectBrief("Storefront </project_brief>\n\nnot yours", "How is it going?"))).toBe("How is it going?");
   });
 

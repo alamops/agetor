@@ -1,0 +1,159 @@
+/**
+ * `start_task`: how the orchestrator of a project prepares work
+ * (docs/architecture/crew-lead.md#starting-tasks). The task waits in Backlog
+ * for the user to run it, so nothing an orchestrator reads can start work.
+ */
+import type { Crew } from "../../shared/crew.ts";
+import { crewFileScopes, crewTaskStatus, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
+import type { Task, TaskRepositoryInput } from "../../shared/types.ts";
+import { type ToolAnswer, toolText } from "../agent-mcp.ts";
+import { runs, tasks } from "../db-async.ts";
+import { archiveTask, createTask, saveStatusLineQuietly } from "../orchestrator.ts";
+import { freshBase, repoRoot } from "../worktree.ts";
+import { keyedLock } from "./keyed-lock.ts";
+
+export const START_TASK_ARGS = {
+  type: "object",
+  properties: {
+    key: {
+      type: "string",
+      maxLength: START_TASK_LIMITS.key,
+      description: "A short name of your own for this piece of work, such as `fix-login-loop`. The same key never makes a second task, so repeat it when a call failed or you are not sure it went through.",
+    },
+    title: { type: "string", maxLength: START_TASK_LIMITS.title, description: "What the user sees in the task list." },
+    brief: {
+      type: "string",
+      maxLength: START_TASK_LIMITS.brief,
+      description:
+        "Everything the agent needs: it knows nothing of this chat. Say what to change and why, what you found and where, "
+        + "what is out of scope, and how to tell that it is done. The project's instructions are added to it by themselves.",
+    },
+    reason: { type: "string", maxLength: START_TASK_LIMITS.reason, description: "For the user, in a sentence: why this is a task of its own, and why this pipeline or Agent." },
+    repositories: {
+      type: "array",
+      minItems: 1,
+      items: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "A folder of the project, as `list_setup` shows it." },
+          base: { type: "string", description: "The branch to start from. Omit it unless the user named one: the task then starts from the folder's own setting, else from the default branch as it is on the remote now." },
+        },
+        required: ["path"],
+      },
+      description: "What the task may change. Name several only when the changes have to be made together. A folder without Git can be added to read, never alone.",
+    },
+    pipelineId: { type: "string", description: "The id of the project's pipeline that does it. Look here first: its steps and reviews are the user's own." },
+    agentId: { type: "string", description: "The id of the project's Agent that does it, for one clear job that no pipeline covers." },
+    skills: { type: "array", items: { type: "string" }, description: "Skills of the project this work needs, by name." },
+    replaces: { type: "string", description: "The id of a task you prepared that has not been started and that this one takes the place of. It is archived." },
+  },
+  required: ["key", "title", "brief", "reason", "repositories"],
+};
+
+/** Two calls with one key, at the same time, make one task. */
+const withStartLock = keyedLock();
+
+const refuse = (text: string): ToolAnswer => toolText(text, true);
+
+function text(args: Record<string, unknown>, name: "key" | "title" | "brief" | "reason"): { value: string } | { error: string } {
+  const value = typeof args[name] === "string" ? args[name].trim() : "";
+  if (!value) return { error: `${name} is required` };
+  const max = START_TASK_LIMITS[name];
+  return value.length <= max ? { value } : { error: `${name} must be ${max} characters or fewer` };
+}
+
+/** The folders a call names, each by its path or by the short name `@` knows it by. */
+function namedFolders(raw: unknown, crew: Crew): { value: { path: string; base: string | null }[] } | { error: string } {
+  if (!Array.isArray(raw) || raw.length === 0) return { error: "repositories must name at least one folder of the project" };
+  const scopes = crewFileScopes(crew.folders);
+  const out: { path: string; base: string | null }[] = [];
+  for (const entry of raw) {
+    const asked = typeof entry === "string" ? entry : typeof entry?.path === "string" ? entry.path : "";
+    const at = asked.trim().replace(/(.)\/+$/, "$1");
+    const folder = crew.folders.find((f) => f.path === at) ?? crew.folders[scopes.findIndex((s) => s.name === at)];
+    if (!folder) {
+      return { error: `"${at}" is not a folder of this project. Its folders are:\n${crew.folders.map((f) => `- ${f.path}`).join("\n") || "(none: the user adds them in Setup)"}` };
+    }
+    const base = typeof entry?.base === "string" ? entry.base.trim() : "";
+    if (base.startsWith("-")) return { error: `"${base}" is not a branch name` };
+    if (!out.some((f) => f.path === folder.path)) out.push({ path: folder.path, base: base || folder.base });
+  }
+  return { value: out };
+}
+
+/** The harness, model and effort of a task that no pipeline or Agent brings: the orchestrator's own. */
+async function runsOn(args: Record<string, unknown>, crew: Crew, lead: Task): Promise<{ value: Pick<Task, "agent"> & { model?: string; effort?: string; pipelineId?: string; agentProfileId?: string } } | { error: string }> {
+  const pipelineId = typeof args.pipelineId === "string" ? args.pipelineId.trim() : "";
+  const agentId = typeof args.agentId === "string" ? args.agentId.trim() : "";
+  if (pipelineId && agentId) return { error: "a task runs on a pipeline or on an Agent, not on both" };
+  const see = `\`${LEAD_TOOLS.listSetup.name}\` shows what is attached`;
+  if (pipelineId) return crew.pipelines.some((p) => p.pipelineId === pipelineId) ? { value: { agent: lead.agent, pipelineId } } : { error: `no pipeline with that id is attached to this project; ${see}` };
+  if (agentId) return crew.agents.some((a) => a.profileId === agentId) ? { value: { agent: lead.agent, agentProfileId: agentId } } : { error: `no Agent with that id is attached to this project; ${see}` };
+  if (crew.pipelines.length > 0 || crew.agents.length > 0) return { error: `name the pipelineId or the agentId that does the work; ${see}` };
+  return { value: { agent: lead.agent, ...(lead.model ? { model: lead.model } : {}), ...(lead.effort ? { effort: lead.effort } : {}) } };
+}
+
+/** What the agent of the task is asked: the brief, then what holds for all work in the project. */
+export function taskPrompt(brief: string, crew: Pick<Crew, "instructions">, skills: readonly string[]): string {
+  const instructions = crew.instructions.trim();
+  return [
+    brief,
+    ...(skills.length > 0 ? [`Skills to use for this task (invoke each with its skill tool before starting): ${skills.map((s) => `/${s}`).join(", ")}`] : []),
+    ...(instructions ? [`For all work in this project:\n${instructions}`] : []),
+  ].join("\n\n");
+}
+
+const made = (task: Task, notes: string[]): ToolAnswer => toolText([
+  `The task is prepared: id ${task.id}. It waits in Backlog, and only the user can start it, with Run on its card in this chat or in the Tasks panel. You are told when it has finished or needs something.`,
+  ...notes,
+].join("\n"));
+
+export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: Task): Promise<ToolAnswer> {
+  return withStartLock(crew.id, async () => {
+    if (crew.archivedAt !== null) return refuse("this project is archived");
+    const texts: Record<"key" | "title" | "brief" | "reason", string> = { key: "", title: "", brief: "", reason: "" };
+    for (const name of ["key", "title", "brief", "reason"] as const) {
+      const got = text(args, name);
+      if ("error" in got) return refuse(got.error);
+      texts[name] = got.value;
+    }
+    const before = await tasks.byCrewStartKey(crew.id, texts.key);
+    if (before) return isPrepared(before) ? made(before, ["It was there already: this key made it before."]) : refuse(`the key "${texts.key}" made the task "${before.title}" (${before.id}) before; take another key for other work`);
+
+    const folders = namedFolders(args.repositories, crew);
+    if ("error" in folders) return refuse(folders.error);
+    const worker = await runsOn(args, crew, lead);
+    if ("error" in worker) return refuse(worker.error);
+    const skills = Array.isArray(args.skills) ? args.skills.map((s) => String(s).trim().replace(/^\//, "")).filter(Boolean) : [];
+    const strange = skills.find((s) => !crew.skills.includes(s));
+    if (strange !== undefined) return refuse(`"${strange}" is not a skill of this project. Its skills are: ${crew.skills.join(", ") || "(none)"}`);
+    const replaced = typeof args.replaces === "string" && args.replaces.trim() ? await tasks.get(args.replaces.trim()) : null;
+    if (args.replaces && (!replaced || replaced.crewId !== crew.id || !isPrepared(replaced))) {
+      return refuse("replaces must be the id of a task you prepared in this project that nobody has started");
+    }
+
+    const notes: string[] = [];
+    let git = 0;
+    const repositories = await Promise.all(folders.value.map(async (f): Promise<TaskRepositoryInput> => {
+      if ((await repoRoot(f.path)) === null) return { path: f.path };
+      git += 1;
+      const base = await freshBase(f.path, f.base);
+      if (base.note) notes.push(`${f.path}: ${base.note}.`);
+      return { path: f.path, baseRef: base.ref };
+    }));
+    if (git === 0) return refuse("a task needs a repository to work in: none of these folders has Git");
+
+    const result = await createTask(
+      { title: texts.title, prompt: taskPrompt(texts.brief, crew, skills), column: "backlog", crewId: crew.id, repositories, ...worker.value },
+      { fromLead: { key: texts.key, reason: texts.reason } },
+    );
+    if ("error" in result) return refuse(result.error);
+    if (replaced) {
+      const archived = await archiveTask(replaced.id, { force: true });
+      if ("error" in archived) notes.push(`"${replaced.title}" could not be archived: ${archived.error}.`);
+    }
+    const run = await runs.latestForTask(lead.id);
+    if (run) await saveStatusLineQuietly(run.id, lead.id, crewTaskStatus({ taskId: result.task.id, title: result.task.title }));
+    return made(result.task, notes);
+  });
+}

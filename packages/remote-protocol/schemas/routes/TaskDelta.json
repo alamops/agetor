@@ -203,6 +203,12 @@
             "null"
           ]
         },
+        "crewReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "harnessState": {
           "anyOf": [
             {

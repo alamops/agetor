@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+import { LEAD_TOOLS } from "../shared/crew-lead.ts";
 
 setDefaultTimeout(90_000);
 
@@ -90,7 +91,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   await until("the first turn ends", () => runs.get(sent.runId)?.status === "succeeded");
 
   const [argv] = launches();
-  expect(valueOf(argv!, "--tools")).toBe("Read,Grep,Glob,AskUserQuestion");
+  expect(valueOf(argv!, "--tools")).toBe("Read,Grep,Glob");
   expect(valueOf(argv!, "--permission-mode")).toBe("default");
   expect(valueOf(argv!, "--add-dir")).toBe(shop);
   expect(argv).toContain("--strict-mcp-config");
@@ -98,7 +99,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   const config = JSON.parse(readFileSync(valueOf(argv!, "--mcp-config")!, "utf8")) as { mcpServers: Record<string, { url: string }> };
   expect(Object.keys(config.mcpServers)).toEqual(["project_tools"]);
   expect(config.mcpServers.project_tools!.url).toEndWith(`/mcp/project/${sent.taskId}`);
-  expect(valueOf(argv!, "--allowedTools")).toBe("mcp__project_tools__list_setup,mcp__project_tools__list_tasks,mcp__project_tools__read_task");
+  expect(valueOf(argv!, "--allowedTools")).toBe(Object.values(LEAD_TOOLS).map((t) => `mcp__project_tools__${t.name}`).join(","));
   expect(valueOf(argv!, "--session-id")).toBe(runs.get(sent.runId)!.claudeSessionId!);
 
   // The next message goes into the same session: nothing is launched for it.

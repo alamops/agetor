@@ -1,5 +1,36 @@
 import type { Database } from "bun:sqlite";
 import type { Crew, CrewAgent, CrewFolder, CrewPipeline } from "../../shared/crew.ts";
+import type { AskQuestion } from "../interactions.ts";
+
+/** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
+export type CrewNewsEvent =
+  | { kind: "run-ended"; payload: { runId: string } }
+  | { kind: "pipeline"; payload: { status: "done" | "blocked" | "cancelled" } }
+  | { kind: "review"; payload: { stepId: string; seq: number } }
+  | { kind: "question"; payload: { requestId: string } }
+  | { kind: "start-failed"; payload: { error: string } }
+  | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } };
+
+/** `key` names the event itself: the same one is saved once. */
+export type CrewNewsInput = CrewNewsEvent & { crewId: string; key: string; taskId: string | null };
+export type CrewNews = CrewNewsEvent & { id: number; crewId: string; taskId: string | null; batch: string | null };
+
+export interface CrewAsk {
+  id: string;
+  crewId: string;
+  runId: string;
+  questions: AskQuestion[];
+  createdAt: number;
+  closedAt: number | null;
+}
+
+/** What the user answered: one entry for each question, or that they skipped it. */
+export type CrewAskAnswer = { skipped: true } | { answers: { selected: string[]; custom?: string }[] };
+
+type AskRow = { id: string; crew_id: string; run_id: string; questions: string; created_at: number; closed_at: number | null };
+const toAsk = (r: AskRow): CrewAsk => ({
+  id: r.id, crewId: r.crew_id, runId: r.run_id, questions: JSON.parse(r.questions), createdAt: r.created_at, closedAt: r.closed_at,
+});
 
 type CrewRow = {
   id: string;
@@ -43,6 +74,30 @@ export function makeCrews(conn: Database) {
         .query<{ id: string }, []>(`SELECT DISTINCT crew_id AS id FROM tasks WHERE crew_id IS NOT NULL AND crew_queued_at IS NOT NULL`)
         .all()
         .map((r) => r.id);
+    },
+    /** What a project's orchestrator has not been told yet, oldest first. */
+    owedNews(crewId: string): CrewNews[] {
+      return conn
+        .query<{ id: number; crew_id: string; kind: string; task_id: string | null; payload: string; batch: string | null }, [string]>(
+          `SELECT id, crew_id, kind, task_id, payload, batch FROM crew_events WHERE crew_id = ? AND delivered_at IS NULL ORDER BY id`,
+        )
+        .all(crewId)
+        .map((r) => ({ id: r.id, crewId: r.crew_id, kind: r.kind, taskId: r.task_id, payload: JSON.parse(r.payload), batch: r.batch }) as CrewNews);
+    },
+    /** Ids of the crews with something their orchestrator has not been told. */
+    owing(): string[] {
+      return conn.query<{ id: string }, []>(`SELECT DISTINCT crew_id AS id FROM crew_events WHERE delivered_at IS NULL`).all().map((r) => r.id);
+    },
+    ask(id: string): CrewAsk | null {
+      const row = conn.query<AskRow, [string]>(`SELECT * FROM crew_asks WHERE id = ?`).get(id);
+      return row ? toAsk(row) : null;
+    },
+    /** The open questions of one project, or of every one that isn't archived. */
+    openAsks(crewId?: string): CrewAsk[] {
+      const rows = crewId === undefined
+        ? conn.query<AskRow, []>(`SELECT a.* FROM crew_asks a JOIN crews c ON c.id = a.crew_id WHERE a.closed_at IS NULL AND c.archived_at IS NULL ORDER BY a.created_at`).all()
+        : conn.query<AskRow, [string]>(`SELECT * FROM crew_asks WHERE crew_id = ? AND closed_at IS NULL ORDER BY created_at`).all(crewId);
+      return rows.map(toAsk);
     },
   };
 }

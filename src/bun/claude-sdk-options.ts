@@ -228,7 +228,7 @@ export interface BuildClaudeLaunchInput {
 
 /** The built-in tools of a project's orchestrator (docs/architecture/crew-lead.md). None of them writes, runs a command
  *  or reaches the network. */
-export const CREW_LEAD_CLAUDE_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "AskUserQuestion"];
+export const CREW_LEAD_CLAUDE_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
 const EFFORT_ENV_KEY = "CLAUDE_CODE_EFFORT_LEVEL";

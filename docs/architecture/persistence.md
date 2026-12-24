@@ -241,6 +241,8 @@ history should clean up after itself). Model:
 
 `111_crew_lead.sql` adds `crew_lead_of` to `tasks`, the project this task is the orchestrator of ([crew-lead.md](crew-lead.md)), with a unique index over the rows that have one. Server-managed, written only at insert. Additive. An older Agetor ignores it and shows the orchestrator as an ordinary task.
 
+`112_crew_work.sql` adds what an orchestrator does with tasks ([crew-lead.md](crew-lead.md#starting-tasks)): `crew_reason` and `crew_start_key` on `tasks`, both server-managed and written only at insert, with a unique index over `(crew_id, crew_start_key)`; `crew_events`, what the orchestrator has to be told; and `crew_asks`, its questions. The rows of both tables go with their project. Additive.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

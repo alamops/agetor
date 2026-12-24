@@ -34,7 +34,8 @@
         "cursor",
         "opencode",
         "antigravity",
-        "claude-host"
+        "claude-host",
+        "crew"
       ]
     },
     "title": {
