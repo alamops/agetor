@@ -6,8 +6,8 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, openSettingsGeneral, registerGitProject, selectProject } from "./helpers";
-import { expandLaunch, harnessPicker, newTaskPanel } from "./launch-helpers";
+import { gotoApp, injectSseFrame, installSseInjector, openSettingsGeneral, registerGitProject, selectProject } from "./helpers";
+import { closeNewTask, openNewTask, expandLaunch, harnessPicker, newTaskPanel } from "./launch-helpers";
 import { startGitHubStub, type GitHubStub } from "./github-stub";
 import { DICTATION_MODELS, type DictationModelId } from "../src/shared/dictation.ts";
 import {
@@ -269,7 +269,7 @@ function runPanel(page: Page): Locator {
 }
 
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 /** Opens a task from the board and waits for the panel's open transition. */
@@ -330,7 +330,6 @@ async function chordModifier(page: Page): Promise<"Meta" | "Control"> {
 async function openApp(page: Page, backend: E2EBackend): Promise<void> {
   await installFakeMic(page);
   await gotoApp(page, backend.bootBase);
-  await expect(micOf(promptField(page))).toBeVisible({ timeout: CONVERGE });
 }
 
 async function openDictationSettings(page: Page): Promise<Locator> {
@@ -358,6 +357,7 @@ test.afterEach(async ({ request, backend }) => {
 test.describe("setup and download", () => {
   test("S1: the first mic click offers the models, downloads nothing and never opens the microphone", async ({ page, backend, fakeHuggingFace }) => {
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await micOf(field).click();
 
@@ -388,6 +388,7 @@ test.describe("setup and download", () => {
     // The backend is worker-scoped: earlier specs leave their tasks on it (R-M9). Only a task THIS test makes counts.
     const tasksBefore = await taskCount(request, backend);
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await micOf(field).click();
     const setup = page.getByTestId("dictation-setup");
@@ -456,6 +457,7 @@ test.describe("setup and download", () => {
   test("R2-S7: a 503 in the middle of the download is asked again, and the download completes with the same window fetched twice", async ({ page, backend, fakeHuggingFace }) => {
     test.setTimeout(240_000);
     await openApp(page, backend);
+    await openNewTask(page);
     await micOf(promptField(page)).click();
     const setup = page.getByTestId("dictation-setup");
     await expect(setup).toBeVisible({ timeout: CONVERGE });
@@ -484,6 +486,7 @@ test.describe("setup and download", () => {
   test("a paused download: Discard asks first, Keep backs out, and only the confirmation removes it (R-N3)", async ({ page, backend }) => {
     plantPartial(backend, "small", 12 * 1024 * 1024);
     await openApp(page, backend);
+    await openNewTask(page);
     await micOf(promptField(page)).click();
     const setup = page.getByTestId("dictation-setup");
     await expect(setup).toBeVisible({ timeout: CONVERGE });
@@ -511,6 +514,7 @@ test.describe("setup and download", () => {
     const before = small.bytes - 24 * 1024 * 1024;
     plantPartial(backend, "small", before);
     await openApp(page, backend);
+    await openNewTask(page);
     await micOf(promptField(page)).click();
     const setup = page.getByTestId("dictation-setup");
     const row = setup.getByTestId("dictation-model-small");
@@ -542,6 +546,7 @@ test.describe("setup and download", () => {
     plantModel(backend, "turbo");
     const file = path.join(backend.dictation.modelsDir, turbo.file);
     await openApp(page, backend);
+    await openNewTask(page);
     const dialog = await openDictationSettings(page);
     const row = dialog.getByTestId("dictation-model-turbo");
     await expect(row).toHaveAttribute("data-state", "ready", { timeout: CONVERGE });
@@ -599,6 +604,7 @@ test.describe("recording", () => {
     setHelper(backend, { text: "and then the tests" });
     await makeHelperCold(request, backend);
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("Fix the bug");
     await field.focus();
@@ -635,6 +641,7 @@ test.describe("recording", () => {
   test("S3 hold: pressing and holding past half a second records until release, with no second click", async ({ page, backend }) => {
     setHelper(backend, { text: "held in one go" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     const mic = micOf(field);
@@ -657,6 +664,7 @@ test.describe("recording", () => {
   test("R-M3: the pointer crossing the mic while Cmd+D is held does not end the recording", async ({ page, backend }) => {
     setHelper(backend, { text: "the chord was held the whole time" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     const mod = await chordModifier(page);
@@ -669,9 +677,9 @@ test.describe("recording", () => {
     await page.waitForTimeout(700);
     await page.mouse.move(2, 2);
     // The release of a press this button never saw would have stopped the recording by now (before the fix: at once).
+    // (No count of transcribe requests: past a second of audio the live transcript has sent one.)
     await page.waitForTimeout(400);
     await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
-    expect(transcribeRequests(backend)).toHaveLength(0);
 
     await page.keyboard.up("d");
     await page.keyboard.up(mod);
@@ -682,6 +690,7 @@ test.describe("recording", () => {
   test("S3 keys, tap: Cmd+D starts and Cmd+D again stops (Ctrl where the app sniffs a non-Mac platform)", async ({ page, backend }) => {
     setHelper(backend, { text: "by the keyboard" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     const mod = await chordModifier(page);
@@ -699,6 +708,7 @@ test.describe("recording", () => {
   test("S3 keys, hold: holding Cmd+D past half a second records until the keys are released", async ({ page, backend }) => {
     setHelper(backend, { text: "held on the keys" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     const mod = await chordModifier(page);
@@ -717,6 +727,7 @@ test.describe("recording", () => {
 
   test("S3 keys: Cmd+D outside a dictated field does nothing, and Shift or Alt with it do nothing either", async ({ page, backend }) => {
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     const mod = await chordModifier(page);
 
@@ -744,6 +755,7 @@ test.describe("recording", () => {
     test(`the mic works without a pointer: ${how} starts, the same again stops, and the words land`, async ({ page, backend }) => {
       setHelper(backend, { text: "no pointer needed" });
       await openApp(page, backend);
+      await openNewTask(page);
       const field = promptField(page);
       await field.fill("Typed.");
       await expect(field).toHaveValue("Typed.");
@@ -770,7 +782,7 @@ test.describe("recording", () => {
     });
   }
 
-  test("the board search dictates in its own style and filters the board, as typing does", async ({ page, request, backend }) => {
+  test("the task search dictates in its own style and filters the tasks, as typing does", async ({ page, request, backend }) => {
     const tag = randomUUID().slice(0, 8);
     await createTask(request, backend, `zebra ${tag}`);
     await createTask(request, backend, `walrus ${tag}`);
@@ -778,6 +790,7 @@ test.describe("recording", () => {
     await openApp(page, backend);
     await expect(taskCard(page, `zebra ${tag}`)).toBeVisible({ timeout: CONVERGE });
     await expect(taskCard(page, `walrus ${tag}`)).toBeVisible();
+    await page.getByTestId("tasks-search-toggle").click();
     const search = page.getByLabel("Search tasks");
     await search.focus();
     await startTap(search);
@@ -791,6 +804,7 @@ test.describe("recording", () => {
   test("a title field dictates in its own style: one line, and no final full stop", async ({ page, backend }) => {
     setHelper(backend, { text: "Refactor the parser." });
     await openApp(page, backend);
+    await openNewTask(page);
     const title = titleField(page);
     await title.focus();
     const mod = await chordModifier(page);
@@ -805,6 +819,7 @@ test.describe("recording", () => {
   test("no speech: the field stays as it was and a notice says nothing was heard", async ({ page, backend }) => {
     setHelper(backend, { noSpeech: true });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("keep this");
     await field.focus();
@@ -821,6 +836,7 @@ test.describe("recording", () => {
   test("the helper failing keeps the audio behind Try again, and Try again delivers the text", async ({ page, backend }) => {
     setHelper(backend, { error: "internal" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
 
@@ -844,6 +860,7 @@ test.describe("recording", () => {
   test("a recording is cut off by Escape: nothing is inserted, nothing is transcribed, the mic is released", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("untouched");
     await field.focus();
@@ -861,6 +878,7 @@ test.describe("recording", () => {
   test("Escape while transcribing cancels the request: the helper is told, nothing is inserted", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear", hold: true });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
 
@@ -925,6 +943,7 @@ test.describe("recording", () => {
 
   test("a denied microphone shows a notice with a button to System Settings, and nothing records", async ({ page, backend }) => {
     await openApp(page, backend);
+    await openNewTask(page);
     await setMicMode(page, "denied");
     const field = promptField(page);
     await field.focus();
@@ -944,6 +963,7 @@ test.describe("recording", () => {
 
   test("a missing microphone shows its own notice", async ({ page, backend }) => {
     await openApp(page, backend);
+    await openNewTask(page);
     await setMicMode(page, "no-device");
     const field = promptField(page);
     await micOf(field).click();
@@ -954,6 +974,7 @@ test.describe("recording", () => {
   test("undo: Cmd+Z right after the text lands removes the whole dictation in one step", async ({ page, backend }) => {
     setHelper(backend, { text: "one undoable insertion" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
 
@@ -1210,6 +1231,7 @@ test.describe("delivery to a task", () => {
     const project = `dictation-launch-${randomUUID().slice(0, 8)}`;
     await registerGitProject(backend, project);
     await openApp(page, backend);
+    await openNewTask(page);
     await selectProject(page, newTaskPanel(page), project);
     const field = promptField(page);
     await newTaskPanel(page).getByPlaceholder(/Short description/).fill("dictated launch");
@@ -1220,6 +1242,9 @@ test.describe("delivery to a task", () => {
     await newTaskPanel(page).getByTestId("launch-backlog").click();
     await expectMicReleased(page);
     await expect.poll(() => taskCount(request, backend), { timeout: CONVERGE }).toBe(before + 1);
+    // Sent, so the form closed; it opens empty.
+    await expect(newTaskPanel(page)).toHaveCount(0);
+    await openNewTask(page);
     await expect(field).toHaveValue("", { timeout: CONVERGE });
     const res = await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) });
     expect(JSON.stringify(await res.json())).toContain(words);
@@ -1262,25 +1287,24 @@ test.describe("fields and settings", () => {
     plantModel(backend, "turbo");
   });
 
-  test("S7: collapsing the New Task panel while it records keeps the text in the saved prompt", async ({ page, backend }) => {
-    setHelper(backend, { text: "kept across the collapse" });
+  test("S7: closing New task while it records keeps the text in the saved prompt", async ({ page, backend }) => {
+    setHelper(backend, { text: "kept across the close" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("Start of the prompt");
     // Under heavy load WebKit's fill right after page load can drop the text before the mic is pressed (R4-N8): the test would then
-    // fail on a box that was empty from the start, not on the collapse.
+    // fail on a box that was empty from the start, not on the close.
     await expect(field).toHaveValue("Start of the prompt");
     await field.focus();
     await startTap(field);
 
-    await page.getByRole("button", { name: "Collapse new task panel" }).click();
-    await expect(field).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Expand new task panel" }).first()).toBeVisible();
+    await closeNewTask(page);
     await expect.poll(() => transcribeRequests(backend).length, { timeout: CONVERGE }).toBe(1);
     await expectMicReleased(page);
 
-    await page.getByRole("button", { name: "Expand new task panel" }).first().click();
-    await expect(promptField(page)).toHaveValue("Start of the prompt kept across the collapse", { timeout: CONVERGE });
+    await openNewTask(page);
+    await expect(promptField(page)).toHaveValue("Start of the prompt kept across the close", { timeout: CONVERGE });
     // No "closed" notice: the text had somewhere to go.
     await expect(notice(page, "field was closed")).toHaveCount(0);
   });
@@ -1288,6 +1312,7 @@ test.describe("fields and settings", () => {
   test("S4: a language and the words set in Settings reach the helper with the recording, the user's words first", async ({ page, backend }) => {
     setHelper(backend, { text: "ola" });
     await openApp(page, backend);
+    await openNewTask(page);
     const dialog = await openDictationSettings(page);
     await dialog.getByTestId("dictation-language-trigger").click();
     await page.getByTestId("dictation-language-search").fill("portug");
@@ -1316,6 +1341,7 @@ test.describe("fields and settings", () => {
 
     // Both are the server's: a reload still sends them.
     await page.reload();
+    await openNewTask(page);
     await expect(micOf(field)).toBeVisible({ timeout: CONVERGE });
     const second = await dictate();
     expect(second.language).toBe("pt");
@@ -1326,6 +1352,7 @@ test.describe("fields and settings", () => {
   test("S7: turning dictation off in Settings removes every mic and makes Cmd+D inert; turning it on brings both back", async ({ page, backend }) => {
     setHelper(backend, { text: "back again" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     const title = titleField(page);
     const mod = await chordModifier(page);
@@ -1352,6 +1379,7 @@ test.describe("fields and settings", () => {
     expect(await micGets(page)).toBe(0);
     // The setting is the server's, so it is still off after a reload.
     await page.reload();
+    await openNewTask(page);
     await expect(page.getByTestId("new-task-panel")).toBeVisible();
     await expect(promptField(page)).toBeVisible();
     await expect(page.getByTestId("dictation-mic")).toHaveCount(0);
@@ -1380,6 +1408,7 @@ test.describe("a model that is gone", () => {
     plantModel(backend, "turbo");
     setHelper(backend, { text: "never delivered" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
@@ -1908,6 +1937,7 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
   test("Settings opened over a recording: Escape closes Settings and the recording goes on; the next Escape cancels it", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("untouched");
     await field.focus();
@@ -1929,14 +1959,19 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
 
   test("the run panel opened over New Task: Escape closes the panel and the recording goes on", async ({ page, request, backend }) => {
     const title = `dictation-escape-panel-${randomUUID().slice(0, 8)}`;
-    await createTask(request, backend, title);
+    const taskId = await createTask(request, backend, title);
     setHelper(backend, { text: "spoken under the panel" });
+    await installSseInjector(page, "/app/events");
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
 
-    await openTask(page, title);
+    // The form covers the cards, so a clicked notification is what opens a task over it.
+    await injectSseFrame(page, "/app/events", { type: "open_task", taskId, ts: Date.now() });
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    await expect(runPanel(page).getByTestId("send-textarea")).toBeVisible({ timeout: CONVERGE });
     await page.keyboard.press("Escape");
     await expect(runPanel(page)).toHaveClass(/translate-x-full/);
     await expectStillRecording(page, field, backend);
@@ -1950,7 +1985,7 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
   test("an open picker in the same form: Escape closes the picker and the recording goes on", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
@@ -2002,6 +2037,7 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
   test("focus in a terminal (an xterm stand-in): the terminal gets Escape, the recording goes on", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
@@ -2039,6 +2075,7 @@ test.describe("R5-M1 an Escape meant for a layer above the dictated field does n
   test("nothing above, and a dialog that holds the field, still cancel (the unchanged rows)", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
@@ -2129,85 +2166,69 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
     await expectMicReleased(page);
   });
 
-  test("row b: the board search box has focus while New Task records: Escape leaves the box, the recording goes on", async ({ page, backend }) => {
-    setHelper(backend, { text: "should never appear" });
+  test("row b: Cmd+F while New task records: the search takes the form's place, and the words are in the form when it opens again", async ({ page, backend }) => {
+    setHelper(backend, { text: "said before the search" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
 
+    await page.keyboard.press(`${await chordModifier(page)}+f`);
     const search = page.getByLabel("Search tasks");
-    await search.focus();
     await expect(search).toBeFocused();
+    await expect(newTaskPanel(page)).toHaveCount(0);
+    await expectMicReleased(page);
     await page.keyboard.press("Escape");
     await expect(search).not.toBeFocused();
-    await expectStillRecording(page, field, backend);
 
-    // Focus is on the page now and nothing else owns the key: the next Escape cancels the recording (positive control).
-    await page.keyboard.press("Escape");
-    await expect(pillOf(field)).toHaveCount(0);
-    await expectMicReleased(page);
+    await openNewTask(page);
+    await expect(field).toHaveValue("said before the search", { timeout: CONVERGE });
   });
 
-  test("row c: the Pipelines page is up, focus is not in a text field: Escape goes back to the board, the recording goes on", async ({ page, backend }) => {
+  test("row c: the task search box has focus while the project's Instructions record: Escape leaves the box, the recording goes on", async ({ page, request, backend }) => {
     setHelper(backend, { text: "should never appear" });
-    await openApp(page, backend);
-    await page.getByTestId("pipelines-button").click();
-    await expect(page.getByTestId("pipelines-back")).toBeVisible();
-    const field = promptField(page);
-    await field.focus();
-    await startTap(field);
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("pipelines-back")).toHaveCount(0);
-    await expectStillRecording(page, field, backend);
-
-    await page.waitForTimeout(400); // the page's exit fade: nothing listens for its Escape while it leaves
-    await page.keyboard.press("Escape");
-    await expect(pillOf(field)).toHaveCount(0);
-    await expectMicReleased(page);
-  });
-
-  test("the same page with focus in the recording field itself: Escape cancels the recording and the page stays", async ({ page, backend }) => {
-    setHelper(backend, { text: "should never appear" });
-    await openApp(page, backend);
-    await page.getByTestId("pipelines-button").click();
-    await expect(page.getByTestId("pipelines-back")).toBeVisible();
-    const field = promptField(page);
-    await field.focus();
-    await startTap(field);
-    await page.keyboard.press("Escape");
-    await expect(pillOf(field)).toHaveCount(0);
-    await expect(page.getByTestId("pipelines-back")).toBeVisible();
-    await expectMicReleased(page);
-  });
-
-  test("row d: the pipeline editor has a step selected while New Task records: Escape deselects the step, the recording goes on", async ({ page, request, backend }) => {
-    setHelper(backend, { text: "should never appear" });
-    const { name, pid } = await makePipeline(request, backend);
-    await openApp(page, backend);
-    await openEditor(page, name);
+    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { name: `crew ${randomUUID()}` } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    const crewId = ((await res.json()) as { id: string }).id;
     try {
-      const editor = page.getByTestId("pipeline-editor");
-      await editor.locator('[data-testid="pipeline-step-node"]').first().click();
-      const panel = editor.getByTestId("pipeline-step-panel");
-      await expect(panel).toHaveCount(1);
-      const field = promptField(page);
+      await openApp(page, backend);
+      const field = page.getByTestId("project-instructions");
       await field.focus();
       await startTap(field);
 
+      await page.getByTestId("tasks-search-toggle").click();
+      const search = page.getByLabel("Search tasks");
+      await search.focus();
+      await expect(search).toBeFocused();
       await page.keyboard.press("Escape");
-      await expect(panel).toHaveCount(0);
+      await expect(search).not.toBeFocused();
       await expectStillRecording(page, field, backend);
 
-      // Nothing selected, nothing above: the next Escape cancels (positive control).
+      // Focus is on the page now and nothing else owns the key: the next Escape cancels the recording (positive control).
       await page.keyboard.press("Escape");
       await expect(pillOf(field)).toHaveCount(0);
       await expectMicReleased(page);
     } finally {
-      await request.delete(`${backend.apiBase}/pipelines/${pid}`, { headers: auth(backend) });
+      await request.delete(`${backend.apiBase}/crews/${crewId}`, { headers: auth(backend) });
     }
+  });
+
+  test("row d: the Pipelines page opens while New task records: the words are in the form after Escape goes back", async ({ page, backend }) => {
+    setHelper(backend, { text: "said before the page" });
+    await openApp(page, backend);
+    await openNewTask(page);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+
+    await page.getByTestId("pipelines-button").click();
+    await expect(page.getByTestId("pipelines-back")).toBeVisible();
+    await expect(newTaskPanel(page)).toHaveCount(0);
+    await expectMicReleased(page);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("pipelines-back")).toHaveCount(0);
+    await expect(field).toHaveValue("said before the page", { timeout: CONVERGE });
   });
 
   test("a recording inside the editor keeps its Escape while a step is selected, and the step stays selected", async ({ page, request, backend }) => {
@@ -2235,6 +2256,7 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
   test("a box with no Escape of its own (the Title box) beside the prompt: Escape cancels the recording", async ({ page, backend }) => {
     setHelper(backend, { text: "should never appear" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.focus();
     await startTap(field);
@@ -2544,6 +2566,7 @@ test.describe("R5-M2 lifting Cmd before D at the end of a Cmd+D hold types nothi
   test("with a word selected: the repeat of D after Cmd is up is swallowed, and the words replace the selection", async ({ page, backend }) => {
     setHelper(backend, { text: "hello" });
     await openApp(page, backend);
+    await openNewTask(page);
     const field = promptField(page);
     await field.fill("keep SELECTED");
     await field.focus();

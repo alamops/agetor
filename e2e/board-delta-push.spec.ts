@@ -218,6 +218,8 @@ test.describe("board delta + push", () => {
     await connected;
     await expect(taskCard(page, archId)).toHaveCount(0);
 
+    await page.getByTestId("tasks-search-toggle").click();
+
     const filter = page.getByTitle("Filter by archive state");
 
     // Active -> All: the very next delta request has no `since` and no
@@ -231,8 +233,7 @@ test.describe("board delta + push", () => {
 
     // Open the archived task, then back to Active: it rides `keep=`, stays
     // listed and its panel stays open.
-    // The archived card is aria-disabled (no drag), so Playwright calls it "not enabled": force the click.
-    await taskCard(page, archId).getByText(`view-arch-${suffix}`, { exact: true }).first().click({ force: true });
+    await taskCard(page, archId).getByText(`view-arch-${suffix}`, { exact: true }).first().click();
     const panel = runPanel(page);
     await expect(panel).toHaveClass(/translate-x-0/);
     mark = urls.length;

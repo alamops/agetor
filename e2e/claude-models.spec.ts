@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { effortField, modelField, newTaskPanel, openMore, type PickerHandle } from "./launch-helpers";
+import { openNewTask, effortField, modelField, newTaskPanel, openMore, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for docs/plans/dynamic-model-catalog.md E1 (acceptance #31, C1,
@@ -60,7 +60,7 @@ async function registerProject(backend: E2EBackend, name: string): Promise<void>
 }
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -93,7 +93,7 @@ test.describe("Claude Code model catalog from the CLI", () => {
       const projectName = `claude-models-e2e-${randomUUID()}`;
       await registerProject(freshBackend, projectName);
       await gotoApp(page, freshBackend.bootBase);
-      const form = newTaskForm(page);
+      const form = await openNewTask(page);
       await selectProject(page, form, projectName);
 
       // CLI order: the model the CLI added leads, Opus 5.5 follows with its
@@ -172,7 +172,7 @@ test.describe("Claude Code model catalog from the CLI", () => {
       const projectName = `claude-models-old-e2e-${randomUUID()}`;
       await registerProject(freshBackend, projectName);
       await gotoApp(page, freshBackend.bootBase);
-      const form = newTaskForm(page);
+      const form = await openNewTask(page);
       await selectProject(page, form, projectName);
       const select = modelSelect(page);
       await select.expectValue("opus-5.5");

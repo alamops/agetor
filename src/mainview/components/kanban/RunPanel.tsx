@@ -202,7 +202,6 @@ import { parseIssueUrl } from "../../../shared/issue-task.ts";
 import { MANAGER_SLASH_COMMANDS, type ManagerSlashTarget, type ManagerTab } from "../../../shared/claude-ext.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { claudeLinkCardAddress } from "../../../shared/tmux-choice-class.ts";
-import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
 import { isDictationActive, registerSink, registerTaskSink, releaseDictation, startDictation, trackDraftWrite } from "@/lib/dictation/controller";
 import { useDictationSelector } from "@/lib/dictation/store";
@@ -954,7 +953,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (e.defaultPrevented) return;
-      if (document.querySelector(`${ESCAPE_HIGHER_LAYERS}, [data-search-open], ${BOARD_DRAG_SELECTOR}`)) return;
+      if (document.querySelector(`${ESCAPE_HIGHER_LAYERS}, [data-search-open]`)) return;
       e.preventDefault();
       onCloseRef.current();
     };
@@ -3043,8 +3042,7 @@ function RunPanelBody({
       if (e.key !== "Escape") return;
       // Already handled by a layer above (see the panel-close listener).
       if (e.defaultPrevented) return;
-      // A held board card owns this Escape (dnd-kit puts it back).
-      if (document.querySelector(`${ESCAPE_HIGHER_LAYERS}, ${BOARD_DRAG_SELECTOR}`)) return;
+      if (document.querySelector(ESCAPE_HIGHER_LAYERS)) return;
       e.preventDefault();
       closeSearch();
     };
@@ -4925,9 +4923,9 @@ function RunPanelBody({
   };
   const activeTaskBranch = multiRepo ? (activeRepo?.branch ?? null) : (task.branch ?? null);
   const activeBranchSource = multiRepo ? (activeRepo?.branchSource ?? "created") : task.branchSource;
-  const branchDrift = multiRepo
-    ? driftOf(activeTaskBranch, activeGitStatus && !activeGitStatus.ignored ? activeGitStatus.branch : null)
-    : driftOf(activeTaskBranch, gitStatus?.branch);
+  // Until the worktree exists (a task that waits in line), git answers for the user's own folder.
+  const hasWorktree = !!(multiRepo ? activeRepo : task)?.worktreePath;
+  const branchDrift = driftOf(activeTaskBranch, hasWorktree && !activeGitStatus?.ignored ? activeGitStatus?.branch : null);
   // Claude-only: an OpenCode import carries no transcript branch, so the
   // "Switch to <branch>" banner never shows for one.
   const importedGitBranch = importedSession?.kind === "claude-code" ? (task.importedClaude?.gitBranch ?? null) : null;

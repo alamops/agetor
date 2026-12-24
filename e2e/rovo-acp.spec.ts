@@ -2,11 +2,11 @@ import { fileURLToPath } from "node:url";
 import { test, expect } from "./fixtures";
 import { gotoApp, registerGitProject, selectProject } from "./helpers";
 import {
+  openNewTask,
   expectEffortDisabled,
   expectModel,
   fillNewTask,
   modeField,
-  newTaskPanel,
   pickHarness,
   runTaskButton,
 } from "./launch-helpers";
@@ -31,7 +31,7 @@ test("Rovo CLI is discovered, starts in Ask mode and waits for a permission deci
   const project = "Rovo fixture";
   await registerGitProject(freshBackend, project);
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskPanel(page);
+  const form = await openNewTask(page);
   await pickHarness(form, "Rovo CLI");
   await selectProject(page, form, project);
   await expectModel(form, "auto");

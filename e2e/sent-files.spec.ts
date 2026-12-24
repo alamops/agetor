@@ -140,12 +140,9 @@ async function openTask(page: Page, title: string) {
   return panel;
 }
 
-/** The board `TaskCard` for a given (unique, uuid-suffixed) title — same
- *  idiom as binary-diff.spec.ts's `taskCard`: `TaskCard.tsx` puts
- *  `cursor-grab` on the Card root unconditionally, the only stable hook
- *  available since board cards carry no `data-testid`. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator('[class*="cursor-grab"]').filter({ hasText: title });
+  return page.locator('[data-task-id]').filter({ hasText: title });
 }
 
 /** Waits for the scenario's final assistant chunk ("Done.", emitted just

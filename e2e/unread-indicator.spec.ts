@@ -100,15 +100,9 @@ async function openTask(page: Page, title: string) {
   return panel;
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab` (drag handle
- *  styling, unique to board cards; the run panel's `<aside>` never has it),
- *  so this can't accidentally match anything inside an open panel. Needed
- *  so the "New messages" dot assertions unambiguously target the board
- *  card rather than any other `[title="New messages"]` element that might
- *  exist elsewhere in the DOM. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string) {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 function unreadDot(page: Page, title: string) {

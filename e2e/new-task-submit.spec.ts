@@ -5,11 +5,11 @@ import path from "node:path";
 import { test, expect, type E2EBackend } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
 import {
+  openNewTask,
   backlogButton,
   expectSpeed,
   fillNewTask,
   maxModeToggle,
-  newTaskPanel,
   pickHarness,
   pickModel,
   pickSpeed,
@@ -72,7 +72,7 @@ test.describe("New Task panel submit", () => {
     const projectName = `new-task-submit-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await pickModel(panel, "opus-6");
     await pickSpeed(panel, "fast");
@@ -99,7 +99,7 @@ test.describe("New Task panel submit", () => {
     const projectName = `new-task-run-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await fillNewTask(page, { title: `run ${randomUUID().slice(0, 8)}`, prompt: "p" });
     await expect(runTaskButton(panel)).toBeEnabled({ timeout: 20_000 });
@@ -108,7 +108,7 @@ test.describe("New Task panel submit", () => {
 
   test("the reason Run is blocked is visible while the form is incomplete", async ({ page, freshBackend }) => {
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await expect(runTaskButton(panel)).toBeDisabled();
     await expect(panel.getByTestId("launch-run-blocked-reason")).toContainText("Add a title, a prompt and a repo or folder");
     await expect(backlogButton(panel)).toBeDisabled();
@@ -156,7 +156,7 @@ test.describe("New Task panel submit: Fast on the other harnesses", () => {
         .toContain(CODEX_FAST_MODEL);
 
       await gotoApp(page, freshBackend.bootBase);
-      const panel = newTaskPanel(page);
+      const panel = await openNewTask(page);
       await selectProject(page, panel, projectName);
       await pickHarness(panel, "Codex");
       await pickModel(panel, CODEX_FAST_MODEL);
@@ -181,7 +181,7 @@ test.describe("New Task panel submit: Fast on the other harnesses", () => {
     expect(enabled.ok(), await enabled.text()).toBeTruthy();
 
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await pickHarness(panel, "Cursor");
     // Codex 5.3 offers both the Fast variant and Max Mode at cursor's default effort.

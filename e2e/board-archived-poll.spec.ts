@@ -69,8 +69,7 @@ function watchTaskLists(page: Page): Array<{ params: URLSearchParams; tasks: Tas
   return seen;
 }
 
-/** The board card for a task id. By `data-task-id`, not `.cursor-grab`: an
- *  archived card is drag-disabled and carries no grab cursor. */
+/** The task's card. */
 function taskCard(page: Page, id: string): Locator {
   return page.locator(`[data-task-id="${id}"]`);
 }
@@ -113,6 +112,7 @@ test.describe("board poll archive filter", () => {
     // Switching to All asks for the full list right away (no `archived`
     // param), and the archived card renders from it.
     const full = nextTaskList(page);
+    await page.getByTestId("tasks-search-toggle").click();
     await page.getByTitle("Filter by archive state").selectOption("all");
     const fullPoll = await full;
     expect(fullPoll.params.has("archived")).toBe(false);

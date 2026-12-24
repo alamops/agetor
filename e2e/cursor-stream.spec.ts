@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { modeField, openMore, pickHarness } from "./launch-helpers";
+import { openNewTask, modeField, openMore, pickHarness } from "./launch-helpers";
 
 /**
  * E2E coverage for docs/plans/fx-0.0.14-and-cursor-updates.md E3 (D33 flow
@@ -80,7 +80,7 @@ async function taskEvents(
 }
 
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -130,7 +130,7 @@ test.describe("cursor stream (worker backend)", () => {
     await registerProject(backend, projectName);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "Cursor");
     await selectProject(page, form, projectName);
 

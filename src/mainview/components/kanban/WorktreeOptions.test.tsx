@@ -37,7 +37,6 @@ function state(over: Partial<WorktreeOptionsState> = {}): WorktreeOptionsState {
     }),
     branchValidation: { ok: true },
     valid: true,
-    resetAfterSubmit: () => {},
     resetForOpen: () => {},
     onBranchConfigSaved: () => {},
     workdir: "/repos/api",

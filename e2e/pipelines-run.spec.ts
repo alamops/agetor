@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, injectSseFrame, installSseInjector } from "./helpers";
+import { showDoneTasks, openNewTask } from "./launch-helpers";
 
 /**
  * E2e coverage for actually RUNNING a pipeline (docs/plans/pipelines.md
@@ -210,7 +211,7 @@ async function waitForPipelineStatus(backend: E2EBackend, id: string, expected: 
 }
 
 function boardCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 function stepNode(page: Page, stepId: string): Locator {
@@ -266,7 +267,8 @@ test.describe("pipelines run: New Task form picker", () => {
     createdPipelineIds.push(id);
 
     await gotoApp(page, backend.bootBase);
-    const form = page.locator("aside").first();
+    await openNewTask(page);
+    const form = page.getByTestId("new-task-panel");
     const picker = form.getByTestId("launch-pipeline-picker").getByTestId("pipeline-picker");
     await expect(form.getByTestId("agent-profile-picker")).toBeVisible();
 
@@ -349,7 +351,7 @@ test.describe("pipelines run: executing a run", () => {
     ]);
     expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(nameBox!.x);
     expect(Math.abs(titleBox!.y + titleBox!.height / 2 - (nameBox!.y + nameBox!.height / 2))).toBeLessThan(4);
-    await expect(header.getByRole("button", { name: "Back to board" })).toBeVisible();
+    await expect(header.getByRole("button", { name: "Back to tasks" })).toBeVisible();
     await startTaskRest(backend, task.id);
     await expect(header.getByTestId("pipeline-run-progress-bar")).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
@@ -1159,17 +1161,14 @@ test.describe("pipelines run: executing a run", () => {
     await expect(page.getByTestId("pipeline-run-done")).toHaveCount(0);
 
     await page.getByTestId("pipeline-run-back").click();
-    const column = (label: string) =>
-      page.locator("div.w-72.shrink-0").filter({
-        has: page.getByRole("heading", { name: label, exact: true }),
-      });
-    const cardIn = (label: string, title: string) =>
-      column(label).locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
-    await expect(cardIn("Done", viewTitle)).toBeVisible();
+    const cardIn = (status: "review" | "done", title: string) =>
+      page.getByTestId(`task-group-${status}`).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
+    await showDoneTasks(page);
+    await expect(cardIn("done", viewTitle)).toBeVisible();
 
-    await cardIn("Review", cardTitle).getByRole("button", { name: "Done" }).click();
+    await cardIn("review", cardTitle).getByRole("button", { name: "Done" }).click();
     await waitForColumn(backend, cardTask.id, "done");
-    await expect(cardIn("Done", cardTitle)).toBeVisible();
+    await expect(cardIn("done", cardTitle)).toBeVisible();
   });
 });
 

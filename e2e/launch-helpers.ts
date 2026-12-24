@@ -18,9 +18,32 @@ import { CODE_PLAN_MODE, type AgentKind } from "../src/shared/types.ts";
 
 type Tier = "off" | "fast" | "ultrafast";
 
-/** The New Task panel (`new-task-panel`), the first `<aside>` on the page. */
+/** The New task form, which fills the Tasks panel while it is open. */
 export function newTaskPanel(page: Page): Locator {
   return page.getByTestId("new-task-panel");
+}
+
+/** Opens the New task form of the open project (a no-op when it is open). It
+ *  closes when a task is sent, and covers the cards while it is open. */
+export async function openNewTask(page: Page): Promise<Locator> {
+  const panel = newTaskPanel(page);
+  const button = page.getByTestId("tasks-new");
+  await expect(panel.or(button).first()).toBeVisible();
+  if ((await panel.count()) === 0) await button.click();
+  await expect(panel).toBeVisible();
+  return panel;
+}
+
+/** Closes the form, so the cards show. What was typed is kept. */
+export async function closeNewTask(page: Page): Promise<void> {
+  await newTaskPanel(page).getByRole("button", { name: "Close new task" }).click();
+  await expect(newTaskPanel(page)).toHaveCount(0);
+}
+
+/** Done is folded until it is opened. */
+export async function showDoneTasks(page: Page): Promise<void> {
+  const toggle = page.getByTestId("task-group-done").getByRole("button").first();
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }
 
 /** Opens a collapsed Workspace / Agent section (a no-op when already open). */
@@ -198,7 +221,7 @@ export function backlogButton(scope: Locator): Locator {
 
 /** Fills the panel's Title and Prompt. */
 export async function fillNewTask(page: Page, input: { title: string; prompt: string }): Promise<void> {
-  const panel = newTaskPanel(page);
+  const panel = await openNewTask(page);
   await panel.getByPlaceholder("Short description").fill(input.title);
   await panel.getByTestId("prompt-textarea").fill(input.prompt);
 }

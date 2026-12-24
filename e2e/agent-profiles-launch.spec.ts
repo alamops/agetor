@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2e coverage for the *launch* surfaces of docs/plans/agent-profiles.md
@@ -77,7 +78,7 @@ function auth(backend: E2EBackend): { authorization: string } {
 // ---- Locator helpers (mirror e2e/agent-profiles.spec.ts) ----
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -85,7 +86,7 @@ function runPanel(page: Page): Locator {
 }
 
 function boardCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 async function openTask(page: Page, title: string): Promise<Locator> {
@@ -271,7 +272,7 @@ test.describe("agent profiles: launch surfaces", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const picker = form.getByTestId("agent-profile-picker");
 
     // ---- Before any profile exists ----
@@ -335,7 +336,7 @@ test.describe("agent profiles: launch surfaces", () => {
     // the byte-identical URL and risk being treated as a no-op — see
     // `reloadApp`'s doc comment.
     await reloadApp(page);
-    const form2 = newTaskForm(page);
+    const form2 = await openNewTask(page);
     const picker2 = form2.getByTestId("agent-profile-picker");
     await picker2.getByTestId("agent-profile-picker-trigger").click();
     const popover2 = page.getByTestId("agent-profile-picker-popover");
@@ -414,7 +415,7 @@ test.describe("agent profiles: launch surfaces", () => {
 
   test("Manage agents… opens Settings on Agents; closing refetches the picker", async ({ page, request, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const picker = form.getByTestId("agent-profile-picker");
 
     await picker.getByTestId("agent-profile-picker-trigger").click();
@@ -470,7 +471,7 @@ test.describe("agent profiles: launch surfaces", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = form.getByTestId("prompt-textarea");
     await textarea.click();
     await textarea.fill("p".repeat(300));
@@ -530,7 +531,7 @@ test.describe("agent profiles: launch surfaces", () => {
     });
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     await selectProfileInForm(form, deltaId);
 
     const hint = form.getByTestId("launch-agent-unavailable-hint");
@@ -732,7 +733,7 @@ test.describe("agent profiles: launch surfaces", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     await selectProfileInForm(form, betaId);
     await expect(form.locator(`[data-testid="agent-profile-card"][data-profile-id="${betaId}"]`).last()).toBeVisible();
 

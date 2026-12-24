@@ -281,7 +281,7 @@ function runPanel(page: Page): Locator {
 }
 
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 function menu(page: Page): Locator {
@@ -292,10 +292,7 @@ function menuItem(page: Page, action: string): Locator {
   return page.locator(`[data-testid="task-context-menu-${action}"]`);
 }
 
-/** Right-clicks the board card by exact title — clicking the `.cursor-grab`
- *  card element itself (not a generic `getByText` match) so this is
- *  unambiguous even while the run panel for the same task is open, since the
- *  panel's own header repeats the task title as plain text. */
+/** The task's card, by its exact title. */
 async function rightClickCard(page: Page, title: string): Promise<void> {
   const card = taskCard(page, title);
   await card.scrollIntoViewIfNeeded();

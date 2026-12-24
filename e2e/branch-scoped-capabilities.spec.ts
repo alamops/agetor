@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
 import { gotoApp, openSelectProjects } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for branch-scoped skills/commands discovery (docs/plans/
@@ -113,7 +114,7 @@ async function registerProject(apiBase: string, apiToken: string, dir: string): 
 /** The New Task sidebar — always the first `<aside>` in DOM order. Mirrors
  *  e2e/at-file-autocomplete.spec.ts's identical convention. */
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function promptTextarea(scope: Locator): Locator {
@@ -135,7 +136,7 @@ test.describe("branch-scoped skills/commands discovery", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -178,7 +179,7 @@ test.describe("branch-scoped skills/commands discovery", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
 
     const worktreeOptions = form.getByTestId("worktree-options");
@@ -236,7 +237,7 @@ test.describe("branch-scoped skills/commands discovery", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
 
     const worktreeOptions = form.getByTestId("worktree-options");

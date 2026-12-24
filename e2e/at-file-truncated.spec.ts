@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for the `@` file-reference feature PAST the 20k listing cap
@@ -99,7 +100,7 @@ async function registerProject(apiBase: string, apiToken: string, dir: string): 
 
 /** The New Task sidebar — always the first `<aside>` in DOM order. */
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function promptTextarea(scope: Locator): Locator {
@@ -152,7 +153,7 @@ test.describe("@ file references past the truncation cap", () => {
     expect(body.files).not.toContain("src/zzz-target.ts");
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@zzz");
@@ -176,7 +177,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -206,7 +207,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -233,7 +234,7 @@ test.describe("@ file references past the truncation cap", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@REA");

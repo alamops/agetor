@@ -37,6 +37,7 @@ import {
   seedPickCache,
   switchPicks,
   type PendingSeeds,
+  type LaunchPicks,
   type PickCache,
   type StatusTone,
 } from "@/lib/launch-state";
@@ -139,6 +140,9 @@ export interface TaskLaunch {
    *  selected: the launch didn't come from manually-picked values, so there's
    *  nothing of the user's own intent to remember. */
   rememberPicks: () => void;
+  /** The picks as they stand, for `restore`; undefined while the remembered
+   *  ones are still being read or checked against the CLI's list. */
+  picks: LeftPicks | undefined;
   /** Selected {@link AgentProfile} id, or `null` for the manual
    *  harness/mode/model/effort block (`useTaskLaunch`'s "one selection" —
    *  plan D5). */
@@ -250,6 +254,13 @@ export interface TaskLaunch {
   statusTone: (harnessId: string) => StatusTone;
 }
 
+/** The picks of a form that was closed, to open it on again. */
+export interface LeftPicks extends LaunchPicks {
+  agent: string;
+  agentProfileId: string | null;
+  pipelineId: string | null;
+}
+
 export function useTaskLaunch(
   open: boolean,
   opts?: {
@@ -283,11 +294,15 @@ export function useTaskLaunch(
     /** Live data from the caller (the New Task panel): no fetch except the
      *  remembered preferences, and ↻ delegates to `source.refreshModels`. */
     source?: LaunchSource;
+    /** Source mode only: start on these picks instead of the remembered ones,
+     *  as if the user had just made them. */
+    restore?: LeftPicks;
   },
 ): TaskLaunch {
   const withProfiles = opts?.withProfiles !== false;
   const withPipelines = opts?.withPipelines === true;
   const initial = opts?.initial;
+  const restore = opts?.restore;
   const source = opts?.source;
 
   // Self-fetched data (unused in source mode).
@@ -457,7 +472,16 @@ export function useTaskLaunch(
         const seeded = seedPickCache(pickCache.current, prefs);
         pickCache.current = seeded.cache;
         pendingSeed.current = seeded.pending;
-        applyPicks(seeded.cache[kindRef.current]);
+        const back = restore && source.harnesses.find((h) => h.id === restore.agent && h.enabled);
+        if (back) {
+          defaultHarnessApplied.current = true;
+          modelTouched.current[back.kind] = true;
+          antigravityModePicked.current = antigravityClassOf(back) !== null;
+          setAgent(back.id);
+          applyPicks(restore);
+          setAgentProfileIdState(restore.agentProfileId);
+          setPipelineIdState(restore.pipelineId);
+        } else applyPicks(seeded.cache[kindRef.current]);
         setPrefsLoaded(true);
       })
       .catch(() => {
@@ -467,7 +491,7 @@ export function useTaskLaunch(
     return () => {
       cancelled = true;
     };
-    // Once per mount: `open` never flips for the always-mounted panel.
+    // Once per mount: `open` never flips for the New task form.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, !!source]);
 
@@ -701,6 +725,8 @@ export function useTaskLaunch(
   }, [antigravityClass, agent, prefsLoaded, seedGeneration]);
 
   const currentPicks = () => ({ mode, model, effort, speed, maxMode });
+  const seedOfKind = pendingSeed.current[kind];
+  const awaitingSeed = !!seedOfKind && !seedOfKind.settled && !modelTouched.current[kind];
 
   const switchAgent = (nextId: string) => {
     if (nextId === agent) return;
@@ -855,6 +881,7 @@ export function useTaskLaunch(
     setEffort,
     switchAgent,
     rememberPicks,
+    picks: prefsLoaded && !awaitingSeed ? { ...currentPicks(), agent, agentProfileId, pipelineId } : undefined,
     agentProfileId,
     setAgentProfileId,
     profiles,

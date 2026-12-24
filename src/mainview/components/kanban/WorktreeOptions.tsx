@@ -83,17 +83,12 @@ export interface WorktreeOptionsState {
   /** `!effectiveIsolate || branchValidation.ok` — the worktree half of
    *  `canSubmit`. */
   valid: boolean;
-  /** Post-submit reset: re-derive the branch field from the (now empty)
-   *  title and get a fresh unique token; drop any manual override. The project
-   *  selection and its per-project refs deliberately survive. */
-  resetAfterSubmit: () => void;
-  /** Fresh-open reset: `resetAfterSubmit()` plus re-arming `isolate` to its
-   *  default (`true`). Dialogs (`CreateTaskFromIssueDialog`,
+  /** Fresh-open reset: a branch name derived from the (now empty) title with a
+   *  fresh token, and `isolate` back to its default (`true`). Dialogs (`CreateTaskFromIssueDialog`,
    *  `ResolveConflictsDialog`) call this on open so an isolate toggle a user
    *  unchecked and then cancelled out of doesn't silently carry into the
    *  next issue/PR. `NewTaskForm` deliberately keeps `isolate` sticky across
-   *  submits (a rapid-fire multi-task workflow) and uses `resetAfterSubmit`
-   *  instead. */
+   *  submits (a rapid-fire multi-task workflow) through `initial`. */
   resetForOpen: () => void;
   onBranchConfigSaved: Dispatch<SetStateAction<BranchNamingConfig>>;
   /** Echoed back from the hook's own inputs — the component needs it for the
@@ -114,14 +109,17 @@ export function useWorktreeOptions({
   taskType,
   enabled = true,
   forceIsolate = false,
+  initial,
 }: {
   workdir: string;
   title: string;
   taskType: TaskType;
   enabled?: boolean;
   forceIsolate?: boolean;
+  /** What a form that was closed is opened on again (`branch`: a typed name). */
+  initial?: { isolate: boolean; branch: string | null };
 }): WorktreeOptionsState {
-  const [isolate, setIsolate] = useState(true);
+  const [isolate, setIsolate] = useState(initial?.isolate ?? true);
   // Branch nomenclature for the first selected project (loaded from the
   // server; falls back to the built-in defaults — the server anchors a
   // multi-repository task's shared name on its first kept repository, so the
@@ -134,8 +132,8 @@ export function useWorktreeOptions({
   // resolves them authoritatively at create time. `branchToken` seeds the
   // client-side preview/validation fallback.
   const [branchConfig, setBranchConfig] = useState<BranchNamingConfig>(DEFAULT_BRANCH_CONFIG);
-  const [branchOverride, setBranchOverride] = useState("");
-  const [branchDirty, setBranchDirty] = useState(false);
+  const [branchOverride, setBranchOverride] = useState(initial?.branch ?? "");
+  const [branchDirty, setBranchDirty] = useState(initial?.branch != null);
   const [branchToken, setBranchToken] = useState(newBranchToken);
   const [branchSettingsOpen, setBranchSettingsOpen] = useState(false);
 
@@ -207,16 +205,12 @@ export function useWorktreeOptions({
 
   const valid = !effectiveIsolate || branchValidation.ok;
 
-  const resetAfterSubmit = () => {
+  const resetForOpen = () => {
     // Reset the branch field so the next task re-derives from its (now empty)
     // title and gets a fresh unique token; drop any manual override. The
     // project selection and every per-project ref stay for the next task.
     setBranchDirty(false);
     setBranchToken(newBranchToken());
-  };
-
-  const resetForOpen = () => {
-    resetAfterSubmit();
     setIsolate(true);
   };
 
@@ -236,7 +230,6 @@ export function useWorktreeOptions({
     branchField,
     branchValidation,
     valid,
-    resetAfterSubmit,
     resetForOpen,
     onBranchConfigSaved: setBranchConfig,
     workdir,

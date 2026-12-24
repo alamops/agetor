@@ -148,7 +148,7 @@ function roundsOf(task: TaskRow, stepId: string): Round[] {
 }
 
 function boardCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 function stepNode(page: Page, stepId: string): Locator {

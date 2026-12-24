@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend } from "./fixtures";
 import { gotoApp, registerGitProject, selectProject } from "./helpers";
-import { fillNewTask, newTaskPanel, openMore, pickTaskType, runTaskButton } from "./launch-helpers";
+import { openNewTask, fillNewTask, openMore, pickTaskType, runTaskButton } from "./launch-helpers";
 
 /**
  * The New Task panel's Workspace → Branch name field and the Branch naming dialog it opens
@@ -44,7 +44,7 @@ test.describe("New Task panel: branch naming", () => {
     const projectName = `naming-${randomUUID().slice(0, 8)}`;
     const dir = await registerGitProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await fillNewTask(page, { title: "Fix login crash", prompt: "p" });
     await openMore(panel, "workspace");
@@ -79,7 +79,7 @@ test.describe("New Task panel: branch naming", () => {
     const projectName = `naming-bad-${randomUUID().slice(0, 8)}`;
     const dir = await registerGitProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await fillNewTask(page, { title: "Some work", prompt: "p" });
     await openMore(panel, "workspace");
@@ -130,7 +130,7 @@ test.describe("New Task panel: branch naming", () => {
     expect(saved.ok, await saved.text()).toBe(true);
 
     await gotoApp(page, freshBackend.bootBase, { launchMoreOpen: false });
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     const title = `Reset ${randomUUID().slice(0, 6)}`;
     await fillNewTask(page, { title, prompt: "p" });

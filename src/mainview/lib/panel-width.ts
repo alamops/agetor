@@ -13,9 +13,9 @@
  * falls back to the default and the writer is best-effort.
  */
 
-import { NEW_TASK_PANEL_WIDTH_KEY, type PanelStorage } from "./panel-collapse.ts";
+import { TASKS_PANEL_WIDTH_KEY, type PanelStorage } from "./panel-collapse.ts";
 
-export { NEW_TASK_PANEL_WIDTH_KEY };
+export { TASKS_PANEL_WIDTH_KEY };
 
 /** Storage key for the RunPanel's persisted width (px, integer). */
 export const RUN_PANEL_WIDTH_KEY = "agetor:runPanelWidth";
@@ -93,17 +93,17 @@ export function writePanelWidth(
 }
 
 // ---------------------------------------------------------------------------
-// New Task panel width (resizable by drag and keyboard).
+// Tasks panel width (resizable by drag and keyboard).
 // ---------------------------------------------------------------------------
 
 /** Default width when nothing (valid) is persisted. */
-export const NEW_TASK_PANEL_DEFAULT_WIDTH = 384;
+export const TASKS_PANEL_DEFAULT_WIDTH = 352;
 /** Narrowest the user can make the panel. */
-export const NEW_TASK_PANEL_MIN_WIDTH = 320;
+export const TASKS_PANEL_MIN_WIDTH = 320;
 /** Widest the user can make the panel. */
-export const NEW_TASK_PANEL_MAX_WIDTH = 560;
-/** The board must keep at least this much room next to the panel. */
-export const NEW_TASK_PANEL_MIN_BOARD_WIDTH = 480;
+export const TASKS_PANEL_MAX_WIDTH = 560;
+/** The rest of the window keeps at least this much room next to the panel. */
+export const TASKS_PANEL_MIN_REST = 480;
 
 /**
  * Generic width clamp: inside `[min, max]`, and (when `viewportWidth` is given)
@@ -123,42 +123,42 @@ export function clampWidth(
   return Math.min(Math.max(Math.round(width), opts.min), cap);
 }
 
-/** Clamp a New Task panel width for the given viewport. */
-export function clampNewTaskPanelWidth(width: number, viewportWidth: number): number {
+/** Clamp a Tasks panel width for the given viewport. */
+export function clampTasksPanelWidth(width: number, viewportWidth: number): number {
   return clampWidth(width, {
-    min: NEW_TASK_PANEL_MIN_WIDTH,
-    max: NEW_TASK_PANEL_MAX_WIDTH,
-    fallback: NEW_TASK_PANEL_DEFAULT_WIDTH,
+    min: TASKS_PANEL_MIN_WIDTH,
+    max: TASKS_PANEL_MAX_WIDTH,
+    fallback: TASKS_PANEL_DEFAULT_WIDTH,
     viewportWidth,
-    minRemaining: NEW_TASK_PANEL_MIN_BOARD_WIDTH,
+    minRemaining: TASKS_PANEL_MIN_REST,
   });
 }
 
-/** Read the persisted New Task panel width, clamped for the viewport. */
-export function readNewTaskPanelWidth(
+/** Read the persisted Tasks panel width, clamped for the viewport. */
+export function readTasksPanelWidth(
   viewportWidth: number,
   storage: PanelStorage | null = defaultStorage(),
 ): number {
   let raw: string | null = null;
   if (storage) {
     try {
-      raw = storage.getItem(NEW_TASK_PANEL_WIDTH_KEY);
+      raw = storage.getItem(TASKS_PANEL_WIDTH_KEY);
     } catch {
       raw = null;
     }
   }
   const parsed = raw === null ? NaN : Number.parseInt(raw, 10);
-  return clampNewTaskPanelWidth(Number.isNaN(parsed) ? NEW_TASK_PANEL_DEFAULT_WIDTH : parsed, viewportWidth);
+  return clampTasksPanelWidth(Number.isNaN(parsed) ? TASKS_PANEL_DEFAULT_WIDTH : parsed, viewportWidth);
 }
 
-/** Persist the New Task panel width. Best-effort. */
-export function writeNewTaskPanelWidth(
+/** Persist the Tasks panel width. Best-effort. */
+export function writeTasksPanelWidth(
   width: number,
   storage: PanelStorage | null = defaultStorage(),
 ): void {
   if (!storage) return;
   try {
-    storage.setItem(NEW_TASK_PANEL_WIDTH_KEY, String(Math.round(width)));
+    storage.setItem(TASKS_PANEL_WIDTH_KEY, String(Math.round(width)));
   } catch {
     /* quota / disabled storage — width simply doesn't persist */
   }

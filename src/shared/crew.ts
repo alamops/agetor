@@ -246,3 +246,12 @@ export function matchCrewRef(crews: Crew[], ref: string): { crew: Crew } | { err
   const crew = crews.find((c) => c.id === typed) ?? crews.find((c) => crewNameKey(c.name) === crewNameKey(typed));
   return crew ? { crew } : { error: `unknown project "${typed}"` };
 }
+
+/** The project of a task that named only its folders: the one project that has
+ *  them all, or `openId` when that is one of several. Otherwise the task has no
+ *  project. */
+export function crewForFolders(crews: readonly Crew[], dirs: readonly string[], openId: string | null = null): Crew | null {
+  if (dirs.length === 0) return null;
+  const matching = crews.filter((crew) => crew.archivedAt === null && dirs.every((dir) => crew.folders.some((f) => f.path === dir)));
+  return matching.length === 1 ? matching[0]! : (matching.find((crew) => crew.id === openId) ?? null);
+}

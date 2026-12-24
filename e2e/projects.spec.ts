@@ -70,11 +70,6 @@ const tasksPanel = (page: Page): Locator => page.getByTestId("tasks-panel");
 const projectRow = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
 const card = (page: Page, title: string): Locator => tasksPanel(page).locator("[data-task-id]").filter({ hasText: title });
 
-async function openProjects(page: Page): Promise<void> {
-  await page.getByTestId("projects-button").click();
-  await expect(page.getByTestId("projects-panel")).toBeVisible();
-}
-
 test.describe("The project screen", () => {
   test.describe.configure({ timeout: 90_000 });
 
@@ -87,7 +82,6 @@ test.describe("The project screen", () => {
       { ...newStep({ id: "review", name: "Plan review" }), type: "human" },
     ]);
     await gotoApp(page, freshBackend.bootBase);
-    await openProjects(page);
 
     await page.getByTestId("new-project").click();
     const dialog = page.getByRole("dialog", { name: "New project" });
@@ -132,7 +126,6 @@ test.describe("The project screen", () => {
     const other = await folder(freshBackend, "unrelated");
     await call(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
     await gotoApp(page, freshBackend.bootBase);
-    await openProjects(page);
 
     const run = async (title: string) => {
       await tasksPanel(page).getByTestId("tasks-new").click();
@@ -167,6 +160,16 @@ test.describe("The project screen", () => {
     await run("Update packages");
     await expect(card(page, "Update packages").getByTestId("task-card-waiting")).toHaveText("Waiting · #2 in line");
 
+    // It has no worktree yet: the branch the user's own folder is on is not the task's.
+    const status = page.waitForResponse((r) => r.url().includes("/git-status"));
+    await waiting.locator("[data-part=title]").click();
+    await status;
+    const header = page.getByTestId("task-panel-header");
+    await expect(header).toContainText("feature/add-gift-cards");
+    await expect(header).not.toContainText("drifted");
+    await page.keyboard.press("Escape");
+    await expect(header).not.toBeInViewport();
+
     await waiting.getByRole("button", { name: "Stop waiting" }).click();
     await expect(waiting.getByTestId("task-card-waiting")).toHaveCount(0);
     await expect(waiting.getByRole("button", { name: "Run" })).toBeVisible();
@@ -187,7 +190,6 @@ test.describe("The project screen", () => {
     await call(freshBackend, "POST", "/tasks", { title: "From before", prompt: "p", workdir: shop });
     await call(freshBackend, "POST", "/tasks", { title: "Add gift cards", prompt: "p", workdir: shop, crewId: crew.id, pipelineId });
     await gotoApp(page, freshBackend.bootBase);
-    await openProjects(page);
 
     await expect(card(page, "Add gift cards")).toBeVisible();
     await expect(card(page, "From before")).toHaveCount(0);
@@ -211,8 +213,11 @@ test.describe("The project screen", () => {
     await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
     await expect(card(page, "Add gift cards")).toBeVisible();
 
-    // The board is still there until the project screen replaces it.
-    await page.getByTestId("projects-button").click();
-    await expect(page.locator(".kanban-scroll")).toBeVisible();
+    // The project that was open is the one the app comes back to.
+    await projectRow(page, "Earlier tasks").click();
+    await expect(card(page, "From before")).toBeVisible();
+    await page.reload();
+    await expect(projectRow(page, "Earlier tasks")).toHaveAttribute("aria-current", "page");
+    await expect(card(page, "From before")).toBeVisible();
   });
 });

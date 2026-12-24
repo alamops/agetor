@@ -341,7 +341,7 @@ export function WorktreesDialog({ open, onClose, tasks, projects, onOpenTask, ho
             ) : (
               <>
                 The ticket "<span className="font-medium text-foreground/80">{w.taskTitle}</span>" will
-                be <strong>archived</strong> (hidden from the board, restorable via Unarchive) and{" "}
+                be <strong>archived</strong> (hidden from Tasks, restorable via Unarchive) and{" "}
                 {`${worktreeRemovalPhrase(copy, w.repoName)} removed`}
                 . The git branches and full AI history are preserved.
               </>

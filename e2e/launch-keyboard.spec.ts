@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type E2EBackend } from "./fixtures";
 import { gotoApp, registerGitProject, selectProject } from "./helpers";
-import { backlogButton, expandLaunch, fillNewTask, modelPicker, newTaskPanel, runTaskButton } from "./launch-helpers";
+import { openNewTask, backlogButton, expandLaunch, fillNewTask, modelPicker, runTaskButton } from "./launch-helpers";
 
 /**
  * The keyboard contract of the launch surfaces (docs/architecture/task-launch-ui.md):
@@ -65,7 +65,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-run-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     const title = `kbd run ${randomUUID().slice(0, 8)}`;
     await fillNewTask(page, { title, prompt: "p" });
@@ -89,7 +89,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-inert-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
 
     // Run disabled: no title or prompt yet.
@@ -121,7 +121,7 @@ test.describe("launch keyboard", () => {
 
   test("a picker is driven by arrow keys and Enter, and Escape closes it first", async ({ page, freshBackend }) => {
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     const trigger = modelPicker(panel);
     await expect(trigger).toBeVisible({ timeout: 20_000 });
     const before = await trigger.getAttribute("data-value");
@@ -147,7 +147,7 @@ test.describe("launch keyboard", () => {
 
   test("Tab moves through the panel fields in visual order without a trap", async ({ page, freshBackend }) => {
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await panel.getByPlaceholder("Short description").focus();
     const seen: string[] = [];
     for (let i = 0; i < 14; i++) {
@@ -171,7 +171,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-radio-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     await expandLaunch(panel);
     const title = `kbd radio ${randomUUID().slice(0, 8)}`;
@@ -224,7 +224,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-at-${randomUUID().slice(0, 8)}`;
     await registerGitProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     const title = `kbd at ${randomUUID().slice(0, 8)}`;
     await panel.getByPlaceholder("Short description").fill(title);
@@ -257,7 +257,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-at-error-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     const title = `kbd at error ${randomUUID().slice(0, 8)}`;
     await panel.getByPlaceholder("Short description").fill(title);
@@ -278,7 +278,7 @@ test.describe("launch keyboard", () => {
     const projectName = `kbd-ext-${randomUUID().slice(0, 8)}`;
     await registerProject(freshBackend, projectName);
     await gotoApp(page, freshBackend.bootBase);
-    const panel = newTaskPanel(page);
+    const panel = await openNewTask(page);
     await selectProject(page, panel, projectName);
     const title = `kbd ext ${randomUUID().slice(0, 8)}`;
     await fillNewTask(page, { title, prompt: "p" });

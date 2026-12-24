@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { effortField, modelField, openMore, pickHarness, type PickerHandle } from "./launch-helpers";
+import { closeNewTask, openNewTask, effortField, modelField, openMore, pickHarness, type PickerHandle } from "./launch-helpers";
 
 /**
  * Mirrors three prompt-embedded fake-driver markers exported from
@@ -173,7 +173,7 @@ async function openTask(page: Page, title: string) {
  *  the run panel's own `<aside>` (`runPanel` above uses `.last()`). Mirrors
  *  e2e/fx-models.spec.ts's identical helper. */
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** Clicks the given harness's button in the New Task form's Harness picker.
@@ -182,6 +182,7 @@ function newTaskFormPanel(page: Page): Locator {
  *  that the harness is actually enabled. Mirrors e2e/fx-models.spec.ts's
  *  identical helper. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTask(page);
   await pickHarness(newTaskFormPanel(page), label);
 }
 
@@ -517,7 +518,7 @@ test.describe("fx interactions", () => {
     await registerDataDirProject(backend, projectName);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
 
     await selectHarness(page, "fx.sh");
     await selectProject(page, form, projectName);
@@ -593,6 +594,7 @@ test.describe("fx interactions", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
 
     await selectHarness(page, "fx.sh");
 
@@ -677,6 +679,7 @@ test.describe("fx interactions", () => {
     const noEffortTask = (await createRes.json()) as TaskRow;
     createdTaskIds.push(noEffortTask.id);
 
+    await closeNewTask(page);
     const noEffortPanel = await openTask(page, noEffortTitle);
     // "Task details" is a closed-by-default native <details> — see
     // e2e/fx-models.spec.ts's identical comment on its own details test.

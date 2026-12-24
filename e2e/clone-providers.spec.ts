@@ -8,6 +8,7 @@ import { test, expect, type APIRequestContext, type E2EBackend, type Locator, ty
 import { gotoApp, openSelectProjects } from "./helpers";
 import { makeBareSourceRepo } from "../src/bun/clone-test-util.ts";
 import { startSlowGitServer } from "./slow-git-server.ts";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2e coverage for docs/plans/clone-repository-all-providers.md (§3 D7, §5
@@ -111,7 +112,7 @@ test.afterAll(async () => {
 const CONVERGE_TIMEOUT = 20_000;
 
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").filter({ hasText: "New task" });
+  return page.getByTestId("new-task-panel");
 }
 
 function auth(backend: E2EBackend): { authorization: string } {
@@ -122,7 +123,7 @@ function auth(backend: E2EBackend): { authorization: string } {
  *  the open `CloneProjectDialog`. Copied from clone-project.spec.ts's helper of
  *  the same name/behavior. */
 async function openCloneDialog(page: Page): Promise<Locator> {
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await openSelectProjects(page, form);
   const cloneEntry = page.getByTestId("project-clone-open");
   await expect(cloneEntry).toBeVisible({ timeout: CONVERGE_TIMEOUT });

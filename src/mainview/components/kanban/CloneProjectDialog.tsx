@@ -236,7 +236,7 @@ export function CloneProjectDialog({ open, onClose, onCloned }: Props) {
       onClose();
       toast.success(`Cloned ${result.project.name}`, {
         description: result.eli5TaskId
-          ? "Explainer task started — watch it on the board; it writes ELI5.md at the repo root."
+          ? "Explainer task started — watch it in Tasks; it writes ELI5.md at the repo root."
           : result.eli5Error
             ? `Clone succeeded, but the explainer task failed: ${result.eli5Error}`
             : result.project.path,

@@ -14,6 +14,7 @@ import {
   selectProjectsDialog,
 } from "./helpers";
 import { uniqueRepoSlugs } from "../src/shared/multi-repo.ts";
+import { openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for the combined Select Projects control (replaces the old
@@ -131,7 +132,7 @@ async function registerProject(
 }
 
 function newTaskForm(page: Page) {
-  return page.locator("aside").filter({ hasText: "New task" });
+  return page.getByTestId("new-task-panel");
 }
 
 async function findTask(
@@ -303,7 +304,7 @@ test.beforeAll(async ({ request, backend }) => {
 
 test("one project: name label, enabled Isolate, one Branch row, single-repo payload", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects single");
   await form.getByTestId("prompt-textarea").fill("one project please");
 
@@ -333,7 +334,7 @@ test("one project: name label, enabled Isolate, one Branch row, single-repo payl
 
 test("two projects: count label, forced Isolate, per-project refs in repositories[]", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects multi");
   await form.getByTestId("prompt-textarea").fill("two projects please");
 
@@ -392,7 +393,7 @@ test("two projects: count label, forced Isolate, per-project refs in repositorie
 
 test("unchecking and rechecking a project inside one dialog keeps its base ref", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects recheck ref");
   await form.getByTestId("prompt-textarea").fill("the pinned ref must survive a recheck");
 
@@ -423,7 +424,7 @@ test("unchecking and rechecking a project inside one dialog keeps its base ref",
 
 test("each project's Pull and Fetch act on that project's own checkout", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [repoA, repoB]);
 
   const dialog = await openSelectProjects(page, form);
@@ -448,7 +449,7 @@ test("each project's Pull and Fetch act on that project's own checkout", async (
 
 test("unchecking Isolate, going multi, then collapsing keeps it checked", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   const isolate = form.getByTestId("isolate-toggle");
 
   // Start from the one state that makes the forced-on effect load-bearing: a
@@ -491,7 +492,7 @@ test("unchecking Isolate, going multi, then collapsing keeps it checked", async 
 
 test("a repo plus its own subdirectory dedupes to one project", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects dedupe");
   await form.getByTestId("prompt-textarea").fill("dedupe please");
 
@@ -516,7 +517,7 @@ test("projects sharing a basename keep distinct labeled rows and test ids", asyn
   await registerProject(request, freshBackend, repoDupA, "dup-a");
   await registerProject(request, freshBackend, repoDupB, "dup-b");
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [repoDupA, repoDupB]);
 
   const [slugA, slugB] = uniqueRepoSlugs([repoDupA, repoDupB]);
@@ -538,7 +539,7 @@ test("projects sharing a basename keep distinct labeled rows and test ids", asyn
 
 test("outside clicks leave the dialog open; Escape and Cancel close it", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   const dialog = await openSelectProjects(page, form);
 
   // The backdrop covers the whole window. The dialog renders inside
@@ -561,7 +562,7 @@ test("outside clicks leave the dialog open; Escape and Cancel close it", async (
 
 test("Cancel discards the draft and reopening reseeds from the saved selection", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [repoA]);
   await expect(form.getByTestId("select-projects-button")).toContainText(path.basename(repoA));
 
@@ -586,7 +587,7 @@ test("Cancel discards the draft and reopening reseeds from the saved selection",
 
 test("search filters project rows", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   const dialog = await openSelectProjects(page, form);
 
   const search = dialog.getByTestId("select-projects-search");
@@ -611,7 +612,7 @@ test("Add folder opens at the current selection and selects what it adds", async
   const added = await initRepo("add-folder-added");
   await registerProject(request, freshBackend, base, "add-folder-base");
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [base]);
   const dialog = await openSelectProjects(page, form);
 
@@ -633,7 +634,7 @@ test("a pending Add folder result cannot leak into a reopened dialog", async ({ 
   const stale = await initRepo("stale-pick-result");
   await registerProject(request, freshBackend, base, "stale-pick-base");
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [base]);
 
   const dialog = await openSelectProjects(page, form);
@@ -667,7 +668,7 @@ test("a pending Add folder result cannot leak into a reopened dialog", async ({ 
 
 test("a zero draft disables Save and shows the hint", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   const dialog = await openSelectProjects(page, form);
 
   const boxes = dialog.locator('input[type="checkbox"]');
@@ -690,7 +691,7 @@ test("a Save in flight disables the draft while the git roots resolve", async ({
   await registerProject(request, freshBackend, repoX, "save-lock-x");
   await registerProject(request, freshBackend, repoY, "save-lock-y");
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   const dialog = await openSelectProjects(page, form);
 
   const boxes = dialog.locator('input[type="checkbox"]');
@@ -719,7 +720,7 @@ test("a Save in flight disables the draft while the git roots resolve", async ({
 
 test("a submit keeps the selection and refs and resets the branch name", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects persistence");
   await form.getByTestId("prompt-textarea").fill("keep my picks");
 
@@ -733,6 +734,8 @@ test("a submit keeps the selection and refs and resets the branch name", async (
 
   // The selection and its per-project ref survive; the branch-name field
   // resets to its live pattern for the next task.
+  await expect(form).toHaveCount(0);
+  await openNewTask(page);
   await expect(form.getByTestId("select-projects-button")).toContainText(path.basename(repoA));
   await expect(branchRow(form, slugFor(repoA))).toContainText(BRANCH);
   await expect(branchName).not.toHaveValue("custom/one-off");
@@ -740,7 +743,7 @@ test("a submit keeps the selection and refs and resets the branch name", async (
 
 test("a non-git folder with Isolate off creates with workdir and isolation none", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects plain folder");
   await form.getByTestId("prompt-textarea").fill("plain folder please");
 
@@ -763,7 +766,7 @@ test("with no project selected the form cannot create a task", async ({ page, fr
   // form's auto-select has nothing to promote — the one state where the
   // form-side "at least one project" guard is observable.
   await gotoApp(page, freshBackend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("no project selected");
   await form.getByTestId("prompt-textarea").fill("this must not be submittable");
 
@@ -775,7 +778,7 @@ test("with no project selected the form cannot create a task", async ({ page, fr
 
 test("a branch picked in the dialog is a draft: Cancel discards it", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [repoA]);
   await expect(branchRow(form, slugFor(repoA))).toContainText("current branch");
 
@@ -797,7 +800,7 @@ test("a branch picked in the dialog is a draft: Cancel discards it", async ({ pa
 
 test("a picker's automatic current-branch seed is not saved as a pick", async ({ page, request, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await form.getByPlaceholder("Short description").fill("select-projects seed not saved");
   await form.getByTestId("prompt-textarea").fill("leave the branch alone");
   await chooseProjects(page, form, [repoA, repoB]);
@@ -825,7 +828,7 @@ test("a picker's automatic current-branch seed is not saved as a pick", async ({
 
 test("the dialog's branch list opens in flow and is never clipped by the project list", async ({ page, backend }) => {
   await gotoApp(page, backend.bootBase);
-  const form = newTaskForm(page);
+  const form = await openNewTask(page);
   await chooseProjects(page, form, [repoB, repoA]);
 
   // `/projects` lists the newest first, so repoA (registered first) is the

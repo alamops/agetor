@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Crew, CrewPatch } from "../../shared/crew.ts";
 import type { AgentProfile, Harness, Pipeline, Task } from "../../shared/types.ts";
-import { agentStops, crewActivity, crewFolderChoices, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch } from "./crews.ts";
+import { agentStops, crewActivity, crewFolderChoices, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
 
 const task = (over: Partial<Task>): Task => ({ id: "t", column: "ready", pendingInteractionCount: 0, archivedAt: null, ...over }) as Task;
 const harness = (over: Partial<Harness> = {}): Harness => ({ id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true, ...over }) as Harness;
@@ -55,6 +55,14 @@ test("queuePlaces numbers each project's line on its own, in the core's order", 
 test("a folder's base travels to the New task form, and none stays absent", () => {
   const crew = { folders: [{ path: "/a", base: "release" }, { path: "/b", base: null }] } as Crew;
   expect(crewFolderChoices(crew)).toEqual([{ path: "/a", root: null, baseRef: "release" }, { path: "/b", root: null }]);
+});
+
+test("a form opens again on the folders it was left on, as far as the project still has them", () => {
+  const crew = { folders: [{ path: "/a", base: "release" }, { path: "/b", base: null }] } as Crew;
+  const left = [{ path: "/b", root: "/b", baseRef: "dev" }, { path: "/gone", root: null }];
+  expect(startSelection(crew, left)).toEqual([left[0]!]);
+  expect(startSelection(crew, [])).toEqual([{ path: "/a", root: null, baseRef: "release" }]);
+  expect(startSelection(null, left)).toEqual(left);
 });
 
 test("listedFirst keeps the order inside both parts", () => {

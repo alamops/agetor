@@ -1,8 +1,7 @@
 import { writeOnboardingChoice } from "@/lib/onboarding-choice";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
-import { DndContext, type DragEndEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import {
   AlertTriangle,
   Archive,
@@ -29,10 +28,9 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
-import { clampFontSizePercent, COLUMNS, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
+import { clampFontSizePercent, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
 import { queuedStartText } from "../shared/crew.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
-import { Column } from "@/components/kanban/Column";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
 import { EditTaskDialog } from "@/components/kanban/EditTaskDialog";
@@ -42,20 +40,18 @@ import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from
 import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
-import { crewActivity, useCrews } from "@/lib/crews";
+import { crewActivity, crewToOpen, readLastProject, useCrews, writeLastProject } from "@/lib/crews";
 import { EarlierTasks } from "@/components/projects/EarlierTasks";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
 import { ProjectMain } from "@/components/projects/ProjectMain";
 import { ProjectSidebar } from "@/components/projects/ProjectSidebar";
 import { ProjectTasks } from "@/components/projects/ProjectTasks";
 import { Notice } from "@/components/ui/notice";
-import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
 import { NewTaskForm, type NewTaskFocusRequest, type NewTaskFormProps } from "@/components/kanban/NewTaskForm";
 import { EXIT_DURATION_MS as RUN_PANEL_EXIT_MS, RunPanel } from "@/components/kanban/RunPanel";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { humanReviewSubtitle, newHumanGateSeqs } from "../shared/pipeline.ts";
 import { pipelineAttentionStepTask, usePipelines } from "@/lib/pipelines";
-import { discardBoardDeparture, recordBoardDeparture, restoreBoardScroll, saveBoardScroll } from "@/lib/board-scroll";
 import { PipelineEditor, PipelinesPage, PipelineRunView } from "@/components/pipelines";
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { FontSizeProvider, useFontSize } from "@/components/font-size-provider";
@@ -70,7 +66,6 @@ import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist
 import { AgentProfileFormDialog, type AgentProfileStarter } from "@/components/kanban/AgentProfileFormDialog";
 import type { UpdateSnapshot } from "@/lib/api";
 import { useConfirm } from "@/components/ui/confirm";
-import { BOARD_KEYBOARD_CODES, BOARD_SCREEN_READER_INSTRUCTIONS, boardKeyboardCoordinates, isBoardCancelInProgress, makeBoardAnnouncements, setBoardDragging } from "@/lib/board-keyboard";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { createPresenceReporter, type PresenceReport, type PresenceReporter } from "@/lib/presence-report";
@@ -182,16 +177,6 @@ function ErrorToast({ error, onDismiss }: { error: string | null; onDismiss: () 
   );
 }
 
-/** Muted one-line hints shown in empty columns while onboarding's checklist
- *  is visible (see `Column`'s `emptyHint` prop). Review/done intentionally
- *  have no entry — an empty Review/Done column needs no explanation. */
-const EMPTY_COLUMN_HINT: Partial<Record<ColumnId, string>> = {
-  backlog: "Ideas you haven't queued yet",
-  ready: "Tasks return here when a run needs another go",
-  running: "Agents working right now",
-  blocked: "Needs your attention",
-};
-
 /** One icon per `TaskMenuAction`, for the task context menu built from
  *  `buildTaskContextMenu`'s pure entries (see the `taskMenuItems` memo
  *  below). Keyed exhaustively so a new action added to the union surfaces
@@ -222,21 +207,20 @@ const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
   delete: Trash2,
 };
 
-/** Where the task list is, and where leaving any other page returns to.
- *  `project` without a `crewId` is the last one that was open; null is the
- *  view of the tasks without a project. */
-type HomeView = { kind: "board" } | { kind: "project"; crewId?: string | null };
+/** The project screen: where the tasks are, and where leaving any other page
+ *  returns to. Without a `crewId` it is the first project; null is the view of
+ *  the tasks without a project. */
+type HomeView = { kind: "project"; crewId?: string | null };
 
 /**
  * Full-page view state (D5, `docs/plans/pipelines.md`) — the first true
- * page-swap in the app. `board` is today's kanban board; `pipelines` is the
+ * page-swap in the app. `project` is home, the project screen; `pipelines` is the
  * pipelines list (`pipelineId: null`) or the canvas editor for one pipeline
  * (`editing: true`, `pipelineId` the pipeline being edited or `null` for a
- * blank draft); `project` is the v2 project screen, which stands beside the
- * board until it replaces it; `pipeline-run` is the full-page live run view for one
- * pipeline TASK (`taskId`, not a pipeline id). The header/NewTaskForm/
- * dialogs/RunPanel/context menu stay mounted regardless of `view` — only
- * `<main>`'s board-vs-page content swaps.
+ * blank draft); `pipeline-run` is the full-page live run view for one
+ * pipeline TASK (`taskId`, not a pipeline id). The header, the list of
+ * projects, the dialogs, RunPanel and the context menu stay mounted regardless
+ * of `view` — only `<main>`'s content swaps.
  */
 type AppView =
   | HomeView
@@ -263,8 +247,6 @@ type AppView =
  *  between them unmounts nothing (the pipelines list ignores `pipelineId`). */
 function viewMountKey(view: AppView): string {
   switch (view.kind) {
-    case "board":
-      return "board";
     case "project":
       return "project";
     case "pipelines":
@@ -314,10 +296,9 @@ function AppInner() {
   const [usage, setUsage] = useState<Record<string, HarnessQuota>>({});
   const [selected, setSelected] = useState<Task | null>(null);
   // Full-page view — see `AppView`'s doc comment above.
-  const [view, setView] = useState<AppView>({ kind: "board" });
-  const [home, setHome] = useState<HomeView>({ kind: "board" });
+  const [home, setHome] = useState<HomeView>(readLastProject);
+  const [view, setView] = useState<AppView>(home);
   const homeRef = useRef(home);
-  const lastProjectRef = useRef<HomeView>({ kind: "project" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
   // The repository the diff dialog opens on (a multi-repository task's
   // Changes tab passes its selected one); null lets the dialog pick.
@@ -435,14 +416,6 @@ function AppInner() {
   // SettingsDialog so new-harness HOME suggestions point under the current
   // data dir instead of always hard-coding the prod tree.
   const [dataDir, setDataDir] = useState<string>("");
-  // Pointer drags need a 6 px move, so a click still opens the card. The
-  // keyboard sensor makes the board usable without a mouse: Space picks a card
-  // up, ← → move it between columns, Space drops, Escape cancels
-  // (`lib/board-keyboard.ts`). Both end in the one `onDragEnd` below.
-  const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
-    useSensor(KeyboardSensor, { keyboardCodes: BOARD_KEYBOARD_CODES, coordinateGetter: boardKeyboardCoordinates }),
-  );
   const confirm = useConfirm();
 
   // True while the pipeline canvas editor has unsaved changes — set via the
@@ -473,10 +446,10 @@ function AppInner() {
   // next `view`, and bumping it must not re-render on its own.
   const gateFocusNonceRef = useRef(0);
   const showView = useCallback((next: AppView) => {
-    if (next.kind === "board" || next.kind === "project") {
+    if (next.kind === "project") {
       homeRef.current = next;
-      if (next.kind === "project") lastProjectRef.current = next;
       setHome(next);
+      writeLastProject(next.crewId);
     }
     setView(next);
   }, []);
@@ -567,13 +540,8 @@ function AppInner() {
    *  deliberate: RunPanel's own "Open pipeline" strip button lands here,
    *  and must reveal the run view that step panel is covering. The
    *  step-named toasts that must NOT close the step being read go through
-   *  `openPipelineStep`. `opts.fromBoardCard` is passed only by the board
-   *  card paths (`openTaskFromBoard`, the context menu's Open pipeline): it
-   *  records the card as the board's departure once the navigation commits,
-   *  so the first return to the board can reveal it (`lib/board-scroll.ts`).
-   *  Every other caller stays flag-less, which is what lets a non-card hop
-   *  while away keep the original card's record (D8). */
-  const openPipelineRun = useCallback((taskId: string, opts?: { fromBoardCard?: boolean; gateStepId?: string; gateSeq?: number }) => {
+   *  `openPipelineStep`. */
+  const openPipelineRun = useCallback((taskId: string, opts?: { gateStepId?: string; gateSeq?: number }) => {
     const gateRequested = opts?.gateStepId != null || opts?.gateSeq != null;
     const gateFocusNonce = gateRequested ? ++gateFocusNonceRef.current : undefined;
     navigate({
@@ -582,10 +550,7 @@ function AppInner() {
       ...(opts?.gateStepId ? { gateStepId: opts.gateStepId } : {}),
       ...(opts?.gateSeq != null ? { gateSeq: opts.gateSeq } : {}),
       ...(gateFocusNonce !== undefined ? { gateFocusNonce } : {}),
-    }, () => {
-      if (opts?.fromBoardCard && homeRef.current.kind === "board") recordBoardDeparture(taskId);
-      setSelected(null);
-    });
+    }, () => setSelected(null));
   }, [navigate]);
   /** Open a pipeline run's human review gate: the run view plus the human
    *  panel focused on the requested gate (the card's Review button, the
@@ -595,11 +560,10 @@ function AppInner() {
    *  from `tasksRef` there would miss it (or pick the wrong gate on a step
    *  with more than one). `gate.stepId` remains for callers that hold the
    *  gate's step but not its seq. */
-  const openPipelineReview = useCallback((taskId: string, gate?: { stepId?: string; seq?: number } | null, opts?: { fromBoardCard?: boolean }) => {
+  const openPipelineReview = useCallback((taskId: string, gate?: { stepId?: string; seq?: number } | null) => {
     openPipelineRun(taskId, {
       ...(gate?.stepId ? { gateStepId: gate.stepId } : {}),
       ...(gate?.seq != null ? { gateSeq: gate.seq } : {}),
-      ...(opts?.fromBoardCard ? { fromBoardCard: true } : {}),
     });
   }, [openPipelineRun]);
   /** The "attention" landing for a pipeline PARENT — its card's amber
@@ -617,13 +581,10 @@ function AppInner() {
    *  also dismisses the parent-keyed pending toast — the panel-open
    *  dismissal effect below is keyed on the STEP id, so it would miss it.
    *  `tasksRef` is declared further down; it's only read inside the
-   *  callback, by which time it exists. `opts.fromBoardCard` is passed only
-   *  by the card's own Answer/Review button (`openAttention`) and records
-   *  the board departure, like `openPipelineRun`'s. Stable identity. */
+   *  callback, by which time it exists. Stable identity. */
   const openPipelineAttention = useCallback(
-    (parentId: string, opts?: { stepTaskId?: string; tasks?: readonly Task[]; fromBoardCard?: boolean }) => {
+    (parentId: string, opts?: { stepTaskId?: string; tasks?: readonly Task[] }) => {
       navigate({ kind: "pipeline-run", taskId: parentId }, () => {
-        if (opts?.fromBoardCard && homeRef.current.kind === "board") recordBoardDeparture(parentId);
         const list = opts?.tasks ?? tasksRef.current;
         const parent = list.find((t) => t.id === parentId);
         const step = parent ? pipelineAttentionStepTask(parent, list, opts?.stepTaskId) : null;
@@ -649,7 +610,7 @@ function AppInner() {
       landOnPipeline(parentId, row ?? null);
     });
   }, [navigate, landOnPipeline]);
-  /** Card click / row-open handler for every task in the board and every
+  /** Card click / row-open handler for every task card and every
    *  other list that opens a task (Worktrees dialog, etc. still call
    *  `setSelected` directly where a run panel is always the right target,
    *  e.g. a step task). A pipeline PARENT task (`task.pipelineId` set)
@@ -668,30 +629,15 @@ function AppInner() {
     }
     setSelected(t);
   }, [openPipelineRun]);
-  /** A board card's body and its Open buttons (`TaskCard`'s `onOpen`):
-   *  exactly `openTask`, except a pipeline PARENT also records the card as
-   *  the board's departure (`fromBoardCard`), so the first return to the
-   *  board can reveal it. Board cards only — every other `openTask` caller
-   *  (toasts, OS notification, Worktrees) stays flag-less, which is why the
-   *  card origin can't be inferred inside `openTask` itself. Stable
-   *  identity — passed to the memoized `Column`/`TaskCard`. */
-  const openTaskFromBoard = useCallback((t: Task) => {
-    if (t.pipelineId) {
-      openPipelineRun(t.id, { fromBoardCard: true });
-      return;
-    }
-    openTask(t);
-  }, [openPipelineRun, openTask]);
   /** The card's amber "waiting on you" button (`TaskCard`'s
    *  `onOpenAttention` — its only caller): a pipeline PARENT lands on its
-   *  run view plus the step that needs the user (`openPipelineAttention`,
-   *  recording the card as the board's departure), while the card body and
-   *  its plain Open button keep browsing the run view alone
-   *  (`openTaskFromBoard`). Any other task opens exactly like `openTask`.
+   *  run view plus the step that needs the user (`openPipelineAttention`),
+   *  while the card body and its plain Open button keep browsing the run view
+   *  alone. Any other task opens exactly like `openTask`.
    *  Stable identity — passed to the memoized `Column`/`TaskCard`. */
   const openAttention = useCallback((t: Task) => {
     if (t.pipelineId) {
-      openPipelineAttention(t.id, { fromBoardCard: true });
+      openPipelineAttention(t.id);
       return;
     }
     openTask(t);
@@ -701,33 +647,8 @@ function AppInner() {
    *  the memoized `Column`/`TaskCard`. */
   const reviewPipelineFromBoard = useCallback((t: Task) => {
     const gate = t.pipelineRun?.humanSteps?.[0];
-    openPipelineReview(t.id, gate ? { stepId: gate.stepId, seq: gate.seq } : null, { fromBoardCard: true });
+    openPipelineReview(t.id, gate ? { stepId: gate.stepId, seq: gate.seq } : null);
   }, [openPipelineReview]);
-  /** The board's `.kanban-scroll` element while it is mounted (`null` while
-   *  another page is shown), for the fast-return guard below. */
-  const boardScrollerElRef = useRef<HTMLDivElement | null>(null);
-  /** Callback ref for `.kanban-scroll`: restores the board's saved scroll
-   *  position (and reveals the departure card) every time the board mounts
-   *  again — `<AnimatePresence mode="wait">` mounts it only after the
-   *  leaving page's exit, so `navigate` can't do it. Its identity must be
-   *  stable: a new ref on every render would re-run the restore on each 2 s
-   *  task poll and yank the board back mid-scroll. `restoreBoardScroll` is
-   *  idempotent, so StrictMode's double ref call is harmless. */
-  const boardScrollerRef = useCallback((el: HTMLDivElement | null) => {
-    boardScrollerElRef.current = el;
-    if (el) restoreBoardScroll(el);
-  }, []);
-  // Fast-return guard: when `view` flips back to the board while the leaving
-  // board is still mounted (Escape inside the 0.18 s exit), motion may keep
-  // or re-enter that element without a remount, so the departure would never
-  // be consumed and would fire on some later return. On a normal return the
-  // board isn't mounted yet at this commit (the ref is `null`), and on a
-  // normal remount the ref already consumed the record in this same commit
-  // (children's refs attach before this layout effect), so both are no-ops.
-  useLayoutEffect(() => {
-    if (view.kind === "board" && boardScrollerElRef.current?.isConnected) discardBoardDeparture();
-  }, [view.kind]);
-
   // Fade out the boot splash (defined in index.html) once React has mounted,
   // with a minimum dwell so fast machines don't flash a 200ms splash. Not
   // gated on API fetches — a stuck Bun side shouldn't trap the user behind
@@ -1266,8 +1187,6 @@ function AppInner() {
   // notification hook alert only on the FIRST prompt for a task (not once per
   // stacked prompt) and clear the alert only when the LAST one resolves.
   const pendingInputRef = useRef<PendingInputTracker>(new PendingInputTracker());
-  // Focus target for the board's Cmd/Ctrl+F handler below.
-  const boardSearchRef = useRef<HTMLInputElement>(null);
   useEffect(() => { tasksRef.current = tasks; }, [tasks]);
   useEffect(() => { selectedIdRef.current = selected?.id ?? null; }, [selected]);
 
@@ -1373,62 +1292,26 @@ function AppInner() {
     presenceReporterRef.current?.update(readPresence());
   }, [selected?.id, runViewTaskId, readPresence]);
 
-  // Cmd/Ctrl+F while no task details panel is open focuses the board's
-  // free-text search box and selects its contents so typing replaces the
-  // query. Ownership of the chord is complementary with RunPanel's own
-  // Cmd/Ctrl+F handler (RunPanel.tsx, the message-search shortcut), but not
-  // perfectly interlocked: on close, RunPanel's listener outlives this
-  // gate by at least one scheduler task, because its `setOpen(false)` is
-  // scheduled from a passive effect rather than applied synchronously —
-  // `selectedIdRef` below can already be null while that listener is still
-  // attached and its `open` state hasn't caught up. RunPanel additionally
-  // checks a synchronously-written `openRef` inside its handler and stays
-  // inert for that window, so this board listener is the only one that
-  // acts on a chord landing there. On open there's a one-frame rAF gap
-  // where neither fires, which is pre-existing and harmless. The gate
-  // reads `selectedIdRef` — kept current by the effect above — rather than
-  // `selected`, so this listener is attached once instead of being torn
-  // down and re-added on every kanban poll. Same higher-priority-layer
-  // guard as RunPanel (modal dialog / non-escape-only popover), bailing
-  // WITHOUT preventDefault so those layers keep their own behavior. No
-  // `.xterm` bail is needed here: terminals only mount inside RunPanel,
-  // where this listener is off.
-  useEffect(() => {
-    const isMac = isMacPlatform();
-    const onKey = (e: KeyboardEvent) => {
-      if (!isFindShortcut(e, isMac)) return;
-      if (selectedIdRef.current !== null) return;
-      if (document.querySelector(FIND_SHORTCUT_BLOCKING_LAYERS)) return;
-      const input = boardSearchRef.current;
-      if (!input) return;
-      e.preventDefault();
-      input.focus();
-      input.select();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, []);
-
   // Escape returns a full-page view (pipelines list / pipeline run view) to
-  // the board (D5, `docs/plans/pipelines.md`) — only when no dialog/popover/
+  // the project screen (D5, `docs/plans/pipelines.md`) — only when no dialog/popover/
   // RunPanel outranks it, same layer-precedence selector RunPanel's own
   // Cmd/Ctrl+F handler uses (`data-quote-open`/`data-search-open` included).
   // Routed through `navigate` (m2) for consistency with every other
-  // board-return path, though this listener is never even attached while
+  // way back, though this listener is never even attached while
   // `view.editing` is true (see below) — the pipeline EDITOR is deliberately
   // excluded here: it has its own Escape-deselect (clicking off a selected
   // node) to preserve, and its own Back button already confirms before
   // calling `onBack` (see `pipelineEditorDirty`'s doc comment above), so a
   // second guard here would double-prompt.
   useEffect(() => {
-    if (view.kind === "board" || view.kind === "project") return;
+    if (view.kind === "project") return;
     if (view.kind === "pipelines" && view.editing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (selectedIdRef.current !== null) return;
       // Escape inside a text field (the run view's Advance form, a search
-      // box) is the field's own — blur/clear — never a page-level "back to
-      // board" (M-A1). Same text-entry selector the native-context-menu
+      // box) is the field's own — blur/clear — never a page-level "go
+      // back" (M-A1). Same text-entry selector the native-context-menu
       // suppressor keys on.
       if (keepsNativeContextMenu(e.target)) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"], [data-popover-open], [data-quote-open], [data-search-open]')) return;
@@ -2061,11 +1944,6 @@ function AppInner() {
     });
   }, [tasks, textQuery, repoFilter, harnessFilter, typeFilter, archivedView]);
 
-  const visibleColumns = useMemo(
-    () => (statusFilter.length === 0 ? COLUMNS : COLUMNS.filter((c) => statusFilter.includes(c.id))),
-    [statusFilter],
-  );
-
   // Distinct harness ids referenced by any (non-step) task — feeds the
   // harness filter so ids belonging to removed harnesses still show up as
   // filter options. Computed over `nonStepTasks` (m4) so a pipeline's
@@ -2223,18 +2101,11 @@ function AppInner() {
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
    *  dirty editor confirms first). */
   // --- v2 projects (docs/architecture/crews.md) ---
-  const onProjects = home.kind === "project";
-  const { crews, loaded: crewsLoaded, error: crewsError } = useCrews(onProjects);
+  const { crews, loaded: crewsLoaded, error: crewsError } = useCrews();
   const [newProjectOpen, setNewProjectOpen] = useState(false);
-  const wantedCrewId = home.kind === "project" ? home.crewId : null;
-  const openCrew = wantedCrewId === undefined
-    ? crews.find((c) => c.archivedAt === null) ?? null
-    : crews.find((c) => c.id === wantedCrewId) ?? null;
+  const openCrew = crewToOpen(crews, home.crewId);
   const activity = useMemo(() => crewActivity(tasks), [tasks]);
   const openProject = useCallback((crewId: string | null) => navigate({ kind: "project", crewId }), [navigate]);
-  const toggleProjects = useCallback(() => {
-    navigate(viewRef.current.kind === "project" ? { kind: "board" } : lastProjectRef.current);
-  }, [navigate]);
   const openPipelinesPage = useCallback(() => {
     navigate({ kind: "pipelines", pipelineId: null, editing: false });
   }, [navigate]);
@@ -2332,9 +2203,9 @@ function AppInner() {
 
   // Every handler below is wrapped in `useCallback` so it keeps a stable
   // identity across App re-renders (poll ticks, unrelated state changes,
-  // etc.) — they're passed straight down to `Column`/`TaskCard`, both
-  // `React.memo`'d, and an unstable function prop would force every card in
-  // every column to re-render on every tick regardless of the task-list
+  // etc.) — they're passed straight down to `TaskCard`, which is
+  // `React.memo`'d, and an unstable function prop would force every card
+  // to re-render on every tick regardless of the task-list
   // equality guard above. None of these actually need to read the current
   // `tasks`/`selected` state (they operate on the `t` argument the caller
   // already has), except `del`'s "is the deleted task the open one" check —
@@ -2344,68 +2215,6 @@ function AppInner() {
   const surfaceError = useCallback((e: unknown) => {
     setError(e instanceof Error ? e.message : String(e));
   }, []);
-
-  // `data-board-drag` on <body> while a card is held: the run panel's document
-  // Escape handler leaves the key to dnd-kit's cancel instead of also closing.
-  //
-  // dnd-kit's `RestoreFocus` re-focuses the card after any keyboard drag that
-  // ends with focus elsewhere, which would undo a cancel caused by a press
-  // elsewhere or focus moving on (Cmd/Ctrl+F to the board search). Such a
-  // cancel comes from `cancelBoardDrag` and turns the restore off in the same
-  // batched update that ends the drag; Escape and Tab keep it on, so a card
-  // that remounted under the same id while held gets focus back. The next drag
-  // turns it back on: a drop into another column remounts the card, and that
-  // one needs the restore.
-  const [restoreFocus, setRestoreFocus] = useState(true);
-  const onDragStart = useCallback(() => {
-    setBoardDragging(true);
-    setRestoreFocus(true);
-  }, []);
-  const onDragCancel = useCallback(() => {
-    setBoardDragging(false);
-    setRestoreFocus(!isBoardCancelInProgress());
-  }, []);
-  const onDragEnd = useCallback(async (e: DragEndEvent) => {
-    setBoardDragging(false);
-    const id = String(e.active.id);
-    const col = e.over?.id as ColumnId | undefined;
-    if (!col) return;
-    const t = tasksRef.current.find((x) => x.id === id);
-    if (!t || t.column === col) return;
-    // Re-read: the task may have been archived while the card was held, and an
-    // archived task never moves columns (its card can't be dragged).
-    if (t.archivedAt != null) return;
-    // A pipeline PARENT's column mirrors its run while that run is in
-    // progress (the server 409s any other column patch). Once the run
-    // status is `done`, dropping the card on Done is the same park the
-    // Done buttons perform. Every other drop stays refused — an optimistic
-    // flip would 409 and snap back (L-A4).
-    if (t.pipelineId && !(col === "done" && t.pipelineRun?.status === "done")) {
-      toast("This pipeline task's column is managed by its run.");
-      return;
-    }
-    setTasks((cur) => cur.map((x) => (x.id === id ? { ...x, column: col } : x)));
-    try {
-      setError(null);
-      await api.moveTask(id, col);
-    } catch (e) {
-      surfaceError(e);
-      // Server didn't accept the move — re-sync the optimistic UI.
-      await refresh();
-    }
-  }, [refresh, surfaceError]);
-
-  // Live-region wording for a keyboard drag: task titles and column labels,
-  // never dnd-kit's default of the draggable id (a task UUID). Lookups read
-  // `tasksRef`, so this is built once and `DndContext`'s props stay stable.
-  const boardAccessibility = useMemo(() => ({
-    announcements: makeBoardAnnouncements(
-      (id) => tasksRef.current.find((t) => t.id === id)?.title ?? "",
-      (id) => COLUMNS.find((c) => c.id === id)?.label ?? "",
-    ),
-    screenReaderInstructions: { draggable: BOARD_SCREEN_READER_INSTRUCTIONS },
-    restoreFocus,
-  }), [restoreFocus]);
 
   // `startTask` materializes the worktree, which can re-pin the branch when a
   // create-time uniqueness race is only detectable once the branch actually
@@ -2856,7 +2665,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         setEditTask(t);
         break;
       case "open-pipeline":
-        openPipelineRun(t.id, { fromBoardCard: true });
+        openPipelineRun(t.id);
         break;
       case "review-pipeline":
         reviewPipelineFromBoard(t);
@@ -3088,7 +2897,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
   };
   const filtersActive = textQuery !== "" || repoFilter.length > 0 || statusFilter.length > 0
     || archivedView !== "active" || harnessFilter.length > 0 || typeFilter.length > 0;
-  const renderFilters = (searchRef: React.Ref<HTMLInputElement>, taskCount?: { visible: number; total: number }) => (
+  const renderFilters = (searchRef: React.Ref<HTMLInputElement>) => (
     <KanbanFilters
       searchInputRef={searchRef}
       textQuery={textQuery}
@@ -3106,8 +2915,31 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
       projects={projects}
       harnesses={harnesses}
       taskAgentIds={taskAgentIds}
-      taskCount={taskCount}
-      narrow={!taskCount}
+    />
+  );
+
+  // The guide takes the middle of the screen until there is a task or a project.
+  const fullGuide = onboardingVisibility.showChecklist && tasks.length === 0 && crewsLoaded && !openCrew;
+  const onboardingGuide = (compact: boolean) => (
+    <OnboardingChecklist
+      steps={onboardingSteps}
+      complete={onboardingVisibility.complete}
+      statuses={agents}
+      harnessRows={harnessesLoaded ? harnesses : null}
+      projects={projects}
+      agentNames={onboardingAgentNames}
+      onOpenSettingsHarnesses={openSettingsHarnesses}
+      onOpenSettingsAgents={openSettingsAgents}
+      onFocusNewTask={onFocusNewTask}
+      onOpenTerminal={onOpenOnboardingTerminal}
+      onCheckHarnesses={onboardingCheckHarnesses}
+      onCreateAgent={onboardingCreateAgent}
+      onNewPipeline={onboardingNewPipeline}
+      onOpenPipelines={openPipelinesPage}
+      onOpenGit={openGitDialog}
+      onTakeTour={() => setTourReplayOpen(true)}
+      onDismiss={dismissOnboarding}
+      compact={compact}
     />
   );
 
@@ -3124,13 +2956,11 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         limitStates={harnessLimitStates}
         usage={usage}
         tasks={tasks}
-        projectsActive={view.kind === "project"}
         pipelinesActive={view.kind === "pipelines" || view.kind === "pipeline-run"}
         dismissNonce={appBarDismissNonce}
         onOpenGit={openGitDialog}
         onOpenImportSessions={openImportSessions}
         onOpenWorktrees={openWorktrees}
-        onToggleProjects={toggleProjects}
         onOpenPipelines={openPipelinesPage}
         onOpenSettings={openSettings}
         onOpenHarnessSettings={openSettingsHarnesses}
@@ -3139,23 +2969,19 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onRefreshUsage={refreshHarnessUsage}
       />
       <div className="flex min-h-0 flex-1">
-        {onProjects ? (
-          <ProjectSidebar
-            crews={crews}
-            selectedId={openCrew?.id ?? null}
-            activity={activity}
-            harnesses={harnesses}
-            onSelect={openProject}
-            onNew={() => setNewProjectOpen(true)}
-          />
-        ) : (
-          <NewTaskForm {...newTaskProps} focusRequest={newTaskFocus} />
-        )}
+        <ProjectSidebar
+          crews={crews}
+          selectedId={crewsLoaded ? openCrew?.id ?? null : undefined}
+          activity={activity}
+          harnesses={harnesses}
+          onSelect={openProject}
+          onNew={() => setNewProjectOpen(true)}
+        />
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Chrome that stays mounted regardless of `view` (D5,
               docs/plans/pipelines.md): update banners and the global
               error toast + Toaster are cross-cutting concerns, not
-              board-specific content. Only what's below (the board grid, or
+              part of one page. Only what's below (the project screen, or
               the pipelines page/editor/run view) swaps. */}
           <UpdateBanner
             snapshot={updateSnapshot}
@@ -3166,124 +2992,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           <Toaster panelOpen={panelMounted} besideTasks={view.kind === "project"} />
           <DictationProvider />
           <AnimatePresence mode="wait">
-            {view.kind === "board" && (
-              <motion.div
-                key="board"
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                transition={{ duration: 0.18 }}
-                className="flex min-h-0 flex-1 flex-col"
-              >
-                {onboardingVisibility.showChecklist && tasks.length > 0 && (
-                  <div className="px-4 pt-3">
-                    <OnboardingChecklist
-                      steps={onboardingSteps}
-                      complete={onboardingVisibility.complete}
-                      statuses={agents}
-                      harnessRows={harnessesLoaded ? harnesses : null}
-                      projects={projects}
-                      agentNames={onboardingAgentNames}
-                      onOpenSettingsHarnesses={openSettingsHarnesses}
-                      onOpenSettingsAgents={openSettingsAgents}
-                      onFocusNewTask={onFocusNewTask}
-                      onOpenTerminal={onOpenOnboardingTerminal}
-                      onCheckHarnesses={onboardingCheckHarnesses}
-                      onCreateAgent={onboardingCreateAgent}
-                      onNewPipeline={onboardingNewPipeline}
-                      onOpenPipelines={openPipelinesPage}
-                      onOpenGit={openGitDialog}
-                      onTakeTour={() => setTourReplayOpen(true)}
-                      onDismiss={dismissOnboarding}
-                      compact
-                    />
-                  </div>
-                )}
-                {/* m4: counted over `nonStepTasks`, not raw `tasks` — a hidden
-                    pipeline step must not inflate the total. */}
-                {renderFilters(boardSearchRef, { visible: visibleTasks.length, total: nonStepTasks.length })}
-                {/* Kanban gets all remaining vertical space and scrolls horizontally
-                    on its own — the bottom bar stays anchored regardless of column
-                    count. */}
-                {/* Outer positioning context lives OUTSIDE the horizontal
-                    scroller: the zero-task overlay below is absolutely positioned
-                    against this div, not `.kanban-scroll`, so scrolling the board
-                    horizontally can't carry the card off-screen with it (an
-                    abs-positioned descendant of a scrolling containing block
-                    scrolls along with it — the previous bug). */}
-                <div className="relative flex-1">
-                  <div
-                    ref={boardScrollerRef}
-                    className="kanban-scroll absolute inset-0 overflow-x-scroll"
-                    onScroll={(e) => saveBoardScroll(e.currentTarget.scrollLeft, e.currentTarget.scrollTop)}
-                  >
-                    <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd} onDragCancel={onDragCancel} accessibility={boardAccessibility}>
-                      <div className="flex gap-3 p-4">
-                        {visibleColumns.map((c) => (
-                          <Column
-                            key={c.id}
-                            id={c.id}
-                            label={c.label}
-                            tasks={visibleTasks.filter((t) => t.column === c.id)}
-                            homeDir={homeDir}
-                            stacks={harnessStacks}
-                            limitStates={harnessLimitStates}
-                            onStart={start}
-                            onCancel={stopFromBoard}
-                            onOpen={openTaskFromBoard}
-                            onOpenAttention={openAttention}
-                            onReviewPipeline={reviewPipelineFromBoard}
-                            onMarkDone={markDone}
-                            emptyHint={onboardingVisibility.showChecklist ? EMPTY_COLUMN_HINT[c.id] : undefined}
-                            selectedTaskId={selected?.id ?? null}
-                            onContextMenu={openTaskMenu}
-                            menuTaskId={taskMenu?.task.id ?? null}
-                          />
-                        ))}
-                      </div>
-                    </DndContext>
-                  </div>
-                  {/* Zero-task state: the full onboarding card sits above the
-                      (still-visible, still-empty) column grid rather than
-                      replacing it — dnd-kit's drop zones stay mounted underneath.
-                      Positioned against the outer `relative flex-1` div (a sibling
-                      of `.kanban-scroll`, not a descendant of it), so it stays
-                      visually centered over the viewport regardless of how far
-                      the board is scrolled horizontally. */}
-                  {onboardingVisibility.showChecklist && tasks.length === 0 && (
-                    <div className="pointer-events-none absolute inset-x-0 top-6 bottom-6 z-10 flex justify-center px-4">
-                      {/* A short window (or the full harness/login guidance)
-                          must scroll inside the card, never push the board past
-                          the viewport. `max-h-full` resolves against the
-                          fixed top/bottom wrapper. */}
-                      <div className="pointer-events-auto flex h-fit max-h-full w-full max-w-4xl overscroll-contain">
-                        <OnboardingChecklist
-                          steps={onboardingSteps}
-                          complete={onboardingVisibility.complete}
-                          statuses={agents}
-                          harnessRows={harnessesLoaded ? harnesses : null}
-                          projects={projects}
-                          agentNames={onboardingAgentNames}
-                          onOpenSettingsHarnesses={openSettingsHarnesses}
-                          onOpenSettingsAgents={openSettingsAgents}
-                          onFocusNewTask={onFocusNewTask}
-                          onOpenTerminal={onOpenOnboardingTerminal}
-                          onCheckHarnesses={onboardingCheckHarnesses}
-                          onCreateAgent={onboardingCreateAgent}
-                          onNewPipeline={onboardingNewPipeline}
-                          onOpenPipelines={openPipelinesPage}
-                          onOpenGit={openGitDialog}
-                          onTakeTour={() => setTourReplayOpen(true)}
-                          onDismiss={dismissOnboarding}
-                          compact={false}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </motion.div>
-            )}
-
             {view.kind === "project" && (
               <motion.div
                 key={viewMountKey(view)}
@@ -3293,30 +3001,41 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                 transition={{ duration: 0.18 }}
                 className="flex min-h-0 flex-1"
               >
-                {openCrew ? (
-                  <ProjectMain
-                    key={openCrew.id}
-                    crew={openCrew}
-                    harnesses={harnesses}
-                    agentStatuses={agents}
-                    homeDir={homeDir}
-                    onGone={() => navigate({ kind: "project" })}
-                  />
-                ) : crewsLoaded ? (
-                  <EarlierTasks onNew={() => setNewProjectOpen(true)} />
-                ) : (
-                  <div className="min-w-0 flex-1 p-5">
-                    {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}
-                  </div>
-                )}
+                <div className="flex min-w-0 flex-1 flex-col">
+                  {onboardingVisibility.showChecklist && !fullGuide && (
+                    <div className="shrink-0 px-4 pt-3">{onboardingGuide(true)}</div>
+                  )}
+                  {openCrew ? (
+                    <ProjectMain
+                      key={openCrew.id}
+                      crew={openCrew}
+                      harnesses={harnesses}
+                      agentStatuses={agents}
+                      homeDir={homeDir}
+                      onGone={() => navigate({ kind: "project" })}
+                    />
+                  ) : fullGuide ? (
+                    <div className="flex min-h-0 flex-1 justify-center p-4">
+                      {/* A short window scrolls inside the guide. */}
+                      <div className="flex h-fit max-h-full w-full max-w-4xl overscroll-contain">{onboardingGuide(false)}</div>
+                    </div>
+                  ) : crewsLoaded ? (
+                    <EarlierTasks empty={crews.length === 0 && nonStepTasks.length === 0} onNew={() => setNewProjectOpen(true)} />
+                  ) : (
+                    <div className="min-w-0 flex-1 p-5">
+                      {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}
+                    </div>
+                  )}
+                </div>
                 <ProjectTasks
-                  crewId={openCrew?.id ?? null}
+                  crewId={crewsLoaded ? openCrew?.id ?? null : undefined}
                   tasks={nonStepTasks}
                   visibleTasks={visibleTasks}
                   statusFilter={statusFilter}
                   filtersActive={filtersActive}
                   renderFilters={renderFilters}
-                  renderNewTask={openCrew?.archivedAt != null ? null : (close) => <NewTaskForm {...newTaskProps} crew={openCrew} onClose={close} />}
+                  renderNewTask={!crewsLoaded || openCrew?.archivedAt != null ? null : (close, focus) => <NewTaskForm {...newTaskProps} focusRequest={focus} crew={openCrew} onClose={close} />}
+                  newTaskRequest={newTaskFocus}
                   homeDir={homeDir}
                   stacks={harnessStacks}
                   limitStates={harnessLimitStates}

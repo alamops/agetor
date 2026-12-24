@@ -5,6 +5,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub";
+import { newTaskPanel, openNewTask } from "./launch-helpers";
 
 /**
  * E2E coverage for the `@` file-reference feature (docs/plans/at-file-
@@ -171,7 +172,7 @@ function issueRoutes(): StubRoute[] {
  *  when mounted, comes after it). Mirrors `e2e/quote.spec.ts` /
  *  `e2e/task-context-menu.spec.ts`'s identical convention. */
 function newTaskForm(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** The run panel's slide-over `<aside>` — the later one in DOM order once a
@@ -280,7 +281,7 @@ async function expectMarkUnderToken(textarea: Locator, mark: Locator, prefix: st
 }
 
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 // ---- Task API helpers -------------------------------------------------
@@ -346,7 +347,7 @@ test.afterAll(async ({ backend }) => {
 test.describe("@ file references", () => {
   test("New Task form: @REA popover lists README.md; Enter commits it and highlights it", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("see @REA");
@@ -375,7 +376,7 @@ test.describe("@ file references", () => {
 
   test("Tab descends into a directory row; Enter commits the narrowed child file", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@sr");
@@ -400,7 +401,7 @@ test.describe("@ file references", () => {
 
   test("Quoted form: picking a file whose name has a space auto-quotes the token", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     // Bare-form active queries can never contain whitespace (findActiveAtQuery
@@ -433,10 +434,11 @@ test.describe("@ file references", () => {
       if (route.request().method() === "GET") await gate;
       await route.continue();
     });
-    const form = newTaskForm(page);
+    const form = newTaskPanel(page);
     const textarea = promptTextarea(form);
     try {
       await gotoApp(page, backend.bootBase);
+      await openNewTask(page);
       await textarea.click();
       await page.keyboard.type("@my");
       await expect(textarea).toHaveValue("@my");
@@ -453,7 +455,7 @@ test.describe("@ file references", () => {
 
   test("Highlighting: only @ tokens that resolve to a real file get a mark", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -480,7 +482,7 @@ test.describe("@ file references", () => {
 
   test("Escape closes only the @ popover, leaving the New Task form open", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
     await page.keyboard.type("@RE");
@@ -495,7 +497,7 @@ test.describe("@ file references", () => {
 
   test("Isolate scope: untracked scratch.txt is listed only in the live (non-isolated) scope", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     await textarea.click();
 
@@ -523,7 +525,7 @@ test.describe("@ file references", () => {
 
   test("Unresolved @ references warn under the composer; gitignored-but-present files don't (live scope)", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
     const textarea = promptTextarea(form);
     const warning = form.getByTestId("at-unresolved-warning");
     await textarea.click();
@@ -565,7 +567,7 @@ test.describe("@ file references", () => {
   }) => {
     test.setTimeout(60_000);
     await gotoApp(page, backend.bootBase);
-    const form = newTaskForm(page);
+    const form = await openNewTask(page);
 
     const title = "at-ref start task";
     await form.getByPlaceholder("Short description").fill(title);

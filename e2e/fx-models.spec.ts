@@ -5,7 +5,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import { AGENT_OPTIONS } from "../src/shared/types.ts";
-import { modelField, newTaskPanel, pickHarness, type PickerHandle } from "./launch-helpers";
+import { openNewTask, modelField, newTaskPanel, pickHarness, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for `docs/plans/fx-model-catalog-refresh.md` TT1: the fx model
@@ -167,7 +167,7 @@ async function createFxTask(
  *  of the run panel's own `<aside>` (see `runPanel` below), so `.first()`
  *  resolves it unambiguously. */
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** The run panel's slide-over `<aside>` — same `.last()` idiom
@@ -194,6 +194,7 @@ async function openTask(page: Page, title: string): Promise<Locator> {
  *  that the harness is actually enabled and the (fresh-per-navigation)
  *  harness list fetch has already picked that up. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTask(page);
   await pickHarness(newTaskFormPanel(page), label);
 }
 
@@ -315,6 +316,7 @@ test.describe("fx model catalog picker", () => {
     // through the app's own live triggers.
     await enableFxHarness(backend);
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
 
     await selectHarness(page, "fx.sh");
     const modelSelect = newTaskModelSelect(page);
@@ -349,6 +351,7 @@ test.describe("fx model catalog picker", () => {
     // survives an ordinary reload (as opposed to the specific "must not
     // need one" claim the previous test makes).
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     await selectHarness(page, "fx.sh");
     const modelSelect = newTaskModelSelect(page);
     await expectConvergedFxOptions(modelSelect);
@@ -371,6 +374,7 @@ test.describe("fx model catalog picker", () => {
     backend,
   }) => {
     await gotoApp(page, backend.bootBase);
+    await openNewTask(page);
     // Start from fx (already enabled) so this test actually exercises a
     // switch AWAY from the account-scoped kind, not just claude-code's
     // already-default state — guards against the merge helper leaking fx's
@@ -466,6 +470,7 @@ test.describe("fx model catalog picker", () => {
       expect(createRes.ok, `POST /harnesses -> ${createRes.status}: ${await createRes.text()}`).toBeTruthy();
 
       await gotoApp(page, backend.bootBase);
+      await openNewTask(page);
       await selectHarness(page, harnessLabel);
 
       const modelSelect = newTaskModelSelect(page);

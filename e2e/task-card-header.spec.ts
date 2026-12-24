@@ -60,13 +60,9 @@ async function createHeaderTask(
   return (await createRes.json()) as TaskRow;
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  mirrors `e2e/unread-indicator.spec.ts`'s `taskCard` helper: the root
- *  `<Card>` carries `cursor-grab` (drag-handle styling unique to board
- *  cards; the run panel's `<aside>` never has it), so this can't
- *  accidentally match anything else in the DOM. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string) {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 /** Bounding boxes are asserted repeatedly below; a thin wrapper keeps every

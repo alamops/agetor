@@ -9,6 +9,7 @@ import {
   queryBackendScalar,
   seedArchivedToolResult,
 } from "./helpers";
+import { showDoneTasks } from "./launch-helpers";
 
 /**
  * E2E coverage for archived-history retention and database maintenance
@@ -131,7 +132,8 @@ test.describe("archived history retention", () => {
     expect(unarchiveRes.ok(), `POST unarchive -> ${unarchiveRes.status()}: ${await unarchiveRes.text()}`).toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
-    await page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) }).click();
+    await showDoneTasks(page);
+    await page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) }).click();
     const panel = page.locator("aside").last();
     // The paired tool card renders collapsed; expand it to reach the result.
     const toolCard = panel.getByRole("button", { name: /Bash/ }).first();

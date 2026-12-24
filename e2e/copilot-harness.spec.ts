@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, selectProject } from "./helpers";
-import { effortField, modeField, modelField, newTaskPanel, openMore, pickHarness, setPrimaryMode, type PickerHandle } from "./launch-helpers";
+import { openNewTask, effortField, modeField, modelField, newTaskPanel, openMore, pickHarness, setPrimaryMode, type PickerHandle } from "./launch-helpers";
 
 /**
  * E2E coverage for docs/plans/github-copilot-harness.md TT7: the GitHub
@@ -111,7 +111,7 @@ async function startTask(request: APIRequestContext, backend: E2EBackend, id: st
 }
 
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 function runPanel(page: Page): Locator {
@@ -210,7 +210,7 @@ test.describe("GitHub Copilot harness", () => {
     await registerProject(freshBackend, projectName);
 
     await gotoApp(page, freshBackend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
     await pickHarness(form, "GitHub Copilot");
     await selectProject(page, form, projectName);
 

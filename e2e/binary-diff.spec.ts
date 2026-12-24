@@ -217,13 +217,9 @@ async function createDiffTask(
   return (await res.json()) as TaskRow;
 }
 
-/** The kanban Card for a task, scoped by its (unique, uuid-suffixed) title
- *  text — `TaskCard.tsx` puts `cursor-grab` on the Card root unconditionally
- *  (draggable via dnd-kit), which is the only stable hook available since
- *  this feature ships no `data-testid`s. Titles carry a `randomUUID()` per
- *  test so `hasText` substring matching can't cross-match another task. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator('[class*="cursor-grab"]').filter({ hasText: title });
+  return page.locator('[data-task-id]').filter({ hasText: title });
 }
 
 /** Open a task card's "View changes" dialog. The card has no Diff button any

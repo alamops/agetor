@@ -20,7 +20,7 @@ import { gotoApp, getPreferences, openSettingsHarnesses, selectProject } from ".
 // (see the marker-literal comments below for why THOSE stay copied).
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_MAX, FX_AUTO_RESUME_PREF } from "../src/shared/types.ts";
 import { FX_RESUME_UNSUPPORTED_TEXT } from "../src/shared/fx-recovery.ts";
-import { openMore, pickHarness } from "./launch-helpers";
+import { openNewTask, openMore, pickHarness } from "./launch-helpers";
 
 // Wait budget for a fake-driver turn to surface in the panel (the paused
 // notice, the recovered line, a follow-up echo). The fake storm itself is
@@ -317,45 +317,12 @@ async function closeTaskPanel(page: Page): Promise<void> {
     .toBe(true);
 }
 
-/** Scopes a locator to the board `TaskCard` for the given exact title —
- *  `TaskCard.tsx`'s root `<Card>` carries `cursor-grab` (drag handle
- *  styling, unique to board cards), so this can't accidentally match
- *  anything inside the run panel or the context menu. Mirrors
- *  `e2e/task-context-menu.spec.ts`'s identical helper. */
+/** The task's card, by its exact title. */
 function taskCard(page: Page, title: string): Locator {
-  return page.locator(".cursor-grab").filter({ has: page.getByText(title, { exact: true }) });
+  return page.locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
-/**
- * Bring a card fully into view and let `.kanban-scroll`'s horizontal scroll
- * settle before it gets right-clicked — mirrors
- * `e2e/task-context-menu.spec.ts`'s identical helper (see that file's doc
- * comment: no longer load-bearing against the menu closing, since it now
- * dismisses on user `wheel` only, but still useful for deterministic click
- * coordinates).
- */
-async function scrollCardIntoView(page: Page, title: string): Promise<void> {
-  const card = taskCard(page, title);
-  await card.evaluate((el) => el.scrollIntoView({ block: "nearest", inline: "center" }));
-  await page.evaluate(async () => {
-    const el = document.querySelector(".kanban-scroll");
-    if (!el) return;
-    let last = el.scrollLeft;
-    let stable = 0;
-    while (stable < 5) {
-      await new Promise((resolve) => requestAnimationFrame(resolve));
-      if (el.scrollLeft === last) {
-        stable++;
-      } else {
-        stable = 0;
-        last = el.scrollLeft;
-      }
-    }
-  });
-}
-
-/** Right-clicks a card by its exact title (after settling any horizontal
- *  board scroll — see `scrollCardIntoView`). Unlike
+/** Right-clicks a card by its exact title. Unlike
  *  `e2e/task-context-menu.spec.ts`'s identical-in-spirit helper (which
  *  right-clicks via a bare `getByText(title).first()`, safe there since none
  *  of its cases have a run panel open for the SAME task at click time), this
@@ -364,7 +331,6 @@ async function scrollCardIntoView(page: Page, title: string): Promise<void> {
  *  also renders `task.title` as exact text (`RunPanel.tsx`'s header), so an
  *  unscoped text match would be ambiguous. */
 async function rightClickCard(page: Page, title: string): Promise<void> {
-  await scrollCardIntoView(page, title);
   await taskCard(page, title).click({ button: "right" });
 }
 
@@ -401,7 +367,7 @@ async function kickPolls(page: Page): Promise<void> {
  *  `e2e/fx-interactions.spec.ts`/`e2e/fx-models.spec.ts`'s identical
  *  helper. */
 function newTaskFormPanel(page: Page): Locator {
-  return page.locator("aside").first();
+  return page.getByTestId("new-task-panel");
 }
 
 /** Clicks the given harness's button in the New Task form's Harness picker
@@ -409,6 +375,7 @@ function newTaskFormPanel(page: Page): Locator {
  *  harness is enabled. Mirrors `e2e/fx-interactions.spec.ts`'s identical
  *  helper. */
 async function selectHarness(page: Page, label: string): Promise<void> {
+  await openNewTask(page);
   await pickHarness(newTaskFormPanel(page), label);
 }
 
@@ -989,7 +956,7 @@ test.describe("fx recovery", () => {
     await registerDataDirProject(backend, projectName);
 
     await gotoApp(page, backend.bootBase);
-    const form = newTaskFormPanel(page);
+    const form = await openNewTask(page);
 
     await selectHarness(page, "fx.sh");
 

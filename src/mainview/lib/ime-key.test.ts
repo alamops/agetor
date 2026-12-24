@@ -23,7 +23,7 @@ describe("isImeKey (R7-S4)", () => {
  * list with the reason it is not a text field's Enter. A new Enter handler fails here until it does one or the other.
  */
 const NOT_A_TEXT_FIELD: Record<string, string> = {
-  "lib/board-keyboard.ts": "a board card's Enter picks it up; a card is not a text target",
+  "components/kanban/TaskCard.tsx": "a task card's Enter opens it; a card is not a text target",
   "lib/submit-shortcut.ts": "the Cmd/Ctrl+Enter chord of a launch form, never typed by an input method",
   "components/pipelines/PipelineEditor.tsx": "a canvas node",
   "components/pipelines/PipelineRunView.tsx": "a canvas node",
