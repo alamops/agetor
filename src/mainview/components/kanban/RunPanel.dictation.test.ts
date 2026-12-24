@@ -383,15 +383,16 @@ describe("a draft save that is still in flight when the panel comes back to its 
       lastSaved: { current: null },
       input: { current: "" },
       sendRefs: { current: [] },
+      replies: { current: [] },
       inserted: { current: false },
       gen: { current: 0 },
       pristine: { current: true },
     };
-    const puts: Array<{ taskId: string; text: string | null; answer: () => Promise<void> }> = [];
+    const puts: Array<{ taskId: string; text: string | null; draft: ReturnType<typeof draft>; answer: () => Promise<void> }> = [];
     const writeDraft = (taskId: string, next: ReturnType<typeof draft>): void => {
       const gen = ++refs.gen.current;
       const held = deferred();
-      puts.push({ taskId, text: next?.text ?? null, answer: async () => { held.resolve(); await flush(); } });
+      puts.push({ taskId, text: next?.text ?? null, draft: next, answer: async () => { held.resolve(); await flush(); } });
       void held.promise.then(() => settleDraftWrite({ refs, writeTaskId: taskId, gen, next }));
     };
     const open = (taskId: string, seeded: ReturnType<typeof draft>): void =>
@@ -476,5 +477,17 @@ describe("a draft save that is still in flight when the panel comes back to its 
     expect(refs.inserted.current).toBe(false);
     open("A", normalizeDraft("> quoted", [], true));
     expect(refs.inserted.current).toBe(true);
+  });
+
+  test("the replies waiting above the box are part of the draft: flushed with the outgoing task, seeded with the next one", () => {
+    const { refs, open, puts } = panel();
+    const reply = { id: "r1", quote: "the index is missing", text: "make it stop" };
+    open("A", null);
+    refs.replies.current = [reply];
+    open("B", null);
+    expect(puts.map((p) => [p.taskId, p.draft])).toEqual([["A", normalizeDraft("", [], false, [reply])]]);
+    expect(refs.replies.current).toEqual([]);
+    open("A", { text: "", references: [], replies: [reply] });
+    expect(refs.replies.current).toEqual([reply]);
   });
 });

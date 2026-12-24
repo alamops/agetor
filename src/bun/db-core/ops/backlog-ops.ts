@@ -1,8 +1,9 @@
 import type { Task } from "../../../shared/types.ts";
+import { draftLength } from "../task-parsers.ts";
 import { defineOp } from "./define.ts";
 
 /**
- * The most characters a task's draft text may hold. `PUT /tasks/:id/draft`
+ * The most characters a task's draft may hold, its replies included (`draftLength`). `PUT /tasks/:id/draft`
  * (server.ts) enforces the same 256 K on a whole-draft write, and the draft
  * rides every task poll, so an append is held to it too.
  */
@@ -29,7 +30,7 @@ export const backlogOps = {
    * - otherwise the updated Task, written the way `drafts.set` writes it (so
    *   the revision and `updated_at` move and the board sees it). No draft, or
    *   one with no text, becomes the text; a draft with text gets a blank line
-   *   and the text after it, and keeps its references and its `inserted` mark. Blank `text` changes
+   *   and the text after it, and keeps its references, its replies and its `inserted` mark. Blank `text` changes
    *   nothing and returns the task as it is. An archived task is allowed,
    *   like `PUT /tasks/:id/draft`.
    *
@@ -44,8 +45,8 @@ export const backlogOps = {
       if (!text.trim()) return task;
       const existing = task.draft;
       const joined = existing && existing.text.trim() ? existing.text + DRAFT_APPEND_SEPARATOR + text : text;
-      if (joined.length > DRAFT_TEXT_MAX_LENGTH) return { ok: false, reason: "too-large" };
-      return modules.drafts.set(taskId, { text: joined, references: existing?.references ?? [], ...(existing?.inserted ? { inserted: true as const } : {}) });
+      if (draftLength(joined, existing?.replies) > DRAFT_TEXT_MAX_LENGTH) return { ok: false, reason: "too-large" };
+      return modules.drafts.set(taskId, { text: joined, references: existing?.references ?? [], ...(existing?.inserted ? { inserted: true as const } : {}), ...(existing?.replies ? { replies: existing.replies } : {}) });
     },
   }),
 

@@ -34,6 +34,6 @@ test("only the message box, New Task and the task editor say text was typed, and
   expect(found).toEqual({
     "components/kanban/EditTaskDialog.tsx": ["promptTyped: true"], // a plain field: nothing can be inserted into it
     "components/kanban/NewTaskForm.tsx": ["promptTyped: !insertedTextRef.current"],
-    "components/kanban/RunPanel.tsx": ["typed: !insertedTextRef.current"],
+    "components/kanban/RunPanel.tsx": ["typed: !insertedTextRef.current && sendReplies.length === 0"], // a reply carries the agent's words
   });
 });

@@ -1,9 +1,9 @@
 // The "Extensions" button of an account row: for Claude accounts only, and it opens the manager for that account.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { __forTest, getClaudeExtState } from "../../lib/claude-ext-store.ts";
-import type { Harness } from "../../../shared/types.ts";
+import { AGENT_OPTIONS, type AgentKind, type Harness } from "../../../shared/types.ts";
 import { mount, type Screen } from "../claude-ext/servers-test-host.ts";
-import { AccountRow, type AccountRowProps } from "./HarnessAccountRow.tsx";
+import { AccountRow, isExperimentalKind, type AccountRowProps } from "./HarnessAccountRow.tsx";
 
 const nothing = () => {};
 const props = (harness: Pick<Harness, "id" | "kind" | "label">): AccountRowProps => ({
@@ -33,4 +33,9 @@ describe("Extensions button", () => {
     screen = await mount(<AccountRow {...props({ id: "codex", kind: "codex", label: "Codex" })} />);
     expect(screen.has("harness-extensions")).toBe(false);
   });
+});
+
+test("fx, Copilot and Rovo CLI are the experimental kinds", () => {
+  const kinds = Object.keys(AGENT_OPTIONS) as AgentKind[];
+  expect(kinds.filter(isExperimentalKind).sort()).toEqual(["copilot", "fx", "rovo"]);
 });

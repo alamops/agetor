@@ -236,3 +236,19 @@ test("`inserted` is kept with the draft, through a dictated append too, and only
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
   }
 });
+
+test("replies are kept with the draft, through a dictated append too, and count toward the size limit", async () => {
+  const id = await newTask();
+  const put = (body: unknown) => call(`/tasks/${id}/draft`, { method: "PUT", body: JSON.stringify(body) });
+  const reply = { id: "r1", quote: "the index is missing", text: "make it stop" };
+  try {
+    expect(((await (await put({ text: "", replies: [reply, { id: "r2" }] })).json()) as Task).draft).toEqual({ text: "", references: [], replies: [reply] });
+    const appended = (await (await call(`/tasks/${id}/draft/append`, { method: "POST", body: JSON.stringify({ text: "spoken" }) })).json()) as Task;
+    expect(appended.draft).toEqual({ text: "spoken", references: [], replies: [reply] });
+    const refused = await put({ text: "a", replies: [{ ...reply, quote: "q".repeat(256 * 1024) }] });
+    expect(refused.status).toBe(400);
+    expect(tasks.get(id)!.draft).toEqual({ text: "spoken", references: [], replies: [reply] });
+  } finally {
+    db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  }
+});
