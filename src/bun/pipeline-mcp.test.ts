@@ -17,7 +17,8 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-pipeline-mcp-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 
-const { MAX_BODY_BYTES, handlePipelineMcp, stepTokenFor, verifyStepToken } = await import("./pipeline-mcp.ts");
+const { MAX_BODY_BYTES } = await import("./agent-mcp.ts");
+const { handlePipelineMcp, stepTokenFor, verifyStepToken } = await import("./pipeline-mcp.ts");
 const { dataDir } = await import("./db-path.ts");
 const { redactLogText } = await import("./core-log.ts");
 const { API_TOKEN, CLI_TOKEN } = await import("./api-config.ts");

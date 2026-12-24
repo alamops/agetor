@@ -98,6 +98,7 @@ The fake claude driver (`src/bun/agents.ts`, shared by every kind that uses it) 
 | --- | --- |
 | `__agetor_fake_claude_delegate__[<persona>:<task>]` | ends with a `<delegate>` block, one helper per marker (identical ones collapse); every later turn of the task hands off. Checked ahead of the hang and handoff markers |
 | `__agetor_fake_claude_mcp_delegate__[<persona>:<task>]` | the same, but calls the `delegate` tool on the launch's registered server with its token; the run fails when none was registered or the call is refused |
+| `__agetor_fake_claude_tool__[<tool>:<json arguments>]` | calls that tool on the launch's registered server, one call per marker, and answers with what came back ([crew-lead.md](crew-lead.md#how-to-test-it)) |
 | `__agetor_fake_helper_hang__` | stays open until stopped (a helper for the cascade tests) |
 
 `e2e/pipelines-delegation.spec.ts` holds literal copies, since specs can't import `src/bun`.

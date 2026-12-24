@@ -239,6 +239,8 @@ history should clean up after itself). Model:
 
 `110_crew_tasks.sql` adds `max_parallel` to `crews`, and `crew_id`, `crew_queued_at` and `crew_start_error` to `tasks`: a task's project and its place in the project's line ([crews.md](crews.md#the-queue)). All three are server-managed: `crew_id` is written at insert, the other two only by the `crew.*` ops, and `crew.delete` clears them together. `crew_id` has no foreign key. The revision triggers cover them like any task column. Additive. An older Agetor ignores them, and starts a waiting task only when it is asked to.
 
+`111_crew_lead.sql` adds `crew_lead_of` to `tasks`, the project this task is the orchestrator of ([crew-lead.md](crew-lead.md)), with a unique index over the rows that have one. Server-managed, written only at insert. Additive. An older Agetor ignores it and shows the orchestrator as an ordinary task.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

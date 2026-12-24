@@ -201,6 +201,8 @@ export interface BuildClaudeLaunchInput {
   extraDirectories?: readonly string[];
   /** The pipeline step's MCP file and the tool names to pre-approve; absent for other tasks. */
   pipelineMcp?: { configPath: string; allowedTools: readonly string[] } | null;
+  /** The orchestrator of a project: these built-in tools and no others, and no MCP server but its own. */
+  tools?: readonly string[];
   /** Fast mode was asked for and the model supports it (the caller's check, as for the terminal). */
   fast?: boolean;
   /** `process.env.AGETOR_CLAUDE_ARGS`. */
@@ -223,6 +225,10 @@ export interface BuildClaudeLaunchInput {
   /** What may start at launch (`claudeExtLaunchHold`): project servers held back, connectors hidden, or a strict launch. */
   extHold?: LaunchHold;
 }
+
+/** The built-in tools of a project's orchestrator (docs/architecture/crew-lead.md). None of them writes, runs a command
+ *  or reaches the network. */
+export const CREW_LEAD_CLAUDE_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "AskUserQuestion"];
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
 const EFFORT_ENV_KEY = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -251,13 +257,17 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
   const extraArgs: Record<string, string | null> = { ...parsed.args };
   // Claude in Chrome as in the terminal, unless the user's own arguments decide.
   if (input.chrome && !("chrome" in extraArgs) && !("no-chrome" in extraArgs)) extraArgs.chrome = null;
+  if (input.tools) {
+    delete extraArgs.tools;
+    delete extraArgs.allowedTools;
+  }
   if (input.pipelineMcp) {
-    if ("mcp-config" in extraArgs) throw new ClaudeLaunchError("AGETOR_CLAUDE_ARGS sets --mcp-config, which a pipeline step sets itself");
+    if ("mcp-config" in extraArgs) throw new ClaudeLaunchError("AGETOR_CLAUDE_ARGS sets --mcp-config, which this launch sets itself");
     extraArgs["mcp-config"] = input.pipelineMcp.configPath;
   }
 
   // Strict: no MCP server but the ones given with --mcp-config (a pipeline step's own). The user's own flag stays as written.
-  if (input.extHold?.strict && !("strict-mcp-config" in extraArgs)) extraArgs["strict-mcp-config"] = null;
+  if ((input.extHold?.strict || input.tools) && !("strict-mcp-config" in extraArgs)) extraArgs["strict-mcp-config"] = null;
 
   // P21: no limit on background commands, unless this `claude` has none to raise or cannot background at all.
   const limitsApply = !input.backgroundTasksDisabled && !claudeVersionOlderThan(input.claudeVersion, claudeLimits.commandLimitMinVersion);
@@ -303,6 +313,7 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
   if (input.model) launch.model = input.model;
   if (input.effort) launch.effort = input.effort;
   if (input.firstImages && input.firstImages.length > 0) launch.firstImages = [...input.firstImages];
+  if (input.tools) launch.tools = [...input.tools];
   if (input.extHold?.reason) launch.extHoldReason = input.extHold.reason;
   return launch;
 }

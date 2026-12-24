@@ -5,6 +5,7 @@ import ts from "typescript";
 import { API_TOKEN, CLI_TOKEN } from "./api-config.ts";
 import { currentGitHelperAuthority } from "./core-spawn.ts";
 import {
+  LEAD_MCP_ROUTE,
   PIPELINE_MCP_ROUTE,
   ROUTE_POLICY,
   applyRoutePolicy,
@@ -386,6 +387,7 @@ describe("harness-stack fix-round routes", () => {
       gate: async () => null,
       notAvailableHeadless: () => new Response(null, { status: 501 }),
       verifyStepToken: () => false,
+      verifyLeadToken: () => false,
     };
     expect(() => applyRoutePolicy(standIn(), opts)).not.toThrow();
     for (const { key } of NEW_ROUTES) {
@@ -1384,6 +1386,7 @@ describe("applyRoutePolicy: the real table", () => {
       gate: async () => null,
       notAvailableHeadless: () => new Response(null, { status: 501 }),
       verifyStepToken: () => false,
+      verifyLeadToken: () => false,
     });
     expect(Object.keys(wrapped)).toEqual(Object.keys(standIn));
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {
@@ -1406,6 +1409,7 @@ describe("applyRoutePolicy: the real table", () => {
         gate: async () => null,
         notAvailableHeadless: () => new Response(null, { status: 501 }),
         verifyStepToken: () => false,
+        verifyLeadToken: () => false,
       });
     const onApp = mk(false);
     const onHeadless = mk(true);
@@ -1599,7 +1603,15 @@ describe("the step caller kind in the real table", () => {
     expect(SERVER_ROUTES.find((r) => r.key === PIPELINE_MCP_ROUTE)?.methods.sort()).toEqual(["DELETE", "GET", "POST"]);
   });
 
-  it("no other route of the real table lets a step token in, whatever the verifier says", async () => {
+  it(`the real ${LEAD_MCP_ROUTE} entry takes only an orchestrator's token, never from a phone, and no other route does`, () => {
+    const lead = { callers: "lead", remote: "none" };
+    expect(ROUTE_POLICY[LEAD_MCP_ROUTE]).toEqual({ POST: lead, GET: lead, DELETE: lead } as never);
+    expect(policyEntries().filter((e) => e.policy.callers === "lead").map((e) => e.key as string)).toEqual(Array(3).fill(LEAD_MCP_ROUTE));
+    expect(() => applyRoutePolicy({ "/rogue": { POST: ok("rogue") } }, makeOpts({ policy: { "/rogue": { POST: lead } as never }, verifyLeadToken: () => true })))
+      .toThrow(/may take a lead token/);
+  });
+
+  it("no other route of the real table lets a step or lead token in, whatever the verifier says", async () => {
     const standIn: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {
       if (typeof (entry as RoutePolicy).callers === "string") standIn[key] = ok(key);
@@ -1611,10 +1623,11 @@ describe("the step caller kind in the real table", () => {
       gate: async () => null,
       notAvailableHeadless: () => new Response(null, { status: 501 }),
       verifyStepToken: () => true,
+      verifyLeadToken: () => true,
     });
     let checked = 0;
     for (const { method, key, policy } of policyEntries()) {
-      if (policy.callers === "public" || policy.callers === "step") continue;
+      if (policy.callers === "public" || policy.callers === "step" || policy.callers === "lead") continue;
       const verb = method === "ALL" ? "GET" : method;
       const value = wrapped[key];
       const handler = method === "ALL" ? value : (value as Record<string, unknown>)[method];

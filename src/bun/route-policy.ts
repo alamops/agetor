@@ -26,7 +26,9 @@ import type { DevicePrincipal } from "./remote/types.ts";
  *
  * A third credential, the per-step token (`pipeline-mcp.ts`), is good for one
  * thing: the `callers: "step"` MCP route of the pipeline step it was minted for
- * ({@link PIPELINE_MCP_ROUTE}, the only key that may declare it). That branch of
+ * ({@link PIPELINE_MCP_ROUTE}, the only key that may declare it). The token of a
+ * project's orchestrator works the same way (`callers: "lead"`,
+ * {@link LEAD_MCP_ROUTE}), and neither opens the other's route. That branch of
  * `wrapHandler` never consults `resolveCaller`: it refuses the master and CLI
  * tokens, and no other route accepts a step token because `resolveCaller` only
  * knows the other two.
@@ -48,19 +50,32 @@ import type { DevicePrincipal } from "./remote/types.ts";
  * builds a request, marks it with `markDeviceRequest` (module-private mark,
  * importable only by the router, pinned by a test) and calls the very wrapped
  * handler Bun serves. `wrapHandler` then runs the DEVICE branch: no remote
- * policy, an `app`, `public` or `step` route, or a level above the device's → 403; a
+ * policy, an `app`, `public`, `step` or `lead` route, or a level above the device's → 403; a
  * `pathParams` route → the same path gate the CLI token passes; else the
  * handler runs with `callerOf(req) === "device"`. No header, query string or
  * token ever yields `device` (invariant 7).
  */
 
 /** The identity behind a request, as decided by `wrapHandler`: `app` and `cli`
- *  by `resolveCaller`, `device` by the router's mark, `step` by a step token. */
-export type ApiCaller = "app" | "cli" | "device" | "step";
+ *  by `resolveCaller`, `device` by the router's mark, `step` and `lead` by the
+ *  token of a pipeline step or of a project's orchestrator. */
+export type ApiCaller = "app" | "cli" | "device" | "step" | "lead";
 
 /** The one route a `callers: "step"` policy may sit on; its `:stepTaskId`
  *  segment names the step the presented token must belong to. */
 export const PIPELINE_MCP_ROUTE = "/mcp/pipeline/:stepTaskId";
+/** The one route a `callers: "lead"` policy may sit on: the tools of a
+ *  project's orchestrator (docs/architecture/crew-lead.md). */
+export const LEAD_MCP_ROUTE = "/mcp/project/:leadTaskId";
+
+/** The routes an agent's own token opens, and the path segment that names the
+ *  task the token must belong to. */
+const AGENT_ROUTES = {
+  step: { route: PIPELINE_MCP_ROUTE, param: "stepTaskId", verifier: "verifyStepToken" },
+  lead: { route: LEAD_MCP_ROUTE, param: "leadTaskId", verifier: "verifyLeadToken" },
+} as const;
+type AgentCaller = keyof typeof AGENT_ROUTES;
+const isAgentCaller = (callers: string): callers is AgentCaller => callers === "step" || callers === "lead";
 
 /** Methods a `Bun.serve` route object can key on. */
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
@@ -104,10 +119,11 @@ export interface RoutePolicy {
   /**
    * `public`: no token needed. `app`: desktop-only — the master token only, the
    * CLI token is refused. `app+cli`: either token. `step`: only the step token
-   * of the `:stepTaskId` in the path; the master and the CLI token are refused.
+   * of the `:stepTaskId` in the path, and `lead` only the orchestrator's token
+   * of its `:leadTaskId`; the master and the CLI token are refused there.
    * (The master is accepted on every other non-public route.)
    */
-  callers: "public" | "app" | "app+cli" | "step";
+  callers: "public" | "app" | "app+cli" | "step" | "lead";
   /**
    * Whether a phone may call this route, and at what level: `"none"` (never), or a {@link RemotePolicy}. Only `app+cli`
    * routes may carry one; startup refuses it on an `app` or `public` route.
@@ -157,6 +173,8 @@ const CLI: RoutePolicy = { callers: "app+cli", remote: "none" };
 const SSE_LEGACY: RoutePolicy = { callers: "app+cli", remote: "none", legacyQueryToken: true };
 /** Only the step token of the path's `:stepTaskId`; see {@link PIPELINE_MCP_ROUTE}. */
 const STEP: RoutePolicy = { callers: "step", remote: "none" };
+/** Only the token of the orchestrator named by `:leadTaskId`; see {@link LEAD_MCP_ROUTE}. */
+const LEAD: RoutePolicy = { callers: "lead", remote: "none" };
 
 function app(extra: Pick<RoutePolicy, "headless501" | "conditional">): RoutePolicy {
   return { ...APP, ...extra };
@@ -435,6 +453,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     PATCH: cli({ pathParamsExempt: EXEMPT_CREW }),
     DELETE: CLI,
   },
+  "/crews/:id/messages": { POST: CLI },
   "/bundle/export": { POST: CLI },
   "/bundle/export/save": { POST: APP },
   "/bundle/pick-file": { POST: app({ headless501: true }) },
@@ -492,6 +511,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // A pipeline step's own agent asking for helpers (MCP). GET and DELETE only
   // answer 405, behind the same token.
   "/mcp/pipeline/:stepTaskId": { POST: STEP, GET: STEP, DELETE: STEP },
+  // The orchestrator of a v2 project, using its tools.
+  "/mcp/project/:leadTaskId": { POST: LEAD, GET: LEAD, DELETE: LEAD },
   "/worktrees": { GET: CLI },
   "/worktrees/:id": { DELETE: CLI },
   "/worktrees/:id/git-status": { GET: CLI },
@@ -682,18 +703,20 @@ function bearerOf(req: Request): string | null {
 }
 
 /**
- * True when `req` carries the step token of the step its own path names. The
+ * True when `req` carries the token of the task its own path names. The
  * master and CLI tokens are refused before the verifier is asked, and there is
  * no fallback to `resolveCaller` or to `?token=`. `params` is the object Bun
  * fills from the route pattern — the same one the handler reads, so the id that
  * was verified is the id that is acted on.
  */
-function stepAuthorized(req: Request, verify: RoutePolicyOptions["verifyStepToken"]): boolean {
+function agentAuthorized(req: Request, caller: AgentCaller, opts: RoutePolicyOptions): boolean {
+  const { param, verifier } = AGENT_ROUTES[caller];
   const presented = bearerOf(req);
-  const stepTaskId = (req as Request & { params?: Record<string, string> }).params?.stepTaskId;
-  if (!presented || !stepTaskId || !verify) return false;
+  const taskId = (req as Request & { params?: Record<string, string> }).params?.[param];
+  const verify = opts[verifier];
+  if (!presented || !taskId || !verify) return false;
   if (tokenMatches(presented, MASTER_BYTES) || tokenMatches(presented, CLI_BYTES)) return false;
-  return verify(stepTaskId, presented);
+  return verify(taskId, presented);
 }
 
 /**
@@ -783,6 +806,8 @@ export interface RoutePolicyOptions {
    *  {@link tokenMatches} from here). A table with a `step` route and no
    *  verifier refuses to start. */
   verifyStepToken?: (stepTaskId: string, presented: string) => boolean;
+  /** The same for a `lead` route: `verifyLeadToken` of `pipeline-mcp.ts`. */
+  verifyLeadToken?: (leadTaskId: string, presented: string) => boolean;
   /** Test seam: classify against another table than `ROUTE_POLICY`. */
   policy?: Record<string, PolicyEntry>;
 }
@@ -985,11 +1010,11 @@ function wrapHandler(
       return withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
     }
 
-    if (policy.callers === "step") {
-      if (!stepAuthorized(req, opts.verifyStepToken)) {
+    if (isAgentCaller(policy.callers)) {
+      if (!agentAuthorized(req, policy.callers, opts)) {
         return jsonResponse({ error: "unauthorized" }, 401, opts.cors(req));
       }
-      callers.set(req, "step");
+      callers.set(req, policy.callers);
       return withGitHelperAuthority(false, () => runHandler(handler, req, rest, opts));
     }
 
@@ -1023,7 +1048,7 @@ function wrapHandler(
  * Bun's `req.params` keeps working). Per request, in order: `OPTIONS` is answered
  * with the CORS headers on function-valued routes (200, no token, handler never
  * called) and passes through on per-method objects →
- * `public` passes → `step` takes only the step token of its `:stepTaskId` (else
+ * `public` passes → `step` and `lead` take only the token of the task in the path (else
  * 401, the master and CLI tokens included) → no valid credential → 401 → CLI token on a desktop-only
  * route → 501 (`headless501` on a headless core) or 403 `desktop-only` → CLI
  * token with `pathParams` → the path gate (403 `path-not-accessible`) → the
@@ -1036,8 +1061,8 @@ function wrapHandler(
  * Throws, so the server refuses to start, when a route key has no policy
  * entry, a (non-`conditional`) entry has no route, a function-valued route has
  * a per-method entry, a method-object route has a flat one, a per-method
- * entry's methods differ from the route's, or a `step` policy is anywhere but
- * {@link PIPELINE_MCP_ROUTE}, has no verifier, or sets a field the `step` branch
+ * entry's methods differ from the route's, or a `step` or `lead` policy is
+ * anywhere but its own route, has no verifier, or sets a field its branch
  * would ignore.
  */
 export function applyRoutePolicy<T>(routes: T, opts: RoutePolicyOptions): T {
@@ -1081,12 +1106,13 @@ export function applyRoutePolicy<T>(routes: T, opts: RoutePolicyOptions): T {
       : (Object.entries(entry) as Array<[string, RoutePolicy | undefined]>);
     for (const [method, p] of each) {
       const label = `${method ? `${method} ` : ""}${key}`;
-      if (p?.callers === "step") {
-        if (key !== PIPELINE_MCP_ROUTE) problems.push(`${label}: only ${PIPELINE_MCP_ROUTE} may take a step token`);
-        if (!opts.verifyStepToken) problems.push(`${label} takes a step token but no verifyStepToken was given`);
+      if (p && isAgentCaller(p.callers)) {
+        const { route, verifier } = AGENT_ROUTES[p.callers];
+        if (key !== route) problems.push(`${label}: only ${route} may take a ${p.callers} token`);
+        if (!opts[verifier]) problems.push(`${label} takes a ${p.callers} token but no ${verifier} was given`);
         const ignored = (["headless501", "legacyQueryToken", "pathParams", "pathParamsExempt"] as const)
           .filter((field) => p[field] !== undefined);
-        if (ignored.length) problems.push(`${label}: a step route can't set ${ignored.join(", ")}`);
+        if (ignored.length) problems.push(`${label}: a ${p.callers} route can't set ${ignored.join(", ")}`);
       }
       if (p && p.remote !== "none") {
         if (p.callers !== "app+cli") problems.push(`${label} has a remote policy but is not an app+cli route`);

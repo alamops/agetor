@@ -1185,6 +1185,7 @@ function suite(host: "direct" | "host", skip: boolean): void {
           const a = await ensureOpencodeServer(spec(id, { STUB_EXTRA: "one" }));
           process.kill(await pidOf(a), "SIGKILL");
           await waitFor(async () => !(await checkOpencodeServerHealth(a, 300)));
+          await hostLeft(a); // its host may still be writing the exit down, and counts as alive until then
           // Busy, so a live server would be kept as stale; this one is dead, so it is replaced.
           const next = await ensureOpencodeServer({ ...spec(id, { STUB_EXTRA: "two" }), isBusy: () => true });
           expect(next.stale).toBeUndefined();

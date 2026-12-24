@@ -101,10 +101,10 @@ describe("the Claude extensions manager decides no trust of its own", () => {
   test("isClaudeTrusted asks about the folders the launch asks about", () => {
     const launch = code(read("orchestrator.ts"));
     const check = code(read("claude-trust.ts"));
-    const folders = "const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];";
+    const folders = "repositories: await trustRepositoriesOf(task), workdir: task.workdir }";
     const launchBody = launch.slice(launch.indexOf("async function claudeTrustGrantFor("));
     expect(launchBody.slice(0, launchBody.indexOf("\n}\n"))).toContain(folders);
-    expect(launchBody).toMatch(/ensureClaudeTrust\(\{ taskId, runId, repositories, workdir: task\.workdir \}\)/);
+    expect(launchBody).toMatch(/ensureClaudeTrust\(\{ taskId, runId, repositories: await trustRepositoriesOf\(task\), workdir: task\.workdir \}\)/);
     const checkBody = check.slice(check.indexOf("export async function isClaudeTrusted("));
     expect(checkBody.slice(0, checkBody.indexOf("\n}\n"))).toContain(folders);
     // and it can neither make a grant nor record a path

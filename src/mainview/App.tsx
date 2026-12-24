@@ -1911,7 +1911,7 @@ function AppInner() {
   // silently inflate the total and spam the harness filter with ids the
   // user never picked.
   const nonStepTasks = useMemo(
-    () => tasks.filter((t) => t.pipelineParentId == null),
+    () => tasks.filter((t) => t.pipelineParentId == null && t.crewLeadOf == null),
     [tasks],
   );
 
@@ -1926,7 +1926,8 @@ function AppInner() {
       // pipeline run view, opened via the parent card's pipeline hat. `tasks`
       // state itself still holds them (the run panel's `selected`-sync
       // effect and `GET /tasks/:id/pipeline` both need the full list/row).
-      if (t.pipelineParentId != null) return false;
+      // A project's orchestrator is hidden the same way: its chat is where it is spoken to.
+      if (t.pipelineParentId != null || t.crewLeadOf != null) return false;
       if (q) {
         // A multi-repository task's branches live on its repositories
         // (`task.branch` is null), so the haystack folds them in.

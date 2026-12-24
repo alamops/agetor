@@ -76,7 +76,7 @@ export interface DashboardRow {
 export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string>): DashboardRow[] {
   const live = tasks.filter((t) => t.archivedAt == null);
   const top = live
-    .filter((t) => t.pipelineParentId == null)
+    .filter((t) => t.pipelineParentId == null && t.crewLeadOf == null)
     .sort((a, b) => COLUMN_ORDER.indexOf(a.column) - COLUMN_ORDER.indexOf(b.column));
   const rows: DashboardRow[] = [];
   for (const t of top) {

@@ -89,6 +89,8 @@ export async function cmdLs(
   // board and the TUI, since they're an implementation detail of the
   // pipeline's parent task; --steps opts back in.
   if (!f.steps) tasks = tasks.filter((t) => t.pipelineParentId == null);
+  // The orchestrator of a project is not one of its tasks.
+  tasks = tasks.filter((t) => t.crewLeadOf == null);
   // Archive view: active-only by default (matches the app); --archived shows
   // only archived, --all shows both.
   if (f.archived) tasks = tasks.filter((t) => t.archivedAt != null);

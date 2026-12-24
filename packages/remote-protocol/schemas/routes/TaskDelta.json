@@ -197,6 +197,12 @@
             "null"
           ]
         },
+        "crewLeadOf": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "harnessState": {
           "anyOf": [
             {

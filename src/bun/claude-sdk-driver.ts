@@ -188,6 +188,7 @@ export interface SdkSpawnArgs {
   effort: string | null;
   extraDirectories?: readonly string[];
   pipelineMcp?: BuildClaudeLaunchInput["pipelineMcp"];
+  tools?: BuildClaudeLaunchInput["tools"];
   fast?: boolean;
   claudeVersion?: string | null;
   /**
@@ -2362,6 +2363,7 @@ function claudeLaunchOf(a: SdkSpawnArgs, extHold?: LaunchHold): ClaudeLaunch {
     session: a.session,
     extraDirectories: a.extraDirectories,
     pipelineMcp: a.pipelineMcp ?? null,
+    ...(a.tools ? { tools: a.tools } : {}),
     fast: a.fast,
     claudeArgs: process.env.AGETOR_CLAUDE_ARGS ?? null,
     configDir: a.envConfigDir,

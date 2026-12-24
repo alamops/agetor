@@ -1447,7 +1447,7 @@ function neutralizeFenced(text: string, nonce: string): string {
  * two Unicode line separators JSON leaves raw are escaped too), marker phrases
  * are broken, and the nonce itself is removed from the content.
  */
-function fenceUntrusted(label: string, nonce: string, value: object): string {
+export function fenceUntrusted(label: string, nonce: string, value: object): string {
   const json = JSON.stringify(value, (_key, v: unknown) => (typeof v === "string" ? neutralizeFenced(v, nonce) : v), 2)
     .replaceAll("\u2028", "\\u2028")
     .replaceAll("\u2029", "\\u2029");
@@ -1462,7 +1462,7 @@ function fenceUntrusted(label: string, nonce: string, value: object): string {
 
 /** One line, bounded, no control characters — for a name or reason quoted
  *  outside a fence. */
-function inlineText(text: string, nonce: string, max = 300): string {
+export function inlineText(text: string, nonce: string, max = 300): string {
   const line = text.replace(/[\u0000-\u001f\u007f\u2028\u2029\s]+/g, " ").trim();
   return neutralizeFenced(capField(line, max), nonce);
 }

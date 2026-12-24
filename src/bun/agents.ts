@@ -18,7 +18,8 @@ import {
 import { compactionStatusLine } from "../shared/compaction.ts";
 import { fxRecoverySummaryLine } from "../shared/fx-recovery.ts";
 import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
-import { acpMcpServer, claudeMcpArgs, codexMcpArgs } from "./pipeline-mcp-registration.ts";
+import { CREW_LEAD_CLAUDE_TOOLS } from "./claude-sdk-options.ts";
+import { acpMcpServer, claudeMcpArgs, codexMcpArgs, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import { openContinuationRun } from "./claude-session-tailer.ts";
@@ -259,7 +260,23 @@ export interface AgentRunOptions {
    * `envFile` for codex; fx takes the token in its ACP session params). The
    * token never goes in argv or env. Every other kind ignores it.
    */
-  pipelineMcp?: { url: string; token: string; stepTaskId: string; claudeConfigPath?: string; envFile?: string };
+  pipelineMcp?: {
+    url: string;
+    token: string;
+    /** The task the token belongs to. */
+    stepTaskId: string;
+    claudeConfigPath?: string;
+    envFile?: string;
+    /** Which of Agetor's servers it is; absent: a pipeline step's. */
+    server?: AgentMcpServer;
+  };
+  /**
+   * claude-code and codex: this is the orchestrator of a project
+   * (docs/architecture/crew-lead.md). It gets only tools that read, whatever
+   * the task's mode says: Claude a fixed list of them, Codex the read-only
+   * sandbox of its CLI.
+   */
+  lead?: boolean;
 }
 
 // Friendly claude-code model ids (`opus-5.5`) and the exact strings the CLI
@@ -699,7 +716,7 @@ export function buildCommand(
 
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     // No `--strict-mcp-config`: the user's own MCP servers stay.
-    if (opts.pipelineMcp?.claudeConfigPath) args.push(...claudeMcpArgs(opts.pipelineMcp.claudeConfigPath));
+    if (opts.pipelineMcp?.claudeConfigPath) args.push(...claudeMcpArgs(opts.pipelineMcp.claudeConfigPath, opts.pipelineMcp.server));
     // Speed → Fast mode, for this process only: `fastMode` in the `--settings`
     // layer (verified: `initialize` reports `fast_mode_state: "on"`), never a
     // write to the user's `~/.claude/settings.json`. Only on a model the CLI
@@ -1145,7 +1162,7 @@ export function buildCommand(
     // — the empirically-validated combo for full filesystem access. Parent flags
     // must precede the `resume` subcommand, so emit here.
     const needsExternalGitWrites = (opts.codexExternalGitDirs?.length ?? 0) > 0;
-    if (mode !== "auto") {
+    if (mode !== "auto" || opts.lead) {
       args.push("--sandbox", "read-only");
     } else if (needsExternalGitWrites) {
       args.push("--sandbox", "danger-full-access", "-c", "approval_policy=never");
@@ -1155,7 +1172,7 @@ export function buildCommand(
 
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     // Only with the env file that carries the token the server asks for.
-    if (opts.pipelineMcp?.envFile) args.push(...codexMcpArgs(opts.pipelineMcp.url));
+    if (opts.pipelineMcp?.envFile) args.push(...codexMcpArgs(opts.pipelineMcp.url, opts.pipelineMcp.server));
     args.push(...extra);
 
     // Multi-turn: parent flags MUST precede the `resume` subcommand (codex
@@ -2619,6 +2636,11 @@ export const FAKE_CLAUDE_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_delegate
  *  server (`opts.pipelineMcp`) with its token. Fails the run when the launch
  *  registered none or the call is refused. */
 export const FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_mcp_delegate__";
+/** `__agetor_fake_claude_tool__[<tool>:<json arguments>]`: this turn calls that
+ *  tool of the launch's registered MCP server, once per marker, and answers
+ *  with what came back. For a project's orchestrator. Fails the run when the
+ *  launch registered no server or a call is refused. */
+export const FAKE_CLAUDE_TOOL_PROMPT_MARKER = "__agetor_fake_claude_tool__";
 /** The turn stays open until it is stopped: a helper for the cascade tests. */
 export const FAKE_HELPER_HANG_MARKER = "__agetor_fake_helper_hang__";
 
@@ -2663,12 +2685,9 @@ function resolveFakeDelegateTurn(prompt: string, stored: string | undefined): Fa
   return markers.some(({ marker }) => stored?.includes(`${marker}[`)) ? { phase: "results" } : null;
 }
 
-/** The fake agent's own MCP `tools/call delegate`. Resolves with the tool's
- *  text; throws when the server or the tool refuses. */
-async function callFakeDelegateTool(
-  mcp: { url: string; token: string },
-  requests: { persona: string; task: string }[],
-): Promise<string> {
+/** The fake agent's own MCP `tools/call`. Resolves with the tool's text; throws
+ *  when the server or the tool refuses. */
+async function callFakeMcpTool(mcp: { url: string; token: string }, name: string, args: unknown): Promise<string> {
   const res = await fetch(mcp.url, {
     method: "POST",
     headers: {
@@ -2680,7 +2699,7 @@ async function callFakeDelegateTool(
       jsonrpc: "2.0",
       id: 1,
       method: "tools/call",
-      params: { name: PIPELINE_MCP_TOOLS.delegate.name, arguments: { requests } },
+      params: { name, arguments: args },
     }),
     signal: AbortSignal.timeout(15_000),
   });
@@ -2764,6 +2783,7 @@ async function makeFakeAgent(
   let fakeAskCardId: string | null = null;
   // Read once, ahead of the branch chain below.
   const delegateTurn = resolveFakeDelegateTurn(prompt, storedPrompt);
+  const toolCalls = parseFakeDelegateRequests(prompt, FAKE_CLAUDE_TOOL_PROMPT_MARKER);
   // Set only by the FAKE_CLAUDE_REAL_WATCHER scenario: the real watcher this
   // turn attached, so `kill()` (Stop/delete) can detach it.
   let realWatcherHandle: SubagentWatcherHandle | undefined;
@@ -2932,6 +2952,33 @@ async function makeFakeAgent(
         }
       })();
     });
+  } else if (toolCalls.length > 0) {
+    // See FAKE_CLAUDE_TOOL_PROMPT_MARKER.
+    const mcp = fakeOpts.pipelineMcp;
+    after(5, () => {
+      void (async () => {
+        try {
+          if (!mcp) throw new Error("this launch registered no server");
+          const replies: string[] = [];
+          for (const [i, { persona: name, task: args }] of toolCalls.entries()) {
+            const id = `fake-tool-${fakeOpts.runId ?? taskId}-${i}`;
+            const input: unknown = JSON.parse(args);
+            onChunk("tool_use", JSON.stringify({ id, name: `mcp__${mcp.server?.name ?? PIPELINE_MCP_SERVER_NAME}__${name}`, input, serverSide: false }), `${id}-use`);
+            const reply = await callFakeMcpTool(mcp, name, input);
+            if (killed) return;
+            onChunk("tool_result", JSON.stringify({ toolUseId: id, content: reply, isError: false }), `${id}-result`);
+            replies.push(reply);
+          }
+          onChunk("assistant", replies.join("\n\n"));
+          onChunk("status", "turn complete");
+          resolveDone(0);
+        } catch (e) {
+          if (killed) return;
+          onChunk("stderr", `fake tool call failed: ${(e as Error).message}`);
+          resolveDone(1);
+        }
+      })();
+    });
   } else if (delegateTurn?.phase === "delegate" && delegateTurn.channel === "block") {
     // See FAKE_CLAUDE_DELEGATE_PROMPT_MARKER. Ahead of the hang and handoff
     // branches: a delegated task may carry their markers for its helper.
@@ -2954,7 +3001,7 @@ async function makeFakeAgent(
             JSON.stringify({ id: "fake-delegate-1", name: `mcp__${PIPELINE_MCP_SERVER_NAME}__${PIPELINE_MCP_TOOLS.delegate.name}`, input: { requests }, serverSide: false }),
             `fake-delegate-tu-${fakeOpts.runId ?? taskId}`,
           );
-          const reply = await callFakeDelegateTool(mcp, requests);
+          const reply = await callFakeMcpTool(mcp, PIPELINE_MCP_TOOLS.delegate.name, { requests });
           if (killed) return;
           onChunk(
             "tool_result",
@@ -4604,8 +4651,9 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
     effort,
     extraDirectories: opts.extraDirectories,
     pipelineMcp: opts.pipelineMcp?.claudeConfigPath
-      ? { configPath: opts.pipelineMcp.claudeConfigPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.claudeConfigPath).slice(3) }
+      ? { configPath: opts.pipelineMcp.claudeConfigPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.claudeConfigPath, opts.pipelineMcp.server).slice(3) }
       : null,
+    ...(opts.lead ? { tools: CREW_LEAD_CLAUDE_TOOLS } : {}),
     fast,
     claudeVersion,
     extHold: () => claudeLaunchHold({ taskId, harness, cwd, claudeVersion }),
@@ -4791,6 +4839,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       if (Number.isFinite(spawnDelayMs) && spawnDelayMs > 0) {
         await Bun.sleep(spawnDelayMs);
       }
+      // Whether an orchestrator's next message continues a session decides if its brief goes out again.
+      if (opts.lead) onSessionId?.(opts.resumeSessionId ?? `fake-lead-session-${taskId}`);
       return makeFakeAgent(taskId, prompt, onChunk, {
         runId,
         mode: opts.mode ?? defaultModeFor(harness.kind),

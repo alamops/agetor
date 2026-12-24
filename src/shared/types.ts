@@ -2604,6 +2604,13 @@ export interface Task {
   /** Why the queue couldn't start this task, until the next start. Server-managed. */
   crewStartError?: string | null;
   /**
+   * Id of the v2 project this task is the orchestrator of, or null for every
+   * other task. Set only at insert; never patchable. Such a task is not one of
+   * the project's tasks (`crewId` is null): it is hidden from every list, and
+   * its transcript is the project's chat (docs/architecture/crew-lead.md).
+   */
+  crewLeadOf?: string | null;
+  /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).
    * Server-managed: written only by `tasks.setHarnessState`'s targeted UPDATE
