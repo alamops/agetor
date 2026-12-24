@@ -399,6 +399,8 @@ const ROWS: Record<ClientMethod, Row> = {
     call: () => client.updateCrew(scopeCrewId, { pipelines: [{ pipelineId: fx.pipelineId }] }),
   },
   // Nothing is sent: an empty message never reaches the orchestrator.
+  writeCrewNote: { expect: [200], why: "a note of the project above", call: () => client.writeCrewNote(scopeCrewId, "scope", "A note.") },
+  deleteCrewNote: { expect: [200], why: "that note", call: () => client.deleteCrewNote(scopeCrewId, "scope") },
   sendCrewMessage: { expect: [400], why: "an empty message", call: () => client.sendCrewMessage(scopeCrewId, " ") },
   deleteCrew: { expect: [200], why: "the project above", call: () => client.deleteCrew(scopeCrewId) },
   getPipelineRun: {

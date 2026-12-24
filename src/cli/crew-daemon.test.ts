@@ -236,3 +236,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator is written to and rea
   await cmdProjects(["answer", "shop", "--skip"], flags());
   expect(await client.pendingInteractions(lead.id)).toHaveLength(0);
 });
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a project's notes are listed, added, changed and taken away", async () => {
+  const crew = await client.createCrew({ name: "Notebook", folders: [] });
+  await cmdProjects(["notes", "notebook"], flags());
+  expect(lines.at(-1)).toContain("no notes yet");
+  await cmdProjects(["notes", "notebook", "add", "Prices", "are", "in", "cents."], flags({ json: true }));
+  const { id } = json.at(-1) as { id: string };
+  await cmdProjects(["notes", "notebook", "edit", id, "Prices", "are", "in", "euro", "cents."], flags());
+  await cmdProjects(["show", "notebook"], flags());
+  expect(lines.join("\n")).toContain("Prices are in euro cents.");
+  await expect(cmdProjects(["notes", "notebook", "rm", "nope"], flags())).rejects.toThrow(/is no note of "Notebook"/);
+  await expect(cmdProjects(["notes", "notebook", "add"], flags())).rejects.toThrow(/usage: agetor projects notes/);
+  await cmdProjects(["notes", "notebook", "rm", id], flags());
+  expect((await client.listCrews()).find((c) => c.id === crew.id)!.notes).toEqual([]);
+});

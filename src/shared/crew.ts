@@ -16,6 +16,10 @@ export const CREW_LIMITS = {
   path: 4_096,
   base: 250,
   maxParallel: 100,
+  notes: 100,
+  note: 2_000,
+  /** All notes of a project together: every task it prepares gets them. */
+  notesTotal: 20_000,
 } as const;
 
 /** The name of the project that will hold every 1.x task after the upgrade to
@@ -43,6 +47,15 @@ export interface CrewAgent {
   purpose: string | null;
 }
 
+/** Something to remember in a project, written by its orchestrator or the user (crew-lead.md). */
+export interface CrewNote {
+  id: string;
+  text: string;
+  /** The orchestrator wrote it last, not the user. */
+  byLead: boolean;
+  updatedAt: number;
+}
+
 export interface Crew {
   id: string;
   name: string;
@@ -51,6 +64,8 @@ export interface Crew {
   skills: string[];
   pipelines: CrewPipeline[];
   agents: CrewAgent[];
+  /** Oldest first. Each is written by itself (`PUT /crews/:id/notes/:noteId`), never through a patch. */
+  notes: CrewNote[];
   /** How many of its tasks may run at once; null: no limit. */
   maxParallel: number | null;
   createdAt: number;
@@ -192,6 +207,17 @@ function parseAgent(raw: unknown): Parsed<CrewAgent> {
   const purpose = parsePurpose(entry.purpose, "Agent purpose");
   if ("error" in purpose) return purpose;
   return { value: { profileId: entry.profileId, purpose: purpose.value } };
+}
+
+const NOTE_ID_RE = /^[\w-]{1,40}$/;
+
+/** A note and the id it is written under. */
+export function parseCrewNote(id: string, raw: unknown): Parsed<{ id: string; text: string }> {
+  if (!NOTE_ID_RE.test(id)) return { error: "a note's id has up to 40 letters, digits and dashes" };
+  const value = record(raw)?.text;
+  const text = parseText(typeof value === "string" ? value.trim() : value, "text", CREW_LIMITS.note);
+  if ("error" in text) return text;
+  return text.value ? { value: { id, text: text.value } } : { error: "text required" };
 }
 
 function parseMaxParallel(raw: unknown): Parsed<number | null> {

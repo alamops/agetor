@@ -2,7 +2,7 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plan is [crew-stage-3-build.md](../plans/crew-stage-3-build.md).
 
-**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it prepares and the user starts, questions to the user, and the news it is sent. It starts nothing by itself yet.
+**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it prepares and the user starts, questions to the user, the news it is sent, the project's notes, a search in its own chat, and reading issues and pull requests. It starts nothing by itself yet.
 
 | File | What it holds |
 |---|---|
@@ -13,6 +13,8 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/crew/start.ts` | `start_task` |
 | `src/bun/crew/asks.ts` | `ask_user`, `close_question`, and the answers |
 | `src/bun/crew/news.ts` | what it is told without asking |
+| `src/bun/crew/memory.ts` | `write_note`, `search_chat` |
+| `src/bun/crew/git-read.ts` | `git_read` |
 | `src/bun/crew/describe.ts` | a task in words, for the tools and the news |
 | `src/bun/crew/keyed-lock.ts` | `withLeadLock`: one thing at a time for each project's lead |
 | `src/bun/db-core/ops/crew-lead-ops.ts` | the writes to `crew_events` and `crew_asks` |
@@ -20,8 +22,10 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/pipeline-mcp.ts`, `pipeline-mcp-registration.ts` | its token, and how a launch registers its server |
 | `src/mainview/components/projects/ProjectConversation.tsx` | the Conversation tab; the chat itself is `ProjectChat` in `RunPanel.tsx` |
 | `src/mainview/components/projects/ChatTaskCard.tsx` | the card of a prepared task in the chat |
+| `src/mainview/components/projects/ProjectNotes.tsx` | the notes in the Setup tab |
 | `src/bun/migrations/111_crew_lead.sql` | `tasks.crew_lead_of`, with one lead per project |
 | `src/bun/migrations/112_crew_work.sql` | `tasks.crew_reason`, `tasks.crew_start_key`, `crew_events`, `crew_asks` |
+| `src/bun/migrations/113_crew_notes.sql` | `crew_notes` |
 
 ## It is a hidden task
 
@@ -83,11 +87,14 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 
 | Tool | Answers |
 |---|---|
-| `list_setup` | the project's instructions, folders, skills, pipelines and Agents, and what each is for: the text written for this project, else the pipeline's or Agent's own |
+| `list_setup` | the project's instructions, folders, skills, pipelines, Agents and notes, and what each is for: the text written for this project, else the pipeline's or Agent's own |
 | `list_tasks` | id, title, status, what it waits for, who does it, branches and pull requests. By `status` and `search`, 50 at a time, archived ones only when asked |
 | `read_task` | one task: what it was asked, what it asks the user, its pipeline's steps with their handoffs, its last answer, the files it changed |
 | `start_task` | the id of the task it prepared ([Starting tasks](#starting-tasks)) |
 | `ask_user`, `close_question` | that the card is on the screen, or gone ([Questions](#questions)) |
+| `write_note` | the id of the note it wrote, or that one is gone ([Notes](#notes)) |
+| `search_chat` | old messages of the chat ([Old messages](#old-messages)) |
+| `git_read` | issues and pull requests ([Reading Git](#reading-git)) |
 
 - A task of another project, or of none, is "no task with that id".
 - **What an agent wrote is fenced.** In `read_task` the prompt, answers, handoffs, questions and paths stand between two markers with a random token, as a helper's results do ([pipelines.md](pipelines.md)). Only the title, the state, the branch and the pull requests stand outside, cut to one line.
@@ -97,12 +104,13 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 
 `start_task` makes an ordinary task of the project and leaves it in Backlog. **Only the user starts it**, with Run on its card, so nothing the lead read can start work.
 
-- **What it takes:** `key`, `title`, `brief`, `reason`, `repositories` (`{path, base?}`, each a folder of the project, by its path or by the name `@` knows it by), `pipelineId` or `agentId`, `skills`, `replaces`. A refusal says what would work.
+- **What it takes:** `key`, `title`, `brief`, `reason`, `repositories` (`{path, base?}`, each a folder of the project, by its path or by the name `@` knows it by), `pipelineId` or `agentId`, `skills`, `issue`, `replaces`. A refusal says what would work.
 - **The same `key` never makes a second task** in a project. While the task still waits, the call answers with it. After that it is refused. The unique index on `(crew_id, crew_start_key)` is the last word.
 - **What it runs on** is a pipeline or an Agent attached to the project. In a project with neither, it is the lead's own harness, model and effort. The task's harness, model and mode then come from there, as for any task.
 - **Always a worktree**, over one repository or several. At least one folder has to be a Git repository. One without Git comes along as a reference to read.
 - **The base** is the branch the call names, else the folder's own setting, else the default branch, as the remote has it now (`freshBase` in `worktree.ts` fetches it). When the remote can't be reached, or there is none, it is the local branch, and the answer says so.
-- **The prompt** is the brief, then a line with the skills to use, then the project's instructions under "For all work in this project:" (`taskPrompt`). It is never marked as typed by the person.
+- **The prompt** is the brief, then a line with the skills to use, then the project's instructions under "For all work in this project:" and its notes under "Notes on this project:" (`taskPrompt`). It is never marked as typed by the person.
+- **`issue`** is the address of the issue the work is about. It is kept as the task's `issueUrl`, and refused when it belongs to none of the task's repositories ([issue-tasks.md](issue-tasks.md)).
 - **`replaces`** archives a task it prepared before that nobody has started.
 - **On the task:** `crewReason` is why it exists, shown under its card and in Details. A task with a reason was made by the lead.
 - **In the chat:** the core writes a `crew-task: {taskId, title}` status line on the lead's run. The app draws the live card of the task there (`ChatTaskCard`, the card of the Tasks panel), and `agetor logs` a line with the command that starts it. A task that is archived or deleted leaves its title.
@@ -127,6 +135,32 @@ The lead is told what happened without asking: a task finished, failed, was stop
 - **A failed send isn't repeated** by the clock. The next event, or the user's next message, tries again.
 - **The message** is `<project_news id="…">`, one line for each event, then the details with what agents wrote fenced, the open tasks, and `</project_news>`. The app shows the lines, with the rest behind a fold (`ProjectNewsBlock`), and it heads no section of its own. `agetor logs` shows them as `news›`. It is left out of the message history.
 
+## Notes
+
+What later work has to know: a decision, a preference, a pitfall. `Crew.notes` holds them, oldest first. The lead writes them with `write_note`, and the user in the Setup tab or with `agetor projects notes <ref> [add | edit | rm]`.
+
+- **Each note is written by itself** (`crew.writeNote`), never the list as a whole, so the user and the lead can write at the same time. `byLead` says who wrote it last.
+- **Who reads them:** the lead, in its brief and in `list_setup`, and every task it prepares. A task keeps the notes it was made with. The orchestrator is not told when the user changes one.
+- **Limits:** 2,000 characters for one, 100 notes and 20,000 characters for a project (`CREW_LIMITS`), because every task carries them all. Over a limit the write is refused, and the lead is told to shorten.
+- **In the chat** a note it writes leaves the status line "New project note: …" or "Changed a project note: …", so the user sees what it keeps.
+- `PUT /crews/:id/notes/:noteId` takes `{text}` and makes the note or writes it again. `DELETE` takes it away.
+- The Setup tab reads the project again when it opens and when the lead's task changes, so a note written meanwhile shows.
+
+## Old messages
+
+`search_chat` finds the messages of this chat that hold every word it is given, newest first, ten at a time (`runs.searchChat`), and with `around` shows one in full with five before and after it (`runs.chatAround`). It covers what the user wrote, the lead's answers and the news. The brief is left out. The search runs in the database worker, page by page, over the runs of the lead's own task only, and every read is bound to one run by `idx_run_events_run`. What it returns is fenced, because the news quotes tasks.
+
+## Reading Git
+
+`git_read` lists the issues or pull requests of one repository, or shows one: `issue` with its comments, `pull` with its comments, reviews, comments on lines, checks and whether it merges, `diff` with what it changes. It works on GitHub, GitLab and Bitbucket.
+
+- **The core asks**, through `git-host.ts` and with the account the user connected, as the Git dialog does. The lead never sees a token.
+- **Only the project's repositories**, named by their folder. With one repository the name can be left out.
+- **It only reads.** Nothing it can call writes to the Git host.
+- **All of it is fenced** as information, titles and names included: anybody may have written it. In this stage the user starts every task, so text from outside can't start work.
+- **Long ones are cut and say so:** the newest comments up to 40,000 characters, and the lines of a diff up to 60,000. The files left without lines are still listed, and `file` asks for one.
+- A part of a pull request that can't be read, such as its checks, is a note in the answer. When the item itself can't be read, the host's own words come back, with where the user connects an account.
+
 ## Its life
 
 - **Nobody starts, archives, unarchives, moves or deletes it by itself.** Those routes answer `409 {code: "crew-lead"}`, and `PATCH /tasks/:id` takes only `model`, `effort`, `speed` and `maxMode`.
@@ -135,4 +169,4 @@ The lead is told what happened without asking: a task finished, failed, was stop
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `e2e/project-chat.spec.ts` uses the chat in the app.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app.

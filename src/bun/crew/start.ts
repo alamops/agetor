@@ -26,7 +26,7 @@ export const START_TASK_ARGS = {
       maxLength: START_TASK_LIMITS.brief,
       description:
         "Everything the agent needs: it knows nothing of this chat. Say what to change and why, what you found and where, "
-        + "what is out of scope, and how to tell that it is done. The project's instructions are added to it by themselves.",
+        + "what is out of scope, and how to tell that it is done. The project's instructions and notes are added to it by themselves.",
     },
     reason: { type: "string", maxLength: START_TASK_LIMITS.reason, description: "For the user, in a sentence: why this is a task of its own, and why this pipeline or Agent." },
     repositories: {
@@ -44,6 +44,7 @@ export const START_TASK_ARGS = {
     },
     pipelineId: { type: "string", description: "The id of the project's pipeline that does it. Look here first: its steps and reviews are the user's own." },
     agentId: { type: "string", description: "The id of the project's Agent that does it, for one clear job that no pipeline covers." },
+    issue: { type: "string", description: "The address of the issue this work is about, when it is one of these repositories'. The task links to it." },
     skills: { type: "array", items: { type: "string" }, description: "Skills of the project this work needs, by name." },
     replaces: { type: "string", description: "The id of a task you prepared that has not been started and that this one takes the place of. It is archived." },
   },
@@ -94,12 +95,13 @@ async function runsOn(args: Record<string, unknown>, crew: Crew, lead: Task): Pr
 }
 
 /** What the agent of the task is asked: the brief, then what holds for all work in the project. */
-export function taskPrompt(brief: string, crew: Pick<Crew, "instructions">, skills: readonly string[]): string {
+export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "notes">, skills: readonly string[]): string {
   const instructions = crew.instructions.trim();
   return [
     brief,
     ...(skills.length > 0 ? [`Skills to use for this task (invoke each with its skill tool before starting): ${skills.map((s) => `/${s}`).join(", ")}`] : []),
     ...(instructions ? [`For all work in this project:\n${instructions}`] : []),
+    ...(crew.notes.length > 0 ? [`Notes on this project:\n${crew.notes.map((n) => `- ${n.text.replaceAll("\n", "\n  ")}`).join("\n")}`] : []),
   ].join("\n\n");
 }
 
@@ -132,6 +134,8 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
       return refuse("replaces must be the id of a task you prepared in this project that nobody has started");
     }
 
+    const issue = typeof args.issue === "string" ? args.issue.trim() : "";
+
     const notes: string[] = [];
     let git = 0;
     const repositories = await Promise.all(folders.value.map(async (f): Promise<TaskRepositoryInput> => {
@@ -144,7 +148,7 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
     if (git === 0) return refuse("a task needs a repository to work in: none of these folders has Git");
 
     const result = await createTask(
-      { title: texts.title, prompt: taskPrompt(texts.brief, crew, skills), column: "backlog", crewId: crew.id, repositories, ...worker.value },
+      { title: texts.title, prompt: taskPrompt(texts.brief, crew, skills), column: "backlog", crewId: crew.id, repositories, ...worker.value, ...(issue ? { issueUrl: issue } : {}) },
       { fromLead: { key: texts.key, reason: texts.reason } },
     );
     if ("error" in result) return refuse(result.error);

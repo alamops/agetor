@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { type Run, type RunEventStream, HARNESS_STACK_CONTINUATION_TAG } from "../../shared/types.ts";
+import { stripProjectBrief } from "../../shared/crew-lead.ts";
 import { isHarnessStackContinuation } from "../../shared/harness-stack.ts";
 import { normalizeDeliveredUserText, type CleanRetryRow } from "../../shared/user-message.ts";
 import { decideForwardResume, type ForwardResumeSnapshotReason } from "../event-resume.ts";
@@ -110,6 +111,15 @@ export function clampWindowByBytes(
   if (count === 0) count = 1;
   return rowsDesc[count - 1]!.id;
 }
+
+/** One message of a project's chat. */
+export interface ChatMessage {
+  id: number;
+  stream: "user" | "assistant";
+  text: string;
+  ts: number;
+}
+const CHAT_PAGE = 200;
 
 /** Page size for `runs.lastUserEventId`'s newest-first walk. */
 export const LAST_USER_ANCHOR_PAGE = 8;
@@ -354,6 +364,48 @@ export function makeRuns(conn: Database) {
        WHERE run_id = ? AND subagent_id IS NULL AND stream IN ('assistant', 'status', 'stderr')
        ORDER BY id ASC`,
       ).all(runId);
+    },
+    /**
+     * The messages of a project's chat (docs/architecture/crew-lead.md#old-messages)
+     * that hold every one of `words`, newest first, at most `limit`. Upper and
+     * lower case are the same. The news an orchestrator was sent counts as a
+     * message, its brief doesn't.
+     */
+    searchChat(taskId: string, words: readonly string[], limit: number): ChatMessage[] {
+      const wanted = words.map((w) => w.toLowerCase());
+      const found: ChatMessage[] = [];
+      for (const run of conn.query<{ id: string }, [string]>(`SELECT id FROM runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC`).all(taskId)) {
+        // In pages, with `.all()`: a prepared statement can't be left half read (remote.ts).
+        for (let before = Number.MAX_SAFE_INTEGER; ;) {
+          const page = conn.query<ChatMessage, [string, number]>(
+            `SELECT id, stream, data AS text, ts FROM run_events INDEXED BY idx_run_events_run
+             WHERE run_id = ? AND id < ? AND subagent_id IS NULL AND stream IN ('user', 'assistant') ORDER BY id DESC LIMIT ${CHAT_PAGE}`,
+          ).all(run.id, before);
+          for (const row of page) {
+            const text = row.stream === "user" ? stripProjectBrief(row.text) : row.text;
+            const folded = text.toLowerCase();
+            if (wanted.every((w) => folded.includes(w)) && found.push({ ...row, text }) === limit) return found;
+          }
+          if (page.length < CHAT_PAGE) break;
+          before = page.at(-1)!.id;
+        }
+      }
+      return found;
+    },
+    /** The message `id` of a project's chat with up to `beside` before and after it, oldest first. Empty when it is no message of that chat. */
+    chatAround(taskId: string, id: number, beside: number): ChatMessage[] {
+      const side = (run: string, compare: string, order: string, limit: number): ChatMessage[] => conn.query<ChatMessage, [string, number, number]>(
+        `SELECT id, stream, data AS text, ts FROM run_events INDEXED BY idx_run_events_run
+         WHERE run_id = ? AND id ${compare} ? AND subagent_id IS NULL AND stream IN ('user', 'assistant') ORDER BY id ${order} LIMIT ?`,
+      ).all(run, id, limit);
+      const runIds = conn.query<{ id: string }, [string]>(`SELECT id FROM runs WHERE task_id = ? ORDER BY started_at, rowid`).all(taskId).map((r) => r.id);
+      const at = runIds.findIndex((run) => side(run, "=", "ASC", 1).length > 0);
+      if (at < 0) return [];
+      const before: ChatMessage[] = [];
+      for (let i = at; i >= 0 && before.length < beside; i--) before.unshift(...side(runIds[i]!, "<", "DESC", beside - before.length).reverse());
+      const after = side(runIds[at]!, ">=", "ASC", beside + 1);
+      for (let i = at + 1; i < runIds.length && after.length <= beside; i++) after.push(...side(runIds[i]!, ">", "ASC", beside + 1 - after.length));
+      return [...before, ...after].map((m) => (m.stream === "user" ? { ...m, text: stripProjectBrief(m.text) } : m));
     },
     /** The raw `data` of a run's first MAIN-stream `status` row, or `null`
      *  (a continuation run's opening line says who started it). Pinned like

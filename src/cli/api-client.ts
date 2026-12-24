@@ -48,7 +48,7 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import type { ACCEPT_REPLACE_PARAM, ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import type { DiscoveredModel } from "../shared/model-options.ts";
-import type { Crew, CrewInput, CrewPatch, QueuedStart } from "../shared/crew.ts";
+import type { Crew, CrewInput, CrewNote, CrewPatch, QueuedStart } from "../shared/crew.ts";
 import type { BundleExportResponse } from "../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../shared/bundle-import.ts";
 import type { AnyRequest, AskQuestionsAnswer } from "../bun/interactions.ts";
@@ -1091,6 +1091,13 @@ export class AgetorClient {
   }
   deleteCrew(id: string): Promise<void> {
     return this.req("DELETE", `/crews/${encodeURIComponent(id)}`);
+  }
+  /** `PUT /crews/:id/notes/:noteId`: make a note or write it again; 409 when the project's notes are full. */
+  writeCrewNote(id: string, noteId: string, text: string): Promise<CrewNote> {
+    return this.req("PUT", `/crews/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`, { text });
+  }
+  deleteCrewNote(id: string, noteId: string): Promise<void> {
+    return this.req("DELETE", `/crews/${encodeURIComponent(id)}/notes/${encodeURIComponent(noteId)}`);
   }
   /** `POST /crews/:id/messages`: to the project's orchestrator, which the first message makes (docs/architecture/crew-lead.md).
    *  `pending` and `unresolvedRefs` mean what they do for `sendInput`. */

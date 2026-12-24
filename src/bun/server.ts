@@ -355,7 +355,7 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
+import { parseCrewInput, parseCrewNote, parseCrewPatch } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead, type LeadChoice } from "./crew/lead.ts";
@@ -6349,6 +6349,23 @@ export function startApiServer(
           server.timeout(req, 0);
           await deleteLead(req.params.id);
           const removed = await op("crew.delete", [req.params.id]);
+          return removed
+            ? json({ ok: true }, { headers: corsHeaders(req) })
+            : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // One note of a project. PUT makes it or writes it again.
+      "/crews/:id/notes/:noteId": {
+        PUT: authed(async (req) => {
+          const note = parseCrewNote(req.params.noteId, await req.json().catch(() => null));
+          if ("error" in note) return json({ error: note.error }, { status: 400, headers: corsHeaders(req) });
+          const written = await op("crew.writeNote", [req.params.id, { ...note.value, byLead: false }]);
+          if (written.ok) return json(written.note, { headers: corsHeaders(req) });
+          return json({ error: written.error }, { status: written.code === "full" ? 409 : 404, headers: corsHeaders(req) });
+        }),
+        DELETE: authed(async (req) => {
+          const removed = await op("crew.deleteNote", [req.params.id, req.params.noteId]);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });

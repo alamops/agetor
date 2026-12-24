@@ -214,4 +214,38 @@ test.describe("A project's chat", () => {
     await error.getByRole("button", { name: "Try again" }).click();
     await expect(chat(page).getByTestId("project-chat-empty")).toBeVisible();
   });
+
+  test("a note the orchestrator writes shows in Setup, where the person changes, adds and removes notes", async ({ page, freshBackend }) => {
+    const { crew } = await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill(`${TOOL}[write_note:{"text":"Prices are in cents."}]`);
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("New project note: Prices are in cents.");
+    await tab(page, "Setup").click();
+    const notes = page.getByTestId("project-notes");
+    await expect(notes).toContainText("Prices are in cents.");
+    await expect(notes).toContainText("By the orchestrator");
+
+    await notes.getByRole("button", { name: "Change this note" }).click();
+    await notes.getByTestId("project-note-text").fill("Prices are in euro cents.");
+    await notes.getByRole("button", { name: "Save note" }).click();
+    await expect(notes).toContainText("By you");
+    await notes.getByRole("button", { name: "Add notes" }).click();
+    await notes.getByTestId("project-note-text").fill("Never release on a Friday.");
+    await notes.getByTestId("project-note-text").press("ControlOrMeta+Enter");
+    await expect(notes.getByRole("listitem")).toHaveCount(2);
+    await notes.getByRole("listitem").first().getByRole("button", { name: "Take this note away" }).click();
+    await expect(notes.getByRole("listitem")).toHaveCount(1);
+
+    // One that comes in while the tab is open shows without a press.
+    await call(freshBackend, "POST", `/crews/${crew.id}/messages`, { text: `${TOOL}[write_note:{"text":"Use the staging shop."}]` });
+    await expect(notes).toContainText("Use the staging shop.");
+
+    // A long Setup scrolls in its own part, never the window.
+    for (let i = 0; i < 8; i++) await call(freshBackend, "PUT", `/crews/${crew.id}/notes/more-${i}`, { text: "One more note." });
+    await tab(page, "Conversation").click();
+    await tab(page, "Setup").click();
+    await expect(notes.getByRole("listitem")).toHaveCount(10);
+    expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
+  });
 });
