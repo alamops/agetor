@@ -227,4 +227,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator is written to and rea
   expect(lines[1]).toContain(`agetor projects chat ${crew!.id.slice(0, 8)}`);
   // The same task goes on, and it is in no list of tasks.
   expect((await client.listTasks()).filter((t) => t.crewLeadOf === crew!.id)).toHaveLength(1);
+
+  await cmdProjects(["say", "shop", '__agetor_fake_claude_tool__[ask_user:{"questions":[{"question":"Which one?"}]}]'], flags());
+  while ((await client.pendingInteractions(lead.id)).length === 0) await Bun.sleep(20);
+  lines = [];
+  await cmdProjects(["chat", "shop", "--no-follow"], flags());
+  expect(lines.at(-1)).toContain(`it asked you something: agetor projects answer ${crew!.id.slice(0, 8)}`);
+  await cmdProjects(["answer", "shop", "--skip"], flags());
+  expect(await client.pendingInteractions(lead.id)).toHaveLength(0);
 });

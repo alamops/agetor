@@ -98,12 +98,17 @@ export function isFormAsk(req: AnyRequest): req is AskQuestionsRequest & { sourc
   return req.kind === "ask_questions" && (req.source === "opencode" || req.source === "antigravity");
 }
 
+/** A question of a project's orchestrator (docs/architecture/crew-lead.md#questions). */
+export function isCrewAsk(req: AnyRequest): req is AskQuestionsRequest & { source: "crew" } {
+  return req.kind === "ask_questions" && req.source === "crew";
+}
+
 /** The `agetor answer` flags. */
 export interface AnswerArgs {
   ref?: string;
   /** `--reason <text>` (empty after trimming = none given). */
   reason?: string;
-  /** `--skip`: skip a question form (OpenCode or Antigravity) without the picker. */
+  /** `--skip`: skip a question form (OpenCode or Antigravity) or an orchestrator's question without the picker. */
   skip: boolean;
 }
 
@@ -124,12 +129,12 @@ export function parseAnswerArgs(args: string[]): AnswerArgs {
 /** Refuse a flag combination before any card is shown or answered, so an
  *  earlier card is never answered and a later one refused. `--reason` must be
  *  something every pending card can use (an OpenCode permission, where it goes
- *  with Reject, or an OpenCode question with `--skip`); `--skip` skips OpenCode
- *  and Antigravity questions only, and an Antigravity question takes no reason.
+ *  with Reject, or an OpenCode question with `--skip`); `--skip` skips OpenCode,
+ *  Antigravity and orchestrator questions only, and an Antigravity question takes no reason.
  *  A `--reason` with several permission cards pending is refused too. Returns
  *  the error text, or null. */
 export function answerFlagsError(pending: readonly AnyRequest[], o: AnswerArgs): string | null {
-  if (o.skip && !pending.every(isFormAsk)) return "--skip only skips an OpenCode or Antigravity question";
+  if (o.skip && !pending.every((r) => isFormAsk(r) || isCrewAsk(r))) return "--skip only skips an OpenCode or Antigravity question, or one of a project's orchestrator";
   if (o.reason === undefined) return null;
   // A reason rides one Reject. With several permission cards pending, Reject on
   // one then Allow on the next would fail after the first was already answered,

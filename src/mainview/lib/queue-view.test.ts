@@ -10,6 +10,7 @@ import {
   visibleQueue,
   waitingIds,
 } from "./queue-view.ts";
+import { projectNews } from "../../shared/crew-lead.ts";
 import type { QueuedInputView } from "../../shared/types.ts";
 
 const msg = (id: string, pos: number, over: Partial<QueuedInputView> = {}): QueuedInputView => ({
@@ -40,6 +41,9 @@ describe("moveWaiting", () => {
 });
 
 describe("queueRows: what each state offers", () => {
+  test("what an orchestrator is told shows its headlines", () => {
+    expect(queueRows([msg("n", 0, { text: projectNews("b", ["One.", "Two."], "details") })])[0]!.preview).toBe("One. Two.");
+  });
   test("waiting rows move among the waiting rows only, and can be removed", () => {
     const rows = queueRows([msg("a", 0), msg("s", 1, { state: "sending" }), msg("b", 2), msg("c", 3)]);
     const by = Object.fromEntries(rows.map((r) => [r.id, r]));

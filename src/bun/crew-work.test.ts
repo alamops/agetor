@@ -1,0 +1,426 @@
+// What the orchestrator of a v2 project does with tasks (docs/architecture/crew-lead.md):
+// it prepares them, asks the user, and is told what happened.
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Crew } from "../shared/crew.ts";
+import type { PipelineRunState, Task } from "../shared/types.ts";
+import type { AskQuestionsRequest } from "./interactions.ts";
+import { rmTestDataDir } from "./test-data-dir.ts";
+
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crew-work-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.AGETOR_API_PORT = "5498";
+const BASE = "http://127.0.0.1:5498";
+
+const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-crew-work-dirs-")));
+const SHOP = path.join(ROOT, "shop");
+const ADMIN = path.join(ROOT, "admin");
+const NOTES = path.join(ROOT, "notes");
+
+const HANG = "__agetor_fake_helper_hang__";
+const TOGETHER_MS = 40;
+const tool = (name: string, args: unknown = {}) => `__agetor_fake_claude_tool__[${name}:${JSON.stringify(args)}]`;
+
+const ENV: Record<string, string> = { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", AGETOR_CLAUDE_ARGS: "" };
+const savedEnv = new Map(Object.keys(ENV).map((k) => [k, process.env[k]]));
+
+let server: { stop: () => void };
+let appToken: string;
+let mod: typeof import("./db.ts");
+let orchestrator: typeof import("./orchestrator.ts");
+let news: typeof import("./crew/news.ts");
+let asks: typeof import("./crew/asks.ts");
+let interactions: typeof import("./interactions.ts");
+let restoreHarnesses: () => void;
+/** The commit `origin` has and the folder's own branch doesn't. */
+let remoteTip: string;
+
+async function git(cwd: string, ...args: string[]): Promise<string> {
+  const p = Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  if ((await p.exited) !== 0) throw new Error(`git ${args.join(" ")}: ${err}`);
+  return out.trim();
+}
+
+beforeAll(async () => {
+  for (const dir of [SHOP, ADMIN, NOTES]) mkdirSync(dir);
+  for (const dir of [SHOP, ADMIN]) {
+    await git(dir, "init");
+    writeFileSync(path.join(dir, "a.txt"), "1");
+    await git(dir, "add", ".");
+    await git(dir, "commit", "-m", "one");
+  }
+  // SHOP has a remote that is one commit ahead.
+  const bare = path.join(ROOT, "shop.git");
+  await git(ROOT, "clone", "--bare", SHOP, bare);
+  await git(SHOP, "remote", "add", "origin", bare);
+  const other = path.join(ROOT, "other");
+  await git(ROOT, "clone", bare, other);
+  writeFileSync(path.join(other, "a.txt"), "2");
+  await git(other, "commit", "-am", "two");
+  await git(other, "push", "origin", "HEAD:main");
+  remoteTip = await git(other, "rev-parse", "HEAD");
+
+  Object.assign(process.env, ENV);
+  mod = await import("./db.ts");
+  restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
+  mod.harnesses.setEnabled("claude-code", true);
+  orchestrator = await import("./orchestrator.ts");
+  news = await import("./crew/news.ts");
+  asks = await import("./crew/asks.ts");
+  interactions = await import("./interactions.ts");
+  const api = await import("./api-config.ts");
+  const { startApiServer } = await import("./server.ts");
+  server = startApiServer() as unknown as { stop: () => void };
+  appToken = api.API_TOKEN;
+});
+
+afterAll(() => {
+  server?.stop?.();
+  mod.db.run(`DELETE FROM projects`);
+  restoreHarnesses();
+  for (const [k, v] of savedEnv) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  rmTestDataDir(DATA_DIR);
+});
+
+beforeEach(async () => {
+  for (const dir of [SHOP, ADMIN, NOTES]) mod.projects.upsert(dir, path.basename(dir));
+  await restart();
+});
+
+afterEach(async () => {
+  news.__resetCrewNewsForTest();
+  for (const t of mod.tasks.list()) {
+    if (t.runId) await orchestrator.cancelRun(t.runId);
+    await orchestrator.deleteTask(t.id);
+  }
+  for (const table of ["crews", "pipelines", "agent_profiles"]) mod.db.run(`DELETE FROM ${table}`);
+});
+
+/** What a new core does at boot. */
+async function restart(): Promise<void> {
+  news.__resetCrewNewsForTest({ togetherMs: TOGETHER_MS });
+  await asks.showOpenAsks();
+  await news.initCrewNews();
+}
+
+const call = (method: string, route: string, body?: unknown) =>
+  fetch(`${BASE}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${appToken}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+async function ok<T>(res: Response | Promise<Response>): Promise<T> {
+  const got = await res;
+  const body = await got.json();
+  if (!got.ok) throw new Error(`${got.status}: ${JSON.stringify(body)}`);
+  return body as T;
+}
+
+const makeCrew = (body: Record<string, unknown> = {}) =>
+  ok<Crew>(call("POST", "/crews", { name: "Storefront", instructions: "Write tests.", folders: [SHOP, ADMIN, NOTES].map((p) => ({ path: p })), ...body }));
+
+type Sent = { taskId: string; runId: string };
+const say = (crew: Crew, text: string) => ok<Sent>(call("POST", `/crews/${crew.id}/messages`, { text }));
+
+async function until<T>(what: string, check: () => T | null | undefined | false): Promise<T> {
+  for (let i = 0; i < 800; i++) {
+    const got = check();
+    if (got) return got;
+    await Bun.sleep(10);
+  }
+  throw new Error(`never happened: ${what}`);
+}
+
+const ended = (sent: Sent) => until(`run ${sent.runId} ends`, () => mod.runs.get(sent.runId)?.status !== "running" && mod.runs.get(sent.runId));
+
+/** What one turn answered, or what made it fail. */
+async function answer(sent: Sent): Promise<string> {
+  const run = await ended(sent);
+  return mod.runs.mainTextEvents(run.id).filter((e) => e.stream === (run.status === "succeeded" ? "assistant" : "stderr")).map((e) => e.data).join("\n");
+}
+
+const use = async (crew: Crew, name: string, args: unknown) => answer(await say(crew, tool(name, args)));
+
+const START = { key: "k1", title: "Fix the cart", brief: "The total is wrong.", reason: "One clear bug.", repositories: [{ path: SHOP }] };
+const prepared = (key: string) => mod.db.query<{ id: string }, [string]>(`SELECT id FROM tasks WHERE crew_start_key = ?`).get(key)?.id;
+const start = async (crew: Crew, args: object = {}): Promise<Task> => {
+  const all = { ...START, ...args };
+  const said = await use(crew, "start_task", all);
+  const id = prepared(all.key);
+  if (!id) throw new Error(said);
+  return mod.tasks.get(id)!;
+};
+
+const leadOf = (crew: Crew) => mod.tasks.leadOf(crew.id)!;
+/** The news messages an orchestrator was sent, oldest first. */
+const told = (crew: Crew): string[] =>
+  mod.db.query<{ raw: string }, [string]>(`SELECT raw FROM queued_inputs WHERE task_id = ? AND raw LIKE '<project_news%' ORDER BY rowid`).all(leadOf(crew).id).map((r) => r.raw);
+const owed = (crew: Crew) => mod.crews.owedNews(crew.id);
+const quiet = () => Bun.sleep(TOGETHER_MS * 6);
+
+const ownTask = (crew: Crew, title: string, prompt = "do it") =>
+  ok<Task>(call("POST", "/tasks", { title, prompt, workdir: SHOP, isolation: "none", crewId: crew.id }));
+const run = async (task: Task, column = "review") => {
+  await ok(call("POST", `/tasks/${task.id}/start`));
+  await until(`${task.title} is in ${column}`, () => mod.tasks.get(task.id)?.column === column);
+};
+
+const profile = (name = "Builder") =>
+  mod.agentProfiles.insert({
+    name, harness: "claude-code", model: "opus-5.5", effort: null, mode: "auto", speed: "off", maxMode: false, instructions: "", skills: [], purpose: "",
+  }).id;
+const pipeline = (profileId: string) =>
+  mod.pipelines.insert({
+    name: "Bug fix",
+    graph: { steps: [{ id: "s1", name: "Fix", instructions: "", agentProfileId: profileId, position: { x: 0, y: 0 } }], edges: [], startStepId: "s1" } as never,
+  }).id;
+
+// ── starting tasks ──────────────────────────────────────────────────────────
+
+test("start_task prepares a task that waits for the user, from the branch as the remote has it", async () => {
+  const crew = await makeCrew({ skills: ["review"] });
+  const task = await start(crew, { skills: ["review"] });
+  expect(task).toMatchObject({
+    title: "Fix the cart", crewId: crew.id, crewReason: "One clear bug.", column: "backlog", runId: null, isolation: "worktree", workdir: SHOP,
+    baseRef: remoteTip, baseBranch: "main", agent: "claude-code", model: leadOf(crew).model,
+  });
+  expect(task.prompt).toBe("The total is wrong.\n\nSkills to use for this task (invoke each with its skill tool before starting): /review\n\nFor all work in this project:\nWrite tests.");
+  const line = mod.runs.eventsForTask(leadOf(crew).id).find((e) => e.stream === "status" && e.data.startsWith("crew-task: "));
+  expect(JSON.parse(line!.data.slice("crew-task: ".length))).toEqual({ taskId: task.id, title: "Fix the cart" });
+  expect(await use(crew, "list_tasks", {})).toContain("status: Backlog, waits for the user to start it");
+});
+
+test("one key makes one task, and is taken once the task has started", async () => {
+  const crew = await makeCrew();
+  const task = await start(crew);
+  expect(await use(crew, "start_task", { ...START, title: "Again" })).toContain(`id ${task.id}`);
+  const twice = `${tool("start_task", { ...START, key: "k2" })} ${tool("start_task", { ...START, key: "k2", title: "Two" })}`;
+  await answer(await say(crew, twice));
+  expect(mod.tasks.list().filter((t) => t.crewId === crew.id)).toHaveLength(2);
+  await run(task);
+  expect(await use(crew, "start_task", START)).toContain('the key "k1" made the task "Fix the cart"');
+});
+
+test("what a task may not be is refused with what would work", async () => {
+  const profileId = profile();
+  const crew = await makeCrew({ skills: ["review"], agents: [{ profileId }] });
+  for (const [args, said] of [
+    [{ title: " " }, "title is required"],
+    [{ reason: "x".repeat(1_001) }, "reason must be 1000 characters or fewer"],
+    [{ repositories: [] }, "at least one folder"],
+    [{ repositories: [{ path: "/etc" }] }, `"/etc" is not a folder of this project. Its folders are:\n- ${SHOP}`],
+    [{ repositories: [{ path: SHOP, base: "--upload-pack=x" }] }, "is not a branch name"],
+    [{ repositories: [{ path: SHOP, base: "nope" }], agentId: profileId }, 'base ref "nope" not found'],
+    [{ repositories: [{ path: NOTES }], agentId: profileId }, "none of these folders has Git"],
+    [{}, "name the pipelineId or the agentId"],
+    [{ pipelineId: "p" }, "no pipeline with that id is attached"],
+    [{ agentId: "a" }, "no Agent with that id is attached"],
+    [{ agentId: profileId, pipelineId: "p" }, "not on both"],
+    [{ agentId: profileId, skills: ["deploy"] }, '"deploy" is not a skill of this project. Its skills are: review'],
+    [{ agentId: profileId, replaces: "nope" }, "replaces must be"],
+  ] as const) {
+    expect(await use(crew, "start_task", { ...START, ...args }), JSON.stringify(args)).toContain(said);
+  }
+  expect(mod.tasks.list().filter((t) => t.crewId === crew.id)).toHaveLength(0);
+});
+
+test("a task runs on an attached Agent or pipeline, in one or several repositories", async () => {
+  const profileId = profile();
+  const pipelineId = pipeline(profileId);
+  const crew = await makeCrew({ agents: [{ profileId }], pipelines: [{ pipelineId }] });
+  expect(await start(crew, { agentId: profileId })).toMatchObject({ agentProfileId: profileId, model: "opus-5.5" });
+  // By the short name `@` knows it by, too. ADMIN has no remote, and NOTES no Git: it comes along to be read.
+  const said = await use(crew, "start_task", { ...START, key: "k2", pipelineId, repositories: [{ path: "shop" }, { path: ADMIN }, { path: NOTES }] });
+  expect(said).toContain(`${ADMIN}: it has no remote, so the task starts from the local main.`);
+  const task = mod.tasks.get(prepared("k2")!)!;
+  expect(task).toMatchObject({ pipelineId, multiRepo: true });
+  expect(task.repositories?.map((r) => r.path)).toEqual([SHOP, ADMIN]);
+  expect(task.references).toEqual([{ path: NOTES, isDirectory: true }]);
+});
+
+test("a prepared task can take the place of another one, until the user started that", async () => {
+  const crew = await makeCrew();
+  const first = await start(crew);
+  const second = await start(crew, { key: "k2", replaces: first.id });
+  expect(mod.tasks.get(first.id)?.archivedAt).not.toBeNull();
+  await run(second);
+  expect(await use(crew, "start_task", { ...START, key: "k3", replaces: second.id })).toContain("nobody has started");
+});
+
+// ── news ────────────────────────────────────────────────────────────────────
+
+test("it is told once when a task has finished, with the open tasks, and not what happened before the first message", async () => {
+  const crew = await makeCrew();
+  await run(await ownTask(crew, "Old work"));
+  await ended(await say(crew, "hi"));
+  const task = await ownTask(crew, "New work", tool("nothing"));
+  await run(task, "ready");
+  const [message] = await until("it is told", () => told(crew).length > 0 && told(crew));
+  expect(message).toMatch(/^<project_news id="[^"]+">\n- Task "New work" failed\.\n\n/);
+  expect(message).toContain("the user did not write it");
+  expect(message).toContain(`### New work\nid: ${task.id}\nstatus: Ready`);
+  expect(message).toContain("### Old work");
+  expect(message).not.toContain('"Old work"');
+  // What the agent wrote is fenced.
+  expect(message!.indexOf("this launch registered no server")).toBeGreaterThan(message!.indexOf("--- BEGIN untrusted task"));
+  await until("nothing is owed", () => owed(crew).length === 0);
+  await restart();
+  await quiet();
+  expect(told(crew)).toHaveLength(1);
+});
+
+test("news waits while it works, and becomes one message", async () => {
+  const crew = await makeCrew();
+  await ended(await say(crew, "hi"));
+  const busy = await say(crew, HANG);
+  await run(await ownTask(crew, "One"));
+  await run(await ownTask(crew, "Two"));
+  await quiet();
+  expect(told(crew)).toHaveLength(0);
+  expect(owed(crew)).toHaveLength(2);
+
+  // A turn the user stopped stays stopped: they write first.
+  await ok(call("POST", `/runs/${busy.runId}/cancel`));
+  await quiet();
+  expect(told(crew)).toHaveLength(0);
+  await ended(await say(crew, "go on"));
+  await until("it is told", () => told(crew).length > 0);
+  await until("nothing is owed", () => owed(crew).length === 0);
+  expect(told(crew)).toHaveLength(1);
+  expect(told(crew)[0]).toMatch(/- Task "One" has finished\.\n- Task "Two" has finished\.\n\n/);
+});
+
+test("a crash loses no news and repeats none", async () => {
+  const crew = await makeCrew();
+  await ended(await say(crew, "hi"));
+  news.__resetCrewNewsForTest({ togetherMs: TOGETHER_MS });
+  // Nobody listened when this finished.
+  await run(await ownTask(crew, "Missed"));
+  await restart();
+  await until("it is told", () => told(crew).length === 1);
+  await until("nothing is owed", () => owed(crew).length === 0);
+
+  // Killed between claiming the news and handing the message over: it goes out again.
+  news.__resetCrewNewsForTest({ togetherMs: TOGETHER_MS });
+  await run(await ownTask(crew, "Lost"));
+  const about = { crewId: crew.id, taskId: mod.tasks.list().find((t) => t.title === "Lost")!.id };
+  const runId = mod.runs.latestForTask(about.taskId)!.id;
+  const { op } = await import("./db-async.ts");
+  await op("crew.saveNews", [[{ ...about, key: `run:${runId}`, kind: "run-ended", payload: { runId } }]]);
+  await op("crew.claimNews", [owed(crew).map((n) => n.id), "never-sent"]);
+  await restart();
+  await until("the batch is free again", () => owed(crew).every((n) => n.batch === null));
+  await ended(await say(crew, "hi"));
+  await until("it is told", () => told(crew).length === 2);
+  await until("nothing is owed", () => owed(crew).length === 0);
+
+  // Killed after the message was handed over: it counts as told.
+  const batch = /id="([^"]+)"/.exec(told(crew)[1]!)![1]!;
+  mod.db.run(`UPDATE crew_events SET delivered_at = NULL WHERE batch = ?`, [batch]);
+  await restart();
+  await until("nothing is owed", () => owed(crew).length === 0);
+  expect(told(crew)).toHaveLength(2);
+});
+
+test("a pipeline that is blocked, waits for a review or is done is news, and only while it is so", async () => {
+  const crew = await makeCrew();
+  await ended(await say(crew, "hi"));
+  const pipelineId = pipeline(profile());
+  const task = await ok<Task>(call("POST", "/tasks", { title: "Checkout", prompt: "p", workdir: SHOP, isolation: "none", crewId: crew.id, pipelineId }));
+  const base: PipelineRunState = {
+    ...task.pipelineRun!, startedAt: 1, snapshot: { graph: mod.pipelines.get(pipelineId)!.graph, maxSteps: 5, profiles: {}, takenAt: 1 } as never,
+  };
+  const set = async (state: Partial<PipelineRunState>) => {
+    mod.tasks.setPipelineRun(task.id, { ...base, ...state });
+    await orchestrator.__emitGlobalForTest({ kind: "pipeline", taskId: task.id, status: state.status!, activeStepIds: [], stepCount: 0, ts: 1 });
+  };
+  await set({ status: "blocked", blocked: [{ taskId: null, stepId: "s1", kind: "step-cap", message: "cap reached" }] });
+  await until("it hears of the block", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain('- Task "Checkout" is blocked.');
+  expect(told(crew)[0]).toContain("cap reached");
+  await until("it has answered", () => owed(crew).length === 0);
+
+  await set({ status: "review", humanSteps: [{ stepId: "s1", seq: 4, startedAt: 1, arrivals: [] } as never] });
+  await until("it hears of the review", () => told(crew).length === 2);
+  expect(told(crew)[1]).toContain('- Task "Checkout" waits for the user\'s decision.');
+  await until("it has answered", () => owed(crew).length === 0);
+
+  // Over before it could be told.
+  await set({ status: "blocked", blocked: [{ taskId: null, stepId: "s1", kind: "join-incomplete", message: "x" }], stepCount: 1, capExtensions: 1 });
+  mod.tasks.setPipelineRun(task.id, { ...base, status: "running" });
+  await until("nothing is owed", () => owed(crew).length === 0);
+  await quiet();
+  expect(told(crew)).toHaveLength(2);
+});
+
+// ── questions ───────────────────────────────────────────────────────────────
+
+const card = (crew: Crew): AskQuestionsRequest | undefined => interactions.activeAskQuestionsForTask(leadOf(crew).id)[0];
+const ASK = { questions: [{ question: "Which currency?", header: "Currency", options: [{ label: "Euro" }, { label: "Dollar", description: "US" }] }] };
+
+test("ask_user shows a card that outlives the turn, a stop and a restart, and the answer comes as a message", async () => {
+  const crew = await makeCrew();
+  expect(await use(crew, "ask_user", ASK)).toContain("The answer comes as a message");
+  const shown = card(crew)!;
+  expect(shown).toMatchObject({ source: "crew", questions: [{ question: "Which currency?", header: "Currency" }] });
+  const hanging = await say(crew, HANG);
+  await ok(call("POST", `/runs/${hanging.runId}/cancel`));
+  expect(card(crew)?.id).toBe(shown.id);
+  interactions.__testing.reset();
+  await restart();
+  expect(card(crew)).toMatchObject({ id: shown.id, createdAt: shown.createdAt });
+
+  const reply = (body: unknown) => call("POST", `/ask-questions/${shown.id}/answer`, body);
+  for (const bad of [{ answers: [] }, { answers: [{ selected: ["Yen"] }] }, { answers: [{ selected: ["Euro", "Dollar"] }] }, { answers: [{ selected: [], custom: " " }] }]) {
+    expect((await reply(bad)).status).toBe(400);
+  }
+  expect(await ok<unknown>(reply({ answers: [{ selected: ["Euro"], custom: "for now" }] }))).toEqual({ ok: true });
+  expect(card(crew)).toBeUndefined();
+  expect(await ok<unknown>(reply({ answers: [{ selected: ["Dollar"] }] }))).toEqual({ ok: false });
+  await ended(await say(crew, "go on"));
+  await until("it is told", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain("- The user answered your question.");
+  expect(told(crew)[0]).toContain("Which currency?\n→ Euro. Notes: for now");
+});
+
+test("a card can be skipped by the user and taken back by the orchestrator, and goes away with an archived project", async () => {
+  const crew = await makeCrew();
+  await use(crew, "ask_user", ASK);
+  await ok(call("POST", `/ask-questions/${card(crew)!.id}/answer`, { skip: true }));
+  await until("it is told", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain("- The user skipped your question.");
+  await until("nothing is owed", () => owed(crew).length === 0);
+
+  await use(crew, "ask_user", { questions: [{ question: "Anything else?" }] });
+  const open = card(crew)!;
+  await ok(call("PATCH", `/crews/${crew.id}`, { archived: true }));
+  expect(card(crew)).toBeUndefined();
+  await ok(call("PATCH", `/crews/${crew.id}`, { archived: false }));
+  expect(card(crew)?.id).toBe(open.id);
+
+  expect(await use(crew, "close_question", { questionId: open.id })).toBe("The card is gone.");
+  expect(card(crew)).toBeUndefined();
+  expect(await use(crew, "close_question", { questionId: "nope" })).toContain("no question with that id");
+  await quiet();
+  expect(told(crew)).toHaveLength(1);
+});
+
+test("questions the card can't show are refused", async () => {
+  const crew = await makeCrew();
+  for (const [args, said] of [
+    [{}, "1 to 4 questions"],
+    [{ questions: [{ options: [] }] }, "needs its text"],
+    [{ questions: [{ question: "a", options: [{ label: "x" }, { label: "x" }] }] }, "the same label"],
+    [{ questions: [{ question: "a".repeat(1_001) }] }, "question must be 1000 characters or fewer"],
+  ] as const) {
+    expect(await use(crew, "ask_user", args)).toContain(said);
+  }
+  expect(card(crew)).toBeUndefined();
+});

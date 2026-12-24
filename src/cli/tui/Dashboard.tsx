@@ -2,6 +2,8 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput } from "ink";
 import type { AgetorClient, CoreInfo } from "../api-client.ts";
 import type { Task, RunEvent, HarnessLimitState, HarnessStack } from "../../shared/types.ts";
+import { CREW_TASK_STATUS_PREFIX, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
+import { crewTaskNoticeText } from "../chat-notices.ts";
 import { FX_RECOVERY_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, commitPushPrompt, isInternalStatusSentinel } from "../../shared/types.ts";
 import { formatHarnessSwapNotice, parseHarnessSwapNotice, stackPositionText } from "../../shared/harness-stack.ts";
 import {
@@ -1245,6 +1247,10 @@ const EventLine = memo(function EventLine({
           );
         }
         return null;
+      }
+      if (e.data.startsWith(CREW_TASK_STATUS_PREFIX)) {
+        const notice = parseCrewTaskNotice(e.data);
+        return notice && <Text color="cyan" wrap="truncate-end">{crewTaskNoticeText(notice)}</Text>;
       }
       if (isInternalStatusSentinel(e.data)) return null;
       return (

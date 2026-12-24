@@ -22,8 +22,9 @@ async function call<T>(backend: E2EBackend, method: string, route: string, body?
     headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status}: ${await res.text()}`);
-  return (await res.json()) as T;
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status}: ${text}`);
+  return (text ? JSON.parse(text) : undefined) as T;
 }
 
 async function project(backend: E2EBackend, name: string): Promise<{ crew: Crew; dir: string }> {
@@ -114,6 +115,7 @@ test.describe("A project's chat", () => {
     const { crew } = await project(freshBackend, "Storefront");
     await gotoApp(page, freshBackend.bootBase);
     await row(page, "Billing").click();
+    await expect(row(page, "Billing")).toHaveAttribute("aria-current", "page");
     await call(freshBackend, "POST", `/crews/${crew.id}/messages`, { text: `How is it going? ${TOOL}[list_setup:{}]` });
     await expect(row(page, "Storefront").getByRole("img", { name: "New reply" })).toBeVisible();
     // The toast names the project, and leads to the chat rather than to a task panel.
@@ -145,6 +147,61 @@ test.describe("A project's chat", () => {
     await page.keyboard.press("ControlOrMeta+f");
     await expect(chat(page).getByRole("textbox", { name: "Search messages" })).toHaveCount(0);
     await expect(page.getByTestId("tasks-panel").getByRole("textbox", { name: /search/i })).toBeFocused();
+  });
+
+  test("it prepares a task that starts with Run, and is told when that has finished", async ({ page, freshBackend }) => {
+    const { crew, dir } = await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    const start = { key: "k1", title: "Fix the prices", brief: "They are in cents.", reason: "One clear bug.", repositories: [{ path: dir }] };
+    await box(page).fill(`${TOOL}[start_task:${JSON.stringify(start)}]`);
+    await box(page).press("Enter");
+    const card = log(page).getByTestId("chat-task");
+    await expect(card).toContainText("Fix the prices");
+    await expect(card).toContainText("One clear bug.");
+    const panel = page.getByTestId("task-group-backlog").locator("[data-task-id]");
+    await expect(panel).toContainText("Fix the prices");
+    await expect(chat(page).getByTestId("lead-stop")).toHaveCount(0);
+
+    await card.getByRole("button", { name: "Run" }).click();
+    const news = log(page).getByTestId("project-news-block");
+    await expect(news).toHaveText('Task "Fix the prices" has finished.', { timeout: 20_000 });
+    // The card is the task as it is now, wherever it stands.
+    await expect(card.getByRole("button", { name: "Done" })).toBeVisible();
+    await news.getByRole("button").click();
+    await expect(news).toContainText("the user did not write it");
+
+    await card.getByRole("button", { name: "Open" }).click();
+    await page.getByRole("tab", { name: "Details" }).click();
+    await expect(page.getByTestId("task-details-reason")).toHaveText("One clear bug.");
+    await page.keyboard.press("Escape");
+    const [task] = (await call<Task[]>(freshBackend, "GET", "/tasks")).filter((t) => t.crewId === crew.id);
+    await call(freshBackend, "DELETE", `/tasks/${task!.id}`);
+    await expect(log(page).getByTestId("chat-task-gone")).toContainText("Fix the prices");
+  });
+
+  test("its question holds nothing up, and the answer reaches it as a message", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    const ask = { questions: [{ question: "Which currency?", options: [{ label: "Euro" }, { label: "Dollar" }] }] };
+    await box(page).fill(`${TOOL}[ask_user:${JSON.stringify(ask)}]`);
+    await box(page).press("Enter");
+    const card = log(page).getByTestId("ask-questions-card");
+    await expect(card).toContainText("The orchestrator is asking");
+    await expect(chat(page).getByTestId("task-panel-waiting")).toContainText("The orchestrator asked you something");
+
+    // It can be written to meanwhile, and the card stays.
+    await box(page).fill("What do you think?");
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("fake response to: What do you think?");
+    await page.reload();
+    await card.getByText("Euro").click();
+    await card.getByRole("button", { name: /Review answers/ }).click();
+    await card.getByRole("button", { name: "Submit answers" }).click();
+    await expect(card).toHaveCount(0);
+    const news = log(page).getByTestId("project-news-block");
+    await expect(news).toHaveText("The user answered your question.", { timeout: 20_000 });
+    await news.getByRole("button").click();
+    await expect(news).toContainText("→ Euro");
   });
 
   test("with no harness that can lead, the chat says so and leads to the settings", async ({ page, freshBackend }) => {

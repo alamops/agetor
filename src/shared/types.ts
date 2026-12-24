@@ -2611,6 +2611,11 @@ export interface Task {
    */
   crewLeadOf?: string | null;
   /**
+   * Why the orchestrator of this task's project made it and chose who does it,
+   * in its own words; null for a task somebody else made. Set only at insert.
+   */
+  crewReason?: string | null;
+  /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).
    * Server-managed: written only by `tasks.setHarnessState`'s targeted UPDATE

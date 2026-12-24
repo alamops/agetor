@@ -24,6 +24,9 @@ import {
   startTask,
   unarchiveTask,
 } from "../orchestrator.ts";
+import { hideOpenAsks, showOpenAsks } from "./asks.ts";
+import { withLeadLock } from "./keyed-lock.ts";
+import { forgetTheOld, tellSoon, tryAgain } from "./news.ts";
 
 /** Which harness leads a project, with which model and effort. Free to choose until it has run. */
 export interface LeadChoice {
@@ -42,19 +45,6 @@ export type LeadRefusal = { ok: false; status: 400 | 404 | 409; error: string; c
 export type LeadMessageResult = { ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] } | LeadRefusal;
 
 const refused = (status: 400 | 404 | 409, error: string, code?: string): LeadRefusal => ({ ok: false, status, error, ...(code ? { code } : {}) });
-
-/** One write at a time for each project, so two first ones can't both make its orchestrator. */
-const locks = new Map<string, Promise<unknown>>();
-
-function oneAtATime<T>(crewId: string, run: () => Promise<T>): Promise<T> {
-  const next = (locks.get(crewId) ?? Promise.resolve()).then(run, run);
-  const tail = next.catch(() => {});
-  locks.set(crewId, tail);
-  void tail.then(() => {
-    if (locks.get(crewId) === tail) locks.delete(crewId);
-  });
-  return next;
-}
 
 const folderOf = (crewId: string): string => join(dataDir, "crews", crewId);
 
@@ -119,7 +109,7 @@ async function applyChoice(lead: Task, choice: LeadChoice): Promise<LeadRefusal 
 /** The orchestrator of a project, made now when it has none yet, with `choice` applied. The chat needs it before the first
  *  message, for the draft in the box and what is picked beside it. */
 export function openLead(crewId: string, choice: LeadChoice): Promise<{ ok: true; task: Task } | LeadRefusal> {
-  return oneAtATime(crewId, async () => {
+  return withLeadLock(crewId, async () => {
     const crew = await crews.get(crewId);
     if (!crew) return refused(404, "project not found");
     const lead = await tasks.leadOf(crewId);
@@ -139,10 +129,11 @@ export function openLead(crewId: string, choice: LeadChoice): Promise<{ ok: true
  * failed before it had a session) starts one, with the brief in front.
  */
 export function messageLead(crewId: string, message: LeadMessage): Promise<LeadMessageResult> {
-  return oneAtATime(crewId, async () => {
+  return withLeadLock(crewId, async () => {
     const crew = await crews.get(crewId);
     if (!crew) return refused(404, "project not found");
     if (crew.archivedAt !== null) return refused(409, `project "${crew.name}" is archived`, "archived");
+    tryAgain(crewId);
     let lead = await tasks.leadOf(crewId);
     if (!lead) {
       const made = await createLead(crew, message);
@@ -165,6 +156,7 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
       }
       await tasks.update(lead.id, { prompt: message.text });
     }
+    if ((await runs.latestForTask(lead.id)) === null) await forgetTheOld(crewId);
     const started = await startTask(lead.id);
     if ("error" in started) return refused(409, started.error, started.code);
     return { ok: true, taskId: lead.id, ...started };
@@ -179,9 +171,14 @@ export async function followCrewChange(before: Crew, after: Crew): Promise<void>
   if (before.archivedAt === null && after.archivedAt !== null) {
     const archived = await archiveTask(lead.id, { force: true, stopRun: true });
     if ("error" in archived) console.warn(`[agetor] the orchestrator of project ${after.id} was not archived: ${archived.error}`);
+    await hideOpenAsks(after.id);
     return;
   }
-  if (before.archivedAt !== null && after.archivedAt === null) await unarchiveTask(lead.id);
+  if (before.archivedAt !== null && after.archivedAt === null) {
+    await unarchiveTask(lead.id);
+    await showOpenAsks(after.id);
+    tellSoon(after.id);
+  }
   // A Claude session reads the folders it was started with. One at work keeps them, and asks before it reads elsewhere.
   if (before.folders.map((f) => f.path).join("\0") !== after.folders.map((f) => f.path).join("\0")) await restartClaudeSession(lead.id);
 }
@@ -190,6 +187,7 @@ export async function followCrewChange(before: Crew, after: Crew): Promise<void>
 export async function deleteLead(crewId: string): Promise<void> {
   const lead = await tasks.leadOf(crewId);
   if (!lead) return;
+  await hideOpenAsks(crewId);
   await deleteTask(lead.id);
   rmSync(folderOf(crewId), { recursive: true, force: true });
 }

@@ -882,7 +882,7 @@ function runEventsSettled(runId: string): Promise<void> {
  * breadcrumb must not stop `attachDoneHandler` from draining queues and
  * moving the card.
  */
-async function saveStatusLineQuietly(
+export async function saveStatusLineQuietly(
   runId: string,
   taskId: string,
   data: string,
@@ -13782,6 +13782,9 @@ export interface CreateTaskInternal {
   customPipeline?: { name: string; graph: PipelineGraph; maxSteps?: number };
   /** The project this task is the orchestrator of (`crew/lead.ts`). Not reachable from a route. */
   leadOf?: string;
+  /** Made by the orchestrator of its project (`crew/start.ts`): the name it gave this piece of work, and why it chose what
+   *  the task runs on. Not reachable from a route. */
+  fromLead?: { key: string; reason: string };
 }
 
 /** Marks a `pipelineId` that names no saved pipeline. */
@@ -14395,6 +14398,7 @@ export async function createTask(
     pipelineStepId: null,
     crewId,
     crewLeadOf: internal.leadOf ?? null,
+    crewReason: internal.fromLead?.reason ?? null,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.
@@ -14423,6 +14427,7 @@ export async function createTask(
     archivedAt: null,
   }, {
     createdByCli: internal.createdByCli === true,
+    ...(internal.fromLead ? { crewStartKey: internal.fromLead.key } : {}),
     ...(internal.typedPrompt !== undefined && !validatedIssueUrl ? { typedPrompt: internal.typedPrompt } : {}),
   });
 

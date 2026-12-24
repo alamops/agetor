@@ -9,6 +9,7 @@
  *
  * A message the agent already read leaves the queue, and a hidden one (Agetor's own continuation) is never shown.
  */
+import { newsHeadlines, projectNewsBody } from "../../shared/crew-lead.ts";
 import type { QueuedInputView } from "../../shared/types.ts";
 
 /** The spec's words for an uncertain message. */
@@ -45,7 +46,9 @@ export interface QueueRow {
 }
 
 function previewOf(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
+  // What the orchestrator of a project is told by itself (docs/architecture/crew-lead.md#news).
+  const news = projectNewsBody(text);
+  const flat = (news === null ? text : newsHeadlines(news).join(" ")).replace(/\s+/g, " ").trim();
   return flat.length > QUEUE_TEXT_PREVIEW_MAX ? `${flat.slice(0, QUEUE_TEXT_PREVIEW_MAX - 1)}…` : flat;
 }
 

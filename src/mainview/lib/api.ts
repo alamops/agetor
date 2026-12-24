@@ -303,7 +303,7 @@ export interface PendingAskQuestions {
   createdAt: number;
   /** `"opencode"` is an OpenCode v2 form; `"antigravity"` is an `agy` ACP
    *  elicitation form. Both are the same card shape and answer body. */
-  source?: "claude-fake" | "claude-host" | "cursor" | "opencode" | "antigravity";
+  source?: "claude-fake" | "claude-host" | "cursor" | "opencode" | "antigravity" | "crew";
   /** Form cards: at least one field takes typed free text. */
   allowCustom?: boolean;
   /** OpenCode cards only: Skip may carry a reason the user types. An

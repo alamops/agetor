@@ -4,6 +4,7 @@ import { ProjectChat, type ProjectChatProps } from "@/components/kanban/RunPanel
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
+import { ChatTasksProvider, type TaskCardWiring } from "./ChatTaskCard";
 import type { Crew } from "../../../shared/crew.ts";
 import type { Task } from "../../../shared/types.ts";
 
@@ -11,6 +12,9 @@ export interface ProjectConversationProps extends Omit<ProjectChatProps, "crew" 
   crew: Crew;
   /** The project's orchestrator as the task list has it: null before the list does. */
   lead: Task | null;
+  /** Every task, and what the card of one needs. */
+  tasks: Task[];
+  taskCards: TaskCardWiring;
   onOpenSetup: () => void;
   onOpenSettingsHarnesses: () => void;
 }
@@ -20,7 +24,7 @@ export interface ProjectConversationProps extends Omit<ProjectChatProps, "crew" 
  * makes the orchestrator when the project has none, because what is typed and
  * picked before the first message is kept on it.
  */
-export function ProjectConversation({ crew, lead: listed, onOpenSetup, onOpenSettingsHarnesses, onTaskFieldsChanged, ...shared }: ProjectConversationProps) {
+export function ProjectConversation({ crew, lead: listed, tasks, taskCards, onOpenSetup, onOpenSettingsHarnesses, onTaskFieldsChanged, ...shared }: ProjectConversationProps) {
   const [made, setMade] = useState<Task | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const lead = listed ?? made;
@@ -46,8 +50,8 @@ export function ProjectConversation({ crew, lead: listed, onOpenSetup, onOpenSet
       <MessagesSquare className="size-6 text-muted-foreground" aria-hidden />
       <p className="text-sm font-medium">Talk about {name}</p>
       <p className="max-w-md text-xs text-muted-foreground">
-        The orchestrator reads this project's folders and tasks, and knows its pipelines and Agents. Ask it where the work
-        stands, or think a change through with it. It doesn't start tasks yet: use New task for that.
+        Say what you want done. The orchestrator reads the project's folders, prepares a task for each piece of work on the
+        right pipeline or Agent, and tells you how it goes. Nothing starts before you press Run.
       </p>
       {noFolders && (
         <Button size="sm" variant="outline" className="mt-2" onClick={onOpenSetup}>Add folders in Setup</Button>
@@ -77,5 +81,9 @@ export function ProjectConversation({ crew, lead: listed, onOpenSetup, onOpenSet
       </div>
     );
   }
-  return <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} {...shared} />;
+  return (
+    <ChatTasksProvider tasks={tasks} wiring={taskCards}>
+      <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} {...shared} />
+    </ChatTasksProvider>
+  );
 }

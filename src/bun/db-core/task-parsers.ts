@@ -70,6 +70,7 @@ export type TaskRow = {
   crew_queued_at: number | null;
   crew_start_error: string | null;
   crew_lead_of: string | null;
+  crew_reason: string | null;
   helper_round: number | null;
   helper_profile_id: string | null;
   // Per-task harness-stack failover state (migration 084), `TaskHarnessState`

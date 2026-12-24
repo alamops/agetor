@@ -33,3 +33,9 @@ export function askDraftAnswered(d: AskDraft, takesText: boolean): boolean {
 export function askTextPlaceholder(d: AskDraft): string {
   return d.selected.length > 0 ? "Add a note (optional)" : "Type your own answer";
 }
+
+/** The cards that show Skip: declining is an answer their agent goes on with.
+ *  Claude's own question takes none. */
+export function askCanBeSkipped(source: string | undefined): boolean {
+  return source === "cursor" || source === "opencode" || source === "antigravity" || source === "crew";
+}

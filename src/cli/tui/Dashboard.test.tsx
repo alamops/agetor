@@ -7,6 +7,7 @@ import { eventKey } from "./useCoalescedStream.ts";
 import { TASK_STREAM_GAP_NOTICE } from "../../shared/task-stream-resume.ts";
 import type { AgetorClient, CoreInfo } from "../api-client.ts";
 import type { Task, RunEvent } from "../../shared/types.ts";
+import { crewTaskStatus } from "../../shared/crew-lead.ts";
 import {
   commitPushPrompt,
   FX_RECOVERY_STATUS_PREFIX,
@@ -315,6 +316,23 @@ test("event stream: a harness-swap notice renders as a formatted divider, malfor
   expect(frame).toContain("Continuing from the");
   // A malformed swap payload is plumbing, never raw JSON in the transcript.
   expect(frame).not.toContain(HARNESS_SWAP_STATUS_PREFIX);
+  expect(frame).not.toContain("not-json");
+  unmount();
+});
+
+test("event stream: a task the orchestrator prepared is a line that says how to start it", async () => {
+  onTaskEvents = null;
+  const taskA = task({ id: "taskA", column: "running", runId: "runA", title: "A" });
+  const client = { listTasks: async () => [taskA] } as unknown as AgetorClient;
+  const { lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  await wait(90);
+  await taskEventsSubscribed();
+  const base = { runId: "runA", taskId: "taskA", stream: "status" as const };
+  onTaskEvents!({ ...base, data: crewTaskStatus({ taskId: "12345678-abcd", title: "Fix the cart" }), ts: 1 });
+  onTaskEvents!({ ...base, data: "crew-task: {not-json", ts: 2 });
+  await wait(80);
+  const frame = lastFrame() ?? "";
+  expect(frame).toContain('Prepared the task "Fix the cart" (12345678)');
   expect(frame).not.toContain("not-json");
   unmount();
 });

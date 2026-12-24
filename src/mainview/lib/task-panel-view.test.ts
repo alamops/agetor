@@ -116,6 +116,12 @@ describe("interactionAsk", () => {
     expect(interactionAsk([{ kind: "ask_questions" }, { kind: "fx_permission" }], isPlan)).toBe("The agent is waiting on 2 answers from you");
     expect(interactionAsk([], isPlan)).toBe("");
   });
+  test("an orchestrator's questions hold nothing up, so it says who asked and no more", () => {
+    const ask = { kind: "ask_questions", source: "crew" } as const;
+    expect(interactionAsk([ask], isPlan)).toBe("The orchestrator asked you something");
+    expect(interactionAsk([ask, ask], isPlan)).toBe("The orchestrator asked you 2 questions");
+    expect(interactionAsk([ask, { kind: "tmux_prompt", paneText: "trust?" }], isPlan)).toBe("The agent is waiting on 2 answers from you");
+  });
 });
 
 describe("extensionAsk", () => {

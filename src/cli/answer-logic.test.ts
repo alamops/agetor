@@ -108,7 +108,8 @@ test("answerFlagsError: --reason is for OpenCode permissions, and for OpenCode q
   expect(answerFlagsError([{ ...ocAsk, allowReason: false } as AnyRequest], { reason: "x", skip: true })).toContain("takes no reason");
 });
 
-test("answerFlagsError: --skip skips OpenCode questions only", () => {
+test("answerFlagsError: --skip skips the questions that can be skipped", () => {
+  expect(answerFlagsError([{ ...claudeAsk, source: "crew" } as AnyRequest, ocAsk], { skip: true })).toBeNull();
   expect(answerFlagsError([ocAsk, ocAsk], { skip: true })).toBeNull();
   expect(answerFlagsError([claudeAsk], { skip: true })).toContain("only skips an OpenCode or Antigravity question");
   expect(answerFlagsError([ocAsk, ocPerm], { skip: true })).toContain("only skips an OpenCode or Antigravity question");

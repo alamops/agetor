@@ -19,10 +19,11 @@ import {
 } from "@/lib/panel-width";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
-import { COLUMNS, type ColumnId, type HarnessLimitState, type HarnessStack, type Task } from "../../../shared/types.ts";
+import { COLUMNS, type ColumnId, type Task } from "../../../shared/types.ts";
+import type { TaskCardWiring } from "./ChatTaskCard";
 import { PanelEdgeToggle } from "./PanelEdgeToggle";
 
-interface Props {
+interface Props extends TaskCardWiring {
   /** The open project; null for the tasks without one, undefined until the
    *  projects are read. */
   crewId: string | null | undefined;
@@ -37,18 +38,6 @@ interface Props {
   renderNewTask: ((close: () => void, focus: NewTaskFocusRequest | undefined) => React.ReactNode) | null;
   /** Opens that form, for a button elsewhere: a fresh object per press. */
   newTaskRequest?: NewTaskFocusRequest;
-  homeDir: string;
-  stacks: HarnessStack[];
-  limitStates: HarnessLimitState[];
-  selectedTaskId: string | null;
-  menuTaskId: string | null;
-  onStart: (t: Task) => void;
-  onCancel: (t: Task) => void;
-  onOpen: (t: Task) => void;
-  onOpenAttention: (t: Task) => void;
-  onReviewPipeline: (t: Task) => void;
-  onMarkDone: (t: Task) => void;
-  onContextMenu: (t: Task, pos: { x: number; y: number }) => void;
 }
 
 const LABEL = new Map(COLUMNS.map((c) => [c.id, c.label]));

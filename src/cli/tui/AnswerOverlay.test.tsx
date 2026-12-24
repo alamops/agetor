@@ -542,6 +542,24 @@ test("cursor custom-only is no longer refused", async () => {
   expect(lastFrame() ?? "").not.toContain("cannot accept");
 });
 
+test("an orchestrator's question: an open one takes text or Skip, and its text is escaped", async () => {
+  let captured: unknown = null;
+  const req = {
+    kind: "ask_questions", id: "q-crew", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "crew",
+    questions: [{ question: "Which one?", options: [{ label: "Al\u001b[2Jpha" }] }],
+  } as unknown as AnyRequest;
+  const ui = render(<AnswerOverlay client={fakeClient(req, (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />);
+  await wait();
+  expect(ui.lastFrame() ?? "").toContain("Al\\u001b[2Jpha");
+  for (const key of [DOWN, DOWN, ENTER]) {
+    ui.stdin.write(key);
+    await wait();
+  }
+  expect(captured).toEqual({ id: "q-crew", answers: { skip: true } });
+  ui.unmount();
+});
+
 test("cursor skip: a 400 leaves the overlay open", async () => {
   let done = "";
   const req = {

@@ -8,12 +8,14 @@ import { usageError } from "../usage.ts";
 import { cmdFolders } from "./folders.ts";
 import { parseRepoSpec } from "./add.ts";
 import { labeledLines } from "./bundle.ts";
+import { cmdAnswer } from "./answer.ts";
 import { cmdLogs } from "./logs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { matchCrewRef, type Crew, type CrewPatch } from "../../shared/crew.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
+import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
 import { escapeControlChars } from "../../shared/terminal-text.ts";
 
@@ -105,9 +107,15 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       if (!ref || ref.startsWith("-")) throw usageError("projects chat");
       const client = await getClient(flags);
       const crew = await resolveCrew(client, ref);
-      const lead = (await client.listTasks()).find((task) => task.crewLeadOf === crew.id);
-      if (!lead) throw new Error(`nothing was said in "${safe(crew.name)}" yet: agetor projects say ${crew.id.slice(0, 8)} <message>`);
-      return cmdLogs([lead.id, ...args.slice(2)], flags);
+      const lead = await leadOf(client, crew);
+      await cmdLogs([lead.id, ...args.slice(2)], flags);
+      if (!flags.json && lead.pendingInteractionCount > 0) out(c.yellow(`? it asked you something: agetor projects answer ${crew.id.slice(0, 8)}`));
+      return;
+    }
+    case "answer": {
+      if (!ref || ref.startsWith("-")) throw usageError("projects answer");
+      const client = await getClient(flags);
+      return cmdAnswer([(await leadOf(client, await resolveCrew(client, ref))).id, ...args.slice(2)], flags);
     }
     case "archive":
     case "unarchive": {
@@ -139,8 +147,14 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       return;
     }
     default:
-      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | add | edit | archive | unarchive | rm)`);
+      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | add | edit | archive | unarchive | rm)`);
   }
+}
+
+async function leadOf(client: AgetorClient, crew: Crew): Promise<Task> {
+  const lead = (await client.listTasks()).find((task) => task.crewLeadOf === crew.id);
+  if (!lead) throw new Error(`nothing was said in "${safe(crew.name)}" yet: agetor projects say ${crew.id.slice(0, 8)} <message>`);
+  return lead;
 }
 
 const safe = (s: string): string => escapeControlChars(s);

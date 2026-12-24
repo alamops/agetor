@@ -65,7 +65,7 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 ## The command line
 
-- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say` and `chat` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
+- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
 - **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
@@ -90,7 +90,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 
 ## "What it's for"
 
-A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to use it and when not, stored trimmed, empty when nobody wrote one. It is there for the person who picks one for a project, and for the orchestrator, which will choose from it. It is never put in an agent's prompt, and a task's frozen Agent snapshot does not hold it.
+A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to use it and when not, stored trimmed, empty when nobody wrote one. It is there for the person who picks one for a project, and for the orchestrator, which chooses from it. It is never put in an agent's prompt, and a task's frozen Agent snapshot does not hold it.
 
 - **Written** in the Agent form and in the pipeline editor's "What it's for" strip, with `agetor profile add|edit --purpose <text>` and `agetor pipeline edit <ref> --purpose <text>` (an empty text clears it), and through the same `POST` and `PATCH` routes as the other fields. `parsePurpose` in `server.ts` checks it for both.
 - **Copied** when a pipeline or an Agent is duplicated.

@@ -16,6 +16,7 @@ import {
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
   CUSTOM_OPTION,
+  isCrewAsk,
   isFormAsk,
   isOpencodePermission,
   OPENCODE_REJECT_NO_REASON_NOTICE,
@@ -31,9 +32,10 @@ import {
   type AnswerArgs,
 } from "../answer-logic.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
+import { askCanBeSkipped } from "../../shared/ask-draft.ts";
 import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues } from "../../shared/cursor-ask.ts";
 
-const CURSOR_SKIP = "__cursor_skip__";
+const SKIP_CHOICE = "__agetor_skip__";
 
 /** A pipeline task's hidden step and helper tasks, or none when the lookup
  *  fails — answering never depends on it. */
@@ -80,7 +82,7 @@ export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
       const ok = await answerFormAsk(client, req, opts);
       if (!ok) return;
     } else if (req.kind === "ask_questions") {
-      const ok = await answerAsk(client, req);
+      const ok = isCrewAsk(req) && opts.skip ? await skipFormAsk(client, req, undefined) : await answerAsk(client, req);
       if (!ok) return; // cancelled
     } else if (req.kind === "tmux_prompt") {
       const ok = await answerClaudeCard(client, req);
@@ -254,7 +256,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
         hint: o.description === undefined ? undefined : escapeFreeText(o.description),
       })),
       { value: CUSTOM_OPTION, label: "✎ Other — type a custom answer" },
-      ...(req.source === "cursor" ? [{ value: CURSOR_SKIP, label: "Skip" }] : []),
+      ...(askCanBeSkipped(req.source) ? [{ value: SKIP_CHOICE, label: "Skip" }] : []),
     ];
     // Re-prompt this question until it has at least one option or custom text.
     let entry: { selected: string[]; selectedOptionIds?: string[]; custom?: string } | null = null;
@@ -269,7 +271,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
         if (p.isCancel(sel)) return cancel();
         picks = [sel as string];
       }
-      if (req.source === "cursor" && picks.includes(CURSOR_SKIP)) {
+      if (picks.includes(SKIP_CHOICE)) {
         try {
           const res = await client.answerAskQuestions(req.id, { skip: true });
           out(res.ok ? c.green("✓ skipped") : c.red("failed to skip"));
