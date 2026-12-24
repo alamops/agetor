@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, type LucideIcon } from "lucide-react";
+import { Check, ChevronRight, type LucideIcon } from "lucide-react";
 import { placeContextMenu, placeSubmenu, moveMenuIndex } from "@/lib/context-menu";
 import { cn } from "@/lib/utils";
 
@@ -11,6 +11,10 @@ export interface ContextMenuLeafItem {
   icon?: LucideIcon;
   danger?: boolean;
   disabled?: boolean;
+  /** Muted text at the end of the row: the item's keys ("⌘↵"). */
+  hint?: string;
+  /** Given: the item is one choice of a set, with a check mark on the chosen one. */
+  checked?: boolean;
   onSelect: () => void;
 }
 
@@ -21,6 +25,8 @@ export interface ContextMenuSubmenuItem {
   label: string;
   icon?: LucideIcon;
   disabled?: boolean;
+  /** Muted text before the arrow: the submenu's current choice. */
+  hint?: string;
   items: ContextMenuLeafItem[];
 }
 
@@ -37,6 +43,16 @@ const ITEM_CLASS = (isActive: boolean, danger?: boolean, disabled?: boolean) =>
     isActive && danger && "text-danger",
     disabled && "pointer-events-none opacity-50",
   );
+
+/** The muted text at the end of a row, and the check mark of a chosen item. */
+function RowEnd({ hint, checked }: { hint?: string; checked?: boolean }) {
+  return (
+    <>
+      {hint && <span className="ml-3 shrink-0 text-xs text-muted-foreground">{hint}</span>}
+      {checked && <Check className="ml-3 size-3.5 shrink-0" aria-hidden />}
+    </>
+  );
+}
 
 export interface ContextMenuProps {
   open: boolean;
@@ -453,6 +469,7 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
             >
               {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
               <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <RowEnd hint={item.hint} />
               <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
             </button>
           );
@@ -461,7 +478,8 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
           <button
             key={item.id}
             type="button"
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.checked}
             data-menu-index={index}
             data-testid={testId ? `${testId}-${item.id}` : undefined}
             disabled={item.disabled}
@@ -480,6 +498,7 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
           >
             {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            <RowEnd hint={item.hint} checked={item.checked} />
           </button>
         );
       })}
@@ -505,7 +524,8 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
             <button
               key={child.id}
               type="button"
-              role="menuitem"
+              role={child.checked === undefined ? "menuitem" : "menuitemradio"}
+              aria-checked={child.checked}
               data-sub-index={index}
               data-testid={testId ? `${testId}-${child.id}` : undefined}
               disabled={child.disabled}
@@ -516,6 +536,7 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
             >
               {ChildIcon && <ChildIcon className="size-3.5 shrink-0" aria-hidden />}
               <span className="min-w-0 flex-1 truncate">{child.label}</span>
+              <RowEnd hint={child.hint} checked={child.checked} />
             </button>
           );
         })}

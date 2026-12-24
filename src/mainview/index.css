@@ -272,3 +272,10 @@
 .react-flow__attribution {
   display: none;
 }
+
+/* The text a reply is being written about (QuoteSelectionButton): the real selection moves to the reply box's field, so the
+   text is painted as if it were still selected. */
+::highlight(agetor-reply) {
+  background-color: Highlight;
+  color: HighlightText;
+}

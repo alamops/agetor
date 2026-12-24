@@ -54,6 +54,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 - **An autocompleting composer.** `/` completes slash commands and skills, and the Extensions picker mentions an MCP server or a plugin. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
 - **Claude's MCP servers, plugins and skills, without a terminal.** **Manage extensions** on a Claude task or account adds, edits, signs in to and switches MCP servers and claude.ai connectors, and manages plugins, skills, permission rules, hooks and the account's sign-in. `/mcp`, `/plugin` and the like open it from the message box. An MCP server that a repository brings starts only after you approved it. See [Claude extensions](docs/architecture/claude-extensions.md).
 - **Built-in terminals.** Every task has terminal tabs rooted in its worktree. They are ordinary shells in the app, separate from the agents, and they end when you quit.
+- **Reply to selected text.** Select part of an agent's answer to write or dictate a reply about it. Send it at once, or collect several replies and send them with your next message.
 - **Voice dictation.** Speak into any prompt, comment or search box and Agetor types what you said, on your Mac, in about 99 languages. See [Dictation](#dictation).
 
 ### Ship

@@ -3249,7 +3249,19 @@ export type TaskDraft = {
   /** Part of the text was put there with a button (a quote, a past message, a saved prompt), or the draft (references
    *  included) was saved before this flag existed (migration 104), so the message is not sent as one the person typed (docs/architecture/agent-host.md, "Who typed a message"). Absent: all of it was typed. */
   inserted?: true;
+  /** Replies to a selected part of the conversation, waiting above the message box to be sent with it. Absent: none. */
+  replies?: QuotedReply[];
 };
+
+/** A message written about a selected part of the conversation (the run panel's reply box). Sent as the quote, then the text. */
+export interface QuotedReply {
+  /** Made by the webview, unique within the draft. */
+  id: string;
+  /** The selected text as it was, without the `> ` marks. */
+  quote: string;
+  /** What the person wrote about it. Never blank. */
+  text: string;
+}
 
 /**
  * A plan Cursor wrote via its `createPlanToolCall` tool and then stopped on

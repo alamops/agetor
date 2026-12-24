@@ -446,7 +446,7 @@ class FakeDoc {
   querySelector(sel: string): unknown {
     if (this.throwOnQuery) throw new Error("no layout");
     if (sel.includes("data-run-panel-open")) return this.runPanel;
-    if (sel.includes(":not([data-dictation-pill])")) return this.popovers[0] ?? (this.quote ? {} : null) ?? (this.drag ? {} : null);
+    if (sel.includes(":not([data-dictation-pill])")) return this.popovers[0] ?? (this.quote && sel.includes("[data-quote-open]") ? {} : null) ?? (this.drag ? {} : null);
     return null;
   }
 }
@@ -1066,6 +1066,25 @@ describe("R5-M1 Escape belongs to the topmost layer: dictation takes it only whe
     rig.doc.popovers.push({});
     expectYielded(rig, esc(rig));
     rig.doc.popovers.length = 0;
+    expect(esc(rig).stopped).toBe(true);
+    rig.off();
+  });
+
+  test("a field of the reply box is in a layer of its own: over the open run panel, its recording gets the Escape; a menu or a dialog on top still wins", async () => {
+    const f = new Field() as Field & { closest?: (sel: string) => unknown };
+    const box = { querySelectorAll: () => [], querySelector: () => null };
+    f.closest = (sel) => (sel === "[data-quote-open]" ? box : null);
+    const rig = await recordingOn(f);
+    rig.doc.quote = true;
+    rig.doc.runPanel = { contains: () => false } as unknown as FakeLayer;
+    // The panel's message search is open under the box: it stands down while the box is up.
+    rig.doc.regions.push({ contains: () => false });
+    rig.doc.popovers.push({});
+    expectYielded(rig, esc(rig));
+    rig.doc.popovers.length = 0;
+    rig.doc.dialogs.push({ contains: () => false } as unknown as FakeLayer);
+    expectYielded(rig, esc(rig));
+    rig.doc.dialogs.length = 0;
     expect(esc(rig).stopped).toBe(true);
     rig.off();
   });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { BacklogMessage, Task, TaskDraft, TaskReference } from "../../shared/types.ts";
-import { sanitizeRefs } from "./task-parsers.ts";
+import { sanitizeRefs, sanitizeReplies } from "./task-parsers.ts";
 import type { Tasks } from "./tasks.ts";
 
 export function makeBacklog(tasks: Tasks) {
@@ -84,7 +84,7 @@ export function makeDrafts(tasks: Tasks) {
    * The task's single composer draft — a pure wrapper over `tasks.update`, no
    * process side effect. `null` clears it (stored as SQL NULL by `update`).
    * References run through the same `sanitizeRefs` the read path (`parseDraft`)
-   * applies, and an effectively-empty draft (blank text, no sanitized refs)
+   * applies, and an effectively-empty draft (blank text, no sanitized refs or replies)
    * normalizes to `null` here too — otherwise a caller with junk refs could
    * write a non-null row that reads back as `null`, a zombie draft that never
    * shows up but never gets treated as absent either.
@@ -93,7 +93,10 @@ export function makeDrafts(tasks: Tasks) {
     set(taskId: string, draft: TaskDraft | null): Task | null {
       if (draft) {
         const references = sanitizeRefs(draft.references);
-        draft = draft.text.trim() || references.length > 0 ? { text: draft.text, references, ...(draft.inserted ? { inserted: true as const } : {}) } : null;
+        const replies = sanitizeReplies(draft.replies);
+        draft = draft.text.trim() || references.length > 0 || replies.length > 0
+          ? { text: draft.text, references, ...(draft.inserted ? { inserted: true as const } : {}), ...(replies.length > 0 ? { replies } : {}) }
+          : null;
       }
       return tasks.update(taskId, { draft });
     },
