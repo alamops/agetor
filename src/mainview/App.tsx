@@ -1,5 +1,5 @@
 import { writeOnboardingChoice } from "@/lib/onboarding-choice";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -45,9 +45,11 @@ import { crewActivity, crewToOpen, readLastProject, useCrews, writeLastProject }
 import { EarlierTasks } from "@/components/projects/EarlierTasks";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
 import type { TaskCardWiring } from "@/components/projects/ChatTaskCard";
+import { ProjectBoard } from "@/components/projects/ProjectBoard";
 import { ProjectMain } from "@/components/projects/ProjectMain";
 import { ProjectSidebar } from "@/components/projects/ProjectSidebar";
 import { ProjectTasks } from "@/components/projects/ProjectTasks";
+import { discardBoardDeparture, recordBoardDeparture } from "@/lib/board-scroll";
 import { Notice } from "@/components/ui/notice";
 import { NewTaskForm, type NewTaskFocusRequest, type NewTaskFormProps } from "@/components/kanban/NewTaskForm";
 import { EXIT_DURATION_MS as RUN_PANEL_EXIT_MS, RunPanel } from "@/components/kanban/RunPanel";
@@ -661,6 +663,13 @@ function AppInner() {
     const gate = t.pipelineRun?.humanSteps?.[0];
     openPipelineReview(t.id, gate ? { stepId: gate.stepId, seq: gate.seq } : null);
   }, [openPipelineReview]);
+  // Back before the board had left the screen: it never moved, so there is no
+  // card to bring into view. After a real return the board has already taken the
+  // record, in this same commit.
+  useLayoutEffect(() => {
+    if (view.kind === "project" && document.querySelector(".kanban-scroll")) discardBoardDeparture();
+  }, [view.kind]);
+
   // Fade out the boot splash (defined in index.html) once React has mounted,
   // with a minimum dwell so fast machines don't flash a 200ms splash. Not
   // gated on API fetches — a stuck Bun side shouldn't trap the user behind
@@ -2232,6 +2241,7 @@ function AppInner() {
   const onFocusNewTask = useCallback((target: NewTaskFocusRequest["target"]) => {
     setNewTaskFocus({ target });
   }, []);
+  const openNewTask = useCallback(() => onFocusNewTask("title"), [onFocusNewTask]);
   const onOpenOnboardingTerminal = useCallback((harnessId: string) => {
     void api.openHarnessTerminal(harnessId).catch((e: unknown) => {
       const message = e instanceof Error ? e.message : String(e);
@@ -2253,6 +2263,24 @@ function AppInner() {
   const surfaceError = useCallback((e: unknown) => {
     setError(e instanceof Error ? e.message : String(e));
   }, []);
+
+  // A card was dropped on another column of the board.
+  const moveTask = useCallback(async (t: Task, column: ColumnId) => {
+    // The run of a pipeline has its task's status. Once the run is over, Done is
+    // the same as the Done button; the server refuses every other one.
+    if (t.pipelineId && !(column === "done" && t.pipelineRun?.status === "done")) {
+      toast("This pipeline task's column is managed by its run.");
+      return;
+    }
+    setTasks((cur) => cur.map((x) => (x.id === t.id ? { ...x, column } : x)));
+    try {
+      setError(null);
+      await api.moveTask(t.id, column);
+    } catch (e) {
+      surfaceError(e);
+      await refresh();
+    }
+  }, [refresh, surfaceError]);
 
   // `startTask` materializes the worktree, which can re-pin the branch when a
   // create-time uniqueness race is only detectable once the branch actually
@@ -2704,6 +2732,11 @@ function AppInner() {
     if (needsArchivedTasks) void refresh();
   }, [needsArchivedTasks, refresh]);
 
+  // The menu's ways to a pipeline's page. The board's own buttons record this themselves.
+  const boardShownRef = useRef(false);
+  const noteBoardDeparture = useCallback((t: Task) => {
+    if (boardShownRef.current) recordBoardDeparture(t.id);
+  }, []);
   // Exhaustive dispatch from a `TaskMenuAction` (buildTaskContextMenu's pure
   // output) to the real App.tsx handler. State-transition actions target the
   // LIVE task (e.g. `cancel` needs the current `runId`); field-derived ones
@@ -2720,9 +2753,11 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         setEditTask(t);
         break;
       case "open-pipeline":
+        noteBoardDeparture(t);
         openPipelineRun(t.id);
         break;
       case "review-pipeline":
+        noteBoardDeparture(t);
         reviewPipelineFromBoard(t);
         break;
       case "start":
@@ -2823,7 +2858,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         return exhaustive;
       }
     }
-  }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard, showDiff]);
+  }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard, noteBoardDeparture, showDiff]);
 
   const handleCloseRunPanel = useCallback(() => {
     setSelected(null);
@@ -2950,10 +2985,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     onRefreshModels,
     onSubmit: submitNewTask,
   };
+  // One bar for the Tasks panel and for the board, which puts its own things at the end.
   const filtersActive = textQuery !== "" || repoFilter.length > 0 || statusFilter.length > 0
     || archivedView !== "active" || harnessFilter.length > 0 || typeFilter.length > 0;
-  const renderFilters = (searchRef: React.Ref<HTMLInputElement>) => (
+  const renderFilters = (searchRef: React.Ref<HTMLInputElement>, trailing?: React.ReactNode) => (
     <KanbanFilters
+      trailing={trailing}
       searchInputRef={searchRef}
       textQuery={textQuery}
       onTextQueryChange={setTextQuery}
@@ -2973,8 +3010,26 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     />
   );
 
+  const board = (
+    <ProjectBoard
+      crewId={openCrew?.id ?? null}
+      tasks={nonStepTasks}
+      visibleTasks={visibleTasks}
+      statusFilter={statusFilter}
+      filtersActive={filtersActive}
+      renderFilters={renderFilters}
+      onMove={moveTask}
+      onNewTask={openCrew?.archivedAt != null ? null : openNewTask}
+      hints={onboardingVisibility.showChecklist}
+      {...taskCards}
+    />
+  );
   // The guide takes the middle of the screen until there is a task or a project.
   const fullGuide = onboardingVisibility.showChecklist && tasks.length === 0 && crewsLoaded && !openCrew;
+  const firstUse = crews.length === 0 && nonStepTasks.length === 0;
+  // The tasks without a project have nobody to talk to, so they always have the board.
+  const boardShown = view.kind === "project" && crewsLoaded && (openCrew ? openCrew.leadOff : !fullGuide && !firstUse);
+  boardShownRef.current = boardShown;
   const onboardingGuide = (compact: boolean) => (
     <OnboardingChecklist
       steps={onboardingSteps}
@@ -3067,6 +3122,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       harnesses={harnesses}
                       agentStatuses={agents}
                       homeDir={homeDir}
+                      board={board}
                       chat={{
                         lead: openLead,
                         tasks: nonStepTasks,
@@ -3089,7 +3145,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       <div className="flex h-fit max-h-full w-full max-w-4xl overscroll-contain">{onboardingGuide(false)}</div>
                     </div>
                   ) : crewsLoaded ? (
-                    <EarlierTasks empty={crews.length === 0 && nonStepTasks.length === 0} onNew={() => setNewProjectOpen(true)} />
+                    <EarlierTasks board={firstUse ? null : board} onNew={() => setNewProjectOpen(true)} />
                   ) : (
                     <div className="min-w-0 flex-1 p-5">
                       {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}
@@ -3098,6 +3154,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                 </div>
                 <ProjectTasks
                   crewId={crewsLoaded ? openCrew?.id ?? null : undefined}
+                  board={boardShown}
                   tasks={nonStepTasks}
                   visibleTasks={visibleTasks}
                   statusFilter={statusFilter}

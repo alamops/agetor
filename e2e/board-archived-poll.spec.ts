@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import type { Request } from "@playwright/test";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, putPreference } from "./helpers";
+import { showTaskFilters } from "./launch-helpers";
 
 /**
  * E2E coverage for the board poll's archive filter (`TaskListArchived`,
@@ -112,7 +113,7 @@ test.describe("board poll archive filter", () => {
     // Switching to All asks for the full list right away (no `archived`
     // param), and the archived card renders from it.
     const full = nextTaskList(page);
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
     await page.getByTitle("Filter by archive state").selectOption("all");
     const fullPoll = await full;
     expect(fullPoll.params.has("archived")).toBe(false);

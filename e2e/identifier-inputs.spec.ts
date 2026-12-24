@@ -8,7 +8,7 @@ import {
   selectProject,
   selectProjectsDialog,
 } from "./helpers";
-import { openNewTask } from "./launch-helpers";
+import { openNewTask, showTaskFilters } from "./launch-helpers";
 
 /**
  * E2E coverage for `IDENTIFIER_INPUT_PROPS` (docs/plans/remove-autocorrect-
@@ -167,7 +167,7 @@ test.describe("identifier inputs opt out of autocorrect", () => {
 
   test("Task filters: harness filter search box carries the opt-out set", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
 
     // "All harnesses" is the MultiSearchSelect trigger's empty-state label
     // (KanbanFilters.tsx) — a plain <button>, not inside the New Task panel,
@@ -290,7 +290,7 @@ test.describe("identifier inputs opt out of autocorrect", () => {
 test.describe("search/filter boxes opt out of autocorrect", () => {
   test("The task search box carries the opt-out set", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
     await expectIdentifierInput(page.getByPlaceholder("Search title, prompt, workdir, branch…"));
   });
 });

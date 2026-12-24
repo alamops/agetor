@@ -78,6 +78,38 @@ interface TaskRow {
   title: string;
 }
 
+const projects = new Map<string, Promise<{ id: string; name: string }>>();
+
+/** The project these tests search in, one per backend: only a project has the Tasks panel, tasks without one have a board. */
+function searchProject(backend: E2EBackend): Promise<{ id: string; name: string }> {
+  const known = projects.get(backend.apiBase);
+  if (known) return known;
+  const made = (async () => {
+    const post = async (route: string, body: object) => {
+      const res = await fetch(`${backend.apiBase}${route}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(res.ok, `POST ${route} -> ${res.status}`).toBe(true);
+      return res.json();
+    };
+    await post("/projects", { path: tmpdir(), name: "tmp" });
+    return (await post("/crews", { name: `Search ${randomUUID().slice(0, 8)}`, folders: [{ path: tmpdir() }] })) as { id: string; name: string };
+  })();
+  projects.set(backend.apiBase, made);
+  return made;
+}
+
+async function openProject(page: Page, backend: E2EBackend): Promise<void> {
+  const { name } = await searchProject(backend);
+  await gotoApp(page, backend.bootBase);
+  const row = page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
+  await row.click();
+  await expect(row).toHaveAttribute("aria-current", "page");
+  await expect(page.getByTestId("tasks-panel")).toBeVisible();
+}
+
 /** Create a task (isolation "none", a plain non-git temp dir as workdir) and
  *  start it against the fake claude driver — same idiom as
  *  `e2e/run-panel-header.spec.ts`'s helper of the same name. */
@@ -89,7 +121,7 @@ async function createAndStartFakeClaudeTask(
   const auth = { authorization: `Bearer ${backend.apiToken}` };
   const createRes = await request.post(`${backend.apiBase}/tasks`, {
     headers: auth,
-    data: { title: prompt, prompt, isolation: "none", workdir: tmpdir() },
+    data: { title: prompt, prompt, isolation: "none", workdir: tmpdir(), crewId: (await searchProject(backend)).id },
   });
   expect(createRes.ok(), `POST /tasks -> ${createRes.status()}: ${await createRes.text()}`).toBeTruthy();
   const task = (await createRes.json()) as TaskRow;
@@ -192,12 +224,19 @@ function activeElementSelectionRange(page: Page): Promise<[number | null, number
   });
 }
 
+// Other files share this backend, and the app opens on a project when there is one.
+test.afterAll(async ({ backend }) => {
+  const made = await projects.get(backend.apiBase);
+  projects.delete(backend.apiBase);
+  if (made) await fetch(`${backend.apiBase}/crews/${made.id}`, { method: "DELETE", headers: { authorization: `Bearer ${backend.apiToken}` } });
+});
+
 test.describe("task search: Cmd/Ctrl+F focus", () => {
   test("(a) no task open: the chord focuses the search box and selects its existing text", async ({
     page,
     backend,
   }) => {
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
     const box = searchBox(page);
     const mod = await shortcutModifier(page);
     // The search is folded away until it is asked for.
@@ -218,7 +257,7 @@ test.describe("task search: Cmd/Ctrl+F focus", () => {
   });
 
   test("(b) the chord from the New task prompt shows the list again, with its search", async ({ page, backend }) => {
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
     await openNewTask(page);
     const textarea = newTaskForm(page).getByTestId("prompt-textarea");
 
@@ -240,7 +279,7 @@ test.describe("task search: Cmd/Ctrl+F focus", () => {
     const prompt = `board-search-e2e ${randomUUID()}`;
     await createAndStartFakeClaudeTask(request, backend, prompt);
 
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
     const panel = await openTask(page, prompt);
     const mod = await shortcutModifier(page);
 
@@ -258,7 +297,7 @@ test.describe("task search: Cmd/Ctrl+F focus", () => {
   });
 
   test("(d) an open modal dialog blocks the chord", async ({ page, backend }) => {
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
     const dialog = await openSettingsGeneral(page);
     const mod = await shortcutModifier(page);
 
@@ -275,7 +314,7 @@ test.describe("task search: Cmd/Ctrl+F focus", () => {
   });
 
   test("(e) Escape blurs the focused search box but keeps the typed query", async ({ page, backend }) => {
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
     const box = searchBox(page);
     const mod = await shortcutModifier(page);
 
@@ -301,7 +340,7 @@ test.describe("task search: Cmd/Ctrl+F focus", () => {
     // Escape guard, so the box must yield the first Escape to it and only
     // blur on the second.
     seedHarnessUsage(backend, claudeCodeQuota());
-    await gotoApp(page, backend.bootBase);
+    await openProject(page, backend);
 
     const button = page.getByRole("banner").getByRole("button", { name: "Harnesses", exact: true });
     await button.click();

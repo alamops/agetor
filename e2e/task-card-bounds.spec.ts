@@ -7,6 +7,7 @@ import { gotoApp, putPreference } from "./helpers";
 import { checkBoardCards, type CardCheckResult } from "./card-checks";
 import { newStep } from "../src/shared/pipeline.ts";
 import type { PipelineRunState, PipelineStepRecord, Task, TaskDelta } from "../src/shared/types.ts";
+import { showTaskFilters } from "./launch-helpers";
 
 /**
  * Guardrail for the kanban `TaskCard` (layout C1, docs/architecture/task-card.md):
@@ -35,8 +36,12 @@ test.describe.configure({ mode: "serial" });
 
 // The board polls `GET /tasks` every 2 s, so a merge handler can be mid-fetch
 // when the test ends; closing the page under it hangs the context teardown.
-test.afterEach(async ({ page }) => {
+test.afterEach(async ({ page, request, backend }) => {
   await page.unrouteAll({ behavior: "ignoreErrors" });
+  // Other files share this backend, and the app opens on a project when there is one.
+  const headers = { authorization: `Bearer ${backend.apiToken}` };
+  const left = (await (await request.get(`${backend.apiBase}/crews`, { headers })).json()) as { id: string; name: string }[];
+  for (const c of left.filter((c) => c.name.startsWith("Bounds "))) await request.delete(`${backend.apiBase}/crews/${c.id}`, { headers });
 });
 
 const LONG_TITLE =
@@ -113,18 +118,29 @@ const STATES: { key: string; patch: Partial<Task> }[] = [
 
 const OUT_DIR = path.join("test-results", "task-card-bounds");
 
-async function seed(request: import("@playwright/test").APIRequestContext, backend: E2EBackend): Promise<Map<string, string>> {
-  const ids = new Map<string, string>();
+interface Seeded {
+  byId: Map<string, string>;
+  crew: { id: string; name: string };
+}
+
+/** A project with one task per state. */
+async function seed(request: import("@playwright/test").APIRequestContext, backend: E2EBackend): Promise<Seeded> {
+  const byId = new Map<string, string>();
   const suffix = randomUUID().slice(0, 8);
+  const headers = { authorization: `Bearer ${backend.apiToken}` };
+  expect((await request.post(`${backend.apiBase}/projects`, { headers, data: { path: tmpdir(), name: "tmp" } })).ok()).toBe(true);
+  const made = await request.post(`${backend.apiBase}/crews`, { headers, data: { name: `Bounds ${suffix}`, folders: [{ path: tmpdir() }] } });
+  expect(made.ok(), `POST /crews -> ${made.status()}`).toBe(true);
+  const crew = (await made.json()) as Seeded["crew"];
   for (const s of STATES) {
     const res = await request.post(`${backend.apiBase}/tasks`, {
-      headers: { authorization: `Bearer ${backend.apiToken}` },
-      data: { title: `bounds ${s.key} ${suffix}`, prompt: "seed", isolation: "none", workdir: tmpdir(), agent: "claude-code" },
+      headers,
+      data: { crewId: crew.id, title: `bounds ${s.key} ${suffix}`, prompt: "seed", isolation: "none", workdir: tmpdir(), agent: "claude-code" },
     });
     expect(res.ok(), `POST /tasks (${s.key}) -> ${res.status()}`).toBeTruthy();
-    ids.set(((await res.json()) as { id: string }).id, s.key);
+    byId.set(((await res.json()) as { id: string }).id, s.key);
   }
-  return ids;
+  return { byId, crew };
 }
 
 async function mergeFixtures(page: Page, backend: E2EBackend, byId: Map<string, string>): Promise<void> {
@@ -178,21 +194,22 @@ for (const theme of ["light", "dark"] as const) {
     test.setTimeout(180_000);
     mkdirSync(OUT_DIR, { recursive: true });
     await page.setViewportSize({ width: 1680, height: 1400 });
-    const byId = await seed(request, backend);
+    const { byId, crew } = await seed(request, backend);
     await putPreference(request, backend, "theme", theme);
     await mergeFixtures(page, backend, byId);
     await gotoApp(page, backend.bootBase);
+    await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     // Archived cards are hidden until asked for, and the filter opens the folded Done.
-    await page.getByTestId("tasks-search-toggle").click();
-    await page.getByTitle("Filter by archive state").selectOption("all");
-    // No animation or transition while measuring (the awaiting pulse, hover).
-    await page.addStyleTag({ content: "*{animation:none!important;transition:none!important;caret-color:transparent!important}" });
-
-    for (const s of STATES) {
-      await expect(page.locator(`[data-task-id="${[...byId].find(([, k]) => k === s.key)![0]}"]`)).toBeVisible({ timeout: 15_000 });
-    }
-    // Let the fixture-driven rows settle (two polls) before measuring.
-    await page.waitForTimeout(2_500);
+    await showTaskFilters(page);
+    const settle = async () => {
+      await page.getByTitle("Filter by archive state").selectOption("all");
+      // No animation or transition while measuring (the awaiting pulse, hover).
+      await page.addStyleTag({ content: "*{animation:none!important;transition:none!important;caret-color:transparent!important}" });
+      for (const id of byId.keys()) await expect(page.locator(`[data-task-id="${id}"]`)).toBeVisible({ timeout: 15_000 });
+      // Let the fixture-driven rows settle (two polls) before measuring.
+      await page.waitForTimeout(2_500);
+    };
+    await settle();
 
     // The backend is shared by this file's tests: measure only this test's cards.
     const results = (await page.evaluate(checkBoardCards)).filter((r) => byId.has(r.taskId));
@@ -221,5 +238,15 @@ for (const theme of ["light", "dark"] as const) {
       expect(resized.length, `every seeded card was measured after ${key}`).toBe(STATES.length);
       expect(report(resized, byId), `card geometry after ${key}`).toBe("");
     }
+
+    // And in the columns of the board, which a project without its orchestrator has.
+    const off = await request.patch(`${backend.apiBase}/crews/${crew.id}`, { headers: { authorization: `Bearer ${backend.apiToken}` }, data: { leadOff: true } });
+    expect(off.ok(), `PATCH /crews -> ${off.status()}`).toBe(true);
+    await page.reload();
+    await expect(page.getByTestId("project-board")).toBeVisible();
+    await settle();
+    const onBoard = (await page.evaluate(checkBoardCards)).filter((r) => byId.has(r.taskId));
+    expect(onBoard.length, "every seeded card was measured on the board").toBe(STATES.length);
+    expect(report(onBoard, byId), "card geometry on the board").toBe("");
   });
 }

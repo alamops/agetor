@@ -7,11 +7,15 @@ import { gotoApp } from "./helpers";
  * Shared helpers for the scroll-position memory specs. Not a spec file (no
  * `.spec.` in the name), so Playwright never collects it.
  *
+ * Three groups:
  *  - REST seeding (plain backlog tasks, agent profiles, pipelines, pipeline
  *    tasks, retry/restart). The request shapes mirror
  *    `e2e/pipelines-run.spec.ts`, whose own helpers are module-private.
- *  - Scroller primitives: read/write the offsets and wait until the app's
- *    React `onScroll` has had a chance to save them.
+ *  - Board scroller primitives: read/write the `.kanban-scroll` offsets and
+ *    wait until the app's React `onScroll` has had a chance to save them.
+ *  - In-page geometry: whether a card/column is inside the scroller's
+ *    CLIENT box (the 10px horizontal scrollbar is excluded), and a card's
+ *    rect in scroll-content coordinates.
  */
 
 /** Mirrors `FAKE_CLAUDE_HANDOFF_PROMPT_MARKER` in `src/bun/agents.ts`. */
@@ -52,6 +56,7 @@ export async function createPlainTasksRest(
   backend: E2EBackend,
   count: number,
   titlePrefix: string,
+  crewId?: string,
 ): Promise<TaskRow[]> {
   const rows: TaskRow[] = [];
   for (let i = 1; i <= count; i++) {
@@ -63,6 +68,7 @@ export async function createPlainTasksRest(
         prompt: `Plain task ${i}`,
         isolation: "none",
         workdir: tmpdir(),
+        ...(crewId ? { crewId } : {}),
       }),
     });
     await expectOk(res, "POST /tasks");
@@ -216,7 +222,7 @@ export async function restartPipelineRest(backend: E2EBackend, id: string): Prom
 }
 
 /**
- * Opens the app and waits until the app's single global-events
+ * Opens the board and waits until the app's single global-events
  * stream (`GET /events`) has been requested — toasts are live-only,
  * so a task started before the subscription exists never toasts. Waits on
  * the REQUEST, not a response (same as pipelines-run.spec.ts).
@@ -230,6 +236,11 @@ export async function gotoAppSubscribed(page: Page, backend: E2EBackend): Promis
 // ---------------------------------------------------------------------------
 // Locators
 // ---------------------------------------------------------------------------
+
+/** The board's only scroller (scrolls both axes). */
+export function boardScroller(page: Page): Locator {
+  return page.locator(".kanban-scroll");
+}
 
 /** The scrolling list of the Tasks panel. */
 export function tasksList(page: Page): Locator {
@@ -314,4 +325,101 @@ export async function scrollToOffsets(
       }),
     { left: offsets.left, top: offsets.top },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Geometry (measured in the page)
+// ---------------------------------------------------------------------------
+
+export interface Rect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface Visibility {
+  /** "none": no positive-area overlap (touching edges count as none, and a
+   *  missing element is "none" with `target: null`); "full": the target lies
+   *  entirely inside the view; otherwise "partial". */
+  state: "full" | "partial" | "none";
+  /** The element's viewport rect, or null when it isn't in the DOM. */
+  target: Rect | null;
+  /** The board scroller's CLIENT box in viewport coordinates (excludes the
+   *  scrollbar and border). */
+  view: Rect;
+}
+
+type VisibilityTarget = { kind: "card"; id: string } | { kind: "column"; label: string };
+
+function measureVisibility(page: Page, target: VisibilityTarget): Promise<Visibility> {
+  return page.evaluate((t) => {
+    const scroller = document.querySelector(".kanban-scroll");
+    if (!scroller) throw new Error("board scroller (.kanban-scroll) not found");
+    const sr = scroller.getBoundingClientRect();
+    const view = {
+      left: sr.left + scroller.clientLeft,
+      top: sr.top + scroller.clientTop,
+      right: sr.left + scroller.clientLeft + scroller.clientWidth,
+      bottom: sr.top + scroller.clientTop + scroller.clientHeight,
+    };
+    let el: Element | null = null;
+    if (t.kind === "card") {
+      el = document.querySelector(`[data-task-id="${t.id}"]`);
+    } else {
+      const heading = Array.from(scroller.querySelectorAll("h2")).find(
+        (h) => (h.textContent ?? "").trim() === t.label,
+      );
+      el = heading ? heading.closest(".w-72") : null;
+    }
+    if (!el) return { state: "none" as const, target: null, view };
+    const r = el.getBoundingClientRect();
+    const rect = { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+    const overlapW = Math.min(rect.right, view.right) - Math.max(rect.left, view.left);
+    const overlapH = Math.min(rect.bottom, view.bottom) - Math.max(rect.top, view.top);
+    if (!(overlapW > 0 && overlapH > 0)) return { state: "none" as const, target: rect, view };
+    const full =
+      rect.left >= view.left && rect.right <= view.right && rect.top >= view.top && rect.bottom <= view.bottom;
+    return { state: full ? ("full" as const) : ("partial" as const), target: rect, view };
+  }, target);
+}
+
+/** How much of the card `taskId` is inside the board scroller's client box. */
+export function cardVisibility(page: Page, taskId: string): Promise<Visibility> {
+  return measureVisibility(page, { kind: "card", id: taskId });
+}
+
+/**
+ * How much of the column labelled `label` is inside the board scroller's
+ * client box. The column is the closest `.w-72` ancestor of the `h2` whose
+ * text equals `label` (the column root in `Column.tsx` is `flex w-72 …`).
+ */
+export function columnVisibility(page: Page, label: string): Promise<Visibility> {
+  return measureVisibility(page, { kind: "column", label });
+}
+
+/**
+ * The card's rect in scroll-content coordinates: its viewport rect minus the
+ * scroller's client-box origin, plus the current scroll offsets. Throws when
+ * the card isn't in the DOM.
+ */
+export async function contentRect(page: Page, taskId: string): Promise<Rect> {
+  const rect = await page.evaluate((id) => {
+    const scroller = document.querySelector(".kanban-scroll");
+    if (!scroller) throw new Error("board scroller (.kanban-scroll) not found");
+    const card = document.querySelector(`[data-task-id="${id}"]`);
+    if (!card) return null;
+    const sr = scroller.getBoundingClientRect();
+    const originX = sr.left + scroller.clientLeft;
+    const originY = sr.top + scroller.clientTop;
+    const r = card.getBoundingClientRect();
+    return {
+      left: r.left - originX + scroller.scrollLeft,
+      top: r.top - originY + scroller.scrollTop,
+      right: r.right - originX + scroller.scrollLeft,
+      bottom: r.bottom - originY + scroller.scrollTop,
+    };
+  }, taskId);
+  if (!rect) throw new Error(`contentRect: no card with data-task-id="${taskId}"`);
+  return rect;
 }

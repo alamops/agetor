@@ -230,6 +230,7 @@ const emptyLists = (): Record<ListFlag, string[]> => ({ folder: [], skill: [], p
 interface Change {
   name?: string;
   instructions?: string;
+  leadOff?: boolean;
   add: Record<ListFlag, string[]>;
   remove: Record<ListFlag, string[]>;
 }
@@ -244,7 +245,11 @@ function parseChange(args: string[], usage: string): Change {
     if (list) (flag.startsWith("--no-") ? change.remove : change.add)[list].push(flagValue(args, ++i, flag));
     else if (flag === "--name") change.name = flagValue(args, ++i, flag);
     else if (flag === "--instructions") change.instructions = flagValue(args, ++i, flag);
-    else if (flag === "--instructions-file") {
+    else if (flag === "--orchestrator") {
+      const state = flagValue(args, ++i, flag);
+      if (state !== "on" && state !== "off") throw usageError(usage);
+      change.leadOff = state === "off";
+    } else if (flag === "--instructions-file") {
       const file = flagValue(args, ++i, flag, true);
       change.instructions = readFileSync(file === "-" ? 0 : file, "utf8");
     } else throw usageError(usage);
@@ -255,10 +260,11 @@ function parseChange(args: string[], usage: string): Change {
 /** The new lists: what the project has, without what is taken out, and with
  *  what is added at the end. A folder that is named again only gets its new
  *  branch, and a pipeline or profile keeps the text it has in this project. */
-async function applyChange(client: AgetorClient, crew: Crew | null, { name, instructions, add, remove }: Change): Promise<CrewPatch> {
+async function applyChange(client: AgetorClient, crew: Crew | null, { name, instructions, leadOff, add, remove }: Change): Promise<CrewPatch> {
   const patch: CrewPatch = {
     ...(name !== undefined ? { name } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
+    ...(leadOff !== undefined ? { leadOff } : {}),
   };
   const changes = (list: ListFlag): boolean => add[list].length + remove[list].length > 0;
   const missing = (what: string, which: string): Error => new Error(`${what} "${safe(which)}" is not in this project`);
@@ -328,6 +334,7 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
       return attached(profile?.name, entry.profileId, profile?.purpose, entry.purpose);
     })),
     ...list("notes", crew.notes.map(noteLine)),
+    `  ${c.dim("orchestrator:")} ${crew.leadOff ? "off, its tasks are on a board" : "on"}`,
     `  ${c.dim("tasks at once:")} ${crew.maxParallel ?? "no limit"}`,
   ];
 }

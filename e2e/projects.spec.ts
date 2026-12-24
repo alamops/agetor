@@ -68,6 +68,9 @@ async function pipeline(backend: E2EBackend, name: string, purpose: string, step
 
 const tasksPanel = (page: Page): Locator => page.getByTestId("tasks-panel");
 const projectRow = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
+/** The tasks without a project are on a board. */
+const board = (page: Page): Locator => page.getByTestId("project-board");
+const onBoard = (page: Page, title: string): Locator => board(page).locator("[data-task-id]").filter({ hasText: title });
 const card = (page: Page, title: string): Locator => tasksPanel(page).locator("[data-task-id]").filter({ hasText: title });
 
 test.describe("The project screen", () => {
@@ -195,12 +198,15 @@ test.describe("The project screen", () => {
     await gotoApp(page, freshBackend.bootBase);
 
     await expect(card(page, "Add gift cards")).toBeVisible();
-    await expect(card(page, "From before")).toHaveCount(0);
+    await expect(page.getByText("From before")).toHaveCount(0);
     await projectRow(page, "Earlier tasks").click();
-    await expect(card(page, "From before")).toBeVisible();
-    await expect(card(page, "Add gift cards")).toHaveCount(0);
+    await expect(onBoard(page, "From before")).toBeVisible();
+    await expect(page.getByText("Add gift cards")).toHaveCount(0);
+    await expect(tasksPanel(page)).toHaveCount(0);
 
-    // Cmd/Ctrl+F opens the search of this list.
+    // Cmd/Ctrl+F opens the search of the list.
+    await projectRow(page, "Storefront").click();
+    await expect(tasksPanel(page)).toBeVisible();
     await page.keyboard.press("ControlOrMeta+f");
     const search = tasksPanel(page).getByRole("textbox", { name: "Search tasks" });
     await expect(search).toBeFocused();
@@ -208,7 +214,6 @@ test.describe("The project screen", () => {
     await expect(tasksPanel(page).getByTestId("tasks-count")).toHaveText("0 of 1");
     await search.fill("");
 
-    await projectRow(page, "Storefront").click();
     await card(page, "Add gift cards").focus();
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("tasks-panel")).toHaveCount(0);
@@ -218,9 +223,9 @@ test.describe("The project screen", () => {
 
     // The project that was open is the one the app comes back to.
     await projectRow(page, "Earlier tasks").click();
-    await expect(card(page, "From before")).toBeVisible();
+    await expect(onBoard(page, "From before")).toBeVisible();
     await page.reload();
     await expect(projectRow(page, "Earlier tasks")).toHaveAttribute("aria-current", "page");
-    await expect(card(page, "From before")).toBeVisible();
+    await expect(onBoard(page, "From before")).toBeVisible();
   });
 });

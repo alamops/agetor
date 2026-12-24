@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import type { Request } from "@playwright/test";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { showTaskFilters } from "./launch-helpers";
 
 /**
  * E2E coverage for the board's delta + push path
@@ -218,7 +219,7 @@ test.describe("board delta + push", () => {
     await connected;
     await expect(taskCard(page, archId)).toHaveCount(0);
 
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
 
     const filter = page.getByTitle("Filter by archive state");
 

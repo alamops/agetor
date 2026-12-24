@@ -87,6 +87,18 @@ test("a project comes back as it was saved, in the order it was sent", async () 
   expect(await (await call("GET", "/crews")).json()).toEqual([crew]);
 });
 
+test("a new project starts with or without its orchestrator, as Settings says unless it says so itself", async () => {
+  expect((await create()).leadOff).toBe(false);
+  mod.preferences.set("newProjectOrchestrator", "off");
+  try {
+    expect((await create({ name: "Board" })).leadOff).toBe(true);
+    expect((await create({ name: "Chat", leadOff: false })).leadOff).toBe(false);
+  } finally {
+    mod.preferences.delete("newProjectOrchestrator");
+  }
+  expect((await call("POST", "/crews", { name: "Bad", leadOff: "yes" })).status).toBe(400);
+});
+
 test("a patch changes only what it names, and a list replaces the whole list", async () => {
   const crew = await create({ instructions: "Keep", folders: [{ path: "/repos/shop" }], skills: ["a", "b"] });
   const res = await call("PATCH", `/crews/${crew.id}`, { skills: ["c"] });

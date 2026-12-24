@@ -6,7 +6,7 @@
  */
 import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Crew } from "../../shared/crew.ts";
+import { type Crew, leadRests } from "../../shared/crew.ts";
 import { CREW_LEAD_MODE } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { TRUST_SOURCE_RAN_HERE } from "../claude-trust.ts";
@@ -36,6 +36,13 @@ export type LeadRefusal = { ok: false; status: 400 | 404 | 409; error: string; c
 export type LeadMessageResult = { ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] } | LeadRefusal;
 
 const refused = (status: 400 | 404 | 409, error: string, code?: string): LeadRefusal => ({ ok: false, status, error, ...(code ? { code } : {}) });
+
+/** Why nobody can talk to a project's orchestrator now, or null. */
+function resting(crew: Crew): LeadRefusal | null {
+  if (!leadRests(crew)) return null;
+  if (crew.archivedAt !== null) return refused(409, `project "${crew.name}" is archived`, "archived");
+  return refused(409, `the orchestrator of "${crew.name}" is off: turn it on in the project's Setup`, "lead-off");
+}
 
 const folderOf = (crewId: string): string => join(dataDir, "crews", crewId);
 
@@ -70,7 +77,8 @@ export function openLead(crewId: string, choice: LeadChoice): Promise<{ ok: true
     const crew = await crews.get(crewId);
     if (!crew) return refused(404, "project not found");
     const lead = await tasks.leadOf(crewId);
-    if (crew.archivedAt !== null && (!lead || Object.keys(choice).length > 0)) return refused(409, `project "${crew.name}" is archived`, "archived");
+    const rests = resting(crew);
+    if (rests && (!lead || Object.keys(choice).length > 0)) return rests;
     if (lead) {
       const problem = await applyChoice(crew, lead, choice);
       if (problem) return refused(400, problem);
@@ -91,7 +99,8 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
   return withLeadLock(crewId, async () => {
     const crew = await crews.get(crewId);
     if (!crew) return refused(404, "project not found");
-    if (crew.archivedAt !== null) return refused(409, `project "${crew.name}" is archived`, "archived");
+    const rests = resting(crew);
+    if (rests) return rests;
     tryAgain(crewId);
     let lead = await tasks.leadOf(crewId);
     if (!lead) {
@@ -123,22 +132,29 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
   });
 }
 
+/** Send the orchestrator to rest, or wake it, as its project says now. It rests as an archived task: its session has ended. */
+function restOrWake(crewId: string): Promise<void> {
+  return withLeadLock(crewId, async () => {
+    const [crew, lead] = [await crews.get(crewId), await tasks.leadOf(crewId)];
+    if (!crew || !lead || (lead.archivedAt !== null) === leadRests(crew)) return;
+    if (leadRests(crew)) {
+      const archived = await archiveTask(lead.id, { force: true, stopRun: true });
+      if ("error" in archived) console.warn(`[agetor] the orchestrator of project ${crewId} was not archived: ${archived.error}`);
+      return hideOpenAsks(crewId);
+    }
+    await unarchiveTask(lead.id);
+    await showOpenAsks(crewId);
+    tellSoon(crewId);
+  });
+}
+
 /** Bring the orchestrator in line with a project that was changed. */
 export async function followCrewChange(before: Crew, after: Crew): Promise<void> {
   const lead = await tasks.leadOf(after.id);
   if (!lead) return;
   if (after.name !== before.name) await tasks.update(lead.id, { title: after.name });
-  if (before.archivedAt === null && after.archivedAt !== null) {
-    const archived = await archiveTask(lead.id, { force: true, stopRun: true });
-    if ("error" in archived) console.warn(`[agetor] the orchestrator of project ${after.id} was not archived: ${archived.error}`);
-    await hideOpenAsks(after.id);
-    return;
-  }
-  if (before.archivedAt !== null && after.archivedAt === null) {
-    await unarchiveTask(lead.id);
-    await showOpenAsks(after.id);
-    tellSoon(after.id);
-  }
+  if (leadRests(after) !== leadRests(before)) await restOrWake(after.id);
+  if (leadRests(after)) return;
   // A Claude session reads the folders it was started with. One at work keeps them, and asks before it reads elsewhere.
   if (before.folders.map((f) => f.path).join("\0") !== after.folders.map((f) => f.path).join("\0")) await restartClaudeSession(lead.id);
 }

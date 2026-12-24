@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, injectSseFrame, installSseInjector } from "./helpers";
-import { showDoneTasks, openNewTask } from "./launch-helpers";
+import { showDoneTasks, openNewTask, tasksWith } from "./launch-helpers";
 
 /**
  * E2e coverage for actually RUNNING a pipeline (docs/plans/pipelines.md
@@ -1162,7 +1162,7 @@ test.describe("pipelines run: executing a run", () => {
 
     await page.getByTestId("pipeline-run-back").click();
     const cardIn = (status: "review" | "done", title: string) =>
-      page.getByTestId(`task-group-${status}`).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
+      tasksWith(page, status).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
     await showDoneTasks(page);
     await expect(cardIn("done", viewTitle)).toBeVisible();
 

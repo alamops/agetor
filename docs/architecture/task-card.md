@@ -6,7 +6,7 @@ The card was broken because the header put a pipeline pill, a profile badge and 
 
 ## Width budget
 
-The Tasks panel is 320 to 560 px wide (352 by default, `ProjectTasks.tsx`) with `px-3` around the cards. The card has a 4 px left border, a 1 px right border and `p-3`. The layout was measured at **233 px of content**, the width of the old board's columns; the narrowest panel gives it a little more. The card has no `overflow-hidden` (the awaiting glow and unread dot paint outside it on purpose), so clipping can never hide a bug.
+The Tasks panel is 320 to 560 px wide (352 by default, `ProjectTasks.tsx`) with `px-3` around the cards. The card has a 4 px left border, a 1 px right border and `p-3`. The layout was measured at **233 px of content**, the width of a column on the [board](crews.md#the-board) (`w-72`); the narrowest panel gives it a little more. The card has no `overflow-hidden` (the awaiting glow and unread dot paint outside it on purpose), so clipping can never hide a bug.
 
 ## Layout (top to bottom)
 
@@ -56,9 +56,19 @@ actions       primary button(s) + ⋯
 |---|---|
 | Tab | reaches a card (visible focus outline) |
 | Enter on the card | opens it (on a nested button, activates that button) |
-| Space on the card | nothing: it must not scroll the list |
+| Space on the card | nothing in the Tasks panel and in the chat: it must not scroll the list. On the board it picks the card up |
 
-A card's status changes with what its task does, with its buttons, or in the task panel. There is no dragging.
+A card's status changes with what its task does, with its buttons, or in the task panel. On the board it can be dragged too: `TaskCard` takes a `drag` prop (`CardDrag`), which only `ProjectBoard` passes, and keeps nothing of dnd-kit itself.
+
+| Key, while a card is held | Does |
+|---|---|
+| ← / → | moves it to the previous or next column (the board scrolls to it) |
+| Space | drops it, as letting go of the mouse does |
+| Escape or Tab | puts it back (Tab keeps the focus on the card; a second Tab moves on) |
+| a press anywhere, or the focus leaving the card | puts it back |
+| Enter | ignored: the task doesn't open out from under the drag |
+
+dnd-kit's keyboard sensor listens on the **document**, so a drag that outlived the card's focus would keep taking Space and the arrows typed anywhere else (the run panel's composer). That is why Tab cancels. dnd-kit itself cancels only on its cancel codes, a window resize and a hidden tab, so while a card is held `BoardCard` (`ProjectBoard.tsx`) listens (capture phase) for a `pointerdown` anywhere (the held card and its buttons included, or a card that stayed held while its Run button acted would keep taking keys) or a `focusout` that lands outside the card and calls `cancelBoardDrag`, which dispatches a keydown with a private code, `BOARD_CANCEL_CODE`, listed in `BOARD_KEYBOARD_CODES.cancel`. It is not a synthetic Escape: the run panel's own document Escape handler would act on that too. Those listeners leave with the card, so a held card that unmounts calls `cancelBoardDragIfGone` (a microtask later): when no element carries its `data-task-id` any more (deleted or archived elsewhere) the drag is cancelled, and a card that only changed columns keeps it. A held card whose task is archived while it stays on the board (the archive filter shows archived cards) cancels its drag too, and the board's `onDragEnd` re-reads the task and never moves an archived one. For the same reason the board sets `data-board-drag` on `<body>` from `onDragStart` until `onDragEnd`/`onDragCancel`, and the run panel's Escape handlers (the panel close and the message-search close) skip while it is set (`BOARD_DRAG_SELECTOR`), so the Escape that puts a card back does not also close the open panel or its search bar. dnd-kit's `RestoreFocus` re-focuses the card a frame after a keyboard drag ends with focus elsewhere, which would undo a focus-leave cancel (Cmd/Ctrl+F to the board's search), so the board passes `accessibility.restoreFocus`: `false` from `onDragCancel` when the cancel came from `cancelBoardDrag` (a press elsewhere, focus leaving the card; `isBoardCancelInProgress()` is true only while its keydown is handled, and dnd-kit calls `onDragCancel` synchronously from it), in the same batched update that ends the drag, and `true` again from `onDragStart`. Escape and Tab keep it on, so a card that remounted under the same id while held gets focus back. A drop into another column remounts the card and still gets the restore. `lib/board-keyboard.ts` holds the key codes, the coordinate getter and the announcements; `ProjectBoard` wires them (`KeyboardSensor`, `DndContext accessibility`). The card root is the sensor's **activator node** (`setActivatorNodeRef`): dnd-kit starts a keyboard drag only when the key event's target is that node, so Space on a nested button (like `⋯`) activates the button instead. Announcements name the task and the column, never the task id.
 
 ## Hooks e2e relies on
 

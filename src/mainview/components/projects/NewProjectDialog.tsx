@@ -1,11 +1,12 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { FolderKanban } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
+import { api } from "@/lib/api";
 import { createCrew } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
-import type { Crew } from "../../../shared/crew.ts";
+import { type Crew, NEW_PROJECT_LEAD_PREF } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { EMPTY_SELECTION, ProjectFields, type ProjectSelection } from "./ProjectFields";
 
@@ -18,6 +19,14 @@ export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, o
 }) {
   const uid = useId();
   const [value, setValue] = useState<ProjectSelection>(EMPTY_SELECTION);
+  // What Settings says a new project starts with, unless the switch was moved
+  // first. Left out while it isn't known, and then the server reads it.
+  useEffect(() => {
+    api.listPreferences().then(
+      (prefs) => setValue((cur) => ({ leadOff: prefs[NEW_PROJECT_LEAD_PREF] === "off", ...cur })),
+      () => {},
+    );
+  }, []);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Words still being transcribed into Instructions wait for the request (docs/architecture/dictation.md).

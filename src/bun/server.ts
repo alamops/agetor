@@ -355,7 +355,7 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { parseCrewInput, parseCrewNote, parseCrewPatch } from "../shared/crew.ts";
+import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
@@ -6338,7 +6338,8 @@ export function startApiServer(
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
           // Only the app sets the limit: an agent could otherwise lift it for itself.
           if (input.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
-          return crewWriteResponse(req, await op("crew.create", [input.value]), 201);
+          const leadOff = input.value.leadOff ?? (await preferences.get(NEW_PROJECT_LEAD_PREF)) === "off";
+          return crewWriteResponse(req, await op("crew.create", [{ ...input.value, leadOff }]), 201);
         }),
       },
 

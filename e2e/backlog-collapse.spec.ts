@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { showTaskFilters } from "./launch-helpers";
 
 /**
  * E2E coverage for the collapsible messages-backlog tray
@@ -318,7 +319,7 @@ test.describe("messages backlog collapse", () => {
     expect(archived.ok(), `POST archive -> ${archived.status()}: ${await archived.text()}`).toBeTruthy();
 
     await gotoApp(page, backend.bootBase);
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
     await page.getByTitle("Filter by archive state").selectOption("archived");
     const panel = await openTask(page, title);
     const tray = panel.getByTestId("backlog-tray");

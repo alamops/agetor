@@ -7,7 +7,7 @@ import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, injectSseFrame, installSseInjector, openSettingsGeneral, registerGitProject, selectProject } from "./helpers";
-import { closeNewTask, openNewTask, expandLaunch, harnessPicker, newTaskPanel } from "./launch-helpers";
+import { closeNewTask, openNewTask, expandLaunch, harnessPicker, newTaskPanel, showTaskFilters } from "./launch-helpers";
 import { startGitHubStub, type GitHubStub } from "./github-stub";
 import { DICTATION_MODELS, type DictationModelId } from "../src/shared/dictation.ts";
 import {
@@ -809,7 +809,7 @@ test.describe("recording", () => {
     await openApp(page, backend);
     await expect(taskCard(page, `zebra ${tag}`)).toBeVisible({ timeout: CONVERGE });
     await expect(taskCard(page, `walrus ${tag}`)).toBeVisible();
-    await page.getByTestId("tasks-search-toggle").click();
+    await showTaskFilters(page);
     const search = page.getByLabel("Search tasks");
     await search.focus();
     await startTap(search);
@@ -2201,24 +2201,32 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
     await expectMicReleased(page);
   });
 
-  test("row b: Cmd+F while New task records: the search takes the form's place, and the words are in the form when it opens again", async ({ page, backend }) => {
-    setHelper(backend, { text: "said before the search" });
-    await openApp(page, backend);
-    await openNewTask(page);
-    const field = promptField(page);
-    await field.focus();
-    await startTap(field);
+  test("row b: Cmd+F while New task records: the search takes the form's place, and the words are in the form when it opens again", async ({ page, request, backend }) => {
+    // Only a project has the Tasks panel, where the search takes the form's place: on a board both are there.
+    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { name: `crew ${randomUUID()}` } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    const crewId = ((await res.json()) as { id: string }).id;
+    try {
+      setHelper(backend, { text: "said before the search" });
+      await openApp(page, backend);
+      await openNewTask(page);
+      const field = promptField(page);
+      await field.focus();
+      await startTap(field);
 
-    await page.keyboard.press(`${await chordModifier(page)}+f`);
-    const search = page.getByLabel("Search tasks");
-    await expect(search).toBeFocused();
-    await expect(newTaskPanel(page)).toHaveCount(0);
-    await expectMicReleased(page);
-    await page.keyboard.press("Escape");
-    await expect(search).not.toBeFocused();
+      await page.keyboard.press(`${await chordModifier(page)}+f`);
+      const search = page.getByLabel("Search tasks");
+      await expect(search).toBeFocused();
+      await expect(newTaskPanel(page)).toHaveCount(0);
+      await expectMicReleased(page);
+      await page.keyboard.press("Escape");
+      await expect(search).not.toBeFocused();
 
-    await openNewTask(page);
-    await expect(field).toHaveValue("said before the search", { timeout: CONVERGE });
+      await openNewTask(page);
+      await expect(field).toHaveValue("said before the search", { timeout: CONVERGE });
+    } finally {
+      await request.delete(`${backend.apiBase}/crews/${crewId}`, { headers: auth(backend) });
+    }
   });
 
   test("row c: the task search box has focus while the project's Instructions record: Escape leaves the box, the recording goes on", async ({ page, request, backend }) => {
@@ -2233,7 +2241,7 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
       await field.focus();
       await startTap(field);
 
-      await page.getByTestId("tasks-search-toggle").click();
+      await showTaskFilters(page);
       const search = page.getByLabel("Search tasks");
       await search.focus();
       await expect(search).toBeFocused();

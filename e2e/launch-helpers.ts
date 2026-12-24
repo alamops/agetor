@@ -40,8 +40,26 @@ export async function closeNewTask(page: Page): Promise<void> {
   await expect(newTaskPanel(page)).toHaveCount(0);
 }
 
-/** Done is folded until it is opened. */
+/** The tasks of the open view, in the Tasks panel or on the board. */
+function taskArea(page: Page): Locator {
+  return page.getByTestId("tasks-list").or(page.getByTestId("project-board"));
+}
+
+/** The tasks with one status: a group of the Tasks panel, or a column of the board. */
+export function tasksWith(page: Page, status: string): Locator {
+  return page.getByTestId(`task-group-${status}`).or(page.getByTestId(`board-column-${status}`));
+}
+
+/** The filters are folded away in the Tasks panel. The board always shows them. */
+export async function showTaskFilters(page: Page): Promise<void> {
+  await expect(taskArea(page)).toBeVisible();
+  if ((await page.getByTestId("project-board").count()) === 0) await page.getByTestId("tasks-search-toggle").click();
+}
+
+/** Done is folded in the Tasks panel until it is opened. */
 export async function showDoneTasks(page: Page): Promise<void> {
+  await expect(taskArea(page)).toBeVisible();
+  if ((await page.getByTestId("project-board").count()) > 0) return;
   const toggle = page.getByTestId("task-group-done").getByRole("button").first();
   if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 }

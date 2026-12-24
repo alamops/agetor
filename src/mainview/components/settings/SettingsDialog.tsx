@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import { ChevronLeft, Loader2, Minus, Monitor, Moon, Plus, Sun, X } from "lucide-react";
 import { toast } from "sonner";
 import { ApiError, api, type HarnessesPayload, type HarnessInput } from "@/lib/api";
+import { useBooleanPreference } from "@/lib/use-boolean-preference";
+import { NEW_PROJECT_LEAD_PREF } from "../../../shared/crew.ts";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -1345,6 +1347,26 @@ function SettingsGroup({ title, children }: { title: string; children: ReactNode
   );
 }
 
+const startsWithLead = (stored: string | undefined) => stored !== "off";
+
+/** Whether a new project gets an orchestrator or the board. Each project has the switch of its own. */
+function NewProjectsSection() {
+  const [on, setOn] = useBooleanPreference(NEW_PROJECT_LEAD_PREF, startsWithLead, (v) => (v ? "on" : "off"));
+  return (
+    <section className="space-y-1">
+      <div className="flex items-center justify-between gap-4">
+        <label htmlFor="new-project-orchestrator" className="text-xs text-muted-foreground">
+          New projects start with an orchestrator
+        </label>
+        <Switch id="new-project-orchestrator" data-testid="new-project-orchestrator" checked={on} onCheckedChange={setOn} />
+      </div>
+      <p className="text-2xs text-muted-foreground">
+        Turn this off to start them with the board. You can change it for each project under Setup.
+      </p>
+    </section>
+  );
+}
+
 function GeneralSection({
   payload,
   defaultHarness,
@@ -1512,6 +1534,8 @@ function GeneralSection({
             ))}
           </Select>
         </section>
+
+        <NewProjectsSection />
 
         <ArchivedHistorySection />
       </SettingsGroup>

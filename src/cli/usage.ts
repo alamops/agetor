@@ -322,18 +322,22 @@ export const USAGE: Record<string, string> = {
 
   Add a folder to the list projects and the new-task picker offer.`,
 
-  "projects add": `usage: agetor projects add <name> [--folder <path[=branch]>]… [--skill <name>]… [--pipeline <ref>]… [--profile <ref>]… [--instructions <text> | --instructions-file <file|->]
+  "projects add": `usage: agetor projects add <name> [--folder <path[=branch]>]… [--skill <name>]… [--pipeline <ref>]… [--profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off]
 
   Create a project. A folder must be a saved one ('agetor folders add <path>').
     --folder <path[=branch]>  a folder its tasks may work on, and the branch
                               they start from (default: the one checked out)
     --skill, --pipeline, --profile  what its tasks may use (repeatable)
-    --instructions            standing instructions of the project`,
+    --instructions            standing instructions of the project
+    --orchestrator <on|off>   talk to an orchestrator, or keep a board and start
+                              tasks yourself (default: what Settings says)`,
 
-  "projects edit": `usage: agetor projects edit <ref> [--name <name>] [--folder <path[=branch]> | --no-folder <path>]… [--skill <name> | --no-skill <name>]… [--pipeline <ref> | --no-pipeline <ref>]… [--profile <ref> | --no-profile <ref>]… [--instructions <text> | --instructions-file <file|->]
+  "projects edit": `usage: agetor projects edit <ref> [--name <name>] [--folder <path[=branch]> | --no-folder <path>]… [--skill <name> | --no-skill <name>]… [--pipeline <ref> | --no-pipeline <ref>]… [--profile <ref> | --no-profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off]
 
   Change a project. Each flag adds to its list, and its --no- form takes out.
-  Tasks that run already keep what they started with.`,
+  Tasks that run already keep what they started with.
+    --orchestrator <on|off>   off ends its session and brings a board in the app.
+                              Its chat is kept, and on again it goes on`,
 
   "projects say": `usage: agetor projects say <ref> <message…> [--ref <path>]…
 

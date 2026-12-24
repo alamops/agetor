@@ -3,7 +3,7 @@ import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtur
 import {
   FAKE_CLAUDE_HANDOFF_PROMPT_MARKER,
   boardCardById,
-  tasksList,
+  boardScroller,
   createPipelineRest,
   createPipelineTaskRest,
   createProfileRest,
@@ -130,7 +130,7 @@ async function openRunViewFromCard(page: Page, task: { id: string; title: string
 /** Run-view Back button, then wait until the board's scroller is mounted again. */
 async function backToBoardViaButton(page: Page): Promise<void> {
   await page.getByTestId("pipeline-run-back").click();
-  await expect(tasksList(page)).toBeVisible();
+  await expect(boardScroller(page)).toBeVisible();
 }
 
 /** Opens `task`'s run view and waits for `rows` history rows to render. */
@@ -236,15 +236,15 @@ test.describe("pipeline scroll memory", () => {
     await editorRoundTrip(page);
     await expect.poll(() => listTop(page)).toBe(S);
 
-    // 4. Pipelines Back to the board, then Pipelines again.
+    // 4. Pipelines Back to the project screen, then Pipelines again.
     await page.getByTestId("pipelines-back").click();
-    await expect(tasksList(page)).toBeVisible();
+    await expect(page.getByTestId("tasks-panel")).toBeVisible();
     await openPipelinesList(page);
     await expect.poll(() => listTop(page)).toBe(S);
 
-    // 5. Escape to the board, then Pipelines again.
+    // 5. Escape to the project screen, then Pipelines again.
     await page.keyboard.press("Escape");
-    await expect(tasksList(page)).toBeVisible();
+    await expect(page.getByTestId("tasks-panel")).toBeVisible();
     await openPipelinesList(page);
     await expect.poll(() => listTop(page)).toBe(S);
 
@@ -297,7 +297,7 @@ test.describe("pipeline scroll memory", () => {
 
     // 7. Escape to the board, reopen T1: still S.
     await page.keyboard.press("Escape");
-    await expect(tasksList(page)).toBeVisible();
+    await expect(boardScroller(page)).toBeVisible();
     await openRunViewWithRows(page, T1, CYCLE_STEP_CAP);
     await expect.poll(() => panelTop(page)).toBe(S);
     await expect(page.getByTestId("pipeline-run-goal")).toBeVisible();

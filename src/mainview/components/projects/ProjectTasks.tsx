@@ -6,8 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useFontSize } from "@/components/font-size-provider";
 import type { NewTaskFocusRequest } from "@/components/kanban/NewTaskForm";
 import { ResizeHandle } from "@/components/ui/resize-handle";
-import { queuePlaces, TASK_GROUPS } from "@/lib/crews";
-import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut, PROJECT_CHAT_SELECTOR } from "@/lib/find-shortcut";
+import { crewTasks, queuePlaces, TASK_GROUPS } from "@/lib/crews";
 import { readCollapsed, TASKS_PANEL_COLLAPSED_KEY, writeCollapsed } from "@/lib/panel-collapse";
 import {
   clampTasksPanelWidth,
@@ -17,7 +16,7 @@ import {
   TASKS_PANEL_MIN_WIDTH,
   writeTasksPanelWidth,
 } from "@/lib/panel-width";
-import { isMacPlatform } from "@/lib/platform";
+import { useFindTasks } from "@/lib/use-find-tasks";
 import { cn } from "@/lib/utils";
 import { COLUMNS, type ColumnId, type Task } from "../../../shared/types.ts";
 import type { TaskCardWiring } from "./ChatTaskCard";
@@ -27,6 +26,8 @@ interface Props extends TaskCardWiring {
   /** The open project; null for the tasks without one, undefined until the
    *  projects are read. */
   crewId: string | null | undefined;
+  /** A board in the middle has the tasks: the panel is there only for New task. */
+  board: boolean;
   /** Every task, and those the filters leave. */
   tasks: Task[];
   visibleTasks: Task[];
@@ -85,8 +86,9 @@ let newTaskLeftIn: string | null | undefined;
 
 /** The right side of the project screen: its tasks, grouped by status. */
 export function ProjectTasks(props: Props) {
-  const { crewId, tasks, visibleTasks, statusFilter, filtersActive, renderFilters, renderNewTask, newTaskRequest, selectedTaskId, menuTaskId } = props;
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(TASKS_PANEL_COLLAPSED_KEY));
+  const { crewId, board, tasks, visibleTasks, statusFilter, filtersActive, renderFilters, renderNewTask, newTaskRequest, selectedTaskId, menuTaskId } = props;
+  const [folds, setCollapsed] = useState(() => readCollapsed(TASKS_PANEL_COLLAPSED_KEY));
+  const collapsed = folds && !board;
   const [searching, setSearching] = useState(false);
   const [folded, setFolded] = useState<ReadonlySet<ColumnId>>(() => new Set<ColumnId>(["done"]));
   // Names the project it was opened in, so switching projects closes it.
@@ -102,12 +104,15 @@ export function ProjectTasks(props: Props) {
     setCollapsed(next);
   }, []);
 
+  const writing = renderNewTask !== null && crewId !== undefined && newTaskIn === crewId;
+  const hidden = board && !writing;
+
   // Toasts stay left of the panel (`Toaster`).
   useLayoutEffect(() => {
     const root = document.documentElement.style;
-    root.setProperty("--tasks-panel-width", collapsed ? "2.75rem" : `${rem}rem`);
+    root.setProperty("--tasks-panel-width", hidden ? "0px" : collapsed ? "2.75rem" : `${rem}rem`);
     return () => { root.removeProperty("--tasks-panel-width"); };
-  }, [collapsed, rem]);
+  }, [hidden, collapsed, rem]);
 
   const openNewTask = useCallback((request?: NewTaskFocusRequest) => {
     setPanel(false);
@@ -121,36 +126,25 @@ export function ProjectTasks(props: Props) {
     if (newTaskRequest) openNewTask(newTaskRequest);
   }, [newTaskRequest, openNewTask]);
 
-  // Cmd/Ctrl+F: an open task owns it, the chat does from within, and so does any layer above.
-  const taskOpen = selectedTaskId !== null;
-  useEffect(() => {
-    if (taskOpen) return;
-    const isMac = isMacPlatform();
-    const onKey = (e: KeyboardEvent) => {
-      if (!isFindShortcut(e, isMac) || document.querySelector(FIND_SHORTCUT_BLOCKING_LAYERS)) return;
-      if ((e.target as Element | null)?.closest?.(PROJECT_CHAT_SELECTOR)) return;
-      e.preventDefault();
-      setPanel(false);
-      setNewTaskIn(undefined);
-      setSearching(true);
-      requestAnimationFrame(() => {
-        searchRef.current?.focus();
-        searchRef.current?.select();
-      });
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [taskOpen, setPanel]);
+  useFindTasks(!board && selectedTaskId === null, useCallback(() => {
+    setPanel(false);
+    setNewTaskIn(undefined);
+    setSearching(true);
+    requestAnimationFrame(() => {
+      searchRef.current?.focus();
+      searchRef.current?.select();
+    });
+  }, [setPanel]));
 
-  const total = useMemo(() => tasks.filter((t) => (t.crewId ?? null) === crewId && t.archivedAt == null).length, [tasks, crewId]);
-  const shown = useMemo(() => visibleTasks.filter((t) => (t.crewId ?? null) === crewId), [visibleTasks, crewId]);
+  const total = useMemo(() => crewTasks(tasks, crewId).filter((t) => t.archivedAt == null).length, [tasks, crewId]);
+  const shown = useMemo(() => crewTasks(visibleTasks, crewId), [visibleTasks, crewId]);
   const places = useMemo(() => (crewId === null ? NONE : queuePlaces(tasks)), [tasks, crewId]);
   const scroller = useCallback((el: HTMLDivElement | null) => {
     if (el) el.scrollTop = scrollTops.get(crewId) ?? 0;
   }, [crewId]);
   const groups = statusFilter.length === 0 ? TASK_GROUPS : TASK_GROUPS.filter((id) => statusFilter.includes(id));
-  const writing = renderNewTask !== null && crewId !== undefined && newTaskIn === crewId;
 
+  if (hidden) return null;
   return (
     <aside
       data-testid="tasks-panel"
@@ -159,7 +153,7 @@ export function ProjectTasks(props: Props) {
       style={collapsed ? undefined : { width: `${rem}rem` }}
     >
       {!collapsed && <ResizeHandle side="left" label="Resize tasks panel" testId="tasks-panel-resize" {...handle} />}
-      <PanelEdgeToggle side="right" collapsed={collapsed} name="tasks panel" onToggle={() => setPanel(!collapsed)} />
+      {!board && <PanelEdgeToggle side="right" collapsed={collapsed} name="tasks panel" onToggle={() => setPanel(!collapsed)} />}
       {collapsed ? (
         <button
           type="button"
