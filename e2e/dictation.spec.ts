@@ -99,8 +99,9 @@ async function installFakeMic(page: Page): Promise<void> {
         state.gets += 1;
         if (state.mode === "denied") throw new DOMException("Permission denied", "NotAllowedError");
         if (state.mode === "no-device") throw new DOMException("Requested device not found", "NotFoundError");
-        if (state.delayMs > 0) await new Promise((r) => setTimeout(r, state.delayMs));
+        // The source starts inside the press (WebKit may hold an audio context made later); only its delivery is delayed.
         const { ctx, gain } = tone();
+        if (state.delayMs > 0) await new Promise((r) => setTimeout(r, state.delayMs));
         const dest = ctx.createMediaStreamDestination();
         gain.connect(dest);
         await ctx.resume().catch(() => undefined);
