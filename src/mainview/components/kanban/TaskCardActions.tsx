@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Ellipsis, FolderOpen, MessageCircleQuestion, Play, Square, UserCheck } from "lucide-react";
+import { ArrowRight, CheckCircle2, Ellipsis, FolderOpen, MessageCircleQuestion, Hourglass, Play, Square, UserCheck } from "lucide-react";
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { awaitingLabel } from "@/lib/awaiting";
@@ -72,6 +72,12 @@ export function TaskCardActions({ task, menuOpen, onStart, onCancel, onOpen, onO
         return (
           <Button key={action} size="sm" className={`${BTN} bg-danger text-danger-foreground hover:bg-danger/90`} onClick={() => onCancel(task)}>
             <Square className="size-3.5" /> Stop
+          </Button>
+        );
+      case "stop-waiting":
+        return (
+          <Button key={action} size="sm" variant="outline" className={`${BTN} bg-transparent`} onClick={() => onCancel(task)} title="Take it out of its project's line">
+            <Hourglass className="size-3.5" /> Stop waiting
           </Button>
         );
       case "run":

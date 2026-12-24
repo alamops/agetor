@@ -289,3 +289,21 @@ describe("canEditTaskDetails", () => {
     expect(canEditTaskDetails(makeTask({ pipelineParentId: "p1", column: "running" }))).toBe(false);
   });
 });
+
+describe("a task that waits in its project's line", () => {
+  const waiting = makeTask({ column: "ready", crewQueuedAt: 5 });
+  const stopLabel = (t: Task) => buildTaskContextMenu(t, { isOpen: false }).find((e) => e.action === "stop")?.label;
+
+  test("offers to stop waiting, not Run", () => {
+    expect(cardActions(waiting)).toEqual(["stop-waiting"]);
+    expect(cardActions({ ...waiting, hasOpenableRun: true })).toEqual(["stop-waiting", "open"]);
+    expect(stopLabel(waiting)).toBe("Stop waiting");
+    expect(buildTaskContextMenu(waiting, { isOpen: false }).some((e) => e.action === "start")).toBe(false);
+  });
+
+  test("offers nothing of it once archived", () => {
+    const archived = { ...waiting, archivedAt: 1 };
+    expect(cardActions(archived)).toEqual(["open"]);
+    expect(stopLabel(archived)).toBeUndefined();
+  });
+});

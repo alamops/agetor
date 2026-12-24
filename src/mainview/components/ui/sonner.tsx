@@ -11,13 +11,19 @@ import { useTheme } from "../theme-provider.tsx";
 // fallback only matters in the sliver before RunPanel's effect first runs.
 const PANEL_OFFSET_RIGHT = `calc(var(--run-panel-width, ${RUN_PANEL_DEFAULT_WIDTH}px) + 16px)`;
 
+// The project screen's Tasks panel (`w-[22rem]`, ProjectTasks.tsx) has its New
+// task button in the same corner.
+const TASKS_PANEL_OFFSET_RIGHT = "calc(22rem + 16px)";
+
 interface Props extends ToasterProps {
   /** True while the right-side RunPanel is mounted. Shifts toasts left so
    *  they never overlap the panel's close button. */
   panelOpen?: boolean;
+  /** True on the project screen: toasts stay left of its Tasks panel. */
+  besideTasks?: boolean;
 }
 
-export function Toaster({ panelOpen = false, ...props }: Props) {
+export function Toaster({ panelOpen = false, besideTasks = false, ...props }: Props) {
   const { resolved } = useTheme();
   return (
     <Sonner
@@ -26,7 +32,7 @@ export function Toaster({ panelOpen = false, ...props }: Props) {
       // Clears the 40px header so toasts don't sit on top of the Settings
       // button (anchored top-right). Sonner's default offset is ~32px which
       // would overlap.
-      offset={panelOpen ? { top: 56, right: PANEL_OFFSET_RIGHT } : 56}
+      offset={panelOpen ? { top: 56, right: PANEL_OFFSET_RIGHT } : besideTasks ? { top: 56, right: TASKS_PANEL_OFFSET_RIGHT } : 56}
       richColors
       closeButton
       toastOptions={{

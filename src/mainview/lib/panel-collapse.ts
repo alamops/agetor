@@ -16,6 +16,10 @@
 /** Storage key for the New Task sidebar's collapsed flag. */
 export const NEW_TASK_PANEL_COLLAPSED_KEY = "agetor:newTaskPanelCollapsed";
 
+/** Storage keys of the project screen's two side panels. */
+export const PROJECTS_PANEL_COLLAPSED_KEY = "agetor:projectsPanelCollapsed";
+export const TASKS_PANEL_COLLAPSED_KEY = "agetor:tasksPanelCollapsed";
+
 /** The slice of the Web Storage API we actually use — keeps tests to a
  *  two-method fake instead of a full `Storage` stub. */
 export type PanelStorage = Pick<Storage, "getItem" | "setItem">;

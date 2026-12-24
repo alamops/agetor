@@ -1,0 +1,218 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
+import { gotoApp } from "./helpers";
+import { fillNewTask, newTaskPanel, runTaskButton } from "./launch-helpers";
+import type { Crew } from "../src/shared/crew.ts";
+import { newStep } from "../src/shared/pipeline.ts";
+import type { PipelineStep } from "../src/shared/types.ts";
+
+/**
+ * The project screen (docs/architecture/crews.md#the-screen): a project is
+ * created, set up and given tasks with the mouse and the keyboard, on a real
+ * core with the fake Claude driver.
+ */
+
+/** `FAKE_CLAUDE_ASK_PROMPT_MARKER`: the turn stays open until it is answered. */
+const HOLD = "__agetor_fake_claude_ask__";
+
+async function call<T>(backend: E2EBackend, method: string, route: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${backend.apiBase}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
+}
+
+/** A saved folder, a Git repository unless `git` is false. */
+async function folder(backend: E2EBackend, name: string, git = true): Promise<string> {
+  const dir = path.join(backend.dataDir, "e2e-folders", name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "README.md"), `# ${name}\n`);
+  if (git) {
+    const run = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+    run("init", "-q", "-b", "main");
+    run("add", ".");
+    run("commit", "-q", "-m", "first");
+    run("branch", "release");
+  }
+  await call(backend, "POST", "/projects", { path: dir, name });
+  return dir;
+}
+
+async function agent(backend: E2EBackend, name: string, purpose: string): Promise<string> {
+  const made = await call<{ id: string }>(backend, "POST", "/agent-profiles", {
+    name, harness: "claude-code", model: "opus-5", instructions: "", skills: [], purpose,
+  });
+  return made.id;
+}
+
+async function pipeline(backend: E2EBackend, name: string, purpose: string, steps: PipelineStep[]): Promise<string> {
+  const made = await call<{ id: string }>(backend, "POST", "/pipelines", {
+    name,
+    description: "",
+    purpose,
+    maxSteps: 25,
+    graph: {
+      steps: steps.map((s, i) => ({ ...s, position: { x: i * 300, y: 0 } })),
+      edges: steps.slice(1).map((s, i) => ({ id: `e${i}`, from: steps[i]!.id, to: s.id, label: "" })),
+      startStepId: steps[0]!.id,
+    },
+  });
+  return made.id;
+}
+
+const tasksPanel = (page: Page): Locator => page.getByTestId("tasks-panel");
+const projectRow = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
+const card = (page: Page, title: string): Locator => tasksPanel(page).locator("[data-task-id]").filter({ hasText: title });
+
+async function openProjects(page: Page): Promise<void> {
+  await page.getByTestId("projects-button").click();
+  await expect(page.getByTestId("projects-panel")).toBeVisible();
+}
+
+test.describe("The project screen", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("create a project, attach a pipeline with a human step, and it is saved", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const notes = await folder(freshBackend, "brand-notes", false);
+    const builder = await agent(freshBackend, "Builder", "One small job.");
+    await pipeline(freshBackend, "Feature", "New behaviour, or a design choice.", [
+      newStep({ id: "plan", name: "Plan", agentProfileId: builder }),
+      { ...newStep({ id: "review", name: "Plan review" }), type: "human" },
+    ]);
+    await gotoApp(page, freshBackend.bootBase);
+    await openProjects(page);
+
+    await page.getByTestId("new-project").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.getByTestId("create-project")).toBeDisabled();
+    await dialog.getByTestId("project-name").fill("Storefront");
+    await dialog.getByTestId("project-folders").getByRole("button", { name: "Add" }).click();
+    const picker = page.getByRole("dialog", { name: "Select repos and folders" });
+    await picker.getByRole("checkbox", { name: `Select ${shop}` }).check();
+    await picker.getByRole("checkbox", { name: `Select ${notes}` }).check();
+    await picker.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog.getByText("Reference only")).toBeVisible();
+    await dialog.getByTestId("create-project").click();
+
+    await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
+    await expect(page.getByTestId("project-selection")).toContainText("storefront");
+
+    // The attach dialog names the step where a person decides, before it is attached.
+    await page.getByTestId("project-pipelines").getByRole("button", { name: "Attach" }).click();
+    const attach = page.getByRole("dialog", { name: "Attach a pipeline" });
+    await attach.getByTestId("attach-picker-trigger").click();
+    await page.getByRole("option", { name: /Feature/ }).click();
+    await expect(attach.getByTestId("attach-purpose")).toHaveValue("New behaviour, or a design choice.");
+    await expect(attach).toContainText("You review: Plan review");
+    await attach.getByTestId("attach-purpose").fill("Anything a customer sees.");
+    await attach.getByTestId("attach-save").click();
+    await expect(page.getByTestId("project-pipelines")).toContainText("Anything a customer sees.");
+
+    // Typed text is saved on its own, and is there after a reload.
+    await page.getByTestId("project-instructions").fill("Prices are in cents.");
+    await expect
+      .poll(async () => (await call<Crew[]>(freshBackend, "GET", "/crews"))[0])
+      .toMatchObject({
+        name: "Storefront",
+        instructions: "Prices are in cents.",
+        folders: [{ path: shop }, { path: notes }],
+        pipelines: [{ purpose: "Anything a customer sees." }],
+      });
+  });
+
+  test("a project with a limit: the second task waits in line, and leaves it", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const other = await folder(freshBackend, "unrelated");
+    await call(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
+    await gotoApp(page, freshBackend.bootBase);
+    await openProjects(page);
+
+    const run = async (title: string) => {
+      await tasksPanel(page).getByTestId("tasks-new").click();
+      await fillNewTask(page, { title, prompt: `${HOLD} ${title}` });
+      await expect(runTaskButton(newTaskPanel(page))).toBeEnabled();
+      await runTaskButton(newTaskPanel(page)).click();
+      await expect(newTaskPanel(page)).toHaveCount(0);
+    };
+
+    // Only the project's folders are offered, with its branch.
+    await tasksPanel(page).getByTestId("tasks-new").click();
+    await newTaskPanel(page).getByTestId("select-projects-button").click();
+    const picker = page.getByRole("dialog", { name: "Select repos and folders" });
+    await expect(picker.getByRole("checkbox", { name: `Select ${shop}` })).toBeChecked();
+    await expect(picker.getByRole("checkbox", { name: `Select ${other}` })).toHaveCount(0);
+    await expect(picker).toContainText("release");
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+    // A draft outlives closing the form.
+    await fillNewTask(page, { title: "half a thought", prompt: "" });
+    await newTaskPanel(page).getByRole("button", { name: "Close new task" }).click();
+    await tasksPanel(page).getByTestId("tasks-new").click();
+    await expect(newTaskPanel(page).getByPlaceholder("Short description")).toHaveValue("half a thought");
+    await newTaskPanel(page).getByRole("button", { name: "Close new task" }).click();
+
+    await run("Fix guest checkout");
+    await expect(card(page, "Fix guest checkout").getByRole("button", { name: /Answer/ })).toBeVisible({ timeout: 20_000 });
+    await run("Add gift cards");
+    const waiting = card(page, "Add gift cards");
+    await expect(waiting.getByTestId("task-card-waiting")).toHaveText("Waiting · #1 in line");
+    await expect(tasksPanel(page).getByTestId("task-group-ready")).toContainText("Add gift cards");
+    await run("Update packages");
+    await expect(card(page, "Update packages").getByTestId("task-card-waiting")).toHaveText("Waiting · #2 in line");
+
+    await waiting.getByRole("button", { name: "Stop waiting" }).click();
+    await expect(waiting.getByTestId("task-card-waiting")).toHaveCount(0);
+    await expect(waiting.getByRole("button", { name: "Run" })).toBeVisible();
+    await expect(card(page, "Update packages").getByTestId("task-card-waiting")).toHaveText("Waiting · #1 in line");
+
+    // No limit any more: what waits starts at once.
+    await page.getByRole("tab", { name: "Settings" }).click();
+    await page.getByTestId("project-limit").fill("");
+    await page.getByTestId("project-limit").press("Enter");
+    await expect(card(page, "Update packages").getByRole("button", { name: /Answer/ })).toBeVisible({ timeout: 20_000 });
+  });
+
+  test("tasks without a project are under Earlier tasks, and a pipeline's run view leads back", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const builder = await agent(freshBackend, "Builder", "");
+    const pipelineId = await pipeline(freshBackend, "Feature", "", [newStep({ id: "plan", name: "Plan", agentProfileId: builder })]);
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: shop }] });
+    await call(freshBackend, "POST", "/tasks", { title: "From before", prompt: "p", workdir: shop });
+    await call(freshBackend, "POST", "/tasks", { title: "Add gift cards", prompt: "p", workdir: shop, crewId: crew.id, pipelineId });
+    await gotoApp(page, freshBackend.bootBase);
+    await openProjects(page);
+
+    await expect(card(page, "Add gift cards")).toBeVisible();
+    await expect(card(page, "From before")).toHaveCount(0);
+    await projectRow(page, "Earlier tasks").click();
+    await expect(card(page, "From before")).toBeVisible();
+    await expect(card(page, "Add gift cards")).toHaveCount(0);
+
+    // Cmd/Ctrl+F opens the search of this list.
+    await page.keyboard.press("ControlOrMeta+f");
+    const search = tasksPanel(page).getByRole("textbox", { name: "Search tasks" });
+    await expect(search).toBeFocused();
+    await search.fill("nothing like it");
+    await expect(tasksPanel(page).getByTestId("tasks-count")).toHaveText("0 of 1");
+    await search.fill("");
+
+    await projectRow(page, "Storefront").click();
+    await card(page, "Add gift cards").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("tasks-panel")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
+    await expect(card(page, "Add gift cards")).toBeVisible();
+
+    // The board is still there until the project screen replaces it.
+    await page.getByTestId("projects-button").click();
+    await expect(page.locator(".kanban-scroll")).toBeVisible();
+  });
+});

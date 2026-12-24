@@ -7,6 +7,7 @@ One component and style pattern for every surface that starts a task, so they ca
 | Surface | Component | Layout |
 |---|---|---|
 | New Task panel | `kanban/NewTaskForm.tsx` | resizable sidebar (320–560 px, default 384, `ui/resize-handle.tsx`, persisted), sections |
+| New task in a project | `kanban/NewTaskForm.tsx` with `crew` and `onClose` | the same form filling the project screen's Tasks panel ([crews.md](crews.md#the-screen)): a close button in the place of the edge and the resize handle |
 | "Work on this with Agetor" (issue) | `kanban/CreateTaskFromIssueDialog.tsx` | `max-w-4xl` dialog, two columns from `md` (768 px), sections |
 | "Resolve with Agetor" (PR conflicts) | `kanban/ResolveConflictsDialog.tsx` | same shell, the Workspace section is the locked variant |
 | "Review with Agetor" (a PR), "Reply with Agetor" (a PR comment), "Fix checks with Agetor" and "Address review comments with Agetor" | `kanban/PullAgentTaskDialog.tsx` | same shell and locked Workspace variant, plus the **Post on the PR** switch under the prompt (**Push the commits to the PR's branch** for the two that change code) |
@@ -24,6 +25,8 @@ Panel: **Type**, **Title**, **Prompt** (its label, then the full-width **MCP · 
 
 - **Workspace** (`WorkspaceSection.tsx`): Repos and folders (Select repos and folders, whose search box has a clear (×) button, `select-projects-search-clear`), one clickable `Branch · <project>` row per project, the Isolate switch. **More options**: Branch name. In the onboarding setup guide ([onboarding.md](onboarding.md)), **Choose a project** opens Select repos and folders even when Workspace is collapsed. **Create your first task** focuses Title.
 - **Agent** (`TaskLaunchPickers.tsx`): Pipeline; with no pipeline the **Agent** (profile) picker ("Manage agents…") right under it, then the selected profile's card, or Harness (with its unavailable / auth / stack-fallback hints directly under it), Model (with ↻) and Effort, the usage note. **More options**: Code | Plan, the Approvals picker (the code variants), Speed, Max Mode.
+
+**In a project** the form starts on the project's first folder and its branch, Select repos and folders offers the project's folders only (`choices`), and the pickers list what is attached to the project first (`listedFirst`): the form is the person's own choice, so nothing else is hidden. What was typed and not sent is kept per project while the app is open (`drafts` in `NewTaskForm.tsx`), because the form unmounts when it closes or the screen changes.
 
 **A launch always starts in Code.** `seedPickCache` ignores a remembered plan mode, `rememberPickPrefs` writes no `lastMode` for a plan launch (so a remembered code variant survives), `rememberPicks` caches the kind's picks with Code, and the panel switches back to Code after each submit. A Plan pick behind a closed More options is announced on its row (`Mode: Plan`). The `flat` layout (Clone, Settings → Agents) keeps Code | Plan inline between Harness and Model.
 

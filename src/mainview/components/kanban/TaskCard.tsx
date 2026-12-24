@@ -69,15 +69,20 @@ interface Props {
   /** True while this task's menu is open (App's `menuTaskId`): drives the
    *  `⋯` button's `aria-expanded`, per the ARIA menu-button pattern. */
   menuOpen?: boolean;
+  /** Its place in its project's line, from 1. */
+  queuePlace?: number | null;
+  /** False where there is no board to drag it on. */
+  draggable?: boolean;
 }
 
-function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, onCancel, onOpen, onOpenAttention, onReviewPipeline, onMarkDone, isOpen, onContextMenu, menuOpen = false }: Props) {
+function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, onCancel, onOpen, onOpenAttention, onReviewPipeline, onMarkDone, isOpen, onContextMenu, menuOpen = false, queuePlace = null, draggable = true }: Props) {
   const { archived, awaiting } = taskActionFlags(task);
+  const fixed = archived || !draggable;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, isDragging } = useDraggable({
     id: task.id,
     // Archived cards are immutable until unarchived — block drag-to-column so
     // the user has to take the explicit unarchive action first.
-    disabled: archived,
+    disabled: fixed,
     // A group, not dnd-kit's default `role="button"`: the card contains
     // buttons.
     attributes: { role: "group", roleDescription: "draggable task", tabIndex: 0 },
@@ -166,6 +171,7 @@ function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, o
         type.borderClass,
         isDragging && "opacity-50",
         awaiting && AWAITING_RING_CLASS,
+        !draggable && "cursor-pointer",
         archived && "cursor-default opacity-60",
       )}
       // `onClick` (open) stays untouched by the addition below — a
@@ -199,15 +205,15 @@ function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, o
       // `⋯` buttons disabled too. An archived card can't be dragged, so it
       // drops the drag description and says it is archived in its name.
       aria-disabled={undefined}
-      aria-roledescription={archived ? undefined : attributes["aria-roledescription"]}
-      aria-describedby={archived ? undefined : attributes["aria-describedby"]}
+      aria-roledescription={fixed ? undefined : attributes["aria-roledescription"]}
+      aria-describedby={fixed ? undefined : attributes["aria-describedby"]}
       aria-label={archived ? `${task.title} (archived)` : task.title}
       // After the spreads, so it composes dnd-kit's key handler instead of
       // replacing it. Enter on the card itself (never on a nested button)
       // opens the task, unless the card is held in a keyboard drag. Space on
-      // an archived card (no drag listeners) would scroll the board instead.
+      // a card that can't be dragged (no drag listeners) would scroll the board instead.
       onKeyDown={(e) => {
-        if (archived && e.key === " " && e.target === e.currentTarget) e.preventDefault();
+        if (fixed && e.key === " " && e.target === e.currentTarget) e.preventDefault();
         handleCardKeyDown(e, () => onOpen(task), () => listeners?.onKeyDown?.(e), isDragging);
       }}
     >
@@ -235,7 +241,7 @@ function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, o
           {task.title}
         </h3>
         <TaskCardIdentity task={task} />
-        <TaskCardStatus task={task} stacks={stacks} limitStates={limitStates} />
+        <TaskCardStatus task={task} stacks={stacks} limitStates={limitStates} queuePlace={queuePlace} />
         {preview && (
           <p data-part="preview" className="line-clamp-2 text-xs leading-normal text-muted-foreground">
             {preview}

@@ -42,8 +42,15 @@ import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from
 import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
+import { crewActivity, useCrews } from "@/lib/crews";
+import { EarlierTasks } from "@/components/projects/EarlierTasks";
+import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
+import { ProjectMain } from "@/components/projects/ProjectMain";
+import { ProjectSidebar } from "@/components/projects/ProjectSidebar";
+import { ProjectTasks } from "@/components/projects/ProjectTasks";
+import { Notice } from "@/components/ui/notice";
 import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
-import { NewTaskForm, type NewTaskFocusRequest } from "@/components/kanban/NewTaskForm";
+import { NewTaskForm, type NewTaskFocusRequest, type NewTaskFormProps } from "@/components/kanban/NewTaskForm";
 import { EXIT_DURATION_MS as RUN_PANEL_EXIT_MS, RunPanel } from "@/components/kanban/RunPanel";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { humanReviewSubtitle, newHumanGateSeqs } from "../shared/pipeline.ts";
@@ -215,18 +222,24 @@ const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
   delete: Trash2,
 };
 
+/** Where the task list is, and where leaving any other page returns to.
+ *  `project` without a `crewId` is the last one that was open; null is the
+ *  view of the tasks without a project. */
+type HomeView = { kind: "board" } | { kind: "project"; crewId?: string | null };
+
 /**
  * Full-page view state (D5, `docs/plans/pipelines.md`) — the first true
  * page-swap in the app. `board` is today's kanban board; `pipelines` is the
  * pipelines list (`pipelineId: null`) or the canvas editor for one pipeline
  * (`editing: true`, `pipelineId` the pipeline being edited or `null` for a
- * blank draft); `pipeline-run` is the full-page live run view for one
+ * blank draft); `project` is the v2 project screen, which stands beside the
+ * board until it replaces it; `pipeline-run` is the full-page live run view for one
  * pipeline TASK (`taskId`, not a pipeline id). The header/NewTaskForm/
  * dialogs/RunPanel/context menu stay mounted regardless of `view` — only
  * `<main>`'s board-vs-page content swaps.
  */
 type AppView =
-  | { kind: "board" }
+  | HomeView
   | { kind: "pipelines"; pipelineId: string | null; editing: boolean }
   | {
       kind: "pipeline-run";
@@ -252,6 +265,8 @@ function viewMountKey(view: AppView): string {
   switch (view.kind) {
     case "board":
       return "board";
+    case "project":
+      return "project";
     case "pipelines":
       return view.editing ? `pipelines-editor-${view.pipelineId ?? "new"}` : "pipelines-list";
     case "pipeline-run":
@@ -300,6 +315,9 @@ function AppInner() {
   const [selected, setSelected] = useState<Task | null>(null);
   // Full-page view — see `AppView`'s doc comment above.
   const [view, setView] = useState<AppView>({ kind: "board" });
+  const [home, setHome] = useState<HomeView>({ kind: "board" });
+  const homeRef = useRef(home);
+  const lastProjectRef = useRef<HomeView>({ kind: "project" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
   // The repository the diff dialog opens on (a multi-repository task's
   // Changes tab passes its selected one); null lets the dialog pick.
@@ -454,6 +472,14 @@ function AppInner() {
   // `gateFocusNonce`). A ref, not state: it only ever rides along inside the
   // next `view`, and bumping it must not re-render on its own.
   const gateFocusNonceRef = useRef(0);
+  const showView = useCallback((next: AppView) => {
+    if (next.kind === "board" || next.kind === "project") {
+      homeRef.current = next;
+      if (next.kind === "project") lastProjectRef.current = next;
+      setHome(next);
+    }
+    setView(next);
+  }, []);
   /** The view switch behind `navigate`, past the leave guards (below): the
    *  pipeline editor's own guard, then the switch. Reads refs, so it's
    *  stable like `navigate`. `onNavigated` runs right after the switch
@@ -470,14 +496,14 @@ function AppInner() {
       }).then((ok) => {
         if (!ok) return;
         setPipelineEditorDirty(false);
-        setView(next);
+        showView(next);
         onNavigated?.();
       });
       return;
     }
-    setView(next);
+    showView(next);
     onNavigated?.();
-  }, [confirm]);
+  }, [confirm, showView]);
   /** Central app-level navigation: switches `view`, confirming first when
    *  leaving the pipeline editor with unsaved changes. Every `view` change
    *  that isn't PipelineEditor's own `onBack`/`onSaved` callback (which
@@ -512,6 +538,7 @@ function AppInner() {
     }
     switchView(next, onNavigated);
   }, [confirm, switchView]);
+  const goHome = useCallback(() => navigate(homeRef.current), [navigate]);
   /** What a step-resolving pipeline landing (`openPipelineAttention`,
    *  `openPipelineStep`) does to the run panel once its view switch
    *  commits: with a `step`, open that step; without one (nothing needs the
@@ -556,7 +583,7 @@ function AppInner() {
       ...(opts?.gateSeq != null ? { gateSeq: opts.gateSeq } : {}),
       ...(gateFocusNonce !== undefined ? { gateFocusNonce } : {}),
     }, () => {
-      if (opts?.fromBoardCard) recordBoardDeparture(taskId);
+      if (opts?.fromBoardCard && homeRef.current.kind === "board") recordBoardDeparture(taskId);
       setSelected(null);
     });
   }, [navigate]);
@@ -596,7 +623,7 @@ function AppInner() {
   const openPipelineAttention = useCallback(
     (parentId: string, opts?: { stepTaskId?: string; tasks?: readonly Task[]; fromBoardCard?: boolean }) => {
       navigate({ kind: "pipeline-run", taskId: parentId }, () => {
-        if (opts?.fromBoardCard) recordBoardDeparture(parentId);
+        if (opts?.fromBoardCard && homeRef.current.kind === "board") recordBoardDeparture(parentId);
         const list = opts?.tasks ?? tasksRef.current;
         const parent = list.find((t) => t.id === parentId);
         const step = parent ? pipelineAttentionStepTask(parent, list, opts?.stepTaskId) : null;
@@ -1117,10 +1144,10 @@ function AppInner() {
     }
     const v = viewRef.current;
     if (v.kind === "pipeline-run" && vanished(v.taskId)) {
-      toast("That pipeline task no longer exists — back to the board.");
-      navigate({ kind: "board" });
+      toast("That pipeline task no longer exists — back to your tasks.");
+      goHome();
     }
-  }, [tasks, selected, navigate]);
+  }, [tasks, selected, goHome]);
 
   // Once the user opens a task's panel, any "Waiting on you" toast for that
   // task is noise — they're already looking at the prompt. Clearing it also
@@ -1394,7 +1421,7 @@ function AppInner() {
   // calling `onBack` (see `pipelineEditorDirty`'s doc comment above), so a
   // second guard here would double-prompt.
   useEffect(() => {
-    if (view.kind === "board") return;
+    if (view.kind === "board" || view.kind === "project") return;
     if (view.kind === "pipelines" && view.editing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -1405,11 +1432,11 @@ function AppInner() {
       // suppressor keys on.
       if (keepsNativeContextMenu(e.target)) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"], [data-popover-open], [data-quote-open], [data-search-open]')) return;
-      navigate({ kind: "board" });
+      goHome();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [view, navigate]);
+  }, [view, goHome]);
 
   // Confirm-on-quit. The main process emits `quit_request` over the app
   // SSE channel when Cmd+Q / window close lands while runs are active. We
@@ -2195,6 +2222,19 @@ function AppInner() {
   /** Switch the app-level `view` to the full-page pipelines list — the
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
    *  dirty editor confirms first). */
+  // --- v2 projects (docs/architecture/crews.md) ---
+  const onProjects = home.kind === "project";
+  const { crews, loaded: crewsLoaded, error: crewsError } = useCrews(onProjects);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const wantedCrewId = home.kind === "project" ? home.crewId : null;
+  const openCrew = wantedCrewId === undefined
+    ? crews.find((c) => c.archivedAt === null) ?? null
+    : crews.find((c) => c.id === wantedCrewId) ?? null;
+  const activity = useMemo(() => crewActivity(tasks), [tasks]);
+  const openProject = useCallback((crewId: string | null) => navigate({ kind: "project", crewId }), [navigate]);
+  const toggleProjects = useCallback(() => {
+    navigate(viewRef.current.kind === "project" ? { kind: "board" } : lastProjectRef.current);
+  }, [navigate]);
   const openPipelinesPage = useCallback(() => {
     navigate({ kind: "pipelines", pipelineId: null, editing: false });
   }, [navigate]);
@@ -2393,6 +2433,17 @@ function AppInner() {
     }
   }, [startAndNotifyBranch, surfaceError, refreshAgents]);
   const cancel = useCallback(async (t: Task) => {
+    // Nothing runs yet: it only gives up its place in its project's line.
+    if (t.crewQueuedAt != null) {
+      try {
+        setError(null);
+        await api.unqueueTask(t.id);
+        await refresh();
+      } catch (e) {
+        surfaceError(e);
+      }
+      return;
+    }
     // A pipeline PARENT task has no `runId` of its own (only its active step
     // tasks do) — stop every active execution via the dedicated pipeline
     // route instead (D9, `docs/plans/pipelines.md`), then refresh so the
@@ -2422,7 +2473,7 @@ function AppInner() {
   // Stop cancels live steps and dismisses a pending review). Every other
   // task keeps the one-click Stop. `TaskCard` has no stop logic of its own.
   const stopFromBoard = useCallback((t: Task) => {
-    if (!t.pipelineId) {
+    if (!t.pipelineId || t.crewQueuedAt != null) {
       void cancel(t);
       return;
     }
@@ -2607,7 +2658,7 @@ function AppInner() {
       // used (rather than a bare `setView`) purely for consistency — there's
       // no pipeline-editor dirty state to protect on this path.
       if (viewRef.current.kind === "pipeline-run" && viewRef.current.taskId === t.id) {
-        navigate({ kind: "board" });
+        goHome();
       }
       await refresh();
     } catch (e) {
@@ -2615,7 +2666,7 @@ function AppInner() {
       // Refresh anyway so the UI matches the server.
       await refresh();
     }
-  }, [confirm, refresh, surfaceError, clearSelectedStepOf, navigate]);
+  }, [confirm, refresh, surfaceError, clearSelectedStepOf, goHome]);
 
   // Best-effort "reveal in Finder" — same fire-and-forget idiom as
   // RunPanel's own Open button (`RunPanel.tsx`'s `api.openPath` call): a
@@ -2992,6 +3043,74 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     openSettingsAgents();
   }, [closeGithubDialog, openSettingsAgents]);
 
+  const submitNewTask: NewTaskFormProps["onSubmit"] = async (input, { start }) => {
+    try {
+      setError(null);
+      // "Run task" creates the row in `ready` (so it's briefly visible in
+      // that column even when the agent starts immediately afterward),
+      // then asks the orchestrator to start it — which moves the card to
+      // `running`. "Add to backlog" just queues with no auto-start.
+      const created = await api.createTask({
+        ...input,
+        column: start ? "ready" : "backlog",
+      });
+      // The server makes the branch unique within the repo, so the
+      // pinned name can differ from what the sidebar showed (a
+      // same-name task already exists). Surface the final name rather
+      // than let the user assume the one they saw.
+      if (input.branch && created.branch && created.branch !== input.branch) {
+        toast(`Branch set to “${created.branch}” to keep it unique.`);
+      }
+      // nit8: keep the picker's per-pipeline `taskCount` fresh right
+      // away rather than waiting on Settings/the editor's own
+      // refetch triggers — fire-and-forget, same posture as every
+      // other best-effort refresh in this handler.
+      if (input.pipelineId) void refreshPipelines();
+      await refresh();
+      if (start) {
+        // Refreshes internally, so no second refresh here.
+        await startAndNotifyBranch(created.id, created.branch);
+      }
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  const newTaskProps = {
+    stacks: harnessStacks,
+    agents,
+    harnesses,
+    onOpenSettingsAgents: openSettingsAgents,
+    onOpenPipelines: openPipelinesPage,
+    agentModels,
+    harnessModels,
+    onRefreshModels,
+    onSubmit: submitNewTask,
+  };
+  const filtersActive = textQuery !== "" || repoFilter.length > 0 || statusFilter.length > 0
+    || archivedView !== "active" || harnessFilter.length > 0 || typeFilter.length > 0;
+  const renderFilters = (searchRef: React.Ref<HTMLInputElement>, taskCount?: { visible: number; total: number }) => (
+    <KanbanFilters
+      searchInputRef={searchRef}
+      textQuery={textQuery}
+      onTextQueryChange={setTextQuery}
+      repoFilter={repoFilter}
+      onRepoFilterChange={setRepoFilter}
+      statusFilter={statusFilter}
+      onStatusFilterChange={setStatusFilter}
+      archivedView={archivedView}
+      onArchivedViewChange={setArchivedView}
+      harnessFilter={harnessFilter}
+      onHarnessFilterChange={setHarnessFilter}
+      typeFilter={typeFilter}
+      onTypeFilterChange={setTypeFilter}
+      projects={projects}
+      harnesses={harnesses}
+      taskAgentIds={taskAgentIds}
+      taskCount={taskCount}
+      narrow={!taskCount}
+    />
+  );
+
   return (
     <div className="flex h-screen w-screen flex-col bg-background text-foreground">
       {/* The window app bar (components/app-bar/AppBar.tsx): logo, the
@@ -3005,11 +3124,13 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         limitStates={harnessLimitStates}
         usage={usage}
         tasks={tasks}
+        projectsActive={view.kind === "project"}
         pipelinesActive={view.kind === "pipelines" || view.kind === "pipeline-run"}
         dismissNonce={appBarDismissNonce}
         onOpenGit={openGitDialog}
         onOpenImportSessions={openImportSessions}
         onOpenWorktrees={openWorktrees}
+        onToggleProjects={toggleProjects}
         onOpenPipelines={openPipelinesPage}
         onOpenSettings={openSettings}
         onOpenHarnessSettings={openSettingsHarnesses}
@@ -3018,49 +3139,18 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onRefreshUsage={refreshHarnessUsage}
       />
       <div className="flex min-h-0 flex-1">
-        <NewTaskForm
-        stacks={harnessStacks}
-          agents={agents}
-          harnesses={harnesses}
-          onOpenSettingsAgents={openSettingsAgents}
-          onOpenPipelines={openPipelinesPage}
-          agentModels={agentModels}
-          harnessModels={harnessModels}
-          onRefreshModels={onRefreshModels}
-          focusRequest={newTaskFocus}
-          onSubmit={async (input, { start }) => {
-            try {
-              setError(null);
-              // "Run task" creates the row in `ready` (so it's briefly visible in
-              // that column even when the agent starts immediately afterward),
-              // then asks the orchestrator to start it — which moves the card to
-              // `running`. "Add to backlog" just queues with no auto-start.
-              const created = await api.createTask({
-                ...input,
-                column: start ? "ready" : "backlog",
-              });
-              // The server makes the branch unique within the repo, so the
-              // pinned name can differ from what the sidebar showed (a
-              // same-name task already exists). Surface the final name rather
-              // than let the user assume the one they saw.
-              if (input.branch && created.branch && created.branch !== input.branch) {
-                toast(`Branch set to “${created.branch}” to keep it unique.`);
-              }
-              // nit8: keep the picker's per-pipeline `taskCount` fresh right
-              // away rather than waiting on Settings/the editor's own
-              // refetch triggers — fire-and-forget, same posture as every
-              // other best-effort refresh in this handler.
-              if (input.pipelineId) void refreshPipelines();
-              await refresh();
-              if (start) {
-                // Refreshes internally, so no second refresh here.
-                await startAndNotifyBranch(created.id, created.branch);
-              }
-            } catch (e) {
-              setError(e instanceof Error ? e.message : String(e));
-            }
-          }}
-        />
+        {onProjects ? (
+          <ProjectSidebar
+            crews={crews}
+            selectedId={openCrew?.id ?? null}
+            activity={activity}
+            harnesses={harnesses}
+            onSelect={openProject}
+            onNew={() => setNewProjectOpen(true)}
+          />
+        ) : (
+          <NewTaskForm {...newTaskProps} focusRequest={newTaskFocus} />
+        )}
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Chrome that stays mounted regardless of `view` (D5,
               docs/plans/pipelines.md): update banners and the global
@@ -3073,7 +3163,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           />
           <CoreBusyBanner />
           <ErrorToast error={error} onDismiss={() => setError(null)} />
-          <Toaster panelOpen={panelMounted} />
+          <Toaster panelOpen={panelMounted} besideTasks={view.kind === "project"} />
           <DictationProvider />
           <AnimatePresence mode="wait">
             {view.kind === "board" && (
@@ -3109,27 +3199,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                     />
                   </div>
                 )}
-                <KanbanFilters
-                  searchInputRef={boardSearchRef}
-                  textQuery={textQuery}
-                  onTextQueryChange={setTextQuery}
-                  repoFilter={repoFilter}
-                  onRepoFilterChange={setRepoFilter}
-                  statusFilter={statusFilter}
-                  onStatusFilterChange={setStatusFilter}
-                  archivedView={archivedView}
-                  onArchivedViewChange={setArchivedView}
-                  harnessFilter={harnessFilter}
-                  onHarnessFilterChange={setHarnessFilter}
-                  typeFilter={typeFilter}
-                  onTypeFilterChange={setTypeFilter}
-                  projects={projects}
-                  harnesses={harnesses}
-                  taskAgentIds={taskAgentIds}
-                  // m4: counted over `nonStepTasks`, not raw `tasks` — a hidden
-                  // pipeline step must not inflate the total.
-                  taskCount={{ visible: visibleTasks.length, total: nonStepTasks.length }}
-                />
+                {/* m4: counted over `nonStepTasks`, not raw `tasks` — a hidden
+                    pipeline step must not inflate the total. */}
+                {renderFilters(boardSearchRef, { visible: visibleTasks.length, total: nonStepTasks.length })}
                 {/* Kanban gets all remaining vertical space and scrolls horizontally
                     on its own — the bottom bar stays anchored regardless of column
                     count. */}
@@ -3212,6 +3284,55 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
               </motion.div>
             )}
 
+            {view.kind === "project" && (
+              <motion.div
+                key={viewMountKey(view)}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18 }}
+                className="flex min-h-0 flex-1"
+              >
+                {openCrew ? (
+                  <ProjectMain
+                    key={openCrew.id}
+                    crew={openCrew}
+                    harnesses={harnesses}
+                    agentStatuses={agents}
+                    homeDir={homeDir}
+                    onGone={() => navigate({ kind: "project" })}
+                  />
+                ) : crewsLoaded ? (
+                  <EarlierTasks onNew={() => setNewProjectOpen(true)} />
+                ) : (
+                  <div className="min-w-0 flex-1 p-5">
+                    {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}
+                  </div>
+                )}
+                <ProjectTasks
+                  crewId={openCrew?.id ?? null}
+                  tasks={nonStepTasks}
+                  visibleTasks={visibleTasks}
+                  statusFilter={statusFilter}
+                  filtersActive={filtersActive}
+                  renderFilters={renderFilters}
+                  renderNewTask={openCrew?.archivedAt != null ? null : (close) => <NewTaskForm {...newTaskProps} crew={openCrew} onClose={close} />}
+                  homeDir={homeDir}
+                  stacks={harnessStacks}
+                  limitStates={harnessLimitStates}
+                  selectedTaskId={selected?.id ?? null}
+                  menuTaskId={taskMenu?.task.id ?? null}
+                  onStart={start}
+                  onCancel={stopFromBoard}
+                  onOpen={openTask}
+                  onOpenAttention={openAttention}
+                  onReviewPipeline={reviewPipelineFromBoard}
+                  onMarkDone={markDone}
+                  onContextMenu={openTaskMenu}
+                />
+              </motion.div>
+            )}
+
             {view.kind === "pipelines" && !view.editing && (
               <motion.div
                 key={viewMountKey(view)}
@@ -3228,7 +3349,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   // Through `navigate`, like every other view switch: an
                   // edited import preview on this page asks before it goes.
                   onOpenEditor={(id) => navigate({ kind: "pipelines", pipelineId: id, editing: true })}
-                  onBack={() => navigate({ kind: "board" })}
+                  onBack={goHome}
                   onImported={(result) => {
                     // A bundle import may enable a harness — refresh the
                     // header/picker harness state now, not on the next poll.
@@ -3291,7 +3412,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   onMarkDone={markDone}
                   onOpenTask={setSelected}
                   onOpenSettingsAgents={openSettingsAgents}
-                  onBack={() => setView({ kind: "board" })}
+                  onBack={goHome}
                   homeDir={homeDir || null}
                 />
               </motion.div>
@@ -3299,6 +3420,18 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           </AnimatePresence>
         </main>
       </div>
+      {newProjectOpen && (
+        <NewProjectDialog
+          harnesses={harnesses}
+          agentStatuses={agents}
+          homeDir={homeDir}
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={(crew) => {
+            setNewProjectOpen(false);
+            openProject(crew.id);
+          }}
+        />
+      )}
       <RunPanel
         task={selected}
         stickyUserMessages={stickyUserMessages}

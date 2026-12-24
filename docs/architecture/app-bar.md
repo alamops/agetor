@@ -1,6 +1,6 @@
 # The window app bar
 
-The bar at the top of the window: logo, wordmark, **one Harnesses button** with a panel grouped by Harness Stack, and the actions (Git, Import, Worktrees, Pipelines, Settings). It stays usable at any window width and UI zoom, and every action is also in the native macOS menu. Plan and decisions D-P1…D-P18: `docs/plans/app-bar-redesign.md`. The grill record is `docs/plans/app-bar-redesign-grill.md`.
+The bar at the top of the window: logo, wordmark, **one Harnesses button** with a panel grouped by Harness Stack, and the actions (Projects, Git, Import, Worktrees, Pipelines, Settings). It stays usable at any window width and UI zoom, and every action is also in the native macOS menu. Plan and decisions D-P1…D-P18: `docs/plans/app-bar-redesign.md`. The grill record is `docs/plans/app-bar-redesign-grill.md`.
 
 The bar replaced a per-account chip strip. That **reverses** harness-stacks grill decision 28 ("the topbar keeps one usage chip per account", `docs/plans/harness-account-stacks-grill.md`), which had deferred exactly this layout change.
 
@@ -40,7 +40,7 @@ The bar replaced a per-account chip strip. That **reverses** harness-stacks gril
 | 2 | "Harnesses", the count and the % |
 | 3 | "until HH:MM" |
 
-The logo, dot, meter, failover badge, Git, **Import**, Worktrees, Pipelines and Settings never hide. Past step 3 the header clips.
+The logo, dot, meter, failover badge, Projects, Git, **Import**, Worktrees, Pipelines and Settings never hide. Past step 3 the header clips.
 
 **There is no overflow menu.** Import used to move into a ⋯ More menu at step 2, but the two are the same 32 px box with the same gap, so that step freed no width and only added a control, a menu and a state to keep in sync. The owner dropped both (2026-11-18): every action button is a bar button at every width and zoom, and Import is also in the native **Go** menu.
 
@@ -67,6 +67,7 @@ The widths come from a **ghost**: an `inert`, `aria-hidden`, invisible copy of t
 - The panel is a portaled, non-modal `role="dialog"` carrying `data-popover-open=""` **only while open**, so RunPanel and the board's search box yield Escape to it. It also carries `data-popover-keys="escape-only"`, so ⌘F stays live while it is open (`FIND_SHORTCUT_BLOCKING_LAYERS` excludes it).
 - Opening moves focus into the panel. It renders `visibility: hidden` until it is measured and placed, and a hidden element can't take focus, so the focus call is its own layout effect keyed on `open` and "placed", not part of the placement effect (a re-placement while open never takes focus back).
 - Its Escape listener is on `document` in the bubble phase (React's root handlers run first), checks `e.defaultPrevented` first, then claims the event. Focus returns to the button only when it was inside the panel. A press outside, a window resize and every action also close it.
+- The Projects button (`projects-button`) opens the project screen ([crews.md](crews.md#the-screen)), and goes back to the board from there. It is in no native menu yet.
 - The Pipelines button is a view switch, not a toggle (pressing it on the Pipelines page stays there), so its active state is `aria-current="page"` alongside the `secondary` variant, never `aria-pressed`.
 - Any `position: fixed` overlay here portals to `document.body`: RunPanel's `<aside>` has a transform, which rebases `fixed` onto itself.
 

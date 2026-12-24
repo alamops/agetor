@@ -10,6 +10,7 @@ import type { ColumnId, DiffFile, RunStatus, TaskGitStatus } from "../../shared/
 export type TaskPanelStatusKind =
   | "archived"
   | "waiting"
+  | "queued"
   | "running"
   | "blocked"
   | "failed"
@@ -37,6 +38,8 @@ export interface TaskPanelStatusInput {
   pendingInteractions: number;
   /** A live turn the user can Stop. */
   canControl: boolean;
+  /** It waits for a free place in its project. */
+  queued?: boolean;
   /** The newest run, if any. */
   latestRun: { status: RunStatus; startedAt: number } | null;
 }
@@ -49,7 +52,7 @@ export interface TaskPanelStatusInput {
  * Done means the person has moved on).
  */
 export function taskPanelStatus(input: TaskPanelStatusInput): TaskPanelStatus {
-  const { column, archived, pendingInteractions, canControl, latestRun } = input;
+  const { column, archived, pendingInteractions, canControl, latestRun, queued } = input;
   if (archived) return { kind: "archived", label: "Archived", tone: "muted", since: null };
   if (pendingInteractions > 0) {
     return { kind: "waiting", label: "Waiting for you", tone: "warning", since: null };
@@ -58,6 +61,7 @@ export function taskPanelStatus(input: TaskPanelStatusInput): TaskPanelStatus {
     const since = latestRun?.status === "running" ? latestRun.startedAt : null;
     return { kind: "running", label: "Running", tone: "info", since };
   }
+  if (queued) return { kind: "queued", label: "Waiting in line", tone: "muted", since: null };
   if (column === "blocked") return { kind: "blocked", label: "Blocked", tone: "warning", since: null };
   if (column === "review") return { kind: "review", label: "Ready for review", tone: "success", since: null };
   if (column === "done") return { kind: "done", label: "Done", tone: "success", since: null };

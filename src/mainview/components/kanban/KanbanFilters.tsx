@@ -39,6 +39,8 @@ interface Props {
    *  over the non-step tasks, so a hidden pipeline step never inflates the
    *  total. Absent (the Pipelines page) renders nothing. */
   taskCount?: { visible: number; total: number };
+  /** In a side panel: the search on its own row, the rest two to a row. */
+  narrow?: boolean;
 }
 
 const basename = (p: string) => {
@@ -65,6 +67,7 @@ export function KanbanFilters({
   taskAgentIds,
   searchInputRef,
   taskCount,
+  narrow = false,
 }: Props) {
   const repoItems = projects.map((p) => ({
     value: p.path,
@@ -112,7 +115,12 @@ export function KanbanFilters({
     // (or a large UI zoom, which scales the fixed rem widths) the controls wrap
     // onto further lines and shrink to the row, instead of widening the
     // document (docs/architecture/app-bar.md).
-    <div className="flex min-w-0 shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b border-border/60 px-4 py-2">
+    <div
+      className={cn(
+        "min-w-0 shrink-0 items-center gap-2 border-b border-border/60 px-4 py-2",
+        narrow ? "grid grid-cols-2 [&>*]:w-full [&>*]:min-w-0" : "flex flex-wrap",
+      )}
+    >
       <MultiSearchSelect
         values={harnessFilter}
         onChange={onHarnessFilterChange}
@@ -122,7 +130,7 @@ export function KanbanFilters({
         leadingIcon={<Cpu className="size-3.5" />}
         className="w-48 max-w-full"
       />
-      <div className="relative min-w-[min(10rem,100%)] max-w-md flex-1">
+      <div className={cn("relative", narrow ? "-order-1 col-span-2" : "min-w-[min(10rem,100%)] max-w-md flex-1")}>
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
         <Input
           {...IDENTIFIER_INPUT_PROPS}

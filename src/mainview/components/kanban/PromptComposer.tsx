@@ -7,6 +7,8 @@ import { Textarea } from "@/components/ui/textarea";
 import type { DictateProp } from "../dictation/DictationMic.tsx";
 import { FieldLabel } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
+import { listedFirst } from "@/lib/crews";
+import { normalizeSkillName } from "../../../shared/agent-profile.ts";
 import type { SavedPrompt, TaskReference } from "../../../shared/types.ts";
 import {
   ReferencesPicker,
@@ -657,6 +659,8 @@ export interface PromptComposerProps {
    *  the label on its own row and the picker full width under it, without the
    *  Agents group; `"toolbar"` (default) keeps both on one row (RunPanel). */
   extensionPickerVariant?: "toolbar" | "launch";
+  /** Skills listed before the others, by name: those of the task's v2 project. */
+  firstSkills?: readonly string[];
   /**
    * External override for the hint line normally driven by
    * `activeCapture.dropHint`. `undefined` (the default) leaves that
@@ -735,6 +739,7 @@ export function PromptComposer({
   textareaAriaLabel,
   toolbarEnd,
   extensionPickerVariant = "toolbar",
+  firstSkills,
   hint,
   hintClassName,
   dictation,
@@ -754,7 +759,12 @@ export function PromptComposer({
     // Every surface that lets this composer read starts a task; the run panel, which has one, reads for it and passes the lists.
     { enabled: !capabilities, awaitReady, multiRepo: multiScopesOrNull(fileScopes) !== null },
   );
-  const { commands, extensions } = capabilities ?? internalCapabilities;
+  const available = capabilities ?? internalCapabilities;
+  const { commands, extensions } = useMemo(() => {
+    if (!firstSkills?.length) return available;
+    const isFirst = (e: { kind: string; name: string }) => e.kind === "skill" && firstSkills.includes(normalizeSkillName(e.name));
+    return { commands: listedFirst(available.commands, isFirst), extensions: listedFirst(available.extensions, isFirst) };
+  }, [available, firstSkills]);
   const internalSavedPrompts = useSavedPrompts({ enabled: !savedPromptsProp });
   const { savedPrompts, reload } = savedPromptsProp ?? internalSavedPrompts;
 

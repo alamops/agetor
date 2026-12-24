@@ -5260,6 +5260,7 @@ function RunPanelBody({
     archived,
     pendingInteractions: interactions.length,
     canControl,
+    queued: task.crewQueuedAt != null,
     latestRun,
   });
   // A task that has never run can be started from the panel (it had no Run
@@ -5267,6 +5268,7 @@ function RunPanelBody({
   // run by their pipeline, and an imported session continues by message.
   const canStartFromPanel = !!onRunTask
     && !archived
+    && task.crewQueuedAt == null
     && !active
     && runsLoaded
     && runs.length === 0
@@ -5312,6 +5314,17 @@ function RunPanelBody({
         <div className="flex items-start gap-2">
           <TaskStatusPill status={panelStatus} todo={panelStatus.kind === "running" ? todoProgress : null} />
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          {!archived && task.crewQueuedAt != null && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-8"
+              data-testid="task-panel-stop-waiting"
+              onClick={() => void api.unqueueTask(task.id).catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Could not take the task out of the line."))}
+            >
+              Stop waiting
+            </Button>
+          )}
           {canStartFromPanel && (
             <Button
               size="sm"
@@ -5592,6 +5605,11 @@ function RunPanelBody({
                 </button>
               );
             })}
+          </div>
+        )}
+        {task.crewStartError && (
+          <div className="mt-1 text-xs text-warning" data-testid="task-panel-start-error">
+            It could not start when its turn came: {task.crewStartError}
           </div>
         )}
         <HarnessStackBanner
@@ -6046,7 +6064,11 @@ function RunPanelBody({
             // behind "Loading messages…" until `listRuns` finally resolves.
             <div className="text-muted-foreground" data-testid="transcript-loading">Loading messages…</div>
           ) : runsLoaded && runs.length === 0 ? (
-            <div className="text-muted-foreground">This task hasn't run yet. Press Run to start the agent.</div>
+            <div className="text-muted-foreground">
+              {task.crewQueuedAt != null
+                ? "This task waits for a free place in its project. It starts by itself."
+                : "This task hasn't run yet. Press Run to start the agent."}
+            </div>
           ) : (
             <TranscriptContent
               subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}

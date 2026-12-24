@@ -93,6 +93,9 @@ const STATES: { key: string; patch: Partial<Task> }[] = [
   { key: "backlog", patch: { title: "Fix login redirect loop", prompt: "The login page sends the user back to itself after a successful sign-in when the session cookie is set on a subdomain.", model: "opus-5.5", mode: "auto", workdir: `${WORKDIR}/web-dashboard`, branch: null, baseRef: "a1b2c3d4" } },
   { key: "ready-worst", patch: { title: LONG_TITLE, taskType: "bug", column: "ready", agentProfile: PROFILE, model: MODEL_LONG, mode: "auto", ...ALL_COUNTS, ...STACK(), workdir: `${WORKDIR}/agetor-companion-mobile-app`, branch: "agetor/1f2e3d4c-refactor-taskcard-so-the-pipeline-hat-chips", checkoutBranch: "main", branchSource: "existing", baseRef: "a1b2c3d4", prompt: "Every child of the card must stay inside the card box in every state, with the longest names we have seen in a real database." } },
   { key: "identity-unbroken", patch: { title: "Long unbroken profile name", column: "ready", agentProfile: { ...PROFILE!, name: PROFILE_UNBROKEN } as Task["agentProfile"], model: MODEL_LONG, mode: "auto", workdir: `${WORKDIR}/agetor`, branch: "fix/identity-unbroken", baseRef: "a1b2c3d4" } },
+  // Waits in its project's line, with an earlier run to open: two buttons and `⋯`.
+  { key: "waiting", patch: { title: LONG_TITLE, column: "ready", crewQueuedAt: 5, hasOpenableRun: true, runId: "run-6", agentProfile: PROFILE, model: MODEL_LONG, mode: "auto", ...ALL_COUNTS, ...STACK(), workdir: `${WORKDIR}/agetor`, branch: "fix/agetor-card-ui-improvement", baseRef: "a1b2c3d4" } },
+  { key: "start-error", patch: { title: "Update the outdated packages", column: "ready", crewStartError: "The branch release no longer exists in storefront-api", model: "opus-5.5", mode: "auto", workdir: `${WORKDIR}/agetor`, branch: "chore/update-packages", baseRef: "a1b2c3d4" } },
   { key: "running", patch: { title: "Spike: can WKWebView lay out the card like Chromium?", taskType: "spike", column: "running", runId: "run-1", hasOpenableRun: true, model: "opus-5.5", mode: "auto", runningSubagents: 3, todoProgress: { completed: 7, total: 12 }, ...STACK({ scheduledSwitch: { requestedAt: 1 }, count: 1 }), workdir: `${WORKDIR}/agetor`, branch: "agetor/9a8b7c6d-spike-wkwebview-layout", baseRef: "a1b2c3d4" } },
   { key: "awaiting", patch: { title: LONG_TITLE, column: "running", pendingInteractionCount: 12, unread: true, agentProfile: PROFILE, model: MODEL_LONG, mode: "auto", ...ALL_COUNTS, ...STACK({ position: 1 }), workdir: `${WORKDIR}/agetor`, branch: "fix/agetor-card-ui-improvement", baseRef: "a1b2c3d4", prompt: "The agent asked twelve questions about the layout contract and is waiting for your answers before it continues." } },
   // An awaiting task in Review: Answer (N) + Done + `⋯` share the 233 px row.
@@ -209,5 +212,14 @@ for (const theme of ["light", "dark"] as const) {
       await page.locator(`[data-task-id="${id}"]`).screenshot({ path: file });
       await testInfo.attach(`${browserName}-${theme}-${key}`, { path: file, contentType: "image/png" });
     }
+
+    // The same cards in the project screen's Tasks panel, which is wider.
+    await page.getByTestId("projects-button").click();
+    await page.getByTestId("task-group-done").getByRole("button", { name: /^Done/ }).click();
+    const panel = page.getByTestId("tasks-panel");
+    await expect(panel.locator("[data-task-id]")).toHaveCount(await page.locator("[data-task-id]").count());
+    const inPanel = (await page.evaluate(checkBoardCards)).filter((r) => byId.has(r.taskId));
+    expect(inPanel.length, "every seeded card was measured in the panel").toBe(STATES.length);
+    expect(report(inPanel, byId), "the same in the Tasks panel").toBe("");
   });
 }

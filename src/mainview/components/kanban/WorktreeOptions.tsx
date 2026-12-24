@@ -260,6 +260,8 @@ type Props =
       onReposChange: Dispatch<SetStateAction<RepoSelection[]>>;
       /** A project that must stay selected (the issue dialog's own repo). */
       lockedPath?: string | null;
+      /** See `SelectProjectsDialog`. */
+      choices?: readonly RepoSelection[];
       /** Wraps the Branch name field, so a surface can place it behind a "More
        *  options" disclosure. Defaults to rendering it inline. Only called while
        *  the task is isolated. */
@@ -362,6 +364,7 @@ function LiveWorktreeOptions({
   repos,
   onReposChange,
   lockedPath,
+  choices,
   renderBranchName,
 }: Extract<Props, { state: WorktreeOptionsState }>) {
   const [selectOpen, setSelectOpen] = useState(false);
@@ -470,6 +473,7 @@ function LiveWorktreeOptions({
         value={repos}
         onSave={onReposChange}
         lockedPath={lockedPath}
+        choices={choices}
         isolate={effectiveIsolate}
       />
 
