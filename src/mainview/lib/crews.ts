@@ -210,20 +210,24 @@ export interface CrewActivity {
   running: number;
   /** Something in it waits for the person: a question, a block or a review. */
   attention: boolean;
+  /** The orchestrator wrote something nobody has seen yet. */
+  reply: boolean;
 }
 
 /** The activity of every project, keyed by its id; `null` holds the tasks
  *  without one. Hidden pipeline steps speak through their parent. The
- *  orchestrator is no task: it can wait for the person, but isn't counted. */
-export function crewActivity(tasks: readonly Task[]): Map<string | null, CrewActivity> {
+ *  orchestrator is no task: it can wait for the person, but isn't counted.
+ *  `shownLead` is the one whose chat is on the screen: its replies are seen. */
+export function crewActivity(tasks: readonly Task[], shownLead: string | null = null): Map<string | null, CrewActivity> {
   const out = new Map<string | null, CrewActivity>();
   for (const task of tasks) {
     if (task.pipelineParentId != null || task.archivedAt != null) continue;
     const lead = task.crewLeadOf != null;
     const key = task.crewLeadOf ?? task.crewId ?? null;
-    const entry = out.get(key) ?? { running: 0, attention: false };
+    const entry = out.get(key) ?? { running: 0, attention: false, reply: false };
     const flags = taskActionFlags(task);
     if (task.column === "running" && !lead) entry.running += 1;
+    if (lead && task.unread && task.id !== shownLead) entry.reply = true;
     if (flags.awaiting || flags.gatePending) entry.attention = true;
     out.set(key, entry);
   }

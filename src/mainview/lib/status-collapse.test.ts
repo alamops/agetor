@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RunEvent } from "../../shared/types.ts";
-import { collapseRepeatedStatusChips } from "./status-collapse.ts";
+import { collapseRepeatedStatusChips, dropRunBookkeeping } from "./status-collapse.ts";
 
 const ev = (e: Partial<RunEvent>): RunEvent => ({
   runId: "run-1",
@@ -184,4 +184,15 @@ test("collapseRepeatedStatusChips: does not mutate the input array", () => {
   // The returned array is a distinct, shorter collapsed list.
   expect(result).not.toBe(events);
   expect(result.length).toBeLessThan(events.length);
+});
+
+test("dropRunBookkeeping: a run that starts, resumes and ends well leaves no line; what went wrong and what was said stay", () => {
+  const kept = [
+    ev({ data: "exit:1" }),
+    ev({ data: "reconnecting to the agent host" }),
+    ev({ stream: "assistant", data: "turn complete" }),
+    ev({ stream: "user", data: "exit:0" }),
+  ];
+  const dropped = ["started — isolation: none — agent=claude-code", "resuming claude session 1234abcd…", "turn complete", "exit:0"].map((data) => ev({ data }));
+  expect(dropRunBookkeeping([...dropped, ...kept])).toEqual(kept);
 });

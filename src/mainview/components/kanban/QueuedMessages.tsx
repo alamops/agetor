@@ -116,7 +116,8 @@ export function QueuedMessagesView({
       className="shrink-0 border-t border-border/60 px-3 py-2"
     >
       <h3 className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">{QUEUE_HEADING}</h3>
-      <ul className="space-y-1.5">
+      {/* A long queue scrolls: it must not push the send box out of a short window. */}
+      <ul className="max-h-[20vh] space-y-1.5 overflow-y-auto">
         {rows.map((row) => (
           <li
             key={row.id}

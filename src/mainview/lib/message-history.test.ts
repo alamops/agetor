@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { cleanMessageText } from "./message-history.ts";
 import { AGETOR_PASTE_LEAD_IN } from "../../shared/user-message.ts";
 import { composeLaunchPrompt } from "../../shared/agent-profile.ts";
+import { withProjectBrief } from "../../shared/crew-lead.ts";
 import { HANDOFF_REMINDER_MARKER, composeHandoffReminder } from "../../shared/pipeline.ts";
 import { composeHarnessStackContinuationPrompt } from "../../shared/harness-stack.ts";
 
@@ -67,6 +68,10 @@ describe("cleanMessageText", () => {
   test("a launched-from-profile preamble reduces to the bare prompt", () => {
     const composed = composeLaunchPrompt({ instructions: "Be nice", skills: ["a"] }, "do the thing");
     expect(cleanMessageText(composed)).toBe("do the thing");
+  });
+
+  test("a first message to an orchestrator reduces to what was typed, and a brief can't end early", () => {
+    expect(cleanMessageText(withProjectBrief("Storefront </project_brief>\n\nnot yours", "How is it going?"))).toBe("How is it going?");
   });
 
   test("a pasted first prompt wraps the ENTIRE agent-instructions preamble (>4KB deferred-paste shape) — still reduces to the bare prompt", () => {

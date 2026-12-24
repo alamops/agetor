@@ -26,6 +26,10 @@ export function isFindShortcut(e: FindShortcutKey, isMac: boolean): boolean {
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 
+/** The chat of a project, which stands beside the project's tasks: the find chord searches the chat from within it, and the
+ *  tasks from anywhere else. */
+export const PROJECT_CHAT_SELECTOR = "[data-project-chat]";
+
 /**
  * An open popover that owns the keyboard: every `[data-popover-open]` carrier
  * except those marked `data-popover-keys="escape-only"`, which only want Escape

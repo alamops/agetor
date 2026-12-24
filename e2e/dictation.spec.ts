@@ -2228,6 +2228,7 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
     const crewId = ((await res.json()) as { id: string }).id;
     try {
       await openApp(page, backend);
+      await page.getByRole("tab", { name: "Setup" }).click();
       const field = page.getByTestId("project-instructions");
       await field.focus();
       await startTap(field);

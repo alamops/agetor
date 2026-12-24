@@ -65,7 +65,7 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 ## The command line
 
-- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`. A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
+- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say` and `chat` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
 - **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
@@ -76,9 +76,9 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 
 | Part | Component | What it does |
 |---|---|---|
-| Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when one waits for you |
-| Middle | `ProjectMain`, `EarlierTasks` | Conversation (empty until the orchestrator exists), Setup, and Settings: the limit, archive, delete |
-| Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
+| Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
+| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, and Settings: the limit, archive, delete |
+| Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out.
@@ -119,4 +119,5 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
+| `e2e/project-chat.spec.ts` | the chat with the orchestrator |
 | `e2e/tasks-scroll-position.spec.ts`, `e2e/task-search-shortcut.spec.ts` | the Tasks panel's scroll position and its search |

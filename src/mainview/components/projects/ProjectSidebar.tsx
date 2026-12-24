@@ -97,7 +97,11 @@ function ProjectRow({ name, icon: Icon, selected, activity, onClick }: {
       <button type="button" data-testid="project-row" aria-current={selected ? "page" : undefined} title={name} onClick={onClick} className={cn(ROW, selected && "bg-accent font-medium")}>
         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{name}</span>
-        {activity?.attention && <span role="img" aria-label="Waits for you" title="Something in it waits for you" className="size-2 shrink-0 rounded-full bg-warning" />}
+        {activity?.attention ? (
+          <span role="img" aria-label="Waits for you" title="Something in it waits for you" className="size-2 shrink-0 rounded-full bg-warning" />
+        ) : activity?.reply && (
+          <span role="img" aria-label="New reply" title="The orchestrator wrote to you" className="size-2 shrink-0 rounded-full bg-info" />
+        )}
         {(activity?.running ?? 0) > 0 && (
           <span className="shrink-0 text-xs tabular-nums text-muted-foreground" title={`${activity!.running} running`}>
             {activity!.running}

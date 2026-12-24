@@ -56,3 +56,7 @@ A multi-repository task ([multi-repo-tasks.md](multi-repo-tasks.md)) runs at a n
 - **CLI/TUI.** `unresolvedRefsForTask` and the TUI listing use the same per-repository scopes and prefixes, and the discovery-based `@name` exemption unions every repository's extensions.
 
 **Handle-like tokens are never warned about.** An issue's thread quotes its author as `@author`, which is not a file path. The composer's unresolved-token warning skips a token with no `/` and no `.` that reads as a handle (`isHandleLikeAtToken` in `src/mainview/lib/at-highlight.ts`: 1–39 letters, digits and hyphens, starting alphanumeric), so `@octocat` is silent while `@missing/file.ts`, `@notes.md` and `@src/` still warn. It is a warning filter only: the highlight backdrop, the server-side expansion and the prompt text are unchanged, and a listed file never reaches the filter.
+
+## A project's orchestrator
+
+An orchestrator ([crew-lead.md](crew-lead.md)) works in an empty folder, so its `@` paths go by its project's folders: `crewFileScopes` (`src/shared/crew-lead.ts`) gives each one a name, the chat lists them as the named scopes of a multi-repository task, and the server looks a path up in the folder its first segment names (`atPathResolver` in `orchestrator.ts`).

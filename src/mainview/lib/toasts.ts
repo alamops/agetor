@@ -77,12 +77,12 @@ function describe(args: ToastArgs): string {
   return args.subtitle ? `${args.title} · ${args.subtitle}` : args.title;
 }
 
-export function toastSuccess(args: ToastArgs & { kind?: "succeeded" | "pipeline-finished" }): void {
+export function toastSuccess(args: ToastArgs & { kind?: "succeeded" | "pipeline-finished"; heading?: string }): void {
   if (args.isSelected) return;
   const kind = args.kind ?? "succeeded";
   const detail = describe(args);
   showTaskToast(args.taskId, kind, args.onOpen, ({ release, openAction }) =>
-    toast.success("Task succeeded", {
+    toast.success(args.heading ?? "Task succeeded", {
       description: detail,
       duration: 6000,
       action: openAction,
@@ -92,12 +92,12 @@ export function toastSuccess(args: ToastArgs & { kind?: "succeeded" | "pipeline-
   );
 }
 
-export function toastError(args: ToastArgs & { reason?: string }): void {
+export function toastError(args: ToastArgs & { reason?: string; heading?: string }): void {
   if (args.isSelected) return;
   const base = describe(args);
   const detail = args.reason ? `${base} — ${args.reason}` : base;
   showTaskToast(args.taskId, "failed", args.onOpen, ({ release, openAction }) =>
-    toast.error("Task failed", {
+    toast.error(args.heading ?? "Task failed", {
       description: detail,
       duration: Infinity,
       action: openAction,

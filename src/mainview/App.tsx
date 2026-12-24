@@ -28,6 +28,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
+import { LEAD_FAILED, LEAD_REPLIED, LEAD_SUBTITLE } from "../shared/crew-lead.ts";
 import { clampFontSizePercent, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
 import { queuedStartText } from "../shared/crew.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
@@ -623,13 +624,22 @@ function AppInner() {
    *  pipelineId branch inline. Stable identity — passed to `Column`/
    *  `TaskCard`, both memoized (see the `useCallback` block comment further
    *  down). */
+  const [chatRequest, setChatRequest] = useState(0);
   const openTask = useCallback((t: Task) => {
     if (t.pipelineId) {
       openPipelineRun(t.id);
       return;
     }
+    // An orchestrator has no panel: its chat is on the project's screen.
+    if (t.crewLeadOf) {
+      navigate({ kind: "project", crewId: t.crewLeadOf }, () => {
+        setSelected(null);
+        setChatRequest((n) => n + 1);
+      });
+      return;
+    }
     setSelected(t);
-  }, [openPipelineRun]);
+  }, [navigate, openPipelineRun]);
   /** The card's amber "waiting on you" button (`TaskCard`'s
    *  `onOpenAttention` — its only caller): a pipeline PARENT lands on its
    *  run view plus the step that needs the user (`openPipelineAttention`),
@@ -1167,6 +1177,26 @@ function AppInner() {
     prevMarkSeenIdRef.current = currentId;
   }, [selected?.id, bumpReadStateGen, mergeTaskFields]);
 
+  // The orchestrator whose chat is on the screen. It counts as an open task: no toast for it, and what it wrote is seen, both
+  // when its chat opens and when it closes.
+  const [shownLead, setShownLead] = useState<string | null>(null);
+  const shownLeadRef = useRef<string | null>(null);
+  shownLeadRef.current = shownLead;
+  useEffect(() => {
+    if (!shownLead) return;
+    dismissTaskToast(shownLead);
+    const seen = () => {
+      const gen = bumpReadStateGen(shownLead);
+      api.markTaskSeen(shownLead).then((updated) => {
+        if (readStateGen.current.get(shownLead) === gen) mergeTaskFields(updated.id, { unread: updated.unread });
+      }).catch(() => {
+        // The dot stays until the chat opens again.
+      });
+    };
+    seen();
+    return seen;
+  }, [shownLead, bumpReadStateGen, mergeTaskFields]);
+
   // `panelMounted` follows `selected !== null` on open but lags by the
   // RunPanel's exit animation on close, so the Toaster doesn't snap back to
   // the right edge (and slide under the receding panel) for ~250ms.
@@ -1268,7 +1298,7 @@ function AppInner() {
   const readPresence = useCallback((): PresenceReport => {
     const v = viewRef.current;
     if (v.kind === "pipeline-run") return { focused: document.hasFocus(), selectedTaskId: v.taskId, view: "pipeline" };
-    const id = selectedIdRef.current;
+    const id = selectedIdRef.current ?? shownLeadRef.current;
     return { focused: document.hasFocus(), selectedTaskId: id, view: id ? "run-panel" : null };
   }, []);
   useEffect(() => {
@@ -1292,7 +1322,7 @@ function AppInner() {
   }, [readPresence]);
   useEffect(() => {
     presenceReporterRef.current?.update(readPresence());
-  }, [selected?.id, runViewTaskId, readPresence]);
+  }, [selected?.id, runViewTaskId, shownLead, readPresence]);
 
   // Escape returns a full-page view (pipelines list / pipeline run view) to
   // the project screen (D5, `docs/plans/pipelines.md`) — only when no dialog/popover/
@@ -1555,6 +1585,7 @@ function AppInner() {
       // block the user is literally watching happen on the canvas).
       const viewingTask = (id: string) =>
         id === selectedIdRef.current
+        || id === shownLeadRef.current
         || (viewRef.current.kind === "pipeline-run" && viewRef.current.taskId === id);
       const isSelected = viewingTask(ev.taskId);
       const isFocused = document.hasFocus();
@@ -1562,7 +1593,8 @@ function AppInner() {
       // a short id slice if the row hasn't been polled in yet.
       const task = tasksRef.current.find((t) => t.id === ev.taskId);
       const title = task?.title || `Task ${ev.taskId.slice(0, 7)}`;
-      const subtitle = task?.agent;
+      const lead = task?.crewLeadOf != null;
+      const subtitle = lead ? LEAD_SUBTITLE : task?.agent;
       const onOpen = () => {
         const fresh = tasksRef.current.find((t) => t.id === ev.taskId);
         // `openTask` routes a pipeline PARENT task to its full-page run view
@@ -1705,7 +1737,7 @@ function AppInner() {
           // (`harness-swap` / `harness-exhausted`) from reading as "Task failed".
           const toastKind = runStatusToastKind(ev);
           if (toastKind === "success") {
-            toastSuccess({ taskId: ev.taskId, title, subtitle, isSelected, isFocused, onOpen });
+            toastSuccess({ taskId: ev.taskId, title, subtitle, isSelected, isFocused, onOpen, ...(lead ? { heading: LEAD_REPLIED } : {}) });
           } else if (toastKind === "error") {
             toastError({
               taskId: ev.taskId,
@@ -1715,6 +1747,7 @@ function AppInner() {
               isFocused,
               onOpen,
               reason: ev.status === "orphaned" ? "agetor restarted while running" : undefined,
+              ...(lead ? { heading: LEAD_FAILED } : {}),
             });
           }
         }
@@ -2107,7 +2140,8 @@ function AppInner() {
   const { crews, loaded: crewsLoaded, error: crewsError } = useCrews();
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const openCrew = crewToOpen(crews, home.crewId);
-  const activity = useMemo(() => crewActivity(tasks), [tasks]);
+  const activity = useMemo(() => crewActivity(tasks, shownLead), [tasks, shownLead]);
+  const openLead = useMemo(() => tasks.find((t) => openCrew !== null && t.crewLeadOf === openCrew.id) ?? null, [tasks, openCrew]);
   const openProject = useCallback((crewId: string | null) => navigate({ kind: "project", crewId }), [navigate]);
   const openPipelinesPage = useCallback(() => {
     navigate({ kind: "pipelines", pipelineId: null, editing: false });
@@ -3015,6 +3049,18 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       harnesses={harnesses}
                       agentStatuses={agents}
                       homeDir={homeDir}
+                      chat={{
+                        lead: openLead,
+                        active: selected === null,
+                        stickyUserMessages,
+                        agentModels,
+                        harnessModels,
+                        onRefreshModels,
+                        onTaskFieldsChanged: mergeTaskFields,
+                        onOpenSettingsHarnesses: openSettingsHarnesses,
+                      }}
+                      chatRequest={chatRequest}
+                      onChatShown={setShownLead}
                       onGone={() => navigate({ kind: "project" })}
                     />
                   ) : fullGuide ? (

@@ -84,6 +84,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
+  for (const crew of await client.listCrews()) await client.deleteCrew(crew.id);
   for (const task of await client.listTasks()) await client.deleteTask(task.id).catch(() => {});
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
@@ -207,4 +208,23 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a start over the limit says it waits, and canc
   expect(lines.join("\n")).toContain("no longer waits");
   expect((await client.getTask(waiting.id)).crewQueuedAt).toBeNull();
   db.run(`UPDATE tasks SET "column" = 'ready' WHERE id = ?`, [busy.id]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator is written to and read from the command line", async () => {
+  await cmdProjects(["add", "Shop", "--folder", api], flags());
+  await expect(cmdProjects(["chat", "shop"], flags())).rejects.toThrow(/nothing was said in "Shop" yet/);
+  await expect(cmdProjects(["say", "shop"], flags())).rejects.toThrow(/usage: agetor projects say/);
+
+  await cmdProjects(["say", "shop", "How", "is", "it", "going?"], flags({ json: true }));
+  const sent = json.at(-1) as { taskId: string };
+  const [crew] = await client.listCrews();
+  const lead = await client.getTask(sent.taskId);
+  expect(lead).toMatchObject({ crewLeadOf: crew!.id, prompt: "How is it going?" });
+
+  lines = [];
+  await cmdProjects(["say", "shop", "And", "the", "tests?"], flags());
+  expect(lines[0]).toContain("sent to the orchestrator of Shop");
+  expect(lines[1]).toContain(`agetor projects chat ${crew!.id.slice(0, 8)}`);
+  // The same task goes on, and it is in no list of tasks.
+  expect((await client.listTasks()).filter((t) => t.crewLeadOf === crew!.id)).toHaveLength(1);
 });

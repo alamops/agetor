@@ -8,9 +8,13 @@ import { usageError } from "../usage.ts";
 import { cmdFolders } from "./folders.ts";
 import { parseRepoSpec } from "./add.ts";
 import { labeledLines } from "./bundle.ts";
+import { cmdLogs } from "./logs.ts";
+import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
+import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { matchCrewRef, type Crew, type CrewPatch } from "../../shared/crew.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
+import { appendReferences } from "../../shared/refs.ts";
 import { escapeControlChars } from "../../shared/terminal-text.ts";
 
 /** Whether an argument is written as a path, so `add .` and `rm ~/shop` still
@@ -79,6 +83,32 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       out(`${c.green("✓")} updated project ${c.bold(safe(updated.name))}`);
       return;
     }
+    case "say": {
+      const { refPaths, rest } = splitRefFlags(args.slice(1));
+      const message = rest.slice(1).join(" ").trim();
+      if (!rest[0] || (!message && refPaths.length === 0)) throw usageError("projects say");
+      const client = await getClient(flags);
+      const crew = await resolveCrew(client, rest[0]);
+      const refs = resolveRefs(refPaths);
+      warnMissingRefs(refs);
+      const sent = await client.sendCrewMessage(crew.id, refs.length > 0 ? appendReferences(message, refs) : message);
+      if (flags.json) return printJson(sent);
+      if (sent.unresolvedRefs?.length) {
+        const extensionNames = await discoveredExtensionNames(client, await client.getTask(sent.taskId));
+        warnUnresolvedRefs(filterUnresolvedRefs(sent.unresolvedRefs, { extensionNames }));
+      }
+      out(`${c.green("→")} sent to the orchestrator of ${c.bold(safe(crew.name))}`);
+      out(c.dim(`  read the answer: agetor projects chat ${crew.id.slice(0, 8)}`));
+      return;
+    }
+    case "chat": {
+      if (!ref || ref.startsWith("-")) throw usageError("projects chat");
+      const client = await getClient(flags);
+      const crew = await resolveCrew(client, ref);
+      const lead = (await client.listTasks()).find((task) => task.crewLeadOf === crew.id);
+      if (!lead) throw new Error(`nothing was said in "${safe(crew.name)}" yet: agetor projects say ${crew.id.slice(0, 8)} <message>`);
+      return cmdLogs([lead.id, ...args.slice(2)], flags);
+    }
     case "archive":
     case "unarchive": {
       if (!ref) throw usageError("projects");
@@ -109,7 +139,7 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       return;
     }
     default:
-      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | add | edit | archive | unarchive | rm)`);
+      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | add | edit | archive | unarchive | rm)`);
   }
 }
 

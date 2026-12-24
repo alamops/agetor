@@ -22,6 +22,7 @@
 // `diff-selection.ts`.
 import { REFS_HEADING } from "./refs.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "./agent-profile.ts";
+import { PROJECT_BRIEF_TAG } from "./crew-lead.ts";
 import { HANDOFF_REMINDER_MARKER, isHandoffReminderMarker } from "./pipeline.ts";
 import { isHarnessStackContinuation, stripHarnessStackContinuation } from "./harness-stack.ts";
 
@@ -1207,6 +1208,10 @@ function segmentPlainLines(segments: readonly MessageSegment[]): PlainLine[] {
     }
     if (seg.name === AGENT_INSTRUCTIONS_TAG) {
       lines.push({ label: "agent›", text: seg.body.trim(), tone: "tag" });
+      continue;
+    }
+    if (seg.name === PROJECT_BRIEF_TAG) {
+      lines.push({ label: "brief›", text: seg.body.trim(), tone: "tag" });
       continue;
     }
     lines.push({ label: `${seg.name}${seg.attrs ? ` ${seg.attrs}` : ""}›`, text: seg.body.trim(), tone: "tag" });

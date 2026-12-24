@@ -94,7 +94,8 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { isCrewLeadKind, withProjectBrief } from "../shared/crew-lead.ts";
+import { crewFileScopes, isCrewLeadKind, withProjectBrief } from "../shared/crew-lead.ts";
+import { splitNamedScopePath } from "../shared/file-scope.ts";
 import { delegationChannelFor, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
 import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
 import {
@@ -3364,7 +3365,7 @@ async function startTaskInner(
   // task text, whose `@` tokens must not make the core resolve paths.
   const { text: expandedPrompt, unresolved: unresolvedRefs } = task.helperOfTaskId
     ? { text: task.prompt, unresolved: [] as string[] }
-    : await expandAtReferencesDetailedAsync(task.prompt, prepared.cwd, resolveAtPathsInTaskDir);
+    : await expandAtReferencesDetailedAsync(task.prompt, prepared.cwd, await atPathResolver(task));
   // Budget-check the fully expanded + reffed prompt against what the RAW
   // (pre-expansion) prompt would already have needed. Expansion can turn a
   // handful of short `@tokens` into long absolute paths and push a prompt
@@ -10385,7 +10386,7 @@ async function sendInputInner(
   // Resolved through the disclaimed task-dir helper (D25), same as `startTask`.
   const expanded = verbatim
     ? { text: line, unresolved: [] }
-    : await expandAtReferencesDetailedAsync(line, cwdTask.worktreePath ?? cwdTask.workdir, resolveAtPathsInTaskDir);
+    : await expandAtReferencesDetailedAsync(line, cwdTask.worktreePath ?? cwdTask.workdir, await atPathResolver(cwdTask));
   line = expanded.text;
   const unresolvedRefs = expanded.unresolved;
 
@@ -11789,6 +11790,24 @@ export async function findLastSessionIdForHarness(taskId: string, column: Sessio
   // pure `handoffSessionWins` / `sessionFromRuns` and shared with the
   // manual-move path in `harness-failover.ts`, so the two cannot drift.
   return await findSessionIdForHarness(taskId, column, harnessId);
+}
+
+/** How the `@` paths of a message to `task` are looked up: in its own directory, or, for a project's orchestrator, in the
+ *  folder of the project a path starts with ({@link crewFileScopes}). */
+async function atPathResolver(task: Task): Promise<typeof resolveAtPathsInTaskDir> {
+  if (!task.crewLeadOf) return resolveAtPathsInTaskDir;
+  const scopes = crewFileScopes((await crews.get(task.crewLeadOf))?.folders ?? []);
+  return async (_cwd, items) => {
+    const out: (string | null)[] = items.map(() => null);
+    const named = items.map((item) => splitNamedScopePath(scopes, item.rel));
+    for (const scope of scopes) {
+      const mine = named.flatMap((n, i) => (n?.scope === scope && n.path ? [{ i, rel: n.path, isDir: items[i]!.isDir }] : []));
+      if (mine.length === 0) continue;
+      const found = await resolveAtPathsInTaskDir(scope.dir, mine);
+      mine.forEach((m, k) => (out[m.i] = found[k] ?? null));
+    }
+    return out;
+  };
 }
 
 /** Whether the next message of `task` continues a conversation its current harness still has. Only for the kinds that can

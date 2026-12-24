@@ -50,9 +50,10 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
 });
 
-const TASKS: Record<string, { title: string; agent?: string; pipelineName?: string }> = {
+const TASKS: Record<string, { title: string; agent?: string; pipelineName?: string; lead?: boolean }> = {
   t1: { title: "Fix bug", agent: "claude-code" },
   bare: { title: "No agent" },
+  lead: { title: "Storefront", agent: "claude-code", lead: true },
   p1: { title: "Ship it", pipelineName: "Pipe" },
   s1: { title: "Pipe · Review", agent: "codex" },
   s2: { title: "Unprefixed step", agent: "codex" },
@@ -124,6 +125,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run-status", () => {
     expect(rs("succeeded")).toEqual({
       title: "Task succeeded", body: "Fix bug · claude-code", taskId: "t1", kind: "succeeded",
     });
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a project's orchestrator replies, it does not succeed", () => {
+    expect(rs("succeeded", { taskId: "lead" })).toMatchObject({ title: "New reply", body: "Storefront · Orchestrator", kind: "succeeded" });
+    expect(rs("failed", { taskId: "lead" })).toMatchObject({ title: "No reply: the run failed", body: "Storefront · Orchestrator", kind: "failed" });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("failed → Task failed", () => {

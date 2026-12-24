@@ -7,7 +7,7 @@ import { useFontSize } from "@/components/font-size-provider";
 import type { NewTaskFocusRequest } from "@/components/kanban/NewTaskForm";
 import { ResizeHandle } from "@/components/ui/resize-handle";
 import { queuePlaces, TASK_GROUPS } from "@/lib/crews";
-import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
+import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut, PROJECT_CHAT_SELECTOR } from "@/lib/find-shortcut";
 import { readCollapsed, TASKS_PANEL_COLLAPSED_KEY, writeCollapsed } from "@/lib/panel-collapse";
 import {
   clampTasksPanelWidth,
@@ -132,13 +132,14 @@ export function ProjectTasks(props: Props) {
     if (newTaskRequest) openNewTask(newTaskRequest);
   }, [newTaskRequest, openNewTask]);
 
-  // Cmd/Ctrl+F: an open task owns it, and so does any layer above.
+  // Cmd/Ctrl+F: an open task owns it, the chat does from within, and so does any layer above.
   const taskOpen = selectedTaskId !== null;
   useEffect(() => {
     if (taskOpen) return;
     const isMac = isMacPlatform();
     const onKey = (e: KeyboardEvent) => {
       if (!isFindShortcut(e, isMac) || document.querySelector(FIND_SHORTCUT_BLOCKING_LAYERS)) return;
+      if ((e.target as Element | null)?.closest?.(PROJECT_CHAT_SELECTOR)) return;
       e.preventDefault();
       setPanel(false);
       setNewTaskIn(undefined);

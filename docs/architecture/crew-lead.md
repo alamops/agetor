@@ -2,16 +2,17 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plan is [crew-stage-3-build.md](../plans/crew-stage-3-build.md).
 
-**What exists so far:** its session, its brief, three tools that read, and the route that takes a message. It starts no tasks yet, and the project screen has no chat yet.
+**What exists so far:** its session, its brief, three tools that read, and its chat in the app and on the command line. It starts no tasks yet.
 
 | File | What it holds |
 |---|---|
-| `src/shared/crew-lead.ts` | the tools' names and descriptions, the kinds that can lead, the brief's tag |
-| `src/bun/crew/lead.ts` | `messageLead`, `followCrewChange`, `deleteLead` |
+| `src/shared/crew-lead.ts` | the tools' names and descriptions, the kinds that can lead, the brief's tag, the names `@` knows the folders by |
+| `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteLead` |
 | `src/bun/crew/lead-brief.ts` | `composeBrief`, `describeSetup`, the MCP instructions |
 | `src/bun/crew/lead-tools.ts` | the tools behind `/mcp/project/:leadTaskId` |
 | `src/bun/agent-mcp.ts` | the JSON-RPC half, shared with a pipeline step's tools |
 | `src/bun/pipeline-mcp.ts`, `pipeline-mcp-registration.ts` | its token, and how a launch registers its server |
+| `src/mainview/components/projects/ProjectConversation.tsx` | the Conversation tab; the chat itself is `ProjectChat` in `RunPanel.tsx` |
 | `src/bun/migrations/111_crew_lead.sql` | `tasks.crew_lead_of`, with one lead per project |
 
 ## It is a hidden task
@@ -27,11 +28,25 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 
 `POST /crews/:id/messages` takes `{text, agent?, model?, effort?, typed?}` and answers `{taskId, runId, pending?}`.
 
-- **The first message makes the lead.** `agent`, `model` and `effort` choose who leads; without them it is Claude Code, else the first harness that is on and can lead. They are read until it has run. After that another harness answers 409, and its model and effort are changed with `PATCH /tasks/:id`, as for any task.
+- **The first message makes the lead**, unless `POST /crews/:id/lead` has. That route takes `{agent?, model?, effort?}` and answers the task. The app calls it when the chat opens, because the draft in the box and what is picked beside it are kept on the task. The answer to a project with no harness that can lead is `400 {code: "no-lead-harness"}`.
+- **`agent`, `model` and `effort` choose who leads**, on both routes. Without them it is Claude Code, else the first harness that is on and can lead. Another harness starts from its own default model and effort, and another model from its default effort. They can be chosen until it has run. After that another harness answers 409, and its model and effort are changed with `PATCH /tasks/:id`, as for any task.
 - **One message at a time for each project** (`oneAtATime`), so two first messages can't make two leads. The unique index is the last word.
 - **A message continues the session** when the lead has one on its harness, or has a live run. Otherwise it starts one (`startTask`), with the brief in front. So a first run that never got a session doesn't leave a chat without its brief.
 - `POST /runs/:id/input` on one of its runs goes the same way.
 - An archived project takes no messages.
+- **`@` paths** name a file as `@<folder>/<path>`, where `<folder>` is the name `crewFileScopes` gives each of the project's folders (the folder's own name, with a number when two are alike). `atPathResolver` in `orchestrator.ts` looks each one up in its folder, because the lead's own directory is empty.
+
+## The chat
+
+The Conversation tab of a project is the lead's transcript and send box. `ProjectChat` is `RunPanelBody` with its `chat` prop, so cards, steering, queued messages, quoting, dictation, drafts and history are the task panel's own. [run-panel.md](run-panel.md#a-projects-chat) says what it leaves out.
+
+- **Above the transcript** (`ProjectChatBar`): the harness, which is fixed once it has run, the model and the effort, what the lead is doing, Stop, and the search.
+- **The brief** in front of the first message is folded away in the chat, as an Agent's instructions are, is a `brief›` line in `agetor logs`, and is left out of the message history.
+- **Reading it is seeing it.** While the tab is open, the lead counts as the open task (`shownLead` in `App.tsx`): no toast and no notification for a reply, and its unread mark is cleared when the chat opens and when it closes.
+- **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
+- **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
+
+On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor answer <id>` answers a question it asks.
 
 ## The brief
 
@@ -76,4 +91,4 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `e2e/project-chat.spec.ts` uses the chat in the app.

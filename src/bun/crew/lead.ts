@@ -8,13 +8,14 @@ import { mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Crew } from "../../shared/crew.ts";
 import { CREW_LEAD_MODE, isCrewLeadKind } from "../../shared/crew-lead.ts";
-import type { Task } from "../../shared/types.ts";
+import { DEFAULT_MODEL, type Task } from "../../shared/types.ts";
 import { TRUST_SOURCE_RAN_HERE } from "../claude-trust.ts";
 import { crews, harnesses, runs, tasks, trust } from "../db-async.ts";
 import { dataDir } from "../db-path.ts";
 import {
   archiveTask,
   createTask,
+  defaultEffortFor,
   deleteTask,
   hasSessionToContinue,
   isTaskRunLive,
@@ -24,23 +25,25 @@ import {
   unarchiveTask,
 } from "../orchestrator.ts";
 
-export interface LeadMessage {
-  text: string;
-  /** Which harness leads the project, with which model and effort. Read only while it has never run. */
+/** Which harness leads a project, with which model and effort. Free to choose until it has run. */
+export interface LeadChoice {
   agent?: string;
   model?: string;
   effort?: string | null;
+}
+
+export interface LeadMessage extends LeadChoice {
+  text: string;
   /** The person typed it in the app or on the phone. */
   typed?: boolean;
 }
 
-export type LeadMessageResult =
-  | { ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }
-  | { ok: false; status: 400 | 404 | 409; error: string; code?: string };
+export type LeadRefusal = { ok: false; status: 400 | 404 | 409; error: string; code?: string };
+export type LeadMessageResult = { ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] } | LeadRefusal;
 
-const refused = (status: 400 | 404 | 409, error: string, code?: string): LeadMessageResult => ({ ok: false, status, error, ...(code ? { code } : {}) });
+const refused = (status: 400 | 404 | 409, error: string, code?: string): LeadRefusal => ({ ok: false, status, error, ...(code ? { code } : {}) });
 
-/** One message at a time for each project, so two first ones can't both make its orchestrator. */
+/** One write at a time for each project, so two first ones can't both make its orchestrator. */
 const locks = new Map<string, Promise<unknown>>();
 
 function oneAtATime<T>(crewId: string, run: () => Promise<T>): Promise<T> {
@@ -68,7 +71,7 @@ async function cannotLead(agent: string): Promise<string | null> {
   return isCrewLeadKind(harness.kind) ? null : `${harness.label} can't lead a project yet: choose Claude Code or Codex`;
 }
 
-async function createLead(crew: Crew, message: LeadMessage): Promise<{ task: Task } | { error: string }> {
+async function createLead(crew: Crew, message: LeadChoice & { text?: string }): Promise<{ task: Task } | { error: string }> {
   const agent = message.agent ?? (await defaultHarness());
   if (!agent) return { error: "turn on Claude Code or Codex in Settings: one of them has to lead the project" };
   const problem = await cannotLead(agent);
@@ -80,7 +83,7 @@ async function createLead(crew: Crew, message: LeadMessage): Promise<{ task: Tas
   return createTask(
     {
       title: crew.name,
-      prompt: message.text,
+      prompt: message.text ?? "",
       workdir: folder,
       isolation: "none",
       agent,
@@ -93,19 +96,41 @@ async function createLead(crew: Crew, message: LeadMessage): Promise<{ task: Tas
 }
 
 /** What the message asks to change on an orchestrator that exists. Free until it has run; from then on it keeps its harness. */
-async function applyChoice(lead: Task, message: LeadMessage): Promise<LeadMessageResult | null> {
-  const patch: Partial<Pick<Task, "agent" | "model" | "effort">> = {};
-  if (message.agent !== undefined && message.agent !== lead.agent) patch.agent = message.agent;
-  if (message.model !== undefined && message.model !== lead.model) patch.model = message.model;
-  if (message.effort !== undefined && message.effort !== lead.effort) patch.effort = message.effort;
-  if (Object.keys(patch).length === 0) return null;
+async function applyChoice(lead: Task, choice: LeadChoice): Promise<LeadRefusal | null> {
+  const moves = choice.agent !== undefined && choice.agent !== lead.agent;
+  const agent = moves ? choice.agent! : lead.agent;
+  const next = { agent, model: lead.model, effort: lead.effort, speed: lead.speed };
+  const kind = moves || choice.model !== undefined ? (await harnesses.getByIdOrKind(agent))?.kind : undefined;
+  // The ids of one harness mean nothing to another: it starts from its own defaults.
+  if (moves && kind) Object.assign(next, { model: DEFAULT_MODEL[kind], speed: "off" });
+  if (choice.model !== undefined) next.model = choice.model;
+  if (choice.effort !== undefined) next.effort = choice.effort;
+  else if (kind && next.model && (moves || next.model !== lead.model)) next.effort = defaultEffortFor(kind, next.model, agent);
+  if (!moves && next.model === lead.model && next.effort === lead.effort) return null;
   if ((await runs.latestForTask(lead.id)) !== null) {
     return refused(409, "this orchestrator has started already: its harness stays, and its model and effort are changed on its task", "lead-started");
   }
-  const problem = patch.agent ? await cannotLead(patch.agent) : null;
+  const problem = moves ? await cannotLead(agent) : null;
   if (problem) return refused(400, problem);
-  await tasks.update(lead.id, patch);
+  await tasks.update(lead.id, next);
   return null;
+}
+
+/** The orchestrator of a project, made now when it has none yet, with `choice` applied. The chat needs it before the first
+ *  message, for the draft in the box and what is picked beside it. */
+export function openLead(crewId: string, choice: LeadChoice): Promise<{ ok: true; task: Task } | LeadRefusal> {
+  return oneAtATime(crewId, async () => {
+    const crew = await crews.get(crewId);
+    if (!crew) return refused(404, "project not found");
+    const lead = await tasks.leadOf(crewId);
+    if (lead) {
+      const problem = await applyChoice(lead, choice);
+      return problem ?? { ok: true, task: (await tasks.get(lead.id))! };
+    }
+    if (crew.archivedAt !== null) return refused(409, `project "${crew.name}" is archived`, "archived");
+    const made = await createLead(crew, choice);
+    return "error" in made ? refused(400, made.error, "no-lead-harness") : { ok: true, task: made.task };
+  });
 }
 
 /**

@@ -1,5 +1,4 @@
-import { useId, useState } from "react";
-import { MessagesSquare } from "lucide-react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
@@ -8,8 +7,10 @@ import { Notice } from "@/components/ui/notice";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
 import { deleteCrew, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
+import { cn } from "@/lib/utils";
 import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
+import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { ProjectFields } from "./ProjectFields";
 
 type Tab = "chat" | "setup" | "settings";
@@ -19,15 +20,30 @@ interface Props {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
+  /** What the conversation needs from the app. */
+  chat: Omit<ProjectConversationProps, "crew" | "onOpenSetup" | "agents" | "harnesses" | "homeDir">;
+  /** Raised to bring the conversation up, from a notification for one. */
+  chatRequest: number;
+  /** The orchestrator whose chat is on the screen, null when none is. */
+  onChatShown: (leadId: string | null) => void;
   /** It was deleted: there is nothing left to show here. */
   onGone: () => void;
 }
 
 /** The middle of the project screen. Mount it under `key={crew.id}`: the tab
  *  and the unsaved edits belong to one project. */
-export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, onGone }: Props) {
+export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, chatRequest, onChatShown, onGone }: Props) {
   const tabsId = useId();
-  const [tab, setTab] = useState<Tab>("setup");
+  const [tab, setTab] = useState<Tab>("chat");
+  useEffect(() => setTab("chat"), [chatRequest]);
+  const openSetup = useCallback(() => setTab("setup"), []);
+  const { lead } = chat;
+  const shownLead = tab === "chat" ? lead?.id ?? null : null;
+  useEffect(() => {
+    onChatShown(shownLead);
+    return () => onChatShown(null);
+  }, [shownLead, onChatShown]);
+  const asks = (lead?.pendingInteractionCount ?? 0) > 0;
   const { value, change, saving, error } = useCrewEditor(crew);
   return (
     <section aria-label={crew.name} className="flex min-w-0 flex-1 flex-col">
@@ -46,30 +62,34 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, onGone }:
           aria-label="Project"
           className="-ml-2 py-2"
           items={[
-            { value: "chat", label: "Conversation" },
+            {
+              value: "chat",
+              label: "Conversation",
+              badge: tab !== "chat" && (asks || lead?.unread) ? (
+                <span role="img" aria-label={asks ? "Waits for you" : "New reply"} className={cn("inline-block size-2 rounded-full", asks ? "bg-warning" : "bg-info")} />
+              ) : undefined,
+            },
             { value: "setup", label: "Setup" },
             { value: "settings", label: "Settings" },
           ]}
         />
       </header>
+      {error && tab === "chat" && <Notice tone="danger" className="mx-5 mt-3" data-testid="project-save-error">Not saved: {error}</Notice>}
+      {tab === "chat" ? (
+        <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
+          <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />
+        </TabPanel>
+      ) : (
       <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
         <div className="mx-auto max-w-2xl space-y-4">
           {error && <Notice tone="danger" data-testid="project-save-error">Not saved: {error}</Notice>}
-          {tab === "chat" && (
-            <div className="flex flex-col items-center gap-2 px-6 py-16 text-center">
-              <MessagesSquare className="size-6 text-muted-foreground" aria-hidden />
-              <p className="text-sm font-medium">The orchestrator isn't here yet</p>
-              <p className="max-w-sm text-xs text-muted-foreground">
-                This is where you will talk to it. Until then, start tasks with New task in the Tasks panel.
-              </p>
-            </div>
-          )}
           {tab === "setup" && (
             <ProjectFields idPrefix="project" value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
           )}
           {tab === "settings" && <ProjectSettings crew={value} onLimit={(maxParallel) => change({ maxParallel })} onArchive={(archived) => change({ archived })} onGone={onGone} />}
         </div>
       </TabPanel>
+      )}
     </section>
   );
 }
