@@ -56,6 +56,7 @@ export function PipelinesPage({ onOpenEditor, onBack, onImported }: PipelinesPag
       await api.createPipeline({
         name,
         description: pipeline.description,
+        purpose: pipeline.purpose,
         graph: pipeline.graph,
         maxSteps: pipeline.maxSteps,
       });
@@ -172,6 +173,11 @@ export function PipelinesPage({ onOpenEditor, onBack, onImported }: PipelinesPag
                   </button>
                   {pipeline.description && (
                     <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">{pipeline.description}</p>
+                  )}
+                  {pipeline.purpose && (
+                    <p data-testid="pipelines-purpose" className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                      What it's for: {pipeline.purpose}
+                    </p>
                   )}
                   <p className="mt-1 text-xs text-muted-foreground">
                     {pipeline.graph.steps.length} step{pipeline.graph.steps.length === 1 ? "" : "s"} · Used by{" "}

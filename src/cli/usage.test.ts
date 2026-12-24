@@ -91,7 +91,7 @@ test("pipeline: 'pipelines' aliases to 'pipeline', with export/import subcommand
   expect(canonical("pipelines")).toBe("pipeline");
   expect(USAGE["pipeline"]).toBeDefined();
   expect(USAGE["pipeline"]!.split("\n", 1)[0]).toBe(
-    "usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>",
+    "usage: agetor pipeline <ls | show <ref> | edit <ref> --purpose <text> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>",
   );
   expect(helpFor("pipelines", "export")).toBe(USAGE["pipeline export"]);
   expect(helpFor("pipeline", "import")).toBe(USAGE["pipeline import"]);

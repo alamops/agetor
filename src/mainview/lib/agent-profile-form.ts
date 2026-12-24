@@ -5,15 +5,17 @@
 export interface AgentProfileTextDraft {
   name: string;
   instructions: string;
+  purpose: string;
   skills: string[];
 }
 
 /** Whether the form's text fields differ from the values it opened with.
- *  Name and instructions compare exactly (no trimming — a stray space is an
+ *  Name, instructions and purpose compare exactly (no trimming — a stray space is an
  *  edit); skills compare element-wise in order. */
 export function agentProfileTextDirty(draft: AgentProfileTextDraft, baseline: AgentProfileTextDraft): boolean {
   if (draft.name !== baseline.name) return true;
   if (draft.instructions !== baseline.instructions) return true;
+  if (draft.purpose !== baseline.purpose) return true;
   if (draft.skills.length !== baseline.skills.length) return true;
   return draft.skills.some((skill, i) => skill !== baseline.skills[i]);
 }

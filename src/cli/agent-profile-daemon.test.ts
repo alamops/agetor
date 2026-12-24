@@ -72,6 +72,7 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
 });
 
 const { cmdAgentProfile } = await import("./commands/agent-profile.ts");
+const { cmdPipeline } = await import("./commands/pipeline.ts");
 const { cmdAdd } = await import("./commands/add.ts");
 const { cmdShow } = await import("./commands/show.ts");
 
@@ -360,4 +361,24 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: field flags like --harness are reje
   await expect(
     cmdAgentProfile(["duplicate", dupSourceId, "--harness", "codex"], flags()),
   ).rejects.toThrow(/does not accept/);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("--purpose: set and cleared on a profile and a pipeline, and shown by both", async () => {
+  await cmdAgentProfile(["add", "Fixer", "--harness", "claude-code", "--model", CURATED_CLAUDE_MODEL, "--purpose", "Small bugs."], flags());
+  reset();
+  await cmdAgentProfile(["show", "Fixer"], flags());
+  expect(outputs.join("\n")).toContain("what it's for: Small bugs.");
+  await cmdAgentProfile(["edit", "Fixer", "--purpose", ""], flags({ json: true }));
+  expect((jsonOutputs[0] as AgentProfile).purpose).toBe("");
+
+  await currentClient!.createPipeline({
+    name: "Ship",
+    graph: { steps: [], edges: [], startStepId: null },
+  });
+  await cmdPipeline(["edit", "Ship", "--purpose", "Risky work.\nNot small fixes."], flags());
+  reset();
+  await cmdPipeline(["show", "Ship"], flags());
+  expect(outputs.join("\n")).toContain("what it's for:\n    Risky work.\n    Not small fixes.");
+  await expect(cmdPipeline(["edit", "Ship"], flags())).rejects.toThrow("agetor pipeline edit <ref> --purpose <text>");
+  await expect(cmdPipeline(["edit", "Ship", "--name", "x"], flags())).rejects.toThrow("usage");
 });

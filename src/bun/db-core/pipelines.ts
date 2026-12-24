@@ -10,6 +10,7 @@ export type PipelineRow = {
   name: string;
   name_key: string;
   description: string;
+  purpose: string;
   graph: string;
   max_steps: number;
   created_at: number;
@@ -73,6 +74,7 @@ export const toPipeline = (r: PipelineRow): Pipeline => ({
   id: r.id,
   name: r.name,
   description: r.description,
+  purpose: r.purpose,
   graph: parsePipelineGraph(r.graph),
   maxSteps: r.max_steps,
   createdAt: r.created_at,
@@ -98,6 +100,15 @@ export const validatePipelineNameAndDescription = (name: string, description: st
     throw new Error(`pipeline description must be ${PIPELINE_LIMITS.description} characters or fewer`);
   }
   return { name: trimmed, nameKey: trimmed.toLowerCase() };
+};
+
+/** A pipeline's `purpose` as it is stored: trimmed, within its limit. */
+export const validatePipelinePurpose = (raw: string): string => {
+  const purpose = raw.trim();
+  if (purpose.length > PIPELINE_LIMITS.purpose) {
+    throw new Error(`what a pipeline is for must be ${PIPELINE_LIMITS.purpose} characters or fewer`);
+  }
+  return purpose;
 };
 
 /** Resolve a requested `maxSteps`: absent (`undefined`) defaults to
@@ -159,14 +170,15 @@ export function makePipelines(conn: Database) {
       if (!validated.ok) throw new Error(validated.error);
 
       const maxSteps = resolveMaxSteps(input.maxSteps);
+      const purpose = validatePipelinePurpose(input.purpose ?? "");
       const id = randomUUID();
       const now = Date.now();
       try {
         conn.run(
           `INSERT INTO pipelines
-           (id, name, name_key, description, graph, max_steps, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [id, name, nameKey, description, JSON.stringify(validated.graph), maxSteps, now, now],
+           (id, name, name_key, description, purpose, graph, max_steps, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [id, name, nameKey, description, purpose, JSON.stringify(validated.graph), maxSteps, now, now],
         );
       } catch (e) {
         if (isUniqueConstraintError(e)) throw new PipelineNameError(name);
@@ -190,13 +202,14 @@ export function makePipelines(conn: Database) {
       if (!validated.ok) throw new Error(validated.error);
 
       const maxSteps = patch.maxSteps !== undefined ? resolveMaxSteps(patch.maxSteps) : current.maxSteps;
+      const purpose = patch.purpose !== undefined ? validatePipelinePurpose(patch.purpose) : current.purpose ?? "";
 
       try {
         conn.run(
           `UPDATE pipelines SET
-           name = ?, name_key = ?, description = ?, graph = ?, max_steps = ?, updated_at = ?
+           name = ?, name_key = ?, description = ?, purpose = ?, graph = ?, max_steps = ?, updated_at = ?
          WHERE id = ?`,
-          [name, nameKey, nextDescription, JSON.stringify(validated.graph), maxSteps, Date.now(), id],
+          [name, nameKey, nextDescription, purpose, JSON.stringify(validated.graph), maxSteps, Date.now(), id],
         );
       } catch (e) {
         if (isUniqueConstraintError(e)) throw new PipelineNameError(name);

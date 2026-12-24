@@ -428,6 +428,15 @@ export function printableLines(text: string): string[] {
   return text.split(/\r\n|\r|\n/).map((line) => escapeControlChars(expandTabs(line), true));
 }
 
+/** A labelled text for a `show` command: on the label's line when it is one
+ *  line, indented under it when it is several, "none" when it is empty. */
+export function labeledLines(label: string, text: string): string[] {
+  const lines = text.trim() ? printableLines(text.replace(/\s+$/, "")) : [];
+  const head = `  ${c.dim(`${label}:`)}`;
+  if (lines.length <= 1) return [`${head} ${lines[0] ?? c.dim("none")}`];
+  return [head, ...lines.map((line) => `    ${line}`)];
+}
+
 /** A file-sourced multi-line text (instructions, a description), indented
  *  under its item for review; nothing for empty text. */
 export function textBlockLines(label: string, text: string): string[] {
@@ -461,6 +470,7 @@ export function importPlanLines(plan: BundleImportPlan, opts: { singleNameFlag?:
       const renamed = a.renamed ? c.dim(` (was "${safe(a.sourceName)}")`) : "";
       lines.push(`  + ${c.bold(safe(a.name))}${renamed} → ${harnessText(a.harnessId, a.harnessLabel)}${resolutionNote(a)}`);
       if (a.skills.length > 0) lines.push(c.dim(`      skills: ${a.skills.map((s) => `/${safe(s)}`).join(", ")}`));
+      lines.push(...textBlockLines("what it's for", a.purpose ?? ""));
       lines.push(...textBlockLines("instructions", a.instructions));
     }
   }
@@ -470,6 +480,7 @@ export function importPlanLines(plan: BundleImportPlan, opts: { singleNameFlag?:
       const renamed = pl.renamed ? c.dim(` (was "${safe(pl.sourceName)}")`) : "";
       lines.push(`  + ${c.bold(safe(pl.name))}${renamed} ${c.dim(`— ${plural(pl.steps.length, "step")}`)}`);
       lines.push(...textBlockLines("description", pl.description));
+      lines.push(...textBlockLines("what it's for", pl.purpose ?? ""));
       for (const step of pl.steps) {
         if (!step.instructions.trim()) continue;
         lines.push(...textBlockLines(`step "${safe(step.name)}" instructions`, step.instructions));

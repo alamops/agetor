@@ -235,6 +235,8 @@ history should clean up after itself). Model:
 
 `108_crews.sql` adds `crews` and its four lists, `crew_folders`, `crew_skills`, `crew_pipelines` and `crew_agents`; the feature is [crews.md](crews.md). The lists go with their crew, and with the pipeline or Agent they point at (`ON DELETE CASCADE`). `crew_folders.path` has no foreign key to `projects`, so taking a folder off the saved list changes no project. Additive, with no change to `tasks` and no revision trigger.
 
+`109_purpose.sql` adds `purpose TEXT NOT NULL DEFAULT ''` to `pipelines` and `agent_profiles`: "What it's for" ([crews.md](crews.md)). Additive. An older Agetor ignores the column and keeps its text, because its statements name their columns.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

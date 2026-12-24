@@ -1348,6 +1348,7 @@ export interface AgentProfileInput {
   speed: Speed;
   maxMode: boolean;
   instructions: string;
+  purpose?: string;
   skills: string[];
 }
 

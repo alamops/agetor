@@ -1214,6 +1214,7 @@ function AgentRow({
           Skills: <span className="font-mono">{agent.skills.map((s) => `/${s}`).join(", ")}</span>
         </p>
       )}
+      <Collapsed label="What it's for" text={agent.purpose ?? ""} testId="bundle-import-agent-purpose" />
       <Collapsed label="Instructions" text={agent.instructions} testId="bundle-import-agent-instructions" />
       <Issues issues={agent.warnings} kind="warning" />
       <Issues issues={agent.errors} kind="blocking" />
@@ -1293,6 +1294,7 @@ function PipelineRow({
       {pipeline.renamed && typed === undefined && (
         <p className="mt-1 text-[11px] text-muted-foreground">was "{pipeline.sourceName}"</p>
       )}
+      <Collapsed label="What it's for" text={pipeline.purpose ?? ""} testId="bundle-import-pipeline-purpose" />
       <ol className="mt-2 space-y-1">
         {pipeline.steps.map((step) => (
           <li key={step.id} className="rounded-md bg-muted/30 px-2 py-1">

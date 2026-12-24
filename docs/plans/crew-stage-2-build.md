@@ -15,12 +15,10 @@ Each one leaves `v2` working. The board stays until the new screen can do its jo
 - Routes under `/crews`: list, read, create, change, archive and delete. The app and the CLI may call them.
 - A project named "Earlier tasks" is refused, because the upgrade needs the name.
 
-### 2. "What it's for", and attaching
+### 2. "What it's for"
 
 - The `purpose` column on `pipelines` and `agent_profiles`.
 - A text area on the pipeline editor and the Agent form, `--purpose` on the matching commands, and the field in the export file. It is optional there, so a file without it still imports, and a file that has none stays as it is today.
-- The attach dialog: title, description and purpose of what is being attached. The text can be changed for this project only.
-- The "stops for you" check: a pipeline with a human step says so, and names the steps, before it is attached.
 
 ### 3. Starting tasks in a project
 
@@ -38,6 +36,8 @@ Each one leaves `v2` working. The board stays until the new screen can do its jo
 - Until stage 3 the middle shows Setup, and the place of the chat says that the orchestrator is not there yet.
 - A task opens in the right side, on the same `RunPanel` instance. A pipeline task keeps its run view.
 - Search and filters move to the top of the tasks panel.
+- The attach dialog: title, description and purpose of what is being attached. The text can be changed for this project only.
+- The "stops for you" check: a pipeline with a human step says so, and names the steps, before it is attached.
 
 ### 5. The board goes
 

@@ -96,6 +96,9 @@ export interface BundleAgent {
    *  OpenCode existed carry none. */
   opencodeServer?: OpencodeServerMode;
   instructions: string;
+  /** "What it's for". Written only when there is one, so a file without any
+   *  stays as it was before 2.0; an older agetor ignores the key. */
+  purpose?: string;
   skills: string[];
 }
 
@@ -117,6 +120,8 @@ export interface BundleStep {
 export interface BundlePipeline {
   name: string;
   description: string;
+  /** The same rule as {@link BundleAgent.purpose}. */
+  purpose?: string;
   maxSteps: number;
   graph: { steps: BundleStep[]; edges: PipelineEdge[]; startStepId: string | null };
 }
@@ -298,6 +303,12 @@ function exportText(
     note(changes.shortened, field);
   }
   return out;
+}
+
+/** A `purpose` as a fragment of the file, empty when there is nothing to say. */
+function exportPurpose(value: string | undefined, changes: ExportChanges): { purpose?: string } {
+  const purpose = exportText(value ?? "", { multiline: true }, "purpose", changes).trim();
+  return purpose ? { purpose } : {};
 }
 
 /** "control characters were removed from its name; its model was cut to
@@ -805,6 +816,7 @@ export function buildBundle(input: {
       maxMode: p.maxMode,
       ...(p.opencodeServer && p.opencodeServer !== "shared" ? { opencodeServer: p.opencodeServer } : {}),
       instructions: exportText(p.instructions, { multiline: true }, "instructions", changes),
+      ...exportPurpose(p.purpose, changes),
       // Cleaning can make two skills equal (`A\u200b` and `A`); keep one.
       skills: [
         ...new Set(p.skills.map((s) => exportText(s, {}, "skills", changes)).filter((s) => s.length > 0)),
@@ -964,11 +976,13 @@ export function buildBundle(input: {
       }
       kept.add(key);
     }
+    const purpose = exportPurpose(pipeline.purpose, changes);
     const changed = describeChanges(changes);
     if (changed) warnings.push(`Pipeline "${name}": ${changed}`);
     return {
       name,
       description,
+      ...purpose,
       maxSteps: pipeline.maxSteps,
       graph: {
         steps,
@@ -1081,6 +1095,7 @@ export interface LegacyStepHints {
 export interface ParsedBundlePipeline {
   name: string;
   description: string;
+  purpose?: string;
   /** Undefined only for a legacy file that didn't carry one. */
   maxSteps: number | undefined;
   /** `agentProfileId` / `subagents.profileIds` hold Agent KEYS for a bundle,
@@ -1165,6 +1180,12 @@ function textField(value: unknown, what: string, max: number): string {
   if (MULTILINE_CONTROL_CHAR_RE.test(value)) return invalid(`${what} must not contain control characters`);
   refuseInvisible(value, what, true);
   return value;
+}
+
+/** An optional `purpose`, as a fragment that stays empty when there is none. */
+function purposeField(value: unknown, label: string): { purpose?: string } {
+  const purpose = textField(value, `${label} purpose`, PIPELINE_LIMITS.purpose).trim();
+  return purpose ? { purpose } : {};
 }
 
 function boolField(value: unknown, what: string): boolean {
@@ -1262,6 +1283,7 @@ function parseAgent(raw: unknown, index: number, keys: Set<string>): BundleAgent
     maxMode: boolField(raw.maxMode, `${label} maxMode`),
     ...opencodeServerField(raw.opencodeServer, label),
     instructions: textField(raw.instructions, `${label} instructions`, AGENT_PROFILE_LIMITS.instructions),
+    ...purposeField(raw.purpose, label),
     skills: skillsField(raw.skills, `${label} skills`),
   };
 }
@@ -1364,7 +1386,7 @@ function parseBundlePipeline(raw: unknown, index: number, keys: Set<string>, ver
     }
   }
 
-  return { name, description, maxSteps: maxSteps ?? PIPELINE_LIMITS.maxStepsDefault, graph, legacyHints: null };
+  return { name, description, ...purposeField(raw.purpose, label), maxSteps: maxSteps ?? PIPELINE_LIMITS.maxStepsDefault, graph, legacyHints: null };
 }
 
 /** Pull a legacy file's per-step name hints off the RAW graph, aligned with

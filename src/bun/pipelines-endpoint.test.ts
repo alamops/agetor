@@ -1612,3 +1612,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/pipeline lists the current run'
   db.run("UPDATE tasks SET archived_at = NULL WHERE id = ?", [parent.id]);
   expect(await ids()).toEqual(listed);
 });
+
+// ── purpose ("What it's for") ───────────────────────────────────────────
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("purpose: stored trimmed, kept by another edit, cleared with an empty text, refused when too long or not text", async () => {
+  expect((await createPipeline(null, { name: "Plain" })).purpose).toBe("");
+  const made = await createPipeline(null, { purpose: "  Features that touch the database.\nNot for small fixes.  " });
+  expect(made.purpose).toBe("Features that touch the database.\nNot for small fixes.");
+  const patch = (body: unknown) => call(`/pipelines/${made.id}`, { method: "PATCH", body: JSON.stringify(body) });
+  expect(((await (await patch({ description: "Other" })).json()) as Pipeline).purpose).toBe(made.purpose!);
+  for (const purpose of ["x".repeat(PIPELINE_LIMITS.purpose + 1), 1, null, "a\ud800b"]) {
+    expect((await patch({ purpose })).status).toBe(400);
+  }
+  expect(((await (await call(`/pipelines/${made.id}`)).json()) as Pipeline).purpose).toBe(made.purpose!);
+  expect(((await (await patch({ purpose: " " })).json()) as Pipeline).purpose).toBe("");
+});

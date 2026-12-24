@@ -53,7 +53,7 @@ type SiteCounts = Partial<Record<SiteCategory, number>>;
 /** `dictate=` props per file (relative to src/mainview/components) and category. A file not listed
  *  has none. */
 const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
-  "kanban/AgentProfileFormDialog.tsx": { prose: 1 },
+  "kanban/AgentProfileFormDialog.tsx": { prose: 2 },
   "kanban/CreatePrsDialog.tsx": { title: 1 },
   "kanban/DiffDialog.tsx": { "object:prose": 1 },
   "kanban/EditTaskDialog.tsx": { prose: 1, title: 1 },
@@ -65,7 +65,7 @@ const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
   "kanban/RunPanel.tsx": { search: 1, "object:prose": 4 },
   "kanban/SelectProjectsDialog.tsx": { search: 1 },
   "pipelines/HumanStepPanel.tsx": { prose: 1 },
-  "pipelines/PipelineEditor.tsx": { conditional: 1 },
+  "pipelines/PipelineEditor.tsx": { conditional: 2 },
   "pipelines/PipelineRunView.tsx": { conditional: 2 },
   "pipelines/StepPanel.tsx": { conditional: 1 },
   "settings/AgentProfilesSection.tsx": { search: 1 },
@@ -135,6 +135,13 @@ const NON_LITERAL_DICTATE: readonly NonLiteralSite[] = [
     category: "conditional",
     kind: "title",
     reason: "the description box: while the editor's page plays its exit fade after a successful Save (`useIsPresent()` is false) it stays connected, and the box stops taking dictation so a transcript that lands then goes behind Copy (R4-S1)",
+  },
+  {
+    file: "pipelines/PipelineEditor.tsx",
+    expr: 'present ? "prose" : null',
+    category: "conditional",
+    kind: "prose",
+    reason: "the \"What it's for\" box: the same page and the same rule as the description (R4-S1)",
   },
   {
     file: "pipelines/StepPanel.tsx",
@@ -1275,7 +1282,8 @@ describe("R2-M1 the commit wait cannot be bypassed", () => {
     expect(editor).toMatch(/import \{[^}]*\buseIsPresent\b[^}]*\} from "motion\/react"/);
     expect(editor.match(/dictate=\{present \? "title" : null\}/g)?.length).toBe(1);
     expect(editor).toMatch(/<StepPanel[^>]*\n(?:[^\n]*\n)*?\s*present=\{present\}/);
-    expect(editor).not.toMatch(/dictate="title"/);
+    expect(editor.match(/dictate=\{present \? "prose" : null\}/g)?.length).toBe(1);
+    expect(editor).not.toMatch(/dictate="(title|prose)"/);
     const panel = REAL["pipelines/StepPanel.tsx"] ?? "";
     expect(panel.match(/dictate=\{present \? "prose" : null\}/g)?.length).toBe(1);
     expect(panel).not.toMatch(/dictate="prose"/);

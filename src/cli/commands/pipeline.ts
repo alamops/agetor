@@ -5,7 +5,7 @@ import type { AgetorClient } from "../api-client.ts";
 import { usageError } from "../usage.ts";
 import { resolveTask } from "../resolve.ts";
 import { taskCountText } from "./agent-profile.ts";
-import { cmdExportOne, cmdImportAs, printableLines } from "./bundle.ts";
+import { cmdExportOne, cmdImportAs, labeledLines } from "./bundle.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
 import {
   matchPipelineRef,
@@ -18,6 +18,7 @@ import type {
   AgentProfile,
   Pipeline,
   PipelineGraph,
+  PipelineInput,
   PipelineRunState,
   PipelineStepRecord,
   Task,
@@ -61,6 +62,21 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
       // bare ids, exactly as before, rather than failing `show`.
       const profiles = await listProfilesOrNull(client);
       for (const line of pipelineShowLines(pipeline, profiles)) out(line);
+      return;
+    }
+    case "edit": {
+      const ref = args[1];
+      if (!ref || ref.startsWith("-")) throw usageError("pipeline edit");
+      const patch: Partial<PipelineInput> = {};
+      for (let i = 2; i < args.length; i++) {
+        if (args[i] !== "--purpose") throw usageError("pipeline edit");
+        patch.purpose = flagValue(args, ++i, "--purpose");
+      }
+      if (patch.purpose === undefined) throw usageError("pipeline edit");
+      const pipeline = await resolvePipeline(client, ref);
+      const updated = await client.updatePipeline(pipeline.id, patch);
+      if (flags.json) return printJson(updated);
+      out(`${c.green("✓")} updated pipeline ${c.bold(safe(updated.name))} (${c.dim(updated.id)})`);
       return;
     }
     case "rm":
@@ -504,13 +520,7 @@ export function pipelineShowLines(p: Pipeline, profiles: AgentProfile[] | null =
   // Split on every line break (a bare CR included) so a later line can't
   // overprint an earlier one, and printed under the label when there are
   // several.
-  const description = p.description.trim() ? printableLines(p.description.replace(/\s+$/, "")) : [];
-  if (description.length <= 1) {
-    lines.push(`  ${label("description")} ${description.length ? description[0] : c.dim("none")}`);
-  } else {
-    lines.push(`  ${label("description")}`);
-    for (const line of description) lines.push(`    ${line}`);
-  }
+  lines.push(...labeledLines("description", p.description), ...labeledLines("what it's for", p.purpose ?? ""));
   const start = resolveStartStep(p.graph);
   lines.push(
     `  ${label("max steps")} ${p.maxSteps}   ${label("start step")} ${start ? safe(start.name) : c.dim("-")}` +

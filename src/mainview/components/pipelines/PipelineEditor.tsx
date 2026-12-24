@@ -14,14 +14,17 @@ import {
   type NodeChange,
 } from "@xyflow/react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
-import { ArrowLeft, LayoutGrid, Maximize2, Plus, Save, UserCheck } from "lucide-react";
+import { ArrowLeft, ChevronDown, LayoutGrid, Maximize2, Plus, Save, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, fieldDescriptionId, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
 import { useTheme } from "@/components/theme-provider";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
 import { useHarnesses } from "@/lib/use-harnesses";
+import { cn } from "@/lib/utils";
 import {
   autoLayout,
   graphFromFlow,
@@ -78,8 +81,8 @@ interface PipelineEditorProps {
 /** `maxSteps` is the RAW text of the Max-steps input (see `maxStepsInput` in
  *  the editor) so a half-typed value counts as dirty exactly like any other
  *  keystroke — the number it parses to is only decided at save time. */
-function snapshotOf(name: string, description: string, maxSteps: string, graph: PipelineGraph): string {
-  return JSON.stringify({ name, description, maxSteps, graph });
+function snapshotOf(name: string, description: string, purpose: string, maxSteps: string, graph: PipelineGraph): string {
+  return JSON.stringify({ name, description, purpose, maxSteps, graph });
 }
 
 /** The Max-steps input's text → the integer the server accepts, or `null`
@@ -184,6 +187,8 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   const [loadError, setLoadError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [purpose, setPurpose] = useState("");
+  const [purposeOpen, setPurposeOpen] = useState(false);
   // The Max-steps field is kept as the RAW input text and only coerced to a
   // number on blur (formatting) and at save time (`parseMaxSteps`) — an
   // eager `Number(...)`-in-`onChange` made the field impossible to clear or
@@ -197,7 +202,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   const [saving, setSaving] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const initialSnapshotRef = useRef<string>(
-    snapshotOf("", "", String(PIPELINE_LIMITS.maxStepsDefault), { steps: [], edges: [], startStepId: null }),
+    snapshotOf("", "", "", String(PIPELINE_LIMITS.maxStepsDefault), { steps: [], edges: [], startStepId: null }),
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<StepFlowNode>([]);
@@ -452,7 +457,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         // intentionally-clean draft loads. (`isDirty` is unaffected by this
         // debounce — it's derived straight from `derivedGraph`.)
         setDebouncedGraph(g);
-        initialSnapshotRef.current = snapshotOf("", "", String(PIPELINE_LIMITS.maxStepsDefault), g);
+        initialSnapshotRef.current = snapshotOf("", "", "", String(PIPELINE_LIMITS.maxStepsDefault), g);
         setLoading(false);
         setLoadError(null);
         return;
@@ -464,6 +469,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         if (cancelled) return;
         setName(pipeline.name);
         setDescription(pipeline.description);
+        setPurpose(pipeline.purpose ?? "");
         setMaxStepsInput(String(pipeline.maxSteps));
         setNodes(toFlowNodes(pipeline.graph, () => ({ onAppend: appendStep })));
         setEdges(toFlowEdges(pipeline.graph).map((e) => ({ ...e, data: { ...e.data, onDelete: removeEdge } })));
@@ -474,6 +480,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         initialSnapshotRef.current = snapshotOf(
           pipeline.name,
           pipeline.description,
+          pipeline.purpose ?? "",
           String(pipeline.maxSteps),
           pipeline.graph,
         );
@@ -603,8 +610,8 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
 
   const liveValidation = useMemo(() => validatePipelineGraph(debouncedGraph), [debouncedGraph]);
   const liveSnapshot = useMemo(
-    () => snapshotOf(name, description, maxStepsInput, derivedGraph),
-    [name, description, maxStepsInput, derivedGraph],
+    () => snapshotOf(name, description, purpose, maxStepsInput, derivedGraph),
+    [name, description, purpose, maxStepsInput, derivedGraph],
   );
   const isDirty = liveSnapshot !== initialSnapshotRef.current;
   const maxSteps = parseMaxSteps(maxStepsInput);
@@ -688,9 +695,11 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
     setSaving(true);
     try {
       const trimmedDescription = description.trim();
+      const trimmedPurpose = purpose.trim();
       const input: PipelineInput = {
         name: trimmedName,
         description: trimmedDescription,
+        purpose: trimmedPurpose,
         graph: validated.graph,
         maxSteps,
       };
@@ -703,19 +712,20 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
       // though nothing the user did after Save changed anything.
       setName(trimmedName);
       setDescription(trimmedDescription);
+      setPurpose(trimmedPurpose);
       setMaxStepsInput(String(maxSteps));
       setNodes(toFlowNodes(validated.graph, () => ({ onAppend: appendStep })));
       setEdges(toFlowEdges(validated.graph).map((e) => ({ ...e, data: { ...e.data, onDelete: removeEdge } })));
       setStartStepId(validated.graph.startStepId);
       setDebouncedGraph(validated.graph);
-      initialSnapshotRef.current = snapshotOf(trimmedName, trimmedDescription, String(maxSteps), validated.graph);
+      initialSnapshotRef.current = snapshotOf(trimmedName, trimmedDescription, trimmedPurpose, String(maxSteps), validated.graph);
       onSaved(saved);
     } catch (err) {
       setValidationError(err instanceof ApiError ? err.message : "Failed to save pipeline.");
     } finally {
       setSaving(false);
     }
-  }, [name, description, maxSteps, maxStepsError, derivedGraph, pipelineId, onSaved, appendStep, removeEdge, setNodes, setEdges]);
+  }, [name, description, purpose, maxSteps, maxStepsError, derivedGraph, pipelineId, onSaved, appendStep, removeEdge, setNodes, setEdges]);
 
   const displayedError = validationError ?? (!liveValidation.ok ? liveValidation.error : null) ?? maxStepsError;
 
@@ -773,6 +783,18 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
           wrapperClassName="min-w-[160px] flex-1"
           dictate={present ? "title" : null}
         />
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          data-testid="pipeline-purpose-toggle"
+          aria-expanded={purposeOpen}
+          onClick={() => setPurposeOpen((open) => !open)}
+          className="gap-1.5"
+        >
+          <ChevronDown className={cn("size-4 transition-transform", purposeOpen && "rotate-180")} aria-hidden />
+          What it's for
+        </Button>
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
           Max steps
           <Input
@@ -843,6 +865,26 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
           </Button>
         </div>
       </div>
+
+      {purposeOpen && (
+        <div className="border-b border-border bg-card px-4 py-2.5">
+          <Field controlId="pipeline-purpose-input">
+            <FieldLabel>What it's for</FieldLabel>
+            <Textarea
+              id="pipeline-purpose-input"
+              data-testid="pipeline-purpose"
+              aria-describedby={fieldDescriptionId("pipeline-purpose-input")}
+              value={purpose}
+              maxLength={PIPELINE_LIMITS.purpose}
+              onChange={(e) => setPurpose(e.target.value)}
+              rows={2}
+              placeholder="Features that touch the database or the API. Not for small fixes."
+              dictate={present ? "prose" : null}
+            />
+            <FieldDescription>When to use this pipeline, and when not. It isn't sent to the agents.</FieldDescription>
+          </Field>
+        </div>
+      )}
 
       <div className="relative flex min-h-0 flex-1">
         <div ref={canvasRef} data-testid="pipeline-canvas" className="relative min-w-0 flex-1">

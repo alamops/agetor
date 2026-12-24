@@ -10,7 +10,7 @@ import {
 } from "./agent-profile-form.ts";
 
 function draft(overrides: Partial<AgentProfileTextDraft> = {}): AgentProfileTextDraft {
-  return { name: "Bug fixer", instructions: "Be terse.", skills: ["review", "test"], ...overrides };
+  return { name: "Bug fixer", instructions: "Be terse.", purpose: "Small bugs.", skills: ["review", "test"], ...overrides };
 }
 
 describe("agentProfileTextDirty", () => {
@@ -19,7 +19,7 @@ describe("agentProfileTextDirty", () => {
   });
 
   test("two empty drafts are clean", () => {
-    const empty = { name: "", instructions: "", skills: [] };
+    const empty = { name: "", instructions: "", purpose: "", skills: [] };
     expect(agentProfileTextDirty(empty, { ...empty, skills: [] })).toBe(false);
   });
 
@@ -33,6 +33,7 @@ describe("agentProfileTextDirty", () => {
 
   test("changed instructions are dirty", () => {
     expect(agentProfileTextDirty(draft({ instructions: "Be verbose." }), draft())).toBe(true);
+    expect(agentProfileTextDirty(draft({ purpose: "Big bugs." }), draft())).toBe(true);
   });
 
   test("an added skill is dirty", () => {
