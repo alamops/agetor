@@ -1666,11 +1666,37 @@
         "inserted": {
           "type": "boolean",
           "const": true
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/QuotedReply"
+          }
         }
       },
       "required": [
         "text",
         "references"
+      ],
+      "additionalProperties": false
+    },
+    "QuotedReply": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "quote": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "quote",
+        "text"
       ],
       "additionalProperties": false
     },
