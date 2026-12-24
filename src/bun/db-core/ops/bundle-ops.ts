@@ -147,6 +147,7 @@ export const bundleOps = {
           maxMode: a.maxMode,
           opencodeServer: a.opencodeServer,
           instructions: a.instructions,
+          purpose: a.purpose,
           skills: a.skills,
         });
         idByKey.set(a.key, profile.id);
@@ -159,6 +160,7 @@ export const bundleOps = {
           pipelines.insert({
             name: p.name,
             description: p.description,
+            purpose: p.purpose,
             graph: plan.legacy ? p.graph : graphWithIds(p.graph, idByKey),
             ...(p.maxSteps !== undefined ? { maxSteps: p.maxSteps } : {}),
           }),

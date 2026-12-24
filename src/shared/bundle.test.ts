@@ -2080,3 +2080,27 @@ describe("opencodeServer", () => {
     expectError(onlyAgent({ opencodeServer: true }), "invalid", "opencodeServer must be one of shared, standalone");
   });
 });
+
+describe("purpose", () => {
+  test("travels with an Agent and a Pipeline, and a file without one has no such key", () => {
+    const steps = [step("s1", "Plan", { agentProfileId: "p1" })];
+    const plain = mustBuild({ all: true }, [profile("p1", "Worker", { purpose: "" })], [pipeline("w1", "Ship", steps)]);
+    expect(serializeBundle(plain.bundle)).not.toContain("purpose");
+
+    const made = mustBuild(
+      { all: true },
+      [profile("p1", "Worker", { purpose: "Small bugs.\nNot features." })],
+      [pipeline("w1", "Ship", steps, { purpose: "Risky\u001b[31m work." })],
+    );
+    const parsed = parseBundleText(serializeBundle(made.bundle));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.bundle.agents[0]!.purpose).toBe("Small bugs.\nNot features.");
+    expect(parsed.bundle.pipelines[0]!.purpose).toBe("Risky work.");
+    expect(made.warnings).toHaveLength(1);
+  });
+
+  test("one that is not text or is too long is refused", () => {
+    expectError(bundleJson({ agents: [agentJson({ purpose: 1 })] }), "invalid", "purpose");
+    expectError(bundleJson({ agents: [agentJson({ purpose: "x".repeat(2_001) })] }), "invalid", "purpose");
+  });
+});

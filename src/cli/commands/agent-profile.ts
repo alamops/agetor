@@ -5,7 +5,7 @@ import { c, out, printJson, table } from "../output.ts";
 import { flagValue } from "../args.ts";
 import type { AgetorClient, AgentProfileInput } from "../api-client.ts";
 import { parseOpencodeServerFlag, parseSpeedFlag, usageError, warnOpencodeServerFlagIgnored } from "../usage.ts";
-import { cmdExportOne, cmdImportAs, printableLines } from "./bundle.ts";
+import { cmdExportOne, cmdImportAs, labeledLines, printableLines } from "./bundle.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
 import {
@@ -62,6 +62,7 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
         speed: f.speed ?? "off",
         maxMode: f.maxMode ?? false,
         instructions: instructions ?? "",
+        ...(f.purpose !== undefined ? { purpose: f.purpose } : {}),
         skills: normalizeSkillList(f.skills),
       };
       const created = await client.createAgentProfile(input);
@@ -83,11 +84,12 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
         f.maxMode !== undefined ||
         f.instructions !== undefined ||
         f.instructionsFile !== undefined ||
+        f.purpose !== undefined ||
         f.skills.length > 0 ||
         f.clearSkills;
       if (!hasAnyFlag && !f.opencodeServerIgnored) {
         throw new Error(
-          "nothing to edit — pass at least one of --name/--harness/--model/--mode/--effort/--speed/--fast/--no-fast/--max-mode/--no-max-mode/--instructions/--instructions-file/--skill/--clear-skills",
+          "nothing to edit — pass at least one of --name/--harness/--model/--mode/--effort/--speed/--fast/--no-fast/--max-mode/--no-max-mode/--instructions/--instructions-file/--purpose/--skill/--clear-skills",
         );
       }
       const profile = await resolveProfile(client, ref);
@@ -105,6 +107,7 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
       if (f.speed !== undefined) patch.speed = f.speed;
       if (f.maxMode !== undefined) patch.maxMode = f.maxMode;
       if (instructions !== undefined) patch.instructions = instructions;
+      if (f.purpose !== undefined) patch.purpose = f.purpose;
       if (f.clearSkills) {
         patch.skills = normalizeSkillList(f.skills);
       } else if (f.skills.length > 0) {
@@ -255,6 +258,7 @@ export function formatAgentProfileShow(profile: AgentProfile): string[] {
     `  ${label("speed")} ${safe(profile.speed)}   ${label("max mode")} ${profile.maxMode ? "yes" : "no"}`,
     `  ${label("skills")} ${profile.skills.length ? profile.skills.map((s) => `/${safe(s)}`).join(", ") : c.dim("none")}`,
     `  ${label("used by")} ${taskCountText(profile.taskCount ?? 0)}`,
+    ...labeledLines("what it's for", profile.purpose ?? ""),
     `  ${label("instructions")}${profile.instructions ? "" : ` ${c.dim("none")}`}`,
   ];
   if (profile.instructions) {
@@ -297,6 +301,8 @@ export interface AgentProfileFlags {
   opencodeServerIgnored?: boolean;
   instructions?: string;
   instructionsFile?: string;
+  /** "What it's for"; an empty text clears it. */
+  purpose?: string;
   skills: string[];
   clearSkills?: boolean;
 }
@@ -324,6 +330,7 @@ export function parseAgentProfileFlags(args: string[]): AgentProfileFlags {
       case "--opencode-server": f.opencodeServerIgnored = parseOpencodeServerFlag(val()); break;
       case "--instructions": f.instructions = val(); break;
       case "--instructions-file": f.instructionsFile = val(true); break;
+      case "--purpose": f.purpose = flagValue(args, ++i, a); break;
       case "--skill": f.skills.push(val()); break;
       case "--clear-skills": f.clearSkills = true; break;
       default: break;

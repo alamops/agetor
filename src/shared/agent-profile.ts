@@ -25,6 +25,7 @@ export const AGENT_INSTRUCTIONS_TAG = "agent_instructions_defined_by_the_user";
 export const AGENT_PROFILE_LIMITS = {
   name: 80,
   instructions: 20_000,
+  purpose: 2_000,
   skills: 50,
   skillName: 100,
   /** Free-text launch fields; the same caps a bundle import applies. */

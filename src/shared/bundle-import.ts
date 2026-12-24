@@ -87,6 +87,7 @@ export interface PlannedAgent {
   maxMode: boolean;
   opencodeServer: OpencodeServerMode;
   instructions: string;
+  purpose?: string;
   skills: string[];
   warnings: BundleIssue[];
   errors: BundleIssue[];
@@ -115,6 +116,7 @@ export interface PlannedPipeline {
   name: string;
   renamed: boolean;
   description: string;
+  purpose?: string;
   maxSteps: number | undefined;
   steps: PlannedStep[];
   /** Bundle: Agent keys (rewritten to new ids at commit). Legacy: database
@@ -465,6 +467,7 @@ export function planBundleImport(
       maxMode,
       opencodeServer,
       instructions: a.instructions,
+      ...(a.purpose ? { purpose: a.purpose } : {}),
       skills: [...a.skills],
       warnings,
       errors,
@@ -606,6 +609,7 @@ export function planBundleImport(
       name: p.name,
       renamed: false,
       description: p.description,
+      ...(p.purpose ? { purpose: p.purpose } : {}),
       maxSteps: p.maxSteps,
       steps,
       graph,

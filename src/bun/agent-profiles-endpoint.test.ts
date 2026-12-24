@@ -878,3 +878,18 @@ test("POST /agent-profiles and PATCH /agent-profiles/:id responses also carry ta
   const patched = (await patchRes.json()) as AgentProfile;
   expect(patched.taskCount).toBe(0);
 });
+
+// ── purpose ("What it's for") ───────────────────────────────────────────
+
+test("purpose: stored trimmed, kept by another edit, cleared with an empty text, refused when too long or not text", async () => {
+  expect((await createProfile({ name: "Plain" })).purpose).toBe("");
+  const made = await createProfile({ purpose: "  Small bugs. Not for features.  " });
+  expect(made.purpose).toBe("Small bugs. Not for features.");
+  const patch = (body: unknown) => call(`/agent-profiles/${made.id}`, { method: "PATCH", body: JSON.stringify(body) });
+  expect(((await (await patch({ instructions: "Be brief." })).json()) as AgentProfile).purpose).toBe(made.purpose!);
+  for (const purpose of ["x".repeat(AGENT_PROFILE_LIMITS.purpose + 1), 1, null, "a\ud800b"]) {
+    expect((await patch({ purpose })).status).toBe(400);
+  }
+  expect(((await (await call(`/agent-profiles/${made.id}`)).json()) as AgentProfile).purpose).toBe(made.purpose!);
+  expect(((await (await patch({ purpose: "" })).json()) as AgentProfile).purpose).toBe("");
+});

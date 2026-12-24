@@ -396,14 +396,16 @@ export const USAGE: Record<string, string> = {
   Remove a stack. The accounts themselves are kept; the stack's account-switch
   history is deleted too.`,
 
-  "profile add": `usage: agetor profile add <name> --harness <id> --model <id> [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--skill <name> …]
+  "profile add": `usage: agetor profile add <name> --harness <id> --model <id> [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--skill <name> …]
 
   Create a reusable agent profile. --harness and --model are required.
   --instructions-file - reads instructions from stdin. --skill is repeatable.
+  --purpose says what the agent is for: when a project should use it, and when
+  not.
   --fast is the same as --speed fast and --no-fast as --speed off; when
   several speed flags are given, the later one wins.`,
 
-  "profile edit": `usage: agetor profile edit <ref> [--name <new>] [--harness <id>] [--model <id>] [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--skill <name> …] [--clear-skills]   (at least one flag)
+  "profile edit": `usage: agetor profile edit <ref> [--name <new>] [--harness <id>] [--model <id>] [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--skill <name> …] [--clear-skills]   (at least one flag)
 
   Update a profile. --skill appends to the existing skill list unless
   --clear-skills is also given (then the list is replaced). --fast is the
@@ -419,12 +421,13 @@ export const USAGE: Record<string, string> = {
   original agent is unchanged.
   Edit the copy afterwards with 'agetor profile edit'.`,
 
-  pipeline: `usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>
+  pipeline: `usage: agetor pipeline <ls | show <ref> | edit <ref> --purpose <text> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>
 
   Manage pipelines — named graphs of agent-profile-bound steps launched as
   one board task (built in the app's Pipelines editor; the CLI moves them
   around) — and control a pipeline TASK's run.
-    ls / show / rm / export / import   take a pipeline <ref> (id, or its
+    ls / show / edit / rm / export / import
+                                        take a pipeline <ref> (id, or its
                                         unique case-insensitive name)
     retry / advance / review / restart / status take a pipeline TASK <ref>
                                         (id or short-id prefix, like every
@@ -434,6 +437,11 @@ export const USAGE: Record<string, string> = {
     review decides a pending human gate (accept, or return to the previous
                                         step with a required comment).
   Launch a pipeline with 'agetor add --pipeline <id|name>'.`,
+
+  "pipeline edit": `usage: agetor pipeline edit <ref> --purpose <text>
+
+  Say what the pipeline is for: when a project should use it, and when not.
+  --purpose "" clears it. Its steps are edited in the app.`,
 
   "pipeline export": `usage: agetor pipeline export <ref> [--out <file|->] [--force]
 

@@ -19,6 +19,7 @@ export type AgentProfileRow = {
   // opencode only (migration 079): `OpencodeServerMode`, CHECK-guarded.
   opencode_server: string;
   instructions: string;
+  purpose: string;
   skills_json: string;
   created_at: number;
   updated_at: number;
@@ -48,6 +49,7 @@ export const toAgentProfile = (r: AgentProfileRow): AgentProfile => ({
   maxMode: r.max_mode === 1,
   opencodeServer: readOpencodeServer(r.opencode_server),
   instructions: r.instructions,
+  purpose: r.purpose,
   skills: parseSkillsJson(r.skills_json),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -64,6 +66,7 @@ export interface AgentProfileInsertInput {
   /** opencode only; omitted ⇒ `"shared"` on insert, unchanged on update. */
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
+  purpose?: string;
   skills?: string[];
 }
 
@@ -78,6 +81,7 @@ export interface AgentProfilePatch {
   /** opencode only; omitted ⇒ `"shared"` on insert, unchanged on update. */
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
+  purpose?: string;
   skills?: string[];
 }
 
@@ -98,6 +102,15 @@ export const validateAgentProfileNameAndInstructions = (name: string, instructio
     throw new Error(`agent instructions must be ${AGENT_PROFILE_LIMITS.instructions} characters or fewer`);
   }
   return { name: trimmed, nameKey: trimmed.toLowerCase() };
+};
+
+/** An Agent's `purpose` as it is stored: trimmed, within its limit. */
+export const validateAgentProfilePurpose = (raw: string): string => {
+  const purpose = raw.trim();
+  if (purpose.length > AGENT_PROFILE_LIMITS.purpose) {
+    throw new Error(`what an agent is for must be ${AGENT_PROFILE_LIMITS.purpose} characters or fewer`);
+  }
+  return purpose;
 };
 
 /** `opencodeServer` on an agent-profile insert/patch: `undefined` passes
@@ -149,6 +162,7 @@ export function makeAgentProfiles(conn: Database) {
       const instructions = input.instructions ?? "";
       const { name, nameKey } = validateAgentProfileNameAndInstructions(input.name, instructions);
       const opencodeServer = validateOpencodeServer(input.opencodeServer) ?? "shared";
+      const purpose = validateAgentProfilePurpose(input.purpose ?? "");
       if (this.findByName(name)) throw new AgentProfileNameError(name);
 
       const skills = sanitizeSkillsList(input.skills ?? []);
@@ -157,13 +171,13 @@ export function makeAgentProfiles(conn: Database) {
       try {
         conn.run(
           `INSERT INTO agent_profiles
-           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, skills_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, purpose, skills_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id, name, nameKey, input.harness, input.model,
             input.effort ?? null, input.mode ?? null,
             input.speed ?? "off", input.maxMode ? 1 : 0, opencodeServer,
-            instructions, JSON.stringify(skills), now, now,
+            instructions, purpose, JSON.stringify(skills), now, now,
           ],
         );
       } catch (e) {
@@ -192,17 +206,18 @@ export function makeAgentProfiles(conn: Database) {
         speed: patch.speed ?? current.speed,
         maxMode: patch.maxMode ?? current.maxMode,
         opencodeServer: validateOpencodeServer(patch.opencodeServer) ?? current.opencodeServer,
+        purpose: patch.purpose !== undefined ? validateAgentProfilePurpose(patch.purpose) : current.purpose ?? "",
         skills: patch.skills !== undefined ? sanitizeSkillsList(patch.skills) : current.skills,
       };
 
       try {
         conn.run(
           `UPDATE agent_profiles SET
-           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, skills_json = ?, updated_at = ?
+           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, purpose = ?, skills_json = ?, updated_at = ?
          WHERE id = ?`,
           [
             name, nameKey, next.harness, next.model, next.effort, next.mode,
-            next.speed, next.maxMode ? 1 : 0, next.opencodeServer, nextInstructions, JSON.stringify(next.skills),
+            next.speed, next.maxMode ? 1 : 0, next.opencodeServer, nextInstructions, next.purpose, JSON.stringify(next.skills),
             Date.now(), id,
           ],
         );

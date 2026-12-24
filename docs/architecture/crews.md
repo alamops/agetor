@@ -32,6 +32,14 @@ Each list holds at most 50 entries, in the user's order. An entry that is there 
 - **Deleting a pipeline or an Agent is never blocked**, and takes it off every project (`ON DELETE CASCADE`).
 - **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too.
 
+## "What it's for"
+
+A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to use it and when not, stored trimmed, empty when nobody wrote one. It is there for the person who picks one for a project, and for the orchestrator, which will choose from it. It is never put in an agent's prompt, and a task's frozen Agent snapshot does not hold it.
+
+- **Written** in the Agent form and in the pipeline editor's "What it's for" strip, with `agetor profile add|edit --purpose <text>` and `agetor pipeline edit <ref> --purpose <text>` (an empty text clears it), and through the same `POST` and `PATCH` routes as the other fields. `parsePurpose` in `server.ts` checks it for both.
+- **Copied** when a pipeline or an Agent is duplicated.
+- **Exported** only when there is one, so a file without any is what it was before. Import shows it before anything is created, because it is text from someone else ([bundle.md](bundle.md)).
+
 ## Routes
 
 `GET` and `POST /crews`, and `GET`, `PATCH` and `DELETE /crews/:id`, for the app and the command line. No phone may call them.

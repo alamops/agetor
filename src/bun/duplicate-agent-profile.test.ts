@@ -112,7 +112,8 @@ test("a copy onto a Rovo alias resets inherited picks and rejects explicit confl
 });
 
 test("duplicate with {} copies fields and names it (copy)", async () => {
-  const src = await createProfile();
+  const src = await createProfile({ purpose: "Research only." });
+  expect(src.purpose).toBe("Research only.");
   const before = await getProfile(src.id);
   const res = await dup(src.id);
   expect(res.status).toBe(201);
@@ -124,7 +125,7 @@ test("duplicate with {} copies fields and names it (copy)", async () => {
   const p = body.profile;
   expect(p.name).toBe("Research Bot (copy)");
   expect(p.id).not.toBe(src.id);
-  for (const k of ["harness", "model", "effort", "mode", "speed", "fast", "maxMode", "instructions", "skills"] as const) {
+  for (const k of ["harness", "model", "effort", "mode", "speed", "fast", "maxMode", "instructions", "purpose", "skills"] as const) {
     expect(p[k]).toEqual(src[k]);
   }
   expect(body.copiedTasks).toEqual([]);
@@ -278,4 +279,10 @@ test.each([
   expect(res.status).toBe(400);
   expect(((await res.json()) as { error: string }).error).toBe(message);
   expect(await listCount()).toBe(n);
+});
+
+test("a copy can carry a purpose of its own", async () => {
+  const src = await createProfile({ purpose: "Research only." });
+  expect(((await (await dup(src.id, { purpose: "Reviews." })).json()) as { profile: AgentProfile }).profile.purpose).toBe("Reviews.");
+  expect((await dup(src.id, { purpose: 3 })).status).toBe(400);
 });

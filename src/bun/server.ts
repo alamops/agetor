@@ -1047,6 +1047,17 @@ function agentProfileInstructionsError(instructions: string): string | null {
   return loneSurrogateError(instructions, "agent instructions");
 }
 
+/** The `purpose` of a pipeline or an Agent ("What it's for"), when the body
+ *  carries one. Both have the same limit, checked on the trimmed text. */
+function parsePurpose(body: Record<string, unknown>): { value: string | undefined } | { error: string } {
+  if (body.purpose === undefined) return { value: undefined };
+  if (typeof body.purpose !== "string") return { error: "purpose must be a string" };
+  const value = body.purpose.trim();
+  if (value.length > PIPELINE_LIMITS.purpose) return { error: `purpose must be ${PIPELINE_LIMITS.purpose} characters or fewer` };
+  const lone = loneSurrogateError(value, "purpose");
+  return lone ? { error: lone } : { value };
+}
+
 /** The `effort`/`mode` body check shared by `POST`/`PATCH /agent-profiles`:
  *  a string within its cap, or null. Returns the error, or null when valid. */
 function agentProfileOptionalFieldError(value: unknown, field: "effort" | "mode"): string | null {
@@ -5851,6 +5862,9 @@ export function startApiServer(
           const instructionsError = agentProfileInstructionsError(instructions);
           if (instructionsError) return json({ error: instructionsError }, { status: 400, headers: corsHeaders(req) });
 
+          const purpose = parsePurpose(body);
+          if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
+
           let skills: string[] = [];
           if (body.skills !== undefined) {
             const parsedSkills = parseSkillsBody(body.skills);
@@ -5886,6 +5900,7 @@ export function startApiServer(
               ...picks,
               ...(opencodeServer !== undefined ? { opencodeServer } : {}),
               instructions,
+              purpose: purpose.value,
               skills,
             });
             return json(await withTaskCount(created), { headers: corsHeaders(req) });
@@ -5953,6 +5968,8 @@ export function startApiServer(
           const instructions = "instructions" in body ? (body.instructions as string) : source.instructions;
           const instructionsError = agentProfileInstructionsError(instructions);
           if (instructionsError) return bad(instructionsError);
+          const purpose = parsePurpose(body);
+          if ("error" in purpose) return bad(purpose.error);
 
           let skills = source.skills;
           if ("skills" in body) {
@@ -5989,6 +6006,7 @@ export function startApiServer(
                 harness: harnessId,
                 ...picks,
                 instructions,
+                purpose: purpose.value ?? source.purpose,
                 skills,
               },
               body.copyTasks === true,
@@ -6093,6 +6111,9 @@ export function startApiServer(
             }
             patch.instructions = instructions;
           }
+          const purpose = parsePurpose(body);
+          if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
+          if (purpose.value !== undefined) patch.purpose = purpose.value;
           if ("skills" in body) {
             const parsedSkills = parseSkillsBody(body.skills);
             if ("error" in parsedSkills) {
@@ -6152,6 +6173,8 @@ export function startApiServer(
             return json({ error: descriptionResult.error }, { status: 400, headers: corsHeaders(req) });
           }
           const description = descriptionResult.value ?? "";
+          const purpose = parsePurpose(body);
+          if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
 
           const graphResult = validatePipelineGraph(body.graph);
           if (!graphResult.ok) {
@@ -6167,6 +6190,7 @@ export function startApiServer(
             const input: PipelineInput = {
               name,
               description,
+              purpose: purpose.value,
               graph: graphResult.graph,
               ...(maxStepsResult.value !== undefined ? { maxSteps: maxStepsResult.value } : {}),
             };
@@ -6215,6 +6239,9 @@ export function startApiServer(
             }
             if (descriptionResult.value !== undefined) patch.description = descriptionResult.value;
           }
+          const purpose = parsePurpose(body);
+          if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
+          if (purpose.value !== undefined) patch.purpose = purpose.value;
           if ("graph" in body) {
             const graphResult = validatePipelineGraph(body.graph);
             if (!graphResult.ok) {

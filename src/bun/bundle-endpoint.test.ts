@@ -682,6 +682,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drainRefusedBody", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("what an Agent and a Pipeline are for comes along", async () => {
+    const made = await createProfile({ name: "Fixer", purpose: "Small bugs." });
+    const pipeline = await createPipeline("Ship", [{ id: "s1", name: "Fix", profileId: made.id }]);
+    const patched = await fetch(`${HEADLESS}/pipelines/${pipeline.id}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ purpose: "Risky work." }),
+    });
+    expect(patched.status).toBe(200);
+    const { text } = (await (await call("/bundle/export", { all: true })).json()) as { text: string };
+    const body = (await (await call("/bundle/import", { text })).json()) as { agents: AgentProfile[]; pipelines: Pipeline[] };
+    expect([body.agents[0]!.name, body.agents[0]!.purpose]).toEqual(["Fixer (imported)", "Small bugs."]);
+    expect([body.pipelines[0]!.name, body.pipelines[0]!.purpose]).toEqual(["Ship (imported)", "Risky work."]);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("creates the Agents and the Pipeline with step references rewritten to the new ids", async () => {
     const text = await exportedSecondaryBundle();
     const res = await call("/bundle/import", { text });

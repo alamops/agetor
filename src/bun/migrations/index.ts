@@ -145,6 +145,7 @@ import m105 from "./105_rovo_harness.sql" with { type: "text" };
 import m106 from "./106_claude_ext.sql" with { type: "text" };
 import m107 from "./107_claude_mcp_approvals_by_definition.sql" with { type: "text" };
 import m108 from "./108_crews.sql" with { type: "text" };
+import m109 from "./109_purpose.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -274,4 +275,5 @@ export const migrations: Migration[] = [
   { id: "106_claude_ext", sql: m106, aliases: ["105_claude_ext"] },
   { id: "107_claude_mcp_approvals_by_definition", sql: m107, aliases: ["106_claude_mcp_approvals_by_definition"] },
   { id: "108_crews", sql: m108 },
+  { id: "109_purpose", sql: m109 },
 ];

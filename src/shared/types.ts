@@ -1004,6 +1004,9 @@ export interface AgentProfile {
    *  `AGETOR_OPENCODE_TRANSPORT=run`). See {@link OpencodeServerMode}. */
   opencodeServer: OpencodeServerMode;
   instructions: string; // may be ""
+  /** What it's for: when a project should use it, and when not. "" when
+   *  nobody wrote one; absent from a core older than 2.0. */
+  purpose?: string;
   skills: string[]; // bare skill names, no leading "/", deduped, max 50, each ≤ 100 chars
   createdAt: number;
   updatedAt: number;
@@ -1127,6 +1130,9 @@ export interface Pipeline {
   id: string;
   name: string;
   description: string;
+  /** What it's for: when a project should use it, and when not. "" when
+   *  nobody wrote one; absent from a core older than 2.0. */
+  purpose?: string;
   graph: PipelineGraph;
   /** Cap on executions per run (1..200, default 25) — guards against a
    *  runaway cycle. A run that would exceed it goes Blocked (`step-cap`). */
@@ -1144,6 +1150,7 @@ export interface Pipeline {
 export interface PipelineInput {
   name: string;
   description?: string;
+  purpose?: string;
   graph: PipelineGraph;
   maxSteps?: number;
 }
@@ -1534,6 +1541,7 @@ export interface PipelineRunState {
 export const PIPELINE_LIMITS = {
   name: 80,
   description: 2000,
+  purpose: 2000,
   steps: 50,
   edges: 200,
   stepName: 60,

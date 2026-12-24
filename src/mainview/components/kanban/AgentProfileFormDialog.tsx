@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Dialog, DialogBody, DialogClose, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, fieldDescriptionId, FieldLabel } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { useConfirm } from "@/components/ui/confirm";
 import { Button } from "@/components/ui/button";
@@ -19,17 +19,18 @@ import { SkillsPicker } from "./SkillsPicker";
 import { TaskLaunchPickers, useTaskLaunch, type TaskLaunch } from "./TaskLaunchPickers";
 
 /** Local edit-buffer shape for the create/edit form — the two fields
- *  `TaskLaunchPickers` doesn't own (name, and the composition-only
- *  instructions/skills pair; harness/mode/model/effort/speed/maxMode live on
+ *  `TaskLaunchPickers` doesn't own (name, what the agent is for, and the
+ *  composition-only instructions/skills pair; harness/mode/model/effort/speed/maxMode live on
  *  the `useTaskLaunch` hook instead of being duplicated here). Mirrors
  *  `AgentProfilesSection`'s original inline `FormState`. */
 interface FormState {
   name: string;
   instructions: string;
+  purpose: string;
   skills: string[];
 }
 
-const EMPTY_FORM: FormState = { name: "", instructions: "", skills: [] };
+const EMPTY_FORM: FormState = { name: "", instructions: "", purpose: "", skills: [] };
 
 export interface AgentProfileFormProps {
   /** `null` for a create form; an existing profile's id for an edit form —
@@ -222,9 +223,14 @@ function AgentProfileFormBody({
   const [copyTasks, setCopyTasks] = useState(false);
   const [form, setForm] = useState<FormState>(() =>
     editingProfile
-      ? { name: editingProfile.name, instructions: editingProfile.instructions, skills: editingProfile.skills }
+      ? {
+          name: editingProfile.name,
+          instructions: editingProfile.instructions,
+          purpose: editingProfile.purpose ?? "",
+          skills: editingProfile.skills,
+        }
       : starter
-        ? { name: starter.name, instructions: starter.instructions, skills: [] }
+        ? { name: starter.name, instructions: starter.instructions, purpose: "", skills: [] }
         : EMPTY_FORM,
   );
   // What the form opened with — `editingProfile` is fixed for this body's
@@ -317,6 +323,7 @@ function AgentProfileFormBody({
         speed: launch.speed,
         maxMode: launch.maxMode,
         instructions: form.instructions,
+        purpose: form.purpose,
         skills: form.skills,
       };
       let saved: AgentProfile;
@@ -363,6 +370,22 @@ function AgentProfileFormBody({
           placeholder="Bug fixer"
           autoFocus={autoFocus}
         />
+      </Field>
+
+      <Field controlId="agent-profile-purpose-input">
+        <FieldLabel>What it's for</FieldLabel>
+        <Textarea
+          id="agent-profile-purpose-input"
+          data-testid="agent-profile-purpose"
+          aria-describedby={fieldDescriptionId("agent-profile-purpose-input")}
+          value={form.purpose}
+          maxLength={AGENT_PROFILE_LIMITS.purpose}
+          onChange={(e) => setForm({ ...form, purpose: e.target.value })}
+          rows={2}
+          placeholder="Small bugs with a clear way to reproduce them. Not for new features."
+          dictate="prose"
+        />
+        <FieldDescription>When to use this agent, and when not. It isn't sent to the agent.</FieldDescription>
       </Field>
 
       <TaskLaunchPickers launch={trackedLaunch} layout="flat" hideProfilePicker />
