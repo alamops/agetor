@@ -98,6 +98,9 @@ test.describe("The project screen", () => {
     await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
     await expect(page.getByTestId("project-selection")).toContainText("storefront");
 
+    // A project opens on its chat.
+    await expect(page.getByTestId("project-chat")).toBeVisible();
+    await page.getByRole("tab", { name: "Setup" }).click();
     // The attach dialog names the step where a person decides, before it is attached.
     await page.getByTestId("project-pipelines").getByRole("button", { name: "Attach" }).click();
     const attach = page.getByRole("dialog", { name: "Attach a pipeline" });

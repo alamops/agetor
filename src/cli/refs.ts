@@ -32,3 +32,18 @@ export function missingRefs(refs: TaskReference[]): TaskReference[] {
 export function warnMissingRefs(refs: TaskReference[]): void {
   for (const r of missingRefs(refs)) errln(c.dim(`! ref not found: ${r.path}`));
 }
+
+/** Take the `--ref <path>` pairs out of a message command's arguments; what is left are its positionals. */
+export function splitRefFlags(args: readonly string[]): { refPaths: string[]; rest: string[] } {
+  const refPaths: string[] = [];
+  const rest: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--ref") {
+      const v = args[++i];
+      if (v) refPaths.push(v);
+    } else {
+      rest.push(args[i]!);
+    }
+  }
+  return { refPaths, rest };
+}

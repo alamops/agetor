@@ -9,6 +9,7 @@
  * No side effects at module load.
  */
 
+import { LEAD_FAILED, LEAD_REPLIED, LEAD_SUBTITLE } from "../shared/crew-lead.ts";
 import { humanReviewSubtitle, newHumanGateSeqs } from "../shared/pipeline.ts";
 import type { GlobalEvent, PipelineRunState, PipelineRunStatus, Task } from "../shared/types.ts";
 import type { TaskNotification } from "./task-notifier.ts";
@@ -42,6 +43,8 @@ export interface HeadlessTaskInfo {
   agent?: string | null;
   /** A pipeline parent's run name, used to trim a step title's prefix. */
   pipelineName?: string | null;
+  /** The orchestrator of a project: its title is the project's name. */
+  lead?: boolean;
 }
 
 export type HeadlessTaskLookup = (taskId: string) => HeadlessTaskInfo | null;
@@ -140,6 +143,7 @@ function stepParentTitleOf(ev: GlobalEvent): string | null {
  *   state across events, so the installer owns it.)
  * - `run-status` succeeded → "Task succeeded"; failed / orphaned → "Task
  *   failed"; cancelled → none (the user asked for it).
+ *   For a project's orchestrator they read "New reply" and "No reply".
  * - `column` → blocked, by reason: api-error, session-died ("Session ended"),
  *   pipeline ("Pipeline needs you", unless a question is
  *   pending — see `ctx.hasPendingQuestion`), anything else "Waiting on you".
@@ -176,7 +180,7 @@ export function headlessNotificationFor(
   const task = lookup(ev.taskId);
   let taskId = ev.taskId;
   let title = task?.title || `Task ${ev.taskId.slice(0, 7)}`;
-  let subtitle: string | undefined = task?.agent || undefined;
+  let subtitle: string | undefined = task?.lead ? LEAD_SUBTITLE : task?.agent || undefined;
   if (stepParentId) {
     const parent = lookup(stepParentId);
     taskId = stepParentId;
@@ -204,11 +208,11 @@ export function headlessNotificationFor(
       // events are the user-facing signal.
       if (stepParentId) return null;
       if (ev.status === "succeeded") {
-        return { title: "Task succeeded", body: describe, taskId, kind: "succeeded" };
+        return { title: task?.lead ? LEAD_REPLIED : "Task succeeded", body: describe, taskId, kind: "succeeded" };
       }
       if (ev.status === "failed" || ev.status === "orphaned") {
         const body = ev.status === "orphaned" ? `${describe} — ${ORPHANED_REASON}` : describe;
-        return { title: "Task failed", body, taskId, kind: "failed" };
+        return { title: task?.lead ? LEAD_FAILED : "Task failed", body, taskId, kind: "failed" };
       }
       return null;
     }
@@ -266,7 +270,7 @@ export function headlessNotificationFor(
 export function lookupTaskIn(rows: ReadonlyMap<string, Task | null>, taskId: string): HeadlessTaskInfo | null {
   const t = rows.get(taskId);
   if (!t) return null;
-  return { title: t.title, agent: t.agent, pipelineName: t.pipelineRun?.pipelineName ?? null };
+  return { title: t.title, agent: t.agent, pipelineName: t.pipelineRun?.pipelineName ?? null, lead: t.crewLeadOf != null };
 }
 
 

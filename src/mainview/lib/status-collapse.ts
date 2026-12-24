@@ -71,3 +71,11 @@ export function collapseRepeatedStatusChips(events: RunEvent[]): RunEvent[] {
   }
   return out;
 }
+
+const RUN_BOOKKEEPING = /^(started — |resuming .+ session |turn complete$|exit:0$)/;
+
+/** A project's chat reads as one conversation, so the lines that say a run started, resumed and ended well are left out.
+ *  Anything that went wrong stays. */
+export function dropRunBookkeeping(events: RunEvent[]): RunEvent[] {
+  return events.filter((e) => e.stream !== "status" || !RUN_BOOKKEEPING.test(e.data ?? ""));
+}

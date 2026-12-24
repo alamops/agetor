@@ -6,6 +6,7 @@
 import { isMachineEmittedMessage, normalizeDeliveredUserText, parseUserMessage, splitReferences } from "../../shared/user-message.ts";
 import { canonicalizeAttachmentText } from "../../shared/attachments.ts";
 import { stripAgentInstructionsPreamble } from "../../shared/agent-profile.ts";
+import { stripProjectBrief } from "../../shared/crew-lead.ts";
 import { isHandoffReminderMarker } from "../../shared/pipeline.ts";
 import { isHarnessStackContinuation } from "../../shared/harness-stack.ts";
 
@@ -53,7 +54,7 @@ export function cleanMessageText(raw: string): string {
   // something the user could usefully resend from history.
   if (isHarnessStackContinuation(raw)) return "";
   const withoutAttachmentDiffs = canonicalizeAttachmentText(raw.replace(/\r\n?/g, "\n"));
-  const text = stripAgentInstructionsPreamble(normalizeDeliveredUserText(withoutAttachmentDiffs));
+  const text = stripProjectBrief(stripAgentInstructionsPreamble(normalizeDeliveredUserText(withoutAttachmentDiffs)));
   // The JSONL twin of that hidden send is `<pasted_content>`-wrapped, so the
   // exact-value check above only catches the live echo — re-check the
   // unwrapped text before it can leak into history.

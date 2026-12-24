@@ -202,7 +202,7 @@ export const USAGE: Record<string, string> = {
 
   Delete a task, its worktree, and its branch. --yes skips the confirmation.`,
 
-  projects: `usage: agetor projects <ls [--all] | show <ref> | add <name> [flags] | edit <ref> [flags] | archive <ref> | unarchive <ref> | rm <ref> --yes>
+  projects: `usage: agetor projects <ls [--all] | show <ref> | say <ref> <message…> | chat <ref> | add <name> [flags] | edit <ref> [flags] | archive <ref> | unarchive <ref> | rm <ref> --yes>
 
   Manage projects: a saved selection of folders, skills, pipelines and profiles
   that tasks are started in. <ref> is a project's name or id. Deleting one
@@ -334,6 +334,17 @@ export const USAGE: Record<string, string> = {
 
   Change a project. Each flag adds to its list, and its --no- form takes out.
   Tasks that run already keep what they started with.`,
+
+  "projects say": `usage: agetor projects say <ref> <message…> [--ref <path>]…
+
+  Write to the project's orchestrator, the agent that knows its folders, tasks,
+  pipelines and profiles. The first message starts the conversation.
+    --ref <path>     add a file or folder to the message (repeatable)`,
+
+  "projects chat": `usage: agetor projects chat <ref> [--no-follow] [--notify]
+
+  Print the conversation with the project's orchestrator and follow it.
+  --no-follow prints what is there and exits.`,
 
   "harness add": `usage: agetor harness add <id> --label <label> [--kind claude-code] [--home <abs>] [--bin <abs>] [--env KEY=VAL …] [--profile-mcp | --no-profile-mcp]
 

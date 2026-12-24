@@ -35,15 +35,22 @@ describe("crewActivity", () => {
       task({ id: "4", crewId: "d", column: "blocked", archivedAt: 1 }),
       task({ id: "5", column: "ready" }),
     ]);
-    expect(activity.get("c")).toEqual({ running: 2, attention: true });
+    expect(activity.get("c")).toEqual({ running: 2, attention: true, reply: false });
     expect(activity.has("d")).toBe(false);
-    expect(activity.get(null)).toEqual({ running: 0, attention: false });
+    expect(activity.get(null)).toEqual({ running: 0, attention: false, reply: false });
   });
 
   test("an orchestrator is not a running task, but a question of it marks its project", () => {
     const lead = { crewLeadOf: "c", column: "running" } as const;
-    expect(crewActivity([task(lead)]).get("c")).toEqual({ running: 0, attention: false });
-    expect(crewActivity([task({ ...lead, pendingInteractionCount: 1 })]).get("c")).toEqual({ running: 0, attention: true });
+    expect(crewActivity([task(lead)]).get("c")).toEqual({ running: 0, attention: false, reply: false });
+    expect(crewActivity([task({ ...lead, pendingInteractionCount: 1 })]).get("c")).toEqual({ running: 0, attention: true, reply: false });
+  });
+
+  test("an unread reply marks its project, but not while its chat is on the screen", () => {
+    const lead = task({ id: "lead", crewLeadOf: "c", unread: true });
+    expect(crewActivity([lead]).get("c")?.reply).toBe(true);
+    expect(crewActivity([lead], "lead").get("c")?.reply).toBe(false);
+    expect(crewActivity([task({ crewId: "c", unread: true })]).get("c")?.reply).toBe(false);
   });
 });
 

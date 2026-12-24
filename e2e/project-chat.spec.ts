@@ -1,0 +1,160 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
+import { gotoApp } from "./helpers";
+import { crewFileScopes } from "../src/shared/crew-lead.ts";
+import type { Crew } from "../src/shared/crew.ts";
+import type { Task } from "../src/shared/types.ts";
+
+/**
+ * The chat with a project's orchestrator (docs/architecture/crew-lead.md), on
+ * a real core with the fake Claude driver. The fake answers with what it was
+ * sent, or with what a tool of the project answered.
+ */
+
+const ASK = "__agetor_fake_claude_ask__";
+const TOOL = "__agetor_fake_claude_tool__";
+
+async function call<T>(backend: E2EBackend, method: string, route: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${backend.apiBase}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
+}
+
+async function project(backend: E2EBackend, name: string): Promise<{ crew: Crew; dir: string }> {
+  const dir = path.join(backend.dataDir, "e2e-folders", name.toLowerCase());
+  mkdirSync(path.join(dir, "src"), { recursive: true });
+  writeFileSync(path.join(dir, "src", "prices.ts"), "export const cents = 100;\n");
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=e2e", "-c", "user.email=e2e@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("add", ".");
+  git("commit", "-q", "-m", "first");
+  await call(backend, "POST", "/projects", { path: dir, name });
+  return { crew: await call<Crew>(backend, "POST", "/crews", { name, instructions: "Prices are in cents.", folders: [{ path: dir }] }), dir };
+}
+
+const leadOf = async (backend: E2EBackend, crew: Crew): Promise<Task | undefined> =>
+  (await call<Task[]>(backend, "GET", "/tasks")).find((t) => t.crewLeadOf === crew.id);
+
+const chat = (page: Page): Locator => page.getByTestId("project-chat");
+const box = (page: Page): Locator => chat(page).getByTestId("send-textarea");
+const log = (page: Page): Locator => chat(page).getByTestId("transcript-log");
+const row = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
+const tab = (page: Page, name: string): Locator => page.getByRole("tablist", { name: "Project" }).getByRole("tab", { name });
+
+test.describe("A project's chat", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("the first message makes the conversation, with the brief folded away", async ({ page, freshBackend }) => {
+    const { crew } = await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+
+    await expect(chat(page).getByTestId("project-chat-empty")).toContainText("Talk about Storefront");
+    await chat(page).getByTestId("lead-model").selectOption("sonnet-5");
+    await expect.poll(async () => (await leadOf(freshBackend, crew))?.model).toBe("sonnet-5");
+
+    // What is typed is kept when the tab changes.
+    await box(page).fill(`${TOOL}[list_setup:{}]`);
+    await tab(page, "Setup").click();
+    await expect(chat(page)).toHaveCount(0);
+    await tab(page, "Conversation").click();
+    await expect(box(page)).toHaveValue(`${TOOL}[list_setup:{}]`);
+    await box(page).press("Enter");
+
+    // The answer came through the project's own tools.
+    await expect(log(page)).toContainText("Prices are in cents.");
+    await expect(box(page)).toHaveValue("");
+    const brief = log(page).getByTestId("project-brief-block");
+    await expect(brief).toHaveAttribute("data-state", "collapsed");
+    await brief.getByRole("button").click();
+    await expect(brief).toHaveAttribute("data-state", "expanded");
+
+    // It has started: the harness stays, and the model can still change once it is done.
+    await expect(chat(page).getByTestId("lead-harness")).toBeDisabled();
+    await expect(chat(page).getByTestId("lead-model")).toBeEnabled();
+
+    // The second message goes on with the same conversation, without the brief.
+    await box(page).fill("And the shipping?");
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("And the shipping?");
+    await expect(log(page).getByTestId("project-brief-block")).toHaveCount(1);
+
+    // It is no task of the project.
+    await expect(page.getByTestId("tasks-panel").locator("[data-task-id]")).toHaveCount(0);
+  });
+
+  test("a question marks its project, and is answered in the chat", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Billing");
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await row(page, "Storefront").click();
+    await box(page).fill(`${ASK} which one?`);
+    await box(page).press("Enter");
+    await expect(chat(page).getByTestId("task-panel-waiting")).toBeVisible();
+
+    await tab(page, "Setup").click();
+    await expect(tab(page, "Conversation").getByRole("img", { name: "Waits for you" })).toBeVisible();
+    await row(page, "Billing").click();
+    await expect(row(page, "Storefront").getByRole("img", { name: "Waits for you" })).toBeVisible();
+
+    await row(page, "Storefront").click();
+    await expect(log(page).locator("[data-interaction-id]")).toBeVisible();
+    await chat(page).getByTestId("lead-stop").click();
+    await expect(row(page, "Storefront").getByRole("img", { name: "Waits for you" })).toHaveCount(0);
+  });
+
+  test("a reply that came while another project was open is marked until it is read", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Billing");
+    const { crew } = await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await row(page, "Billing").click();
+    await call(freshBackend, "POST", `/crews/${crew.id}/messages`, { text: `How is it going? ${TOOL}[list_setup:{}]` });
+    await expect(row(page, "Storefront").getByRole("img", { name: "New reply" })).toBeVisible();
+    // The toast names the project, and leads to the chat rather than to a task panel.
+    await page.locator("[data-sonner-toast]").filter({ hasText: "New reply" }).getByRole("button", { name: "Open" }).click();
+    await expect(row(page, "Storefront")).toHaveAttribute("aria-current", "page");
+    await expect(log(page)).toContainText("How is it going?");
+    await expect(page.getByTestId("task-panel-title")).toHaveCount(0);
+    await expect(row(page, "Storefront").getByRole("img", { name: "New reply" })).toHaveCount(0);
+  });
+
+  test("@ lists the project's files, and Cmd/Ctrl+F searches the side it is pressed on", async ({ page, freshBackend }) => {
+    const { crew, dir } = await project(freshBackend, "Storefront");
+    const name = crewFileScopes(crew.folders)[0]!.name;
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).click();
+    await box(page).pressSequentially("Look at @prices");
+    await page.getByRole("option", { name: /prices\.ts/ }).click();
+    await expect(box(page)).toHaveValue(new RegExp(`Look at @${name}/src/prices\\.ts`));
+    await box(page).press("Enter");
+    // Sent as the path the agent can open.
+    await expect(log(page)).toContainText(path.join(dir, "src", "prices.ts"));
+
+    await box(page).focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(chat(page).getByRole("textbox", { name: "Search messages" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(chat(page).getByRole("textbox", { name: "Search messages" })).toHaveCount(0);
+    await page.getByTestId("tasks-new").focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(chat(page).getByRole("textbox", { name: "Search messages" })).toHaveCount(0);
+    await expect(page.getByTestId("tasks-panel").getByRole("textbox", { name: /search/i })).toBeFocused();
+  });
+
+  test("with no harness that can lead, the chat says so and leads to the settings", async ({ page, freshBackend }) => {
+    for (const id of ["claude-code", "codex"]) await call(freshBackend, "PATCH", `/harnesses/${id}`, { enabled: false });
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    const error = page.getByTestId("project-chat-error");
+    await expect(error).toContainText("turn on Claude Code or Codex");
+    await call(freshBackend, "PATCH", "/harnesses/claude-code", { enabled: true });
+    await error.getByRole("button", { name: "Try again" }).click();
+    await expect(chat(page).getByTestId("project-chat-empty")).toBeVisible();
+  });
+});

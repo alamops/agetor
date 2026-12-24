@@ -357,7 +357,7 @@ import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profil
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { parseCrewInput, parseCrewPatch } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
-import { deleteLead, followCrewChange, messageLead } from "./crew/lead.ts";
+import { deleteLead, followCrewChange, messageLead, openLead, type LeadChoice } from "./crew/lead.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
@@ -1460,6 +1460,20 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
 /** The orchestrator of a project goes with it: nobody starts, archives, moves or deletes that task by itself. */
 function crewLeadRefusal(req: Request): Response {
   return json({ error: "this is the orchestrator of a project — act on the project", code: "crew-lead" }, { status: 409, headers: corsHeaders(req) });
+}
+
+/** The harness, model and effort in a body to a project's orchestrator. */
+function parseLeadChoice(body: unknown): LeadChoice | { error: string } {
+  const given = (body ?? {}) as Record<string, unknown>;
+  for (const key of ["agent", "model", "effort"]) {
+    const value = given[key];
+    if (value !== undefined && !(typeof value === "string" && value.trim()) && !(key === "effort" && value === null)) return { error: `${key} must be a string` };
+  }
+  return {
+    ...(given.agent !== undefined ? { agent: given.agent as string } : {}),
+    ...(given.model !== undefined ? { model: given.model as string } : {}),
+    ...(given.effort !== undefined ? { effort: given.effort as string | null } : {}),
+  };
 }
 
 /** What may be changed on an orchestrator's own task. Its title and place follow the project; its harness and mode stay. */
@@ -6340,6 +6354,17 @@ export function startApiServer(
         }),
       },
 
+      // The project's orchestrator, made now when there is none yet (docs/architecture/crew-lead.md).
+      "/crews/:id/lead": {
+        POST: authed(async (req) => {
+          const choice = parseLeadChoice(await req.json().catch(() => null));
+          if ("error" in choice) return json({ error: choice.error }, { status: 400, headers: corsHeaders(req) });
+          const result = await openLead(req.params.id, choice);
+          if (result.ok) return json(result.task, { headers: corsHeaders(req) });
+          return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, { status: result.status, headers: corsHeaders(req) });
+        }),
+      },
+
       // A message to the project's orchestrator (docs/architecture/crew-lead.md).
       // The first one makes it. `agent`, `model` and `effort` choose who that is.
       "/crews/:id/messages": {
@@ -6349,15 +6374,11 @@ export function startApiServer(
           const text = typeof body?.text === "string" ? body.text : "";
           if (!text.trim()) return bad("text required");
           if (text.length > CREW_MESSAGE_MAX) return bad(`text must be ${CREW_MESSAGE_MAX} characters or fewer`);
-          for (const key of ["agent", "model", "effort"]) {
-            const value = body?.[key];
-            if (value !== undefined && !(typeof value === "string" && value.trim()) && !(key === "effort" && value === null)) return bad(`${key} must be a string`);
-          }
+          const choice = parseLeadChoice(body);
+          if ("error" in choice) return bad(choice.error);
           const result = await messageLead(req.params.id, {
             text,
-            ...(typeof body?.agent === "string" ? { agent: body.agent } : {}),
-            ...(typeof body?.model === "string" ? { model: body.model } : {}),
-            ...(body?.effort !== undefined ? { effort: body.effort as string | null } : {}),
+            ...choice,
             ...(typedByPerson(req, body?.typed) ? { typed: true } : {}),
           });
           if (result.ok) return json(result, { headers: corsHeaders(req) });

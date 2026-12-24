@@ -82,7 +82,7 @@ Commands:
                       asks before importing in a terminal (--yes skips)
   clone <url>         clone a repository as a new project (--provider, --dest, --no-eli5)
   sessions [ls|import]  list or import Claude Code or OpenCode sessions started outside Agetor
-  projects <sub>      list | show | add | edit | archive | unarchive | rm projects
+  projects <sub>      list | show | say | chat | add | edit | archive | unarchive | rm projects
   folders <sub>       list | add | rm | branches (the folders Agetor knows)
   config [k] [v]      view / set core preferences (defaultHarness, last model…)
   compact [--yes]     VACUUM the database to reclaim disk (blocks the core while it runs)

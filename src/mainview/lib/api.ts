@@ -1027,6 +1027,16 @@ export const api = {
     j<Crew>(`/crews/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
   deleteCrew: (id: string) =>
     j<void>(`/crews/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
+  /** The project's orchestrator, made now when it has none, with `choice` applied while it has never run. */
+  openCrewLead: (id: string, choice: { agent?: string; model?: string; effort?: string | null } = {}) =>
+    j<Task>(`/crews/${encodeURIComponent(id)}/lead`, { method: "POST", body: JSON.stringify(choice) }),
+  /** A message to the project's orchestrator. Never retried: a replay would send it twice. */
+  sendCrewMessage: (id: string, text: string, opts: { typed?: boolean } = {}) =>
+    j<{ ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }>(
+      `/crews/${encodeURIComponent(id)}/messages`,
+      { method: "POST", body: JSON.stringify(opts.typed ? { text, typed: true } : { text }) },
+      { retry: false },
+    ),
   // ── Agents + Pipelines bundle (docs/plans/agents-pipelines-import-export.md K4) ──
   /** The canonical bundle text for a selection, plus its counts and
    *  export-time warnings. Read-only, so a replay is harmless. */

@@ -2,11 +2,11 @@
 // made and spoken to, what its tools say, who may call them, and how it
 // follows its project.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Crew } from "../shared/crew.ts";
-import type { Run, Task } from "../shared/types.ts";
+import { DEFAULT_EFFORT, DEFAULT_MODEL, type Run, type Task } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-"));
@@ -199,6 +199,61 @@ test("who leads is chosen until it has run, and only from the kinds that can", a
   await ended(sent);
   expect((await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "codex" })).status).toBe(409);
   await ended(await say(crew, "hi", { agent: "claude-code", model: "opus-5.5" }));
+});
+
+test("opening the chat makes the orchestrator before the first message, and its harness, model and effort follow what is picked", async () => {
+  const crew = await makeCrew();
+  const open = (body?: unknown) => call("POST", `/crews/${crew.id}/lead`, body);
+  const [lead, again] = await Promise.all([ok<Task>(open()), ok<Task>(open())]);
+  expect(lead).toMatchObject({ crewLeadOf: crew.id, title: "Storefront", column: "backlog", runId: null, agent: "claude-code" });
+  expect(again.id).toBe(lead.id);
+  expect(await ok<Task>(open({ model: "opus-5.5", effort: "high" }))).toMatchObject({ id: lead.id, model: "opus-5.5", effort: "high" });
+
+  // The ids of one harness mean nothing to another: each starts from its own defaults.
+  mod.harnesses.setEnabled("codex", true);
+  expect(await ok<Task>(open({ agent: "codex" }))).toMatchObject({ id: lead.id, agent: "codex", model: DEFAULT_MODEL.codex, effort: DEFAULT_EFFORT.codex });
+  expect(await ok<Task>(open({ agent: "claude-code" }))).toMatchObject({ model: lead.model, effort: lead.effort });
+  // A model without efforts leaves none behind.
+  expect(await ok<Task>(open({ model: "haiku-4.5" }))).toMatchObject({ model: "haiku-4.5", effort: null });
+
+  const sent = await say(crew, "hi");
+  expect(sent.taskId).toBe(lead.id);
+  await ended(sent);
+  expect(sentTexts(lead.id)).toEqual([expect.stringMatching(/^<project_brief>[^]*<\/project_brief>\n\nhi$/)]);
+  expect((await open({ agent: "codex" })).status).toBe(409);
+  expect((await ok<Task>(open())).id).toBe(lead.id);
+});
+
+test("opening the chat is refused for an unknown or archived project, a bad pick, and with no harness that can lead", async () => {
+  const crew = await makeCrew();
+  const open = (body?: unknown, id = crew.id) => call("POST", `/crews/${id}/lead`, body);
+  expect((await open({}, "nope")).status).toBe(404);
+  expect((await open({ model: 3 })).status).toBe(400);
+  for (const id of ["claude-code", "codex"]) mod.harnesses.setEnabled(id, false);
+  try {
+    const none = await open();
+    expect(none.status).toBe(400);
+    expect(await none.json()).toMatchObject({ code: "no-lead-harness" });
+  } finally {
+    mod.harnesses.setEnabled("claude-code", true);
+  }
+  await ok(call("PATCH", `/crews/${crew.id}`, { archived: true }));
+  expect((await open()).status).toBe(409);
+  expect(leads()).toHaveLength(0);
+});
+
+test("@ paths are looked up in the project's folders by their names, in the first message and in the next", async () => {
+  writeFileSync(path.join(SHOP, "prices.ts"), "");
+  mkdirSync(path.join(NOTES, "brand"), { recursive: true });
+  const crew = await makeCrew({ folders: [{ path: SHOP }, { path: NOTES }] });
+  const first = await say(crew, "See @shop/prices.ts and @notes/brand/ and @shop/brand and @prices.ts");
+  await ended(first);
+  const expanded = `See ${path.join(SHOP, "prices.ts")} and ${path.join(NOTES, "brand")}`;
+  expect(sentTexts(first.taskId)[0]).toContain(expanded);
+  // Not in that folder, and in no folder: left as written.
+  expect(sentTexts(first.taskId)[0]).toEndWith("and @shop/brand and @prices.ts");
+  await ended(await say(crew, "Again @shop/prices.ts"));
+  expect(sentTexts(first.taskId)[1]).toBe(`Again ${path.join(SHOP, "prices.ts")}`);
 });
 
 test("a message is refused without text, for an unknown project and for an archived one", async () => {

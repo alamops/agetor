@@ -1092,6 +1092,11 @@ export class AgetorClient {
   deleteCrew(id: string): Promise<void> {
     return this.req("DELETE", `/crews/${encodeURIComponent(id)}`);
   }
+  /** `POST /crews/:id/messages`: to the project's orchestrator, which the first message makes (docs/architecture/crew-lead.md).
+   *  `pending` and `unresolvedRefs` mean what they do for `sendInput`. */
+  sendCrewMessage(id: string, text: string): Promise<{ taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }> {
+    return this.req("POST", `/crews/${encodeURIComponent(id)}/messages`, { text });
+  }
   // ── Agents + Pipelines bundle (docs/plans/agents-pipelines-import-export.md) ──
   /** `POST /bundle/export` — the canonical bundle text for a selection (ids,
    *  or `all`). 400 on an empty selection or an unknown id. */

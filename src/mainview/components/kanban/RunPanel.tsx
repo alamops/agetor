@@ -71,7 +71,7 @@ import { cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel,
 import { askDraftAnswered, askTextPlaceholder, toggleAskPick, type AskDraft } from "../../../shared/ask-draft.ts";
 import { foldToolUseRevisions, supersededToolUseIndexes } from "../../../shared/tool-use-revisions.ts";
 import { isMacPlatform } from "@/lib/platform";
-import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
+import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut, PROJECT_CHAT_SELECTOR } from "@/lib/find-shortcut";
 import { AtFileAutocomplete } from "./AtFileAutocomplete";
 import { AtHighlightBackdrop } from "./AtHighlightBackdrop";
 import { shortenTaskPaths } from "@/lib/shorten-task-paths";
@@ -209,7 +209,7 @@ import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation
 import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
-import { collapseRepeatedStatusChips } from "@/lib/status-collapse";
+import { collapseRepeatedStatusChips, dropRunBookkeeping } from "@/lib/status-collapse";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
@@ -246,6 +246,8 @@ import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue 
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
 import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@/lib/handoff-view";
 import { SpeedPicker } from "./SpeedPicker";
+import type { Crew } from "../../../shared/crew.ts";
+import { crewFileScopes, isCrewLeadKind } from "../../../shared/crew-lead.ts";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
 
@@ -278,8 +280,9 @@ export function cardBlocksSend(kind: AgentKind, openCards: number): boolean {
  * A built-in harness has its kind as its id, so it is known before the list is in; any other account is `loading` until then
  * (the list always has the built-in ones, so an empty list is one that was not read yet).
  */
-export function claudeExtensionsOf(task: Pick<Task, "agent" | "pipelineId">, harnesses: readonly Pick<Harness, "id" | "kind">[]): "yes" | "no" | "loading" {
-  if (task.pipelineId) return "no";
+export function claudeExtensionsOf(task: Pick<Task, "agent" | "pipelineId"> & Partial<Pick<Task, "crewLeadOf">>, harnesses: readonly Pick<Harness, "id" | "kind">[]): "yes" | "no" | "loading" {
+  // An orchestrator is started with Agetor's own server and nothing else.
+  if (task.pipelineId || task.crewLeadOf) return "no";
   const claude: AgentKind = "claude-code";
   if (Object.hasOwn(AGENT_OPTIONS, task.agent)) return task.agent === claude ? "yes" : "no";
   if (harnesses.length === 0) return "loading";
@@ -1049,6 +1052,154 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
   );
 });
 
+/** What makes a `RunPanelBody` the chat of a project. */
+interface ProjectChatMode {
+  crew: Crew;
+  /** Shown in place of a transcript before the first message. */
+  empty: React.ReactNode;
+}
+
+export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "agents" | "harnesses" | "agentModels" | "harnessModels" | "onRefreshModels" | "onTaskFieldsChanged" | "homeDir"> {
+  crew: Crew;
+  /** The project's orchestrator. */
+  lead: Task;
+  /** No task panel is over the chat: the keys and the reply box are the chat's. */
+  active: boolean;
+  empty: React.ReactNode;
+}
+
+const NO_STACKS: HarnessStack[] = [];
+const NO_LIMITS: HarnessLimitState[] = [];
+const NO_PROFILES: AgentProfile[] = [];
+const doNothing = (): void => {};
+
+/**
+ * The chat with a project's orchestrator (docs/architecture/crew-lead.md): the
+ * same conversation and send box as a task's panel, without what only a task
+ * has. Mount it under `key={lead.id}`.
+ */
+export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty, ...shared }: ProjectChatProps) {
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const chat = useMemo(() => ({ crew, empty }), [crew, empty]);
+  return (
+    <div data-project-chat="" className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="project-chat">
+      <RunPanelBody
+        {...shared}
+        task={lead}
+        chat={chat}
+        open={active}
+        openRef={activeRef}
+        stacks={NO_STACKS}
+        limitStates={NO_LIMITS}
+        profiles={NO_PROFILES}
+        onOpenSettingsAgents={doNothing}
+        onClose={doNothing}
+        onShowDiff={doNothing}
+        onArchive={doNothing}
+        onUnarchive={doNothing}
+        onOpenPullRequest={doNothing}
+        onViewPullRequest={doNothing}
+        onViewIssue={doNothing}
+        onOpenPipeline={doNothing}
+      />
+    </div>
+  );
+});
+
+/** The line above a project's chat: who leads it, what it is doing, and the search. */
+function ProjectChatBar({ crewId, lead, started, status, onStop, searchOpen, onSearch, harnesses, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
+  crewId: string;
+  lead: Task;
+  /** It has run: its harness stays. */
+  started: boolean;
+  status: TaskPanelStatus;
+  onStop: (() => void) | null;
+  searchOpen: boolean;
+  onSearch: () => void;
+} & Pick<Props, "harnesses" | "agents" | "agentModels" | "harnessModels" | "onTaskFieldsChanged">) {
+  const kind = harnessKindOf(lead.agent, harnesses);
+  const model = lead.model ?? DEFAULT_MODEL[kind];
+  const loggedIn = agents.find((a) => a.harnessId === lead.agent)?.loggedIn ?? null;
+  const models = useMemo(
+    () => mergedModels(kind, lead.agent, agentModels, harnessModels, model, loggedIn),
+    [kind, lead.agent, agentModels, harnessModels, model, loggedIn],
+  );
+  const efforts = useMemo(() => effortOptionsFor(kind, model, models), [kind, model, models]);
+  const effort = lead.effort ?? resolveDefaultEffort(kind, model, models) ?? "";
+  const effortRows = !effort || efforts.some((e) => e.id === effort) ? efforts : [...efforts, { id: effort, label: effortLabelFor(effort) }];
+  // One at work keeps what it was started with; Stop, or its answer, frees the lists.
+  const busy = lead.column === "running" || lead.column === "blocked" || lead.archivedAt != null;
+
+  const save = async (patch: { agent?: string; model?: string; effort?: string | null }) => {
+    try {
+      const updated = started ? await api.updateTask(lead.id, patch) : await api.openCrewLead(crewId, patch);
+      onTaskFieldsChanged?.(lead.id, { agent: updated.agent, model: updated.model, effort: updated.effort, speed: updated.speed });
+    } catch (e) {
+      toast.error("Couldn't change the orchestrator", { description: e instanceof Error ? e.message : String(e) });
+    }
+  };
+  const pickModel = (next: string) => {
+    const keeps = lead.effort !== null && retainableEffortsFor(kind, next, models, lead.effort).has(lead.effort);
+    void save({ model: next, ...(keeps ? {} : { effort: resolveDefaultEffort(kind, next, models) ?? null }) });
+  };
+  const says = status.kind === "waiting" || status.kind === "running" || status.kind === "failed" || status.kind === "stopped";
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-5 py-1.5" data-testid="project-chat-bar">
+      <div className="flex min-w-0 items-center gap-1.5 [&>div]:min-w-0">
+        <Select
+          aria-label="Harness of the orchestrator"
+          data-testid="lead-harness"
+          className="h-7 max-w-[11rem] text-xs"
+          value={lead.agent}
+          disabled={busy || started}
+          title={started ? "This chat has started: its harness stays." : undefined}
+          onChange={(e) => void save({ agent: e.target.value })}
+        >
+          {harnesses.filter((h) => h.id === lead.agent || (h.enabled && isCrewLeadKind(h.kind))).map((h) => (
+            <option key={h.id} value={h.id}>{h.label}{agents.find((a) => a.harnessId === h.id)?.loggedIn === false ? " (not signed in)" : ""}</option>
+          ))}
+        </Select>
+        <Select
+          aria-label="Model of the orchestrator"
+          data-testid="lead-model"
+          className="h-7 max-w-[13rem] text-xs"
+          value={model}
+          disabled={busy}
+          onChange={(e) => pickModel(e.target.value)}
+        >
+          {models.map((m) => <option key={m.id} value={m.id} title={m.unlisted ? m.hint : undefined}>{m.label}</option>)}
+        </Select>
+        {effortRows.length > 0 && (
+          <Select
+            aria-label="Effort of the orchestrator"
+            data-testid="lead-effort"
+            className="h-7 max-w-[9rem] text-xs"
+            value={effort}
+            disabled={busy}
+            onChange={(e) => void save({ effort: e.target.value })}
+          >
+            {effortRows.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+          </Select>
+        )}
+      </div>
+      <div className="ml-auto flex items-center gap-1.5">
+        {says && <TaskStatusPill status={status} todo={null} />}
+        {onStop && (
+          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-danger hover:text-danger" onClick={onStop} data-testid="lead-stop">
+            <Square className="size-3" aria-hidden /> Stop
+          </Button>
+        )}
+        <Tooltip align="end" label="Search this chat">
+          <Button size="icon" variant="ghost" className="size-7" aria-label="Search this chat" aria-expanded={searchOpen} onClick={onSearch}>
+            <Search className="size-4" />
+          </Button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+}
+
 /**
  * Voice dictation delivery into the send box (docs/plans/agetor-whisper.md
  * §7.4). The pure rules live here so they can be exercised without rendering
@@ -1273,6 +1424,7 @@ function RunPanelBody({
   onViewPullRequest,
   onViewIssue,
   onOpenPipeline,
+  chat = null,
 }: {
   task: Task;
   stickyUserMessages: boolean;
@@ -1311,8 +1463,13 @@ function RunPanelBody({
    *  on the outer `RunPanel` component. Always a function by the time it
    *  reaches here (defaulted at the `RunPanel` call site). */
   onOpenPipeline: (parentTaskId: string) => void;
+  /** Set when this is the chat of a v2 project (`ProjectChat` below) and
+   *  `task` its orchestrator: the conversation and the send box alone, with
+   *  the harness, model and effort above them. */
+  chat?: ProjectChatMode | null;
 }) {
   const archived = task.archivedAt != null;
+  const inChat = chat !== null;
   const kind = harnessKindOf(task.agent, harnesses);
   const extensions = claudeExtensionsOf(task, harnesses);
   const claudeTask = extensions === "yes";
@@ -2826,12 +2983,13 @@ function RunPanelBody({
   const nextDisplayedEvents = useMemo(() => {
     if (activeStream !== "main")
       return collapseRepeatedStatusChips(dropHiddenToolEvents(subagentEventsById.get(activeStream) ?? []));
-    if (!rebuilt || !rebuiltRunIds) return collapseRepeatedStatusChips(dropHiddenToolEvents(mainEvents));
-    const others = mainEvents.filter((e) => !rebuiltRunIds.has(e.runId) || e.stream === "status");
+    const main = inChat ? dropRunBookkeeping(mainEvents) : mainEvents;
+    if (!rebuilt || !rebuiltRunIds) return collapseRepeatedStatusChips(dropHiddenToolEvents(main));
+    const others = main.filter((e) => !rebuiltRunIds.has(e.runId) || e.stream === "status");
     return collapseRepeatedStatusChips(
       dropHiddenToolEvents([...others, ...rebuilt.events].sort((a, b) => a.ts - b.ts)),
     );
-  }, [activeStream, subagentEventsById, mainEvents, rebuilt, rebuiltRunIds]);
+  }, [activeStream, subagentEventsById, mainEvents, rebuilt, rebuiltRunIds, inChat]);
   // A batch that only touched another stream (a busy subagent, while Main is
   // shown) keeps the previous array, so the transcript is not rebuilt for it.
   const displayedEventsRef = useRef<RunEvent[]>([]);
@@ -3010,6 +3168,8 @@ function RunPanelBody({
       // See `FIND_SHORTCUT_BLOCKING_LAYERS`'s doc comment for the escape-only carve-out.
       if (document.querySelector(FIND_SHORTCUT_BLOCKING_LAYERS)) return;
       if ((e.target as Element | null)?.closest?.(".xterm")) return;
+      // Beside a chat are the project's tasks, with a search of their own: the chat takes the chord only from within.
+      if (inChat && !(e.target as Element | null)?.closest?.(PROJECT_CHAT_SELECTOR)) return;
       e.preventDefault();
       setPanelTab("conversation");
       if (searchOpen) {
@@ -3031,7 +3191,7 @@ function RunPanelBody({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open, searchOpen]);
+  }, [open, searchOpen, inChat]);
 
   // Escape closes the search bar regardless of where focus currently is
   // within the panel (not just while the input itself is focused) — matching
@@ -3042,7 +3202,8 @@ function RunPanelBody({
   // document-level listener here so Escape closes the topmost layer first
   // instead of skipping straight to the search bar underneath it.
   useEffect(() => {
-    if (!searchOpen) return;
+    // A chat's search stays as it is under an open task panel, which has the key then.
+    if (!searchOpen || (inChat && !open)) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // Already handled by a layer above (see the panel-close listener).
@@ -3053,7 +3214,7 @@ function RunPanelBody({
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [searchOpen, closeSearch]);
+  }, [searchOpen, closeSearch, inChat, open]);
 
   /** Indicator mode for the bottom-pinned heartbeat. A follow-up sent while
    *  the agent is working is folded into the active run (the backend pastes it
@@ -3181,7 +3342,13 @@ function RunPanelBody({
   // take a message until its history has finished importing — the server
   // refuses the send (`OpenCode history is still importing` for OpenCode).
   const importedSession = importedSessionOf(task);
-  const canSend = !!resumableRunId && (!importedSession || importedSession.status === "ready");
+  // An orchestrator takes a message at any time, the first one included.
+  const canReach = !!resumableRunId || (chat !== null && !archived);
+  const canSend = canReach && (!importedSession || importedSession.status === "ready");
+  const deliver = async (body: string, opts: { typed?: boolean } = {}): ReturnType<typeof api.sendRunInput> => {
+    if (chat) return { delivered: true, ...(await api.sendCrewMessage(chat.crew.id, body, opts)) };
+    return api.sendRunInput(resumableRunId!, body, opts);
+  };
   // While a native modal (question / plan / permission prompt) is pending,
   // the agent is blocked on it. For fx the turn is parked awaiting the ACP
   // permission reply, so a follow-up would only sit in `fxTurnQueue` behind an
@@ -3961,6 +4128,8 @@ function RunPanelBody({
   // 5s cadence itself untouched once the loop is running, and keeps this
   // effect's deps exactly as they were.
   useEffect(() => {
+    // An orchestrator's own folder is empty and no repository.
+    if (inChat) return;
     let cancelled = false;
     const tick = async () => {
       await awaitStreamReady();
@@ -4419,7 +4588,7 @@ function RunPanelBody({
   const sendNow = async (clears: Promise<unknown>[]) => {
     const line = messageText.trim();
     if (!line && !sendRefs.length) return;
-    if (!resumableRunId) return;
+    if (!canReach) return;
     // Never deliver while a native modal is up: claude is blocked on it, so
     // the message would not reach the agent until the modal is answered (and
     // the run would hang "working"). The Send button is
@@ -4441,7 +4610,7 @@ function RunPanelBody({
     setSendHint(null);
     const body = appendReferences(line, sendRefs);
     try {
-      const res = await api.sendRunInput(resumableRunId, body, { typed: !insertedTextRef.current && sendReplies.length === 0 });
+      const res = await deliver(body, { typed: !insertedTextRef.current && sendReplies.length === 0 });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
           emptyComposer(sendRefs, sendReplies);
@@ -4601,7 +4770,7 @@ function RunPanelBody({
       // Sent as a message: the latest state decides whether it can be, as a press after the read would.
       return sendBacklogItemRef.current(item, true, isOwnCommandRun(manager) ? manager : null);
     }
-    if (!resumableRunId || sending || backlogBusy || modalPending) return;
+    if (!canReach || sending || backlogBusy || modalPending) return;
     if (ownRun) toast.info(ownRun.own);
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
@@ -4610,7 +4779,7 @@ function RunPanelBody({
     setSendHint(null);
     const body = appendReferences(item.text, item.references);
     try {
-      const res = await api.sendRunInput(resumableRunId, body);
+      const res = await deliver(body);
       if (res.delivered) {
         try {
           const updated = await api.deleteBacklogItem(sentTaskId, item.id);
@@ -4744,14 +4913,14 @@ function RunPanelBody({
   // action shouldn't discard text the user has typed for the next turn.
   // `send()` clears those because it consumed them.
   const sendAside = async (message: string): Promise<boolean> => {
-    if (!canSend || !resumableRunId || sending) return false;
+    if (!canSend || sending) return false;
     let delivered = false;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
     setSending(true);
     setSendHint(null);
     try {
-      const res = await api.sendRunInput(resumableRunId, message);
+      const res = await deliver(message);
       delivered = res.delivered;
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
@@ -5018,7 +5187,7 @@ function RunPanelBody({
     // button re-enables the instant `resolvingConflicts` resets in `finally`
     // and a second click sends a duplicate merge prompt to the live
     // session (`sendRunInput` is deliberately retry:false).
-    if (!resumableRunId || modalPending || sending || backlogBusy || resolvingConflicts || resolveConflictsSent) return;
+    if (!canReach || modalPending || sending || backlogBusy || resolvingConflicts || resolveConflictsSent) return;
     // Belt-and-braces against the stale-`prStatus` case: even though the
     // reset effect and fetch-start clear above should keep `prStatus` in
     // sync with the current task's PR, refuse to send unless it still
@@ -5045,7 +5214,7 @@ function RunPanelBody({
     setResolvingConflicts(true);
     setSendHint(null);
     try {
-      const res = await api.sendRunInput(resumableRunId, prompt);
+      const res = await deliver(prompt);
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
           clearRebuilt();
@@ -5124,6 +5293,8 @@ function RunPanelBody({
     () => (multiRepo ? multiRepoFileScopes(task) : null),
     [multiRepo, task.worktreePath, task.repositories, task.isolation],
   );
+  // What `@` lists: a chat offers the files of every folder of its project, though the orchestrator works in none of them.
+  const atScopes = useMemo(() => (chat ? crewFileScopes(chat.crew.folders) : multiRepoScopes), [chat?.crew.folders, multiRepoScopes]);
   const fileScope = useMemo<FileScope>(() => {
     if (multiRepoScopes && multiRepoScopes.length > 0) {
       const active = multiRepoScopes.find((sc) => sc.name === activeRepo?.name) ?? multiRepoScopes[0]!;
@@ -5327,8 +5498,36 @@ function RunPanelBody({
   // affordance.
   const issueUrl = task.issueUrl;
 
+  const toggleSearch = () => {
+    if (searchOpen) {
+      closeSearch();
+      return;
+    }
+    setPanelTab("conversation");
+    setSearchOpen(true);
+    // The input isn't mounted yet on the render this triggers (the bar
+    // renders conditionally on `searchOpen`): focus after the next paint.
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  };
+
   return (
     <>
+      {chat ? (
+        <ProjectChatBar
+          crewId={chat.crew.id}
+          lead={task}
+          started={runs.length > 0 || task.runId != null}
+          status={panelStatus}
+          onStop={canControl && activeStream === "main" ? stop : null}
+          searchOpen={searchOpen}
+          onSearch={toggleSearch}
+          harnesses={harnesses}
+          agents={agents}
+          agentModels={agentModels}
+          harnessModels={harnessModels}
+          onTaskFieldsChanged={onTaskFieldsChanged}
+        />
+      ) : (
       <header className="border-b border-border/60 px-4 pb-2.5 pt-3" data-testid="task-panel-header">
         <div className="flex items-start gap-2">
           <TaskStatusPill status={panelStatus} todo={panelStatus.kind === "running" ? todoProgress : null} />
@@ -5569,18 +5768,7 @@ function RunPanelBody({
               variant="ghost"
               aria-label="Search messages"
               aria-expanded={searchOpen}
-              onClick={() => {
-                if (searchOpen) {
-                  closeSearch();
-                  return;
-                }
-                setPanelTab("conversation");
-                setSearchOpen(true);
-                // The input isn't mounted yet on the render this triggers (the
-                // bar renders conditionally on `searchOpen`) — focus after the
-                // next paint.
-                requestAnimationFrame(() => searchInputRef.current?.focus());
-              }}
+              onClick={toggleSearch}
             >
               <Search className="size-4" />
             </Button>
@@ -5753,6 +5941,7 @@ function RunPanelBody({
           )}
         </div>
       </header>
+      )}
 
       {/* Pipeline strip (T9, D7 in docs/plans/pipelines.md) — a step task's
           panel gets a slim banner naming the pipeline + step it belongs to,
@@ -5836,7 +6025,7 @@ function RunPanelBody({
         </div>
       )}
 
-      <TaskPanelTabs
+      {!chat && <TaskPanelTabs
         tab={panelTab}
         onSelect={setPanelTab}
         counts={{
@@ -5847,20 +6036,18 @@ function RunPanelBody({
         waiting={interactions.length > 0 || extSigns.waiting > 0}
         // On the Conversation tab the extensions' notice is in view and says it itself.
         waitingSaid={interactions.length === 0 && panelTab === "conversation"}
-      />
+      />}
 
       <div className="relative flex min-h-0 flex-1 flex-col">
       {/* The Conversation tab. Kept mounted (display: none) while another tab
           shows, so the stream, the scroll pin and the search keep their state. */}
       <div
-        role="tabpanel"
-        id="task-panel-tabpanel-conversation"
-        aria-labelledby="task-panel-tab-conversation"
+        {...(chat ? {} : { role: "tabpanel", id: "task-panel-tabpanel-conversation", "aria-labelledby": "task-panel-tab-conversation" })}
         data-testid="conversation-pane"
         className={cn("min-h-0 flex-1 flex-col", panelTab === "conversation" ? "flex" : "hidden")}
       >
       {searchOpen && (
-        <div data-search-open="" className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
+        <div data-search-open={inChat && !open ? undefined : ""} className="flex items-center gap-2 border-b border-border/60 px-3 py-2">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input
@@ -6038,9 +6225,9 @@ function RunPanelBody({
         // converting path 1 to a layout effect (see the pin-paths comment
         // above), is what closes that hole.
         data-testid="transcript-log"
-        className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 text-xs leading-relaxed [overflow-anchor:none]"
+        className={cn("min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-3 leading-relaxed [overflow-anchor:none]", chat ? "px-5 text-sm" : "text-xs")}
       >
-        <div ref={logContentRef}>
+        <div ref={logContentRef} className={chat ? "mx-auto w-full max-w-3xl" : undefined}>
           {/* "Load earlier messages" — only meaningful once we have a real DB
               cursor to page from (see StreamEvent's `dbId` doc comment for why
               `earliestId` can go null). Sits above everything else in the
@@ -6082,6 +6269,8 @@ function RunPanelBody({
             // `!runsLoaded` alone would hide those already-rendered events
             // behind "Loading messages…" until `listRuns` finally resolves.
             <div className="text-muted-foreground" data-testid="transcript-loading">Loading messages…</div>
+          ) : runsLoaded && runs.length === 0 && chat ? (
+            chat.empty
           ) : runsLoaded && runs.length === 0 ? (
             <div className="text-muted-foreground">
               {task.crewQueuedAt != null
@@ -6093,7 +6282,7 @@ function RunPanelBody({
               subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
               empty={displayedEvents.length === 0}
             >
-              <div className="mb-2 flex items-center justify-between gap-2">
+              <div className={cn("mb-2 flex items-center justify-between gap-2", chat && "hidden")}>
                 {activeStream === "main" && latestRun?.claudeSessionId ? (
                   <button
                     type="button"
@@ -6218,7 +6407,7 @@ function RunPanelBody({
           every re-render mounted a NEW section and never deleted the old one.
           The rule for keyed children here: the key carries the component's
           name. See docs/plans/terminal-section-duplication.md. */}
-      <TerminalsSection key={`terminals-${task.id}`} task={task} awaitReady={awaitStreamReady} activeRepo={multiRepo ? repoTab : null} visible={panelTab === "terminal"} />
+      {!chat && <TerminalsSection key={`terminals-${task.id}`} task={task} awaitReady={awaitStreamReady} activeRepo={multiRepo ? repoTab : null} visible={panelTab === "terminal"} />}
       </div>
 
       {/* The task's message queue: what was typed that no turn has read yet, and
@@ -6251,12 +6440,12 @@ function RunPanelBody({
           // one key make React leak the earlier one on every re-render.
           key={`backlog-${task.id}`}
           fileScope={fileScope}
-          fileScopes={multiRepoScopes}
+          fileScopes={atScopes}
           items={backlogItems}
           canSend={canSend && !modalPending}
           busy={sending || backlogBusy || routingSlash}
           readOnly={archived}
-          startingFolder={task.worktreePath ?? task.workdir}
+          startingFolder={chat ? (chat.crew.folders[0]?.path ?? homeDir) : (task.worktreePath ?? task.workdir)}
           opensManager={(item) => {
             const manager = managerSlashOf(extensions, item.text, item.references, shownOwnCommands, shownKnownServers);
             return manager !== null && manager !== "wait";
@@ -6293,7 +6482,7 @@ function RunPanelBody({
       ) : archived && !canSend ? (
         <div className="shrink-0 border-t border-border/60 p-2">
           <Notice tone="muted" icon={<Info className="size-3.5" />}>
-            This task is archived. Unarchive it to interact.
+            {chat ? "This project is archived. Restore it in Settings to go on." : "This task is archived. Unarchive it to interact."}
           </Notice>
         </div>
       ) : activeStream !== "main" ? (
@@ -6317,6 +6506,7 @@ function RunPanelBody({
           className={cn(
             "relative shrink-0 space-y-1.5 border-t border-border/60 p-2",
             sendDragging && "ring-2 ring-inset ring-primary",
+            chat && "px-5 pb-3",
           )}
           onDragOver={onSendDragOver}
           onDragLeave={onSendDragLeave}
@@ -6334,7 +6524,7 @@ function RunPanelBody({
             textareaRef={sendRef}
             capture={capture}
             fileScope={fileScope}
-            fileScopes={multiRepoScopes}
+            fileScopes={atScopes}
             // Unprefixed `@tokens` resolve at the workspace root (the agent's
             // cwd), which the per-repository listing can't see — stat that
             // root before warning they won't resolve.
@@ -6361,7 +6551,7 @@ function RunPanelBody({
             // (space-y-3 outer / space-y-1 inner) spacing back down to that
             // same single value so nesting the composer doesn't change any
             // gap.
-            className="space-y-1.5"
+            className={cn("space-y-1.5", chat && "mx-auto w-full max-w-3xl")}
             innerClassName="space-y-1.5"
             placement="above"
             label={null}
@@ -6486,7 +6676,7 @@ function RunPanelBody({
             // stashing, before the task has ever run.
             referencesVariant="inline"
             referencesPosition="before"
-            startingFolder={task.worktreePath ?? task.workdir}
+            startingFolder={chat ? (chat.crew.folders[0]?.path ?? homeDir) : (task.worktreePath ?? task.workdir)}
             inputAdornment={
               <MessageHistoryPicker
                 taskId={task.id}
@@ -6536,6 +6726,8 @@ function RunPanelBody({
                   ? "Open the extensions manager — Enter"
                   : shownOwnRun
                   ? `${shownOwnRun.own} — Enter`
+                  : chat
+                  ? "Send — Enter · Shift+Enter for a new line"
                   : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button
@@ -6568,6 +6760,10 @@ function RunPanelBody({
                 ? "OpenCode history is still importing — type a message and Save it for later."
                 : importedSession?.kind === "opencode" && importedSession.status === "failed"
                 ? "OpenCode history didn't import — retry it above, or type a message and Save it for later."
+                : chat && canSend
+                ? task.column === "running"
+                  ? "It is working. Your message is added to what it is doing."
+                  : "Write to the orchestrator. Type / for commands, @ for files."
                 : canSend
                 ? task.column === "running"
                   ? "Agent is working — your message will be added to the current turn. Type / for commands, @ for files."

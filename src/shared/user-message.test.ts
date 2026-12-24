@@ -21,6 +21,7 @@ import {
   userMessageLines,
 } from "./user-message.ts";
 import { appendReferences } from "./refs.ts";
+import { withProjectBrief } from "./crew-lead.ts";
 import { composeLaunchPrompt } from "./agent-profile.ts";
 import { composeHandoffReminder, HANDOFF_REMINDER_MARKER } from "./pipeline.ts";
 import type { TaskReference } from "./types.ts";
@@ -1114,6 +1115,13 @@ describe("userMessageLines — generic tag label includes attrs when present (Fi
       { label: "context›", text: "hello", tone: "tag" },
     ]);
   });
+});
+
+test("a project's brief is a brief› line in front of the user's words", () => {
+  expect(userMessageLines(withProjectBrief("Storefront, 2 folders", "How is it going?"))).toEqual([
+    { label: "brief›", text: "Storefront, 2 folders", tone: "tag" },
+    { label: "you›", text: "How is it going?", tone: "user" },
+  ]);
 });
 
 describe("agent instructions tag", () => {

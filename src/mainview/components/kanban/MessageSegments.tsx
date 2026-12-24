@@ -40,6 +40,7 @@ import {
   type TagSegment,
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
+import { PROJECT_BRIEF_TAG } from "../../../shared/crew-lead.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -232,13 +233,14 @@ export function ShellOutputBlock({
  *  (plan `agent-profiles.md` D3/D11). Collapsed by default: the text after
  *  the closing tag ("Your task:" + the actual prompt) renders as ordinary
  *  user text via the normal segment flow right below this block, same as
- *  any other tag — this component only owns the instructions body itself. */
-export function AgentInstructionsBlock({ body }: { body: string }) {
+ *  any other tag — this component only owns the instructions body itself.
+ *  The brief in front of an orchestrator's first message looks the same. */
+export function AgentInstructionsBlock({ body, brief = false }: { body: string; brief?: boolean }) {
   const [open, setOpen] = useState(false);
   const trimmed = body.trim();
   return (
     <div
-      data-testid="agent-instructions-block"
+      data-testid={brief ? "project-brief-block" : "agent-instructions-block"}
       data-state={open ? "expanded" : "collapsed"}
       className="my-1 rounded-md border border-border bg-muted/30"
     >
@@ -252,7 +254,7 @@ export function AgentInstructionsBlock({ body }: { body: string }) {
           className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
           aria-hidden
         />
-        Agent instructions
+        {brief ? "Project brief" : "Agent instructions"}
       </button>
       {open && trimmed && (
         <div className="agetor-md px-2 pb-1.5 pt-0.5">
@@ -438,6 +440,10 @@ export function MessageSegments({
 
         if (seg.name === AGENT_INSTRUCTIONS_TAG) {
           return <AgentInstructionsBlock key={i} body={seg.body} />;
+        }
+
+        if (seg.name === PROJECT_BRIEF_TAG) {
+          return <AgentInstructionsBlock key={i} body={seg.body} brief />;
         }
 
         return <GenericTagBlock key={i} segment={seg} depth={depth} />;

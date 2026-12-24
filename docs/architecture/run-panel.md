@@ -24,6 +24,18 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 
 `TerminalsSection` is always mounted (keyed per task) and is the Terminal tab's panel (`terminals-section`). It mounts `TerminalView` the first time the tab is shown, after the stream-ready gate, and keeps it mounted after, so a shell keeps streaming while another tab shows. Hidden, it sits `absolute inset-0` over the tab body with `visibility: hidden`, never `display: none`, so xterm's `fit()` never sees a zero size and never shrinks the PTY.
 
+## A project's chat
+
+`ProjectChat` (exported by `RunPanel.tsx`) shows a project's orchestrator in the middle of the project screen: `RunPanelBody` with `chat={crew, empty}`, keyed by the orchestrator, outside the slide-over. What it is for is in [crew-lead.md](crew-lead.md#the-chat). In this mode (`inChat`):
+
+- There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar` stands in for the header.
+- The Waiting for you bar, the search, subagents, notes, cards, the transcript, the queue, the backlog tray and the send box are the same.
+- **Sending** goes to `POST /crews/:id/messages` (`deliver()`), with or without a run before it, so the message box works from the first message.
+- The lines that say a run started, resumed and ended well are left out of the transcript (`dropRunBookkeeping`). What went wrong stays.
+- `@` lists the project's folders, each under its own name (`atScopes`).
+- The Claude extensions button and notice are left out: Agetor alone decides which tools an orchestrator has.
+- It answers Cmd/Ctrl+F only when the focus is inside it (`PROJECT_CHAT_SELECTOR`), and a task panel can be open over it at the same time. So a test id of the send box or the transcript can be on the screen twice: scope to `project-chat` or to the panel.
+
 ## One instance, per-task reset
 
 Switching tasks is a prop change, so every per-task piece of `RunPanelBody` state must be reset in the `[task.id]` reset effect (`events`, `runs`, `runsLoaded`, `interactions`, `subagentList`, `sending`/`sendHint`, `backlogBusy`, `resolvingConflicts`, `rebuildBusy`, `resumeBusy`, `cancelAutoBusy`, `prStatus*`, `gitStatus`, search state, `panelTab`, `showJumpLatest`, the stream-ready gate); children that own their own per-task state are keyed instead (`<BacklogTray key={`backlog-${task.id}`}>`, `<TerminalsSection key={`terminals-${task.id}`}>`, the latter so `TerminalView` remounts and closes the previous task's terminal sockets, and `<TaskChangesPane key={`changes-${task.id}`}>`).

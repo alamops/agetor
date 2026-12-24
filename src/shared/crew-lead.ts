@@ -3,6 +3,8 @@
  * in code: the agent the user talks to in the project's chat. What the core,
  * the webview and the CLI share about it. Pure.
  */
+import type { CrewFolder } from "./crew.ts";
+import { uniqueRepoSlugs } from "./multi-repo.ts";
 import type { AgentKind } from "./types.ts";
 
 /** The MCP server the orchestrator's tools come from. */
@@ -35,11 +37,24 @@ export const CREW_LEAD_KINDS: readonly AgentKind[] = ["claude-code", "codex"];
 
 export const isCrewLeadKind = (kind: AgentKind): boolean => CREW_LEAD_KINDS.includes(kind);
 
+/** How a notification or a toast names an orchestrator, whose task has the project's name as its title. */
+export const LEAD_SUBTITLE = "Orchestrator";
+export const LEAD_REPLIED = "New reply";
+export const LEAD_FAILED = "No reply: the run failed";
+
 /** The mode an orchestrator always runs in: it reads, and asks for the rest. */
 export const CREW_LEAD_MODE = "ask";
 
 /** Longest message to an orchestrator, in characters. */
 export const CREW_MESSAGE_MAX = 100_000;
+
+/** What `@` lists in a project's chat: every folder of the project under a name
+ *  of its own, so a file is written `@<name>/<path>` as in a task with several
+ *  repositories. */
+export function crewFileScopes(folders: readonly Pick<CrewFolder, "path">[]): { name: string; dir: string }[] {
+  const names = uniqueRepoSlugs(folders.map((f) => f.path));
+  return folders.map((f, i) => ({ name: names[i]!, dir: f.path }));
+}
 
 export const PROJECT_BRIEF_TAG = "project_brief";
 const BRIEF_OPEN = `<${PROJECT_BRIEF_TAG}>\n`;

@@ -3,7 +3,7 @@ import { usageError } from "../usage.ts";
 import { resolveTask } from "../resolve.ts";
 import { runControl, resumableRunId } from "../run-logic.ts";
 import { c, out, printJson } from "../output.ts";
-import { resolveRefs, warnMissingRefs } from "../refs.ts";
+import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { appendReferences } from "../../shared/refs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { findAtTokens } from "../../shared/at-refs.ts";
@@ -101,16 +101,7 @@ export async function cmdStart(args: string[], flags: Flags): Promise<void> {
 
 export async function cmdSend(args: string[], flags: Flags): Promise<void> {
   // Pull `--ref <path>` flags out; the remaining positionals are <id> <message…>.
-  const refPaths: string[] = [];
-  const rest: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--ref") {
-      const v = args[++i];
-      if (v) refPaths.push(v);
-    } else {
-      rest.push(args[i]!);
-    }
-  }
+  const { refPaths, rest } = splitRefFlags(args);
   const ref = rest[0];
   const message = rest.slice(1).join(" ").trim();
   if (!ref || (!message && refPaths.length === 0)) throw usageError("send");

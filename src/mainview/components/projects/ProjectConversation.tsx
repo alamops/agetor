@@ -1,0 +1,81 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { MessagesSquare } from "lucide-react";
+import { ProjectChat, type ProjectChatProps } from "@/components/kanban/RunPanel";
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
+import { api } from "@/lib/api";
+import type { Crew } from "../../../shared/crew.ts";
+import type { Task } from "../../../shared/types.ts";
+
+export interface ProjectConversationProps extends Omit<ProjectChatProps, "crew" | "lead" | "empty"> {
+  crew: Crew;
+  /** The project's orchestrator as the task list has it: null before the list does. */
+  lead: Task | null;
+  onOpenSetup: () => void;
+  onOpenSettingsHarnesses: () => void;
+}
+
+/**
+ * The Conversation tab: the chat with the project's orchestrator. Opening it
+ * makes the orchestrator when the project has none, because what is typed and
+ * picked before the first message is kept on it.
+ */
+export function ProjectConversation({ crew, lead: listed, onOpenSetup, onOpenSettingsHarnesses, onTaskFieldsChanged, ...shared }: ProjectConversationProps) {
+  const [made, setMade] = useState<Task | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const lead = listed ?? made;
+  const missing = lead === null;
+  const crewId = crew.id;
+  const make = useCallback(() => {
+    setFailed(null);
+    api.openCrewLead(crewId).then(setMade, (e: unknown) => setFailed(e instanceof Error ? e.message : String(e)));
+  }, [crewId]);
+  useEffect(() => {
+    if (missing) make();
+  }, [missing, make]);
+  // The list may not have it yet, and a pick must show at once all the same.
+  const changed = useCallback((taskId: string, fields: Partial<Task>) => {
+    setMade((cur) => (cur && cur.id === taskId ? { ...cur, ...fields } : cur));
+    onTaskFieldsChanged?.(taskId, fields);
+  }, [onTaskFieldsChanged]);
+
+  const noFolders = crew.folders.length === 0;
+  const { name } = crew;
+  const empty = useMemo(() => (
+    <div className="flex flex-col items-center gap-2 px-6 py-16 text-center" data-testid="project-chat-empty">
+      <MessagesSquare className="size-6 text-muted-foreground" aria-hidden />
+      <p className="text-sm font-medium">Talk about {name}</p>
+      <p className="max-w-md text-xs text-muted-foreground">
+        The orchestrator reads this project's folders and tasks, and knows its pipelines and Agents. Ask it where the work
+        stands, or think a change through with it. It doesn't start tasks yet: use New task for that.
+      </p>
+      {noFolders && (
+        <Button size="sm" variant="outline" className="mt-2" onClick={onOpenSetup}>Add folders in Setup</Button>
+      )}
+    </div>
+  ), [name, noFolders, onOpenSetup]);
+
+  if (!lead) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col p-5">
+        {failed ? (
+          <Notice
+            tone="danger"
+            data-testid="project-chat-error"
+            action={
+              <div className="flex gap-1.5">
+                <Button size="sm" variant="outline" onClick={onOpenSettingsHarnesses}>Harness settings</Button>
+                <Button size="sm" variant="outline" onClick={make}>Try again</Button>
+              </div>
+            }
+          >
+            The conversation can't open: {failed}
+          </Notice>
+        ) : (
+          <p role="status" className="text-xs text-muted-foreground">Opening the conversation…</p>
+        )}
+      </div>
+    );
+  }
+  return <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} {...shared} />;
+}
