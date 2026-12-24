@@ -17,8 +17,11 @@
  *   setCaptureFactory(fn)     test and e2e seam: replace `startCapture`'s body; `null` restores it
  *   WORKLET_SOURCE            the inline AudioWorklet processor (exported so a test can run it)
  *
- * "Heard" (`hasAudio`, `onFirstAudio`) is decided by one rule: a block with a non-zero sample, or 1.5 s of blocks
- * from a live, unmuted track. Nothing is trimmed: the zeros stay in the audio, in `seconds()` and in `snapshot()`.
+ * The start is built to be fast: the audio graph is prepared while the mic is still opening, and the mic is asked for
+ * without echo cancellation (see `MIC_CONSTRAINTS`).
+ *
+ * "Heard" (`hasAudio`, `onFirstAudio`) is decided by one rule: any block from a live, unmuted track, or a block with a
+ * non-zero sample. Nothing is trimmed: the zeros stay in the audio, in `seconds()` and in `snapshot()`.
  *
  * The mic is released by one `finish()` on every exit, and each exit records what it promises:
  *   stop()            at once; the samples that have arrived (the worklet's partial block, up to 64 ms, is not among them)
@@ -111,9 +114,9 @@ export interface Capture {
    */
   range?(from: number, to: number): Int16Array;
   /**
-   * True once the mic has been heard (§7.7): a block with any non-zero sample, or, for a live and unmuted track,
-   * ZERO_AUDIO_SECONDS of delivered blocks even if every sample is zero (a noise gate or a quiet room with voice
-   * isolation sends exact zeros and is still a working microphone). A muted track's zeros, an ended track's
+   * True once the mic has been heard (§7.7): the first block of a live and unmuted track, even if every sample is
+   * zero (a noise gate or a quiet room with voice isolation sends exact zeros and is still a working microphone, and
+   * that block is already in the recording), or a block with any non-zero sample. A muted track's zeros, an ended track's
    * and no blocks at all never count, so the controller's no-audio watchdog fires only for a dead source.
    * The timer is NOT started here: `seconds()` counts every sample since the open, leading zeros included.
    */
@@ -263,11 +266,14 @@ const LEVEL_DECAY = 0.75;
 const LEVEL_EVERY_MS = 50;
 const SETUP_TIMEOUT_MS = 10_000;
 /**
- * A live, unmuted track that delivers this much audio in blocks of exact zeros counts as heard (R2-M4): a noise
- * gate or a quiet room under Voice Isolation sends digital silence from a working microphone, and the controller's
- * 10 s no-audio watchdog must not refuse it. Counted in delivered samples (the audio clock), not wall time.
+ * What the mic is asked for. Echo cancellation is off because of what it costs at the start: with it on, WebKit opens the
+ * mic through macOS's voice-processing audio unit, which can take from several hundred milliseconds to seconds to create
+ * (and turns other apps' sound down), so the first words were lost. Without it the plain input unit is used. Noise
+ * suppression belongs to the same unit. Whisper copes with room noise by itself.
  */
-const ZERO_AUDIO_SECONDS = 1.5;
+const MIC_CONSTRAINTS: MediaStreamConstraints = {
+  audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false },
+};
 /**
  * After a stop is requested the capture keeps listening this long: the worklet holds up to 64 ms in its
  * partial block, messages queue behind a busy main thread, and the input has its own latency (56 ms were
@@ -347,16 +353,11 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   if (!captureSupported(env)) throw new CaptureError("unsupported", "audio capture is not available here");
   if (signal?.aborted) throw abortError();
 
-  let stream: MediaStream;
-  try {
-    stream = await env.mediaDevices!.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
-  } catch (e) {
-    throw new CaptureError(mapCaptureError(e), (e as Error | undefined)?.message);
-  }
-
-  // Everything below owns the stream: any failure releases it.
+  // The mic is asked for first and the audio graph is prepared while it opens (`prepare` below), both in the same task as
+  // the user's press. Everything from here on owns the stream and the graph: any failure releases both.
+  const opening = (async (): Promise<MediaStream> => env.mediaDevices!.getUserMedia(MIC_CONSTRAINTS))();
+  opening.catch(() => undefined);
+  let stream: MediaStream | null = null;
   let context: AudioContext | null = null;
   let node: AudioWorkletNode | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
@@ -385,7 +386,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   };
 
   const release = (): void => {
-    for (const track of stream.getTracks()) {
+    for (const track of stream?.getTracks() ?? []) {
       try { track.stop(); } catch { /* already stopped */ }
     }
     dropGraph();
@@ -399,8 +400,6 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   let total = 0;
   const maxSamples = DICTATION_LIMITS.maxSeconds * DICTATION_LIMITS.sampleRate;
   let firstAudio = false;
-  /** Samples of exact zeros delivered in a count while the track was live and unmuted (reset by a mute). */
-  let zeroSamples = 0;
   let limitHit = false;
   let result: Int16Array | null = null;
   const firstAudioListeners = new Set<() => void>();
@@ -431,21 +430,13 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   const onBlock = (data: Float32Array): void => {
     if (finished || !(data instanceof Float32Array)) return;
     // A muted or dead source still yields blocks, of exact zeros: those do not mean the mic was heard.
-    // A real signal does, whatever the mute flag says (a stale flag must not hide speech). A live,
-    // unmuted track whose blocks are all zeros is a gate or a quiet room: after ZERO_AUDIO_SECONDS of
-    // delivered blocks it counts as heard too. A mute restarts that count; an ended track never earns it.
+    // A real signal does, whatever the mute flag says (a stale flag must not hide speech). Zeros from a live,
+    // unmuted track are a gate or a quiet room: the mic works and is being recorded, so they count at once.
     if (!firstAudio) {
       let heard = hasSignal(data);
       if (!heard) {
-        const audioTracks = stream.getAudioTracks();
-        const live = audioTracks.some((t) => t.readyState === "live");
-        const silenced = audioTracks.length > 0 && audioTracks.every((t) => t.muted === true);
-        if (live && !silenced) {
-          zeroSamples += data.length;
-          heard = zeroSamples >= ZERO_AUDIO_SECONDS * DICTATION_LIMITS.sampleRate;
-        } else {
-          zeroSamples = 0;
-        }
+        const audioTracks = stream?.getAudioTracks() ?? [];
+        heard = audioTracks.some((t) => t.readyState === "live" && t.muted !== true);
       }
       if (heard) {
         firstAudio = true;
@@ -492,7 +483,6 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     const now = tracks.length > 0 && tracks.every((t) => t.muted === true);
     if (now === muted) return;
     muted = now;
-    if (now) zeroSamples = 0;
     for (const fn of [...muteListeners]) {
       try { fn(now); } catch (err) { console.warn("[agetor] dictation mute listener failed", err); }
     }
@@ -512,25 +502,23 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
       rejectSetup(abortError());
     }
   };
-  if (signal) {
-    if (signal.aborted) {
-      finish();
-      throw abortError();
-    }
-    signal.addEventListener("abort", onAbort, { once: true });
-  }
-  const setupTimer = startTimer(() => {
-    finish();
-    rejectSetup(new CaptureError("failed", "audio setup timed out"));
-  }, opts.setupTimeoutMs ?? SETUP_TIMEOUT_MS);
+  signal?.addEventListener("abort", onAbort, { once: true });
 
-  // Module load, resume and the graph, on `ctx`. A throw from the graph step becomes a
-  // `GraphError` so the caller can retry on a context at the browser's own rate.
-  const setup = async (ctx: AudioContext): Promise<void> => {
+  // The part of the graph that needs no mic: the context, the worklet module and the output starting up.
+  const prepare = (ctx: AudioContext): Promise<void> => {
     context = ctx;
     if (typeof ctx.audioWorklet?.addModule !== "function") throw new CaptureError("unsupported", "AudioWorklet is not available");
     if (!url) url = env.createObjectURL(new Blob([WORKLET_SOURCE], { type: "text/javascript" }));
-    await guard(ctx.audioWorklet.addModule(url));
+    const loaded = ctx.audioWorklet.addModule(url);
+    // A head start only: a browser may hold this until the mic is live, so `attach` asks again when it still has to.
+    if (ctx.state === "suspended") ctx.resume().catch(() => undefined);
+    return loaded;
+  };
+
+  // The rest, once the mic is there. A throw from the graph step becomes a `GraphError` so the caller can retry on a
+  // context at the browser's own rate.
+  const attach = async (ctx: AudioContext, loaded: Promise<void>, mic: MediaStream): Promise<void> => {
+    await guard(loaded);
     if (signal?.aborted) throw abortError();
     if (ctx.state === "suspended") await guard(ctx.resume());
     if (signal?.aborted) throw abortError();
@@ -549,7 +537,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
         if (d !== null && typeof d === "object" && (d as { flushed?: unknown }).flushed === true) onFlushed();
         else onBlock(d as Float32Array);
       };
-      source = ctx.createMediaStreamSource(stream);
+      source = ctx.createMediaStreamSource(mic);
       sink = ctx.createGain();
       sink.gain.value = 0;
       // The worklet is pulled by the graph, so it ends in a muted gain node.
@@ -561,29 +549,53 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     }
   };
 
-  try {
-    // An audio context at 16 kHz makes the browser resample for us. If it refuses the rate, or
-    // WebKit refuses to attach a mic of another rate to it, use the browser's own and let the
-    // worklet resample.
-    let fixed: AudioContext | null = null;
+  // An audio context at 16 kHz makes the browser resample for us. If it refuses the rate, or WebKit refuses to attach a
+  // mic of another rate to it, use the browser's own and let the worklet resample.
+  let first: AudioContext | null = null;
+  let fixedRate = true;
+  // A failure here is reported after the mic's own answer: "denied" says more than "no audio graph".
+  const prepared = (async (): Promise<void> => {
     try {
-      fixed = new env.AudioContext!({ sampleRate: DICTATION_LIMITS.sampleRate });
+      first = new env.AudioContext!({ sampleRate: DICTATION_LIMITS.sampleRate });
     } catch {
-      fixed = null;
+      fixedRate = false;
+      first = new env.AudioContext!();
     }
-    if (!fixed) {
-      await setup(new env.AudioContext!());
-    } else {
-      try {
-        await setup(fixed);
-      } catch (err) {
-        if (!(err instanceof GraphError) || finished) throw err;
-        dropGraph();
-        await setup(new env.AudioContext!());
-      }
+    await prepare(first);
+  })();
+  prepared.catch(() => undefined);
+
+  let setupTimer: unknown = null;
+  try {
+    let mic: MediaStream;
+    try {
+      mic = await opening;
+    } catch (e) {
+      throw new CaptureError(mapCaptureError(e), (e as Error | undefined)?.message);
+    }
+    stream = mic;
+    if (signal?.aborted) {
+      // Cancelled while the permission prompt was up: the graph is gone already, the mic goes straight back.
+      for (const track of mic.getTracks()) track.stop();
+      throw abortError();
+    }
+    // Counted from here, not from the press: the permission prompt stays up as long as the user needs.
+    setupTimer = startTimer(() => {
+      finish();
+      rejectSetup(new CaptureError("failed", "audio setup timed out"));
+    }, opts.setupTimeoutMs ?? SETUP_TIMEOUT_MS);
+
+    try {
+      // `first` is null only when no context could be made, and then `prepared` has rejected.
+      await attach(first as unknown as AudioContext, prepared, mic);
+    } catch (err) {
+      if (!(err instanceof GraphError) || !fixedRate || finished) throw err;
+      dropGraph();
+      const own = new env.AudioContext!();
+      await attach(own, prepare(own), mic);
     }
 
-    const tracks = stream.getAudioTracks();
+    const tracks = mic.getAudioTracks();
     for (const track of tracks) {
       track.addEventListener("ended", ended);
       track.addEventListener("mute", () => onMuteEvent(tracks));
@@ -603,7 +615,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     finish();
     throw e instanceof CaptureError ? e : new CaptureError("failed", (e as Error | undefined)?.message);
   } finally {
-    stopTimer(setupTimer);
+    if (setupTimer !== null) stopTimer(setupTimer);
   }
 
   const joined = (): Int16Array => {
