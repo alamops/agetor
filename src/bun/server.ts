@@ -1662,6 +1662,11 @@ export interface ApiNative {
    *  that at module scope would drag Electrobun — and its transitive `three`
    *  dependency — into the headless CLI daemon, which imports this file. */
   focusWindow(): boolean;
+  /** Optional platform override for `POST /window/toggle-zoom` (used on Windows
+   *  where frameless `WS_POPUP` windows need Win32 `SetWindowPos` rather than
+   *  Electrobun's native `win.maximize()`). Returns `null` when no window is
+   *  open so the route answers 503. */
+  toggleWindowZoom?(): { ok: true; maximized: boolean } | null;
   quit(): void;
   updates: {
     snapshot(): UpdaterSnapshot;
@@ -4973,6 +4978,16 @@ export function startApiServer(
       // webview emulates it through here.
       "/window/toggle-zoom": {
         POST: authed((req) => {
+          if (native?.toggleWindowZoom) {
+            const result = native.toggleWindowZoom();
+            if (!result) {
+              return json(
+                { error: "no main window" },
+                { status: 503, headers: corsHeaders(req) },
+              );
+            }
+            return json(result, { headers: corsHeaders(req) });
+          }
           const win = getMainWindow();
           if (!win) {
             return json(

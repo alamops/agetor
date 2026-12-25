@@ -297,4 +297,29 @@ describe("acquireApiPort", () => {
     expect(h.clock.t - 1_000_000).toBe(10_000);
     expect(h.calls.fetches).toHaveLength(0);
   });
+
+  test("precheckExistingOwner refuses to dual-bind when a live app already owns the port", async () => {
+    const h = harness({
+      startSucceedsOnAttempt: 1,
+      readCreds: () => creds({ kind: "app", pid: 9999 }),
+      probe: () => true,
+    });
+    h.deps.precheckExistingOwner = true;
+    h.deps.currentPid = 1234;
+    await expect(acquireApiPort(h.deps)).rejects.toThrow("already owned by a live app core");
+    expect(h.calls.starts).toBe(0);
+  });
+
+  test("precheckExistingOwner hands off a live cli-daemon before binding", async () => {
+    const h = harness({
+      startSucceedsOnAttempt: 1,
+      readCreds: () => creds({ kind: "cli-daemon", pid: 9999 }),
+      probe: () => true,
+    });
+    h.deps.precheckExistingOwner = true;
+    h.deps.currentPid = 1234;
+    expect(await acquireApiPort(h.deps)).toBe("server-1");
+    expect(h.calls.fetches).toHaveLength(1);
+    expect(h.calls.starts).toBe(1);
+  });
 });

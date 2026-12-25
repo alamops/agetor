@@ -135,12 +135,51 @@ internal static class Installer
                 + Path.Combine(local, identifier, channel));
             return;
         }
+        // Ensure the Start Menu shortcut uses the bundled app.ico instead of
+        // launcher.exe,0 (which has no embedded icon resource).
+        FixStartMenuShortcutIcon(appRoot);
+
         // Test seam: lets CI verify the install without opening a window.
         if (Environment.GetEnvironmentVariable("AGETOR_SETUP_NO_LAUNCH") == "1") return;
         var run = new ProcessStartInfo(launcher);
         run.WorkingDirectory = Path.GetDirectoryName(launcher);
         run.UseShellExecute = true;
         Process.Start(run);
+    }
+
+    private static void FixStartMenuShortcutIcon(string appRoot)
+    {
+        try
+        {
+            string icoPath = Path.Combine(appRoot, "Resources", "app.ico");
+            if (!File.Exists(icoPath)) return;
+            string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            if (string.IsNullOrEmpty(programsDir)) return;
+            string lnkPath = Path.Combine(programsDir, "Agetor.lnk");
+            if (!File.Exists(lnkPath)) return;
+            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return;
+            object shell = Activator.CreateInstance(shellType);
+            object shortcut = shellType.InvokeMember(
+                "CreateShortcut",
+                BindingFlags.InvokeMethod,
+                null,
+                shell,
+                new object[] { lnkPath });
+            shortcut.GetType().InvokeMember(
+                "IconLocation",
+                BindingFlags.SetProperty,
+                null,
+                shortcut,
+                new object[] { icoPath + ",0" });
+            shortcut.GetType().InvokeMember(
+                "Save",
+                BindingFlags.InvokeMethod,
+                null,
+                shortcut,
+                null);
+        }
+        catch { }
     }
 
     private static byte[] ReadResource(string name)

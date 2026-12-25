@@ -18,6 +18,7 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import { IS_WINDOWS } from "./platform.ts";
 
@@ -86,4 +87,79 @@ export function directWindowsArgv(argv: readonly string[]): string[] {
   const head = argv[0]!;
   const resolved = resolveCmdShim(head);
   return resolved ? [...resolved, ...argv.slice(1)] : [...argv];
+}
+
+const CODEX_APPX_REG_KEY =
+  "HKCU\\Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages";
+
+/**
+ * Parse `reg.exe query <CODEX_APPX_REG_KEY> /s /v PackageRootFolder` output
+ * and return candidate `app\\resources\\codex.exe` paths for `OpenAI.Codex_*`
+ * MSIX packages, newest version first. Exported for unit tests.
+ */
+export function parseWindowsCodexMsixRegistryOutput(stdout: string): string[] {
+  const found: Array<{ key: string; root: string }> = [];
+  let currentKey = "";
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith("HKEY_")) {
+      currentKey = line;
+      continue;
+    }
+    if (!/\\OpenAI\.Codex_/i.test(currentKey)) continue;
+    const match = line.match(/^PackageRootFolder\s+REG_\w+\s+(.+)$/i);
+    if (match?.[1]) {
+      found.push({ key: currentKey, root: match[1].trim() });
+    }
+  }
+  found.sort((a, b) => b.key.localeCompare(a.key, undefined, { numeric: true }));
+  return found.map((entry) => path.win32.join(entry.root, "app", "resources", "codex.exe"));
+}
+
+let cachedCodexMsixBin: string | null | undefined;
+let cachedCodexMsixAt = 0;
+const CODEX_MSIX_CACHE_TTL_MS = 60_000;
+
+/**
+ * Discover OpenAI Codex Desktop's bundled `codex.exe` on Windows when `codex`
+ * is not on PATH. Reads the per-user AppX package registry key via `reg.exe`
+ * (which does not require elevation or PowerShell) and falls back to
+ * `%USERPROFILE%\\.codex\\.sandbox-bin\\codex.exe`.
+ */
+export function findWindowsCodexMsixBin(): string | null {
+  if (!IS_WINDOWS) return null;
+  const now = Date.now();
+  if (cachedCodexMsixBin !== undefined && now - cachedCodexMsixAt < CODEX_MSIX_CACHE_TTL_MS) {
+    if (cachedCodexMsixBin === null || existsSync(cachedCodexMsixBin)) {
+      return cachedCodexMsixBin;
+    }
+  }
+  let resolved: string | null = null;
+  try {
+    const proc = Bun.spawnSync(
+      ["reg.exe", "query", CODEX_APPX_REG_KEY, "/s", "/v", "PackageRootFolder"],
+      { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+    );
+    if (proc.exitCode === 0) {
+      const stdout = new TextDecoder().decode(proc.stdout);
+      for (const candidate of parseWindowsCodexMsixRegistryOutput(stdout)) {
+        if (existsSync(candidate)) {
+          resolved = candidate;
+          break;
+        }
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+  if (!resolved) {
+    const sandboxFallback = path.join(homedir(), ".codex", ".sandbox-bin", "codex.exe");
+    if (existsSync(sandboxFallback)) {
+      resolved = sandboxFallback;
+    }
+  }
+  cachedCodexMsixBin = resolved;
+  cachedCodexMsixAt = now;
+  return resolved;
 }

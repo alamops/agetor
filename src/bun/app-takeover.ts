@@ -43,6 +43,15 @@ export interface AcquireApiPortDeps<S> {
   /** Does anything accept a loopback TCP connect on `port`
    *  (`portAcceptsConnections`)? Omitted = never extend the wait. */
   portListening?: (port: number) => Promise<boolean>;
+  /** On Windows, a second `Bun.serve` on 127.0.0.1:<port> can succeed alongside
+   *  an existing listener instead of throwing EADDRINUSE, splitting traffic
+   *  between mismatched per-launch tokens. When true, check `readCreds()` +
+   *  `probe()` before binding so a live CLI daemon hands off and a live app
+   *  fails loudly instead of dual-binding. */
+  precheckExistingOwner?: boolean;
+  /** PID of the current process (defaults to `process.pid`), used to ignore
+   *  self-owned creds when `precheckExistingOwner` is enabled. */
+  currentPid?: number;
   log?: (msg: string) => void;
 }
 
@@ -64,6 +73,26 @@ export const TAKEOVER_PORT_FREE_TIMEOUT_MS = HANDOFF_LAUNCH_SETTLE_MS + 10_000;
 const HANDOFF_REQUEST_TIMEOUT_MS = 5_000;
 
 export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S> {
+  if (deps.precheckExistingOwner) {
+    const existing = deps.readCreds();
+    const selfPid = deps.currentPid ?? process.pid;
+    if (existing && existing.pid !== selfPid) {
+      let live = false;
+      try {
+        live = await deps.probe(existing);
+      } catch {
+        live = false;
+      }
+      if (live) {
+        const heldErr = new Error(
+          `port ${existing.port} is already owned by a live ${existing.kind} core (pid ${existing.pid})`,
+        );
+        if (existing.kind !== "cli-daemon") throw heldErr;
+        return await handOff(deps, existing, heldErr);
+      }
+    }
+  }
+
   let firstError: unknown;
   try {
     return deps.start();

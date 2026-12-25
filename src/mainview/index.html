@@ -116,6 +116,14 @@
         justify-content: center;
         transition: opacity 300ms ease;
       }
+      html.dark,
+      html.dark body {
+        background: #09090b;
+      }
+      html:not(.dark),
+      html:not(.dark) body {
+        background: #ffffff;
+      }
       html.dark #splash {
         background: #09090b;
       }
