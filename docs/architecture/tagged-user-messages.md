@@ -14,3 +14,5 @@ See `docs/plans/tagged-user-messages.md` for the full design and work breakdown.
 **A project's brief** (`<project_brief>` in front of an orchestrator's first message, [crew-lead.md](crew-lead.md#the-brief)) is folded away as an Agent's instructions are (`AgentInstructionsBlock` with `brief`, `data-testid="project-brief-block"`), is a `brief›` line in the terminal, and is cut from the message history (`stripProjectBrief`).
 
 **What an orchestrator is told by itself** (`<project_news id="…">`, [crew-lead.md](crew-lead.md#news)) is a message of its own. The app shows its headlines with the rest behind a fold (`ProjectNewsBlock`, `data-testid="project-news-block"`), drawn by `RunEventList` in the place of a user bubble. The terminal has a `news›` line for each headline. The tag is one of `MACHINE_TAGS`, so the message history leaves it out.
+
+**A comment on a page in the browser** (`<page_comment url="…" page="…" picture="…">`, [browser.md](browser.md#comments)) shows what it is on and the page's address, with the rest behind a fold (`PageCommentBlock`, `data-testid="page-comment-block"`). The user's words follow as ordinary text. The terminal has a `page›` line.

@@ -300,6 +300,8 @@ export class Panel {
   #standard = MAIN_PROFILE;
   #view: PageView | null = null;
   /** A picture is on its way or being drawn. */
+  #pointAt: { x: number; y: number } | null = null;
+  #pointing = false;
   #drawing = false;
   #next: Uint8Array<ArrayBuffer> | null = null;
   #telling = false;
@@ -428,10 +430,31 @@ export class Panel {
         return done(page?.selectedText(m.cut).then((text) => text && this.line.send({ t: "copied", text })));
       case "answer":
         return done(page?.answer(m));
+      case "point":
+        this.#pointAt = m;
+        return void this.#point();
+      case "step":
+        return done(page?.step(m.to).then((at) => this.line.send({ t: "pointed", at })));
+      case "pick":
+        this.#pointAt = null;
+        return void (page?.pick(m.on) ?? Promise.resolve(null)).catch(() => null).then((picked) => this.line.send({ t: "picked", picked }));
       default:
         if (this.shown) this.shown.usedAt = Date.now();
         return done(page?.input(m));
     }
+  }
+
+  /** One question at a time, and then only about where the mouse is by then. */
+  async #point(): Promise<void> {
+    if (this.#pointing) return;
+    this.#pointing = true;
+    while (this.#pointAt) {
+      const { x, y } = this.#pointAt;
+      this.#pointAt = null;
+      const at = await this.shown?.page?.point(x, y).catch(() => null);
+      this.line.send({ t: "pointed", at: at ?? null });
+    }
+    this.#pointing = false;
   }
 
   async #again(tab: Tab): Promise<void> {

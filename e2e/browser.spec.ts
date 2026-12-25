@@ -61,10 +61,11 @@ const tabs = (page: Page) => page.getByTestId("browser-tab");
 const address = (page: Page) => page.getByTestId("browser-address");
 const picture = (page: Page) => page.getByTestId("browser-page");
 
-async function openTask(page: Page, backend: E2EBackend): Promise<void> {
+async function openTask(page: Page, backend: E2EBackend, started = false): Promise<void> {
   const workdir = path.join(backend.dataDir, "e2e-folders", "shop");
   mkdirSync(workdir, { recursive: true });
   const { id } = await call<{ id: string }>(backend, "POST", "/tasks", { title: "Fix the checkout", prompt: "p", workdir, isolation: "none" });
+  if (started) await call(backend, "POST", `/tasks/${id}/start`);
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
   await page.locator(`[data-task-id="${id}"]`).first().click();
@@ -217,6 +218,75 @@ test.describe("The browser in the app", () => {
     await page.getByRole("button", { name: "Delete profile" }).click();
     await expect(tabs(page)).toHaveText(["Hi Ann", "Hi Ann"]);
     await expect(profile).toHaveAccessibleName("Profile: Main");
+  });
+
+  test("a comment on a part of the page goes to the agent, or waits above the message box", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend, true);
+    await page.keyboard.type(site);
+    await page.keyboard.press("Enter");
+    await expect(tabs(page)).toHaveText(["Checkout"]);
+    await expect(picture(page)).toBeVisible();
+    const spot = page.getByTestId("page-comment-spot");
+    const box = page.getByTestId("page-comment-box");
+    const field = box.getByTestId("reply-input");
+    const layer = page.getByTestId("page-comment");
+    const messages = page.getByTestId("page-comment-block");
+
+    // Pointed at and clicked, with the page none the wiser.
+    await page.getByTestId("page-comment-button").click();
+    await layer.hover({ position: { x: 60, y: 196 } });
+    await expect(spot).toHaveText('button "Pay $54.00"');
+    await layer.click({ position: { x: 60, y: 196 } });
+    await expect(field).toBeFocused();
+    await field.fill("Make it green");
+    // Another element, and the words stay.
+    await layer.click({ position: { x: 60, y: 96 } });
+    await expect(spot).toHaveText('field "Name"');
+    await layer.click({ position: { x: 60, y: 196 } });
+    await expect(spot).toHaveText('button "Pay $54.00"');
+    await page.keyboard.press("Enter");
+    await expect(layer).toHaveCount(0);
+    await expect(tabs(page)).toHaveText(["Checkout"]);
+    await expect(messages).toHaveCount(1);
+    await expect(messages).toContainText('On button "Pay $54.00"');
+    await expect(page.getByText("Make it green").first()).toBeVisible();
+
+    // Dropped from the toolbar, moved with the arrows, and collected.
+    const from = (await page.getByTestId("page-comment-button").boundingBox())!;
+    const to = (await picture(page).boundingBox())!;
+    await page.mouse.move(from.x + 10, from.y + 10);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 60, to.y + 100, { steps: 5 });
+    await page.mouse.move(to.x + 60, to.y + 96);
+    await page.mouse.up();
+    await expect(spot).toHaveText('field "Name"');
+    await expect(field).toBeFocused();
+    await page.keyboard.press("ArrowRight");
+    await expect(spot).toHaveText("dropdown select#size");
+    await field.fill("Start at Large");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    const cards = page.getByTestId("reply-card");
+    await expect(cards).toHaveCount(1);
+    await expect(cards).toContainText("Start at Large");
+    // Still commenting: a box around an area is the next one.
+    await expect(layer).toBeVisible();
+    await page.mouse.move(to.x + 10, to.y + 70);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 300, to.y + 220, { steps: 4 });
+    await page.mouse.up();
+    await expect(spot).toHaveText("an area");
+    await field.fill("More room here");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(cards).toHaveCount(2);
+    await page.keyboard.press("Escape");
+    await expect(layer).toHaveCount(0);
+    await expect(page.getByTestId("browser-panel")).toBeVisible();
+
+    // Both go out as one message, with their pictures.
+    await page.getByPlaceholder(/message|follow/i).last().press("Enter");
+    await expect(cards).toHaveCount(0);
+    await expect(messages).toHaveCount(3);
+    await expect(page.getByText(/fake response to:[\s\S]*\/page-comment-\w+\.png[\s\S]*\/page-comment-\w+\.png/)).toBeVisible();
   });
 });
 

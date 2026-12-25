@@ -9,6 +9,7 @@ import { type BrowserLine, lastTab, openBrowserLine } from "@/lib/browser";
 import { problemText } from "@/lib/browser-input";
 import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
+import { useMessageTarget } from "@/lib/message-target";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
@@ -17,6 +18,7 @@ import {
 } from "../../../shared/browser.ts";
 import { BrowserOffer, OldBrowser } from "./BrowserOffer";
 import { nextOption, PageChoice, PageDialog } from "./PageAsk";
+import { CommentButton, type CommentHandle, PageComment } from "./PageComment";
 import { type PageHandle, type PageSize, PageView } from "./PageView";
 import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
 import { ProfilesDialog } from "./ProfilesDialog";
@@ -65,6 +67,9 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const [picked, setPicked] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"list" | "new" | null>(null);
   const [download, setDownload] = useState<BrowserDownload | null>(null);
+  const target = useMessageTarget(key);
+  const [commenting, setCommenting] = useState(false);
+  const comment = useRef<CommentHandle | null>(null);
 
   const send = useCallback((m: BrowserClientMessage) => line.current?.send(m), []);
   const show = useCallback((id: string | null) => {
@@ -73,6 +78,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
     setTyped(null);
     setPicked(null);
     setCursor("default");
+    setCommenting(false);
   }, [key]);
   const tab = tabs?.find((t) => t.id === shown) ?? null;
   const next = picked === INCOGNITO || profiles.some((p) => p.id === picked) ? picked! : standard;
@@ -96,6 +102,9 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         return setCursor(m.cursor);
       case "copied":
         return void navigator.clipboard.writeText(m.text).catch(failed);
+      case "pointed":
+      case "picked":
+        return comment.current?.receive(m);
       case "ask":
         setAsk(m.ask);
         if (m.ask?.kind === "choose") setOption(Math.max(0, m.ask.options.findIndex((o) => o.selected)));
@@ -184,6 +193,12 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const problem = tab?.problem ? problemText(tab.problem, tab.url) : null;
   const site = tab && URL.canParse(tab.url) ? new URL(tab.url).host : "This page";
   const waiting = tab !== null && tab.url !== "" && !problem && drawn !== tab.id;
+  const uncommentable = !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
+  const comments = commenting && uncommentable === null && size !== null;
+  const stopCommenting = () => {
+    setCommenting(false);
+    page.current?.focus();
+  };
 
   return (
     <section aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
@@ -271,6 +286,15 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             onManage={() => setDialog("list")}
           />
         )}
+        <CommentButton
+          on={comments}
+          blocked={uncommentable}
+          onToggle={() => (comments ? stopCommenting() : setCommenting(true))}
+          onDrag={(e, end) => {
+            setCommenting(true);
+            comment.current?.drag(e, end);
+          }}
+        />
         <Tooltip align="end" label="Open in your browser">
           <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
             <ExternalLink className="size-3.5" />
@@ -290,6 +314,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           onKeyFirst={onKeyFirst}
           onShortcut={(s) => (s === "address" ? address.current?.focus() : move(s))}
         />
+        {comments && <PageComment handle={comment} target={target!} size={size} send={send} onLeave={stopCommenting} />}
         {empty && (
           <Middle>
             <Globe className="size-6 text-muted-foreground" aria-hidden />

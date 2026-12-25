@@ -1,10 +1,11 @@
 import { X } from "lucide-react";
 import { quoteCaption } from "@/lib/quote-selection";
+import { shownAddress } from "../../../shared/browser.ts";
 import type { QuotedReply } from "../../../shared/types.ts";
 
 /**
  * The replies waiting above the run panel's message box, each written about a selected part of the conversation
- * (`QuoteSelectionButton`). They go out with the next message; the x drops one.
+ * (`QuoteSelectionButton`) or a place on a page in the browser (`PageComment`). They go out with the next message; the x drops one.
  */
 export function ReplyCards({ replies, disabled, onRemove }: { replies: readonly QuotedReply[]; disabled: boolean; onRemove: (id: string) => void }) {
   if (replies.length === 0) return null;
@@ -15,7 +16,7 @@ export function ReplyCards({ replies, disabled, onRemove }: { replies: readonly 
         <li key={r.id} data-testid="reply-card" className="relative min-w-0 max-w-full rounded-lg border border-border bg-muted/50 px-3 py-2">
           <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm">{r.text}</p>
           <p className="max-w-72 truncate text-2xs text-muted-foreground" title={r.quote}>
-            Reply to “{quoteCaption(r.quote)}”
+            {r.page ? `On ${quoteCaption(r.quote)}, ${shownAddress(r.page.url)}` : `Reply to “${quoteCaption(r.quote)}”`}
           </p>
           <button
             type="button"

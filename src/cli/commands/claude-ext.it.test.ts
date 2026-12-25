@@ -526,7 +526,12 @@ describe.skipIf(WINDOWS_SKIP)("agetor claude against a real core", () => {
     await untilHanging(task);
     const nextPid = await hostPidOfRun(next.id);
     expect(nextPid).not.toBe(pid);
-    const refused = await agetor(["restart", ...on]);
+    // Refused either way: for a moment the core still counts the host as starting, and says that instead.
+    let refused = await agetor(["restart", ...on]);
+    for (let i = 0; i < 50 && refused.err.includes("it is starting or ending"); i++) {
+      await Bun.sleep(50);
+      refused = await agetor(["restart", ...on]);
+    }
     expect(refused).toMatchObject({ code: 1, out: "", err: "Claude is still working on this task. Restart the session when it is done.\n" });
     expect([pidAlive(nextPid), (await runs.get(next.id))?.status]).toEqual([true, "running"]);
     await orchestrator.cancelRun(next.id);

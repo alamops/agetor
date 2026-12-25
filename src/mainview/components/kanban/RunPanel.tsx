@@ -56,7 +56,8 @@ import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
 import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
 import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
-import { appendQuote, withReplies } from "@/lib/quote-selection";
+import { useOfferMessageTarget } from "@/lib/message-target";
+import { appendQuote, replyPictures, withReplies } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
 import {
@@ -93,7 +94,7 @@ import { reconcileById } from "@/lib/reconcile";
 import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
 import { BrowserButton } from "@/components/browser/BrowserButton";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
-import type { BrowserOwner } from "../../../shared/browser.ts";
+import { type BrowserOwner, browserOwnerKey } from "../../../shared/browser.ts";
 import { RUN_PANEL_DEFAULT_WIDTH, RUN_PANEL_MIN_WIDTH, clampPanelWidth, readPanelWidth, writePanelWidth } from "@/lib/panel-width";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
 import { ReplyCards } from "./ReplyCards";
@@ -4147,6 +4148,11 @@ function RunPanelBody({
     },
     [focusComposer],
   );
+  /** From the browser beside the panel, where the next one may be written: the message box shows it and leaves the keyboard there. */
+  const addPageComment = (reply: QuotedReply) => {
+    setSendReplies((prev) => [...prev, reply]);
+    setPanelTab("conversation");
+  };
   const handleRemoveReply = useCallback((id: string) => setSendReplies((prev) => prev.filter((r) => r.id !== id)), []);
 
   // Poll the task's git status every 5s for as long as the panel is
@@ -4651,7 +4657,7 @@ function RunPanelBody({
     const sentTaskId = task.id;
     setSending(true);
     setSendHint(null);
-    const body = appendReferences(line, sendRefs);
+    const body = appendReferences(line, [...sendRefs, ...replyPictures(sendReplies)]);
     try {
       const res = await deliver(body, { typed: !insertedTextRef.current && sendReplies.length === 0 });
       if (res.delivered) {
@@ -4745,7 +4751,7 @@ function RunPanelBody({
     setBacklogBusy(true);
     setSendHint(null);
     try {
-      const updated = await api.addBacklogItem(sentTaskId, { text, references: sendRefs });
+      const updated = await api.addBacklogItem(sentTaskId, { text, references: [...sendRefs, ...replyPictures(sendReplies)] });
       if (currentTaskIdRef.current === sentTaskId) {
         setBacklogItems(updated.backlog);
         emptyComposer(sendRefs, sendReplies);
@@ -4949,7 +4955,16 @@ function RunPanelBody({
   // "Send now" of the reply box: the reply goes out on its own. Part of it is
   // the agent's words, so it is not marked as typed (the default of
   // `sendRunInput`).
-  const sendReplyNow = async (reply: QuotedReply): Promise<boolean> => (modalPending || backlogBusy ? false : sendAside(withReplies([reply], "")));
+  const sendReplyNow = async (reply: QuotedReply): Promise<boolean> => (modalPending || backlogBusy ? false : sendAside(appendReferences(withReplies([reply], ""), replyPictures([reply]))));
+
+  useOfferMessageTarget(browserOwnerKey(chat ? { kind: "crew", id: chat.crew.id } : browserOwnerOf(task)), {
+    blocked: task.pipelineId ? "Open the step whose agent should get the comment" : archived && !canSend ? "This task is archived" : null,
+    canSendNow: canSend && !modalPending,
+    disabled: sending || backlogBusy,
+    projectWords: sendProjectWords,
+    add: addPageComment,
+    send: sendReplyNow,
+  });
 
   // Send `message` beside the composer, and answer whether it went.
   // Intentionally leaves `input` / `sendRefs` / `sendReplies` alone — a side

@@ -41,6 +41,8 @@ import {
 } from "../../../shared/user-message.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "../../../shared/agent-profile.ts";
 import { newsHeadlines, PROJECT_BRIEF_TAG, type ToolBlockCall } from "../../../shared/crew-lead.ts";
+import { shownAddress } from "../../../shared/browser.ts";
+import { PAGE_COMMENT_TAG, readPageComment } from "../../../shared/page-comment.ts";
 import { managerSlashTarget } from "../../../shared/claude-ext-parse.ts";
 import { USER_MD_COMPONENTS, MD_URL_TRANSFORM } from "./md-components";
 import { UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -277,6 +279,12 @@ export function ProjectNewsBlock({ body }: { body: string }) {
   return <FoldedLines testId="project-news-block" title="Sent when something happened" lines={newsHeadlines(body)} body={body} />;
 }
 
+/** What a comment on a page in the browser is on, with what the agent was told of it behind a fold. The comment follows. */
+export function PageCommentBlock({ attrs, body }: { attrs: string; body: string }) {
+  const { url, what, lines } = readPageComment(attrs, body);
+  return <FoldedLines testId="page-comment-block" title="A comment on a page" lines={[`On ${what}`, shownAddress(url)]} body={lines.join("\n")} />;
+}
+
 /** The end of a reply in which an orchestrator asks for its tools
  *  (docs/architecture/crew-lead.md#without-the-tools): their names, and what it
  *  wrote behind a fold. */
@@ -481,6 +489,10 @@ export function MessageSegments({
 
         if (seg.name === PROJECT_BRIEF_TAG) {
           return <AgentInstructionsBlock key={i} body={seg.body} brief />;
+        }
+
+        if (seg.name === PAGE_COMMENT_TAG) {
+          return <PageCommentBlock key={i} attrs={seg.attrs} body={seg.body} />;
         }
 
         return <GenericTagBlock key={i} segment={seg} depth={depth} />;

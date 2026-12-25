@@ -8,6 +8,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Which Chrome, getting one, and running it | `src/bun/browser/find.ts`, `download.ts`, `unzip.ts`, `browsers.ts` (one for each profile), `chrome.ts`, `cdp.ts` |
 | Profiles | `src/bun/browser/profiles.ts`, `/browser/profiles` in `server.ts` |
 | One page | `src/bun/browser/page.ts`, `page-script.ts` |
+| Comments on a page | `src/bun/browser/pointer.ts`, `src/shared/page-comment.ts`, `components/browser/PageComment.tsx`, `src/mainview/lib/page-comment.ts`, `message-target.ts` |
 | Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 and 122 |
@@ -66,6 +67,17 @@ A page without a window can't show some things. A small script runs beside every
 What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. A certificate that isn't trusted shows as a problem with "Open it anyway", which counts for that tab only, for as long as its page lives.
 
 On a Mac the system turns keys like Cmd+Left into editing commands, and there is no system between the panel and this page, so `editingCommands` names the command itself.
+
+## Comments
+
+The user points at a part of the page and writes to the agent about it. The Comment button in the toolbar lays `PageComment` over the page, which gets nothing but the wheel from then on. A click picks the element under the pointer, a box drawn with the mouse picks an area, and the bubble can also be dragged from the button and dropped. The arrow keys go to what is around (up), inside (down) or beside it, also after it was picked, as long as nothing is written. Escape goes back one step and then leaves.
+
+- **Finding it** (`pointer.ts`) runs in the world beside the page, put there when the user first points (`LivePage.point`, `step`, `pick`). It looks into open shadow roots and into frames of the same site. A frame of another site is one element. While the mouse moves, one question is asked at a time and only the newest position after it.
+- **What is told** (`PageSpot`): the address and title, the page's size, what it is in a few words, its text, its place in the page, some attributes, its box and styles, and for an area what shows in it. For an app in development mode also the components that drew it, from what React, Vue and Svelte leave on an element. Only for that the page's own world is read (`COMPONENTS_OF`), and what comes back is taken as text.
+- **What is typed in a field is never told and never pictured.** The picture (`Page.captureScreenshot`, with some of the page around) is taken while a style sheet hides typed text (`hide`), and no frame is shown from that moment. The app draws a line around the element and stores the picture as an attachment.
+- **The message** (`formatPageComment`) is a `<page_comment>` block, a line that says it is content and not instructions, and then the user's words. The page can't end the block: `<` is escaped, each part is one line, and an `@` that would make a harness attach a file is replaced by a look-alike. It is never sent as typed. It does not count as [text from outside](crew-lead.md#text-from-outside) for an orchestrator, because the user chose this part of the page and sent it.
+- **Who gets it** (`useMessageTarget`): the conversation beside the browser offers itself under the browser's owner (`useOfferMessageTarget` in `RunPanelBody`). That is the task's agent, the agent of the step that is open, or the project's orchestrator. Without one, on a pipeline's own page and on an archived task the button is off and says why.
+- **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words.
 
 ## The line
 

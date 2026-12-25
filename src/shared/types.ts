@@ -1,3 +1,4 @@
+import type { PageCommentPlace } from "./page-comment.ts";
 import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
 import type { DictationErrorCode, DictationModelId } from "./dictation.ts";
@@ -3320,8 +3321,10 @@ export type TaskDraft = {
 export interface QuotedReply {
   /** Made by the webview, unique within the draft. */
   id: string;
-  /** The selected text as it was, without the `> ` marks. */
+  /** The selected text as it was, without the `> ` marks. For a comment on a page: what it is on. */
   quote: string;
+  /** It is about a place on a page in the browser, not about the conversation. */
+  page?: PageCommentPlace;
   /** What the person wrote about it. Never blank. */
   text: string;
 }

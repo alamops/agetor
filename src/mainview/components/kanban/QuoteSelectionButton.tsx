@@ -1,27 +1,21 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUp, ChevronDown, TextQuote } from "lucide-react";
+import { TextQuote } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
-import { Textarea } from "@/components/ui/textarea";
-import { finishDictationForSubmit } from "@/lib/dictation/controller";
-import { isDictationSessionElement, useIsDictationSessionTarget } from "@/lib/dictation/store";
+import { isDictationSessionElement } from "@/lib/dictation/store";
 import { isImeKey } from "@/lib/ime-key";
-import { isMacPlatform } from "@/lib/platform";
 import { formatQuote, placeReplyBox, REPLY_BOX_GAP } from "@/lib/quote-selection";
-import { chooseReplyDefault, useReplyDefault, type ReplyAction } from "@/lib/reply-default";
+import { quoteDefault, type ReplyAction } from "@/lib/reply-default";
 import { cn } from "@/lib/utils";
 import type { QuotedReply } from "../../../shared/types.ts";
+import { REPLY_FIELD_CLASS, ReplyField } from "./ReplyField";
 
 /** The box's width, less in a window too narrow for it. */
 const BOX_WIDTH = 340;
-/** The field scrolls once its text is taller than this (about five lines). */
-const FIELD_MAX_HEIGHT = 120;
 /** The registered name of the painted selection (`::highlight(agetor-reply)`, index.css). */
 const HIGHLIGHT = "agetor-reply";
 /** Layers that can be open over the box; an Escape is theirs first. */
 const LAYERS_ABOVE = '[role="dialog"][aria-modal="true"], [data-popover-open]';
-const ACTION_LABEL: Record<ReplyAction, string> = { add: "Add to message", send: "Send now" };
 
 type Position = ReturnType<typeof placeReplyBox> & { width: number };
 
@@ -105,12 +99,8 @@ function paintSelected(range: Range | null): void {
 export function QuoteSelectionButton({ containerRef, disabled = false, hidden = false, canSendNow, projectWords, onQuote, onAddReply, onSendReply }: Props) {
   const [position, setPosition] = useState<Position | null>(null);
   const [text, setText] = useState("");
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
-  const dictating = useIsDictationSessionTarget(fieldRef);
-  const preferred = useReplyDefault();
-  const defaultAction: ReplyAction = canSendNow ? preferred : "add";
 
   /** The selection the box was last placed for. */
   const selectedRef = useRef<Selected | null>(null);
@@ -133,7 +123,6 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
     paintSelected(null);
     setPosition(null);
     setText("");
-    setMenu(null);
   }, []);
 
   /** The box is in use: it stops following the live selection. */
@@ -257,19 +246,10 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
     return () => observer.disconnect();
   }, [shown, containerRef, recompute]);
 
-  // The field grows with its text.
-  useLayoutEffect(() => {
-    const el = fieldRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, FIELD_MAX_HEIGHT)}px`;
-  }, [text, shown, hidden]);
-
   const deliver = (action: ReplyAction) => {
     const selected = selectedRef.current;
-    const written = text.trim();
-    if (!selected || !written || disabled) return;
-    const reply: QuotedReply = { id: crypto.randomUUID(), quote: selected.text, text: written };
+    if (!selected) return;
+    const reply: QuotedReply = { id: crypto.randomUUID(), quote: selected.text, text: text.trim() };
     if (action === "send" && canSendNow) {
       void onSendReply(reply).then((sent) => {
         if (sent && selectedRef.current === selected) close();
@@ -279,53 +259,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
     close();
     onAddReply(reply);
   };
-  const deliverRef = useRef(deliver);
-  deliverRef.current = deliver;
-
-  /** An action picked in the menu. A recording ends first and its last words go in, as with Enter and the send button. */
-  const pick = useCallback((action: ReplyAction) => {
-    const selected = selectedRef.current;
-    const done = finishDictationForSubmit(fieldRef.current);
-    if (!done) {
-      deliverRef.current(action);
-      return;
-    }
-    void done.then((ok) => {
-      // A macrotask later, so React has committed the words. Not delivered when they did not land, or the box is about something else by now.
-      setTimeout(() => {
-        if (ok && selectedRef.current === selected) deliverRef.current(action);
-      }, 0);
-    });
-  }, []);
-
-  const menuItems = useMemo((): ContextMenuItem[] => {
-    const keys = { enter: "↵", other: isMacPlatform() ? "⌘↵" : "Ctrl+↵" };
-    return [
-      { id: "add", label: ACTION_LABEL.add, hint: defaultAction === "add" ? keys.enter : keys.other, onSelect: () => pick("add") },
-      { id: "send", label: ACTION_LABEL.send, hint: defaultAction === "send" ? keys.enter : keys.other, disabled: !canSendNow, onSelect: () => pick("send") },
-      { type: "separator", id: "separator" },
-      {
-        type: "submenu",
-        id: "default",
-        label: "Default",
-        hint: ACTION_LABEL[preferred],
-        items: (["add", "send"] as const).map((action) => ({
-          id: `default-${action}`,
-          label: ACTION_LABEL[action],
-          checked: preferred === action,
-          onSelect: () => chooseReplyDefault(action),
-        })),
-      },
-    ];
-  }, [defaultAction, preferred, canSendNow, pick]);
 
   if (!position) return null;
-
-  const hasText = text.trim() !== "";
-  // Send works on an empty field while a reply is being dictated into it: the click ends the recording and the words go in first.
-  const showSend = hasText || dictating;
-  // As in the message box's corner, the mic gives its place to the send button once there is text. It stays while it records.
-  const showMic = !hasText || dictating;
 
   // Portaled to `document.body`: RunPanel's slide-over `<aside>` carries a
   // `translate-x-*` transform, which makes it the containing block for any
@@ -333,117 +268,55 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   // becomes the containing block for fixed descendants). Left in place, the
   // box's "viewport" coordinates would actually be relative to the aside
   // and paint off-screen.
-  return (
-    <>
-      {createPortal(
-        <div
-          ref={boxRef}
-          // RunPanel's Escape listeners check for `[data-quote-open]` before
-          // closing the panel/search bar — without this attribute, dismissing
-          // the box with Escape would also close a layer underneath it. Not
-          // `data-popover-open`: that marker also gates the panel's Cmd/Ctrl+F
-          // guard, and a passive text selection must not suppress find-in-panel.
-          data-quote-open={hidden ? undefined : ""}
-          data-testid="reply-box"
-          data-dictation-scope=""
-          style={{ position: "fixed", top: position.top, bottom: position.bottom, left: position.left, width: position.width }}
-          className={cn("z-50 flex items-end gap-1 rounded-2xl border border-border bg-card p-1.5 text-card-foreground shadow-xl focus-within:ring-1 focus-within:ring-ring", hidden && "hidden")}
-        >
-          <div
-            className="flex min-w-0 flex-1"
-            // The field or its mic was pressed. The mic leaves the focus alone, so it is moved here: the words land at the
-            // field's caret, and Enter delivers them.
-            onPointerDownCapture={(e) => {
-              hold();
-              if (e.target !== fieldRef.current) fieldRef.current?.focus();
+  return createPortal(
+    <div
+      ref={boxRef}
+      // RunPanel's Escape listeners check for `[data-quote-open]` before
+      // closing the panel/search bar — without this attribute, dismissing
+      // the box with Escape would also close a layer underneath it. Not
+      // `data-popover-open`: that marker also gates the panel's Cmd/Ctrl+F
+      // guard, and a passive text selection must not suppress find-in-panel.
+      data-quote-open={hidden ? undefined : ""}
+      data-testid="reply-box"
+      data-dictation-scope=""
+      style={{ position: "fixed", top: position.top, bottom: position.bottom, left: position.left, width: position.width }}
+      className={cn("z-50", REPLY_FIELD_CLASS, hidden && "hidden")}
+    >
+      <ReplyField
+        text={text}
+        onText={setText}
+        fieldRef={fieldRef}
+        label="Reply to the selected text"
+        placeholder="Write a reply"
+        preference={quoteDefault}
+        disabled={disabled}
+        hidden={hidden}
+        canSendNow={canSendNow}
+        projectWords={projectWords}
+        onUse={hold}
+        onDeliver={deliver}
+        whileEmpty={
+          <Button
+            size="icon"
+            variant="ghost"
+            className="size-8 rounded-lg text-muted-foreground"
+            aria-label="Quote"
+            title="Quote in the message box, without a reply"
+            blocked={disabled}
+            // The press must not collapse the selection before the click reads it.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const quoted = selectedRef.current ? formatQuote(selectedRef.current.text) : "";
+              window.getSelection()?.removeAllRanges();
+              close();
+              if (quoted) onQuote(quoted);
             }}
           >
-            <Textarea
-              ref={fieldRef}
-              rows={1}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onFocus={hold}
-              onKeyDown={(e) => {
-                if (e.key !== "Enter" || e.shiftKey || isImeKey(e)) return;
-                e.preventDefault();
-                deliver(e.metaKey || e.ctrlKey ? (defaultAction === "add" ? "send" : "add") : defaultAction);
-              }}
-              readOnly={disabled}
-              aria-label="Reply to the selected text"
-              placeholder="Write a reply"
-              data-testid="reply-input"
-              dictate={{ kind: "prose", projectWords }}
-              // Without its mic the field keeps the room for it: the wrapper reaches under the buttons by that much.
-              wrapperClassName={cn("min-w-0 flex-1", !showMic && "-mr-8 [&>div]:hidden")}
-              className="block min-h-0 resize-none border-0 px-2.5 py-1.5 leading-5 shadow-none focus-visible:ring-0"
-            />
-          </div>
-          {showSend ? (
-            <div className="relative z-10 flex items-center gap-1">
-              <Button
-                size="icon"
-                variant="ghost"
-                className="size-8 rounded-lg text-muted-foreground"
-                aria-label="Reply options"
-                aria-haspopup="menu"
-                aria-expanded={menu !== null}
-                data-testid="reply-menu-button"
-                blocked={disabled || !hasText}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setMenu({ x: r.left, y: r.bottom + 6 });
-                }}
-              >
-                <ChevronDown className="size-4" aria-hidden />
-              </Button>
-              <Button
-                size="icon"
-                className="size-8 rounded-lg"
-                aria-label={ACTION_LABEL[defaultAction]}
-                title={ACTION_LABEL[defaultAction]}
-                data-testid="reply-send"
-                data-dictation-submit=""
-                blocked={disabled}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => deliver(defaultAction)}
-              >
-                <ArrowUp className="size-4" aria-hidden />
-              </Button>
-            </div>
-          ) : (
-            <Button
-              size="icon"
-              variant="ghost"
-              className="size-8 rounded-lg text-muted-foreground"
-              aria-label="Quote"
-              title="Quote in the message box, without a reply"
-              blocked={disabled}
-              // The press must not collapse the selection before the click reads it.
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const quoted = selectedRef.current ? formatQuote(selectedRef.current.text) : "";
-                window.getSelection()?.removeAllRanges();
-                close();
-                if (quoted) onQuote(quoted);
-              }}
-            >
-              <TextQuote className="size-4" aria-hidden />
-            </Button>
-          )}
-        </div>,
-        document.body,
-      )}
-      <ContextMenu
-        open={menu !== null && !hidden}
-        x={menu?.x ?? 0}
-        y={menu?.y ?? 0}
-        items={menuItems}
-        onClose={() => setMenu(null)}
-        label="Reply options"
-        testId="reply-menu"
+            <TextQuote className="size-4" aria-hidden />
+          </Button>
+        }
       />
-    </>
+    </div>,
+    document.body,
   );
 }

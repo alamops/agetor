@@ -1,3 +1,4 @@
+import { parsePageCommentPlace } from "../../shared/page-comment.ts";
 import path from "node:path";
 import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type DelegationHelper, type DelegationRound, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineSendBack, type PipelineStepRecord, type SentFileEntry, type Task, type QuotedReply, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
 import { isSpeed, speedFromFast } from "../../shared/speed.ts";
@@ -233,16 +234,19 @@ export const parsePlans = (raw: string): TaskPlan[] => {
 
 /** What `DRAFT_TEXT_MAX_LENGTH` limits: the text of a draft and everything its replies hold. One count for every write path, so a draft that one accepts the other does too. */
 export const draftLength = (text: string, replies: readonly QuotedReply[] = []): number =>
-  replies.reduce((n, r) => n + r.id.length + r.quote.length + r.text.length, text.length);
+  replies.reduce((n, r) => n + r.id.length + r.quote.length + r.text.length + (r.page ? JSON.stringify(r.page).length : 0), text.length);
 
 /** The well-formed replies of a draft (`TaskDraft.replies`): an entry without an id, a quote or any text is dropped. */
 export const sanitizeReplies = (raw: unknown): QuotedReply[] => {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((r): QuotedReply[] => {
     if (!r || typeof r !== "object") return [];
-    const { id, quote, text } = r as Record<string, unknown>;
+    const { id, quote, text, page } = r as Record<string, unknown>;
     if (typeof id !== "string" || !id || typeof quote !== "string" || !quote.trim() || typeof text !== "string" || !text.trim()) return [];
-    return [{ id, quote, text }];
+    if (page === undefined) return [{ id, quote, text }];
+    // Without its place, what is left would read as a quote from the conversation.
+    const place = parsePageCommentPlace(page);
+    return place ? [{ id, quote, text, page: place }] : [];
   });
 };
 
