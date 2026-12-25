@@ -262,3 +262,17 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project's notes are listed, added, changed a
   await cmdProjects(["notes", "notebook", "rm", id], flags());
   expect((await client.listCrews()).find((c) => c.id === crew.id)!.notes).toEqual([]);
 });
+
+test("how far the orchestrator goes by itself: shown, taken back and stopped from the command line, never allowed more", async () => {
+  await cmdProjects(["add", "Pace", "--folder", api, "--autonomy", "propose"], flags());
+  const crew = (await client.listCrews()).find((c) => c.name === "Pace")!;
+  expect(crew.autonomy).toBe("propose");
+  await expect(cmdProjects(["edit", "pace", "--autonomy", "run"], flags())).rejects.toThrow(/app/);
+  await expect(cmdProjects(["edit", "pace", "--autonomy", "always"], flags())).rejects.toThrow(/usage: agetor projects edit/);
+
+  lines = [];
+  await cmdProjects(["stop", "pace"], flags());
+  await cmdProjects(["show", "pace"], flags());
+  const shown = lines.join("\n");
+  for (const part of ["stopped 0 tasks of Pace", "wait for you to start them", "its orchestrator waits for you to write to it"]) expect(shown).toContain(part);
+});

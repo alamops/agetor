@@ -9,6 +9,7 @@ import { api } from "./api";
 import type { RepoSelection } from "./repo-selection";
 import { taskActionFlags } from "./task-card-actions";
 import { defaultModeForHarness, type AgentProfile, type ColumnId, type Harness, type Pipeline, type Task } from "../../shared/types.ts";
+import { heldFor } from "../../shared/crew-lead.ts";
 import { crewForFolders, type Crew, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
 
 // ---------------------------------------------------------------------------
@@ -56,6 +57,8 @@ function put(crew: Crew): Crew {
 
 export const createCrew = async (input: CrewInput): Promise<Crew> => put(await api.createCrew(input));
 export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => put(await api.updateCrew(id, patch));
+
+export const trustOutside = async (id: string, ids: string[]): Promise<Crew> => put(await api.trustCrewOutside(id, ids));
 
 export async function deleteCrew(id: string): Promise<void> {
   await api.deleteCrew(id);
@@ -208,7 +211,7 @@ export const TASK_GROUPS: readonly ColumnId[] = ["blocked", "review", "running",
 
 export interface CrewActivity {
   running: number;
-  /** Something in it waits for the person: a question, a block or a review. */
+  /** Something in it waits for the person: a question, a block, a review or an OK. */
   attention: boolean;
   /** The orchestrator wrote something nobody has seen yet. */
   reply: boolean;
@@ -228,7 +231,7 @@ export function crewActivity(tasks: readonly Task[], shownLead: string | null = 
     const flags = taskActionFlags(task);
     if (task.column === "running" && !lead) entry.running += 1;
     if (lead && task.unread && task.id !== shownLead) entry.reply = true;
-    if (flags.awaiting || flags.gatePending) entry.attention = true;
+    if (flags.awaiting || flags.gatePending || heldFor(task)) entry.attention = true;
     out.set(key, entry);
   }
   return out;

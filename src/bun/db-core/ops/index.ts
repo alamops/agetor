@@ -16,6 +16,7 @@ import { trustOps } from "./trust.ts";
 import { claudeExtOps } from "./claude-ext.ts";
 import { crewLeadOps } from "./crew-lead-ops.ts";
 import { crewOps } from "./crew-ops.ts";
+import { crewRunOps } from "./crew-run-ops.ts";
 
 export { defineOp };
 export type { OpCtx, OpDef };
@@ -51,6 +52,7 @@ export const ops = {
   ...trustOps,
   ...claudeExtOps,
   ...crewOps,
+  ...crewRunOps,
   ...crewLeadOps,
 };
 

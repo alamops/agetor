@@ -322,7 +322,7 @@ export const USAGE: Record<string, string> = {
 
   Add a folder to the list projects and the new-task picker offer.`,
 
-  "projects add": `usage: agetor projects add <name> [--folder <path[=branch]>]… [--skill <name>]… [--pipeline <ref>]… [--profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off]
+  "projects add": `usage: agetor projects add <name> [--folder <path[=branch]>]… [--skill <name>]… [--pipeline <ref>]… [--profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off] [--autonomy run|propose]
 
   Create a project. A folder must be a saved one ('agetor folders add <path>').
     --folder <path[=branch]>  a folder its tasks may work on, and the branch
@@ -330,14 +330,24 @@ export const USAGE: Record<string, string> = {
     --skill, --pipeline, --profile  what its tasks may use (repeatable)
     --instructions            standing instructions of the project
     --orchestrator <on|off>   talk to an orchestrator, or keep a board and start
-                              tasks yourself (default: what Settings says)`,
+                              tasks yourself (default: what Settings says)
+    --autonomy <run|propose>  whether the tasks its orchestrator makes start by
+                              themselves (default), or wait for you to start them`,
 
-  "projects edit": `usage: agetor projects edit <ref> [--name <name>] [--folder <path[=branch]> | --no-folder <path>]… [--skill <name> | --no-skill <name>]… [--pipeline <ref> | --no-pipeline <ref>]… [--profile <ref> | --no-profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off]
+  "projects edit": `usage: agetor projects edit <ref> [--name <name>] [--folder <path[=branch]> | --no-folder <path>]… [--skill <name> | --no-skill <name>]… [--pipeline <ref> | --no-pipeline <ref>]… [--profile <ref> | --no-profile <ref>]… [--instructions <text> | --instructions-file <file|->] [--orchestrator on|off] [--autonomy propose]
 
   Change a project. Each flag adds to its list, and its --no- form takes out.
   Tasks that run already keep what they started with.
     --orchestrator <on|off>   off ends its session and brings a board in the app.
-                              Its chat is kept, and on again it goes on`,
+                              Its chat is kept, and on again it goes on
+    --autonomy propose        the tasks its orchestrator makes wait for you to
+                              start them. Only the app turns that off, and only
+                              the app sets limits`,
+
+  "projects stop": `usage: agetor projects stop <ref>
+
+  Stop all: end every task of the project and the turn of its orchestrator,
+  which then does nothing until you write to it.`,
 
   "projects say": `usage: agetor projects say <ref> <message…> [--ref <path>]…
 

@@ -10,9 +10,10 @@ import { type Crew, leadRests } from "../../shared/crew.ts";
 import { CREW_LEAD_MODE } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { TRUST_SOURCE_RAN_HERE } from "../claude-trust.ts";
-import { crews, runs, tasks, trust } from "../db-async.ts";
+import { crews, op, runs, tasks, trust } from "../db-async.ts";
 import { dataDir } from "../db-path.ts";
 import {
+  announceCrew,
   archiveTask,
   createTask,
   deleteTask,
@@ -30,6 +31,8 @@ export interface LeadMessage extends LeadChoice {
   text: string;
   /** The person typed it in the app or on the phone. */
   typed?: boolean;
+  /** It came from the app or the phone, not from the command line. */
+  inApp?: boolean;
 }
 
 export type LeadRefusal = { ok: false; status: 400 | 404 | 409; error: string; code?: string };
@@ -101,6 +104,7 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
     if (!crew) return refused(404, "project not found");
     const rests = resting(crew);
     if (rests) return rests;
+    if (await op("crew.userWrote", [crewId, message.inApp === true])) void announceCrew(crewId);
     tryAgain(crewId);
     let lead = await tasks.leadOf(crewId);
     if (!lead) {

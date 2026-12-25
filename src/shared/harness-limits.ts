@@ -462,6 +462,14 @@ export function harnessQuotaLooksExhausted(
   return exhaustedBlockingMeters(quota, now, staleMs) !== null;
 }
 
+/** Whether an account has at most `reserve` percent left in a window that would block it. A snapshot that is old or
+ *  missing says nothing, so then it has more. */
+export function quotaWithinReserve(quota: HarnessQuota | null | undefined, reserve: number, now: number, staleMs = HARNESS_QUOTA_STALE_MS): boolean {
+  if (!quota || quota.status !== "ok" || now - quota.fetchedAtMs > staleMs) return false;
+  return quota.meters.some((m) =>
+    !m.scope && BLOCKING_METER_IDS.includes(m.id) && m.usedPercent >= 100 - reserve && (m.resetsAtMs === null || m.resetsAtMs > now));
+}
+
 /**
  * The instant an exhausted account's quota frees up: the LATEST reset among
  * its exhausted blocking windows (the account stays blocked until the last

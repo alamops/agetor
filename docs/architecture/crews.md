@@ -11,7 +11,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `src/bun/db-core/ops/crew-ops.ts` | `crew.create`, `crew.update`, `crew.delete`, and the line: `crew.enqueue`, `crew.dequeue`, `crew.queueState` |
 | `src/bun/crew/task-folders.ts` | `resolveCrewFolders`: what a new task works on |
 | `src/bun/crew/queue.ts` | the queue: `startOrQueue`, `leaveQueue`, `lookAtQueueSoon`, `initCrewQueue` |
-| `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit), `115_crew_lead_off.sql` (the orchestrator's switch) |
+| `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit), `115_crew_lead_off.sql` (the orchestrator's switch), `116_crew_run.sql` (its limits) |
 | `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
 | `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
 | `src/mainview/lib/crews.ts`, `src/mainview/components/projects/` | the screen |
@@ -25,6 +25,10 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `folders` | A saved folder's path, and an optional `base` branch. Null means what the folder has checked out |
 | `skills` | Bare names, normalized as an Agent's skills are |
 | `maxParallel` | How many of its tasks may run at once. Null, the default, is no limit. Only the app may set it |
+| `autonomy` | `run` or `propose`: whether the tasks its orchestrator makes start by themselves ([crew-lead.md](crew-lead.md#starting-tasks)). `run` for a new project |
+| `maxStarts` | How many tasks the orchestrator may start before the user writes again. Null, the default, is no limit. Only the app may set it |
+| `quotaReserve` | Percent of an account's quota the orchestrator leaves alone, 1 to 99. Null, the default, is none. Only the app may set it |
+| `leadStarts`, `pausedAt`, `outside` | Read only: how many it has started, since when it rests after Stop all, and the texts from outside that wait for the user's trust |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
 | `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null |
 
@@ -66,7 +70,7 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 ## The command line
 
-- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. `--orchestrator on` or `off` is the switch between the orchestrator and the board. There is no flag for the limit, because only the app may set it.
+- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. `--orchestrator on` or `off` is the switch between the orchestrator and the board. `--autonomy propose` has the user start each task; `run` is refused for a project that has `propose`, because only the app may allow more. There is no flag for the limits, for the same reason. `agetor projects stop <ref>` is [Stop all](crew-lead.md#stop-all).
 - **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
@@ -78,7 +82,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
-| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: the limit, archive, delete |
+| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board
@@ -99,7 +103,7 @@ The board of 1.x (`ProjectBoard`) is the middle of the screen in two cases: a pr
 - **A task from a Git dialog** (an issue, a pull request) goes to a project that has its folders, the open one first, else to Earlier tasks (`crewForFolders`). An imported session goes to Earlier tasks.
 - **A waiting task** shows its place in line, and **Stop waiting** in the place of Run, on the card, in its menu and in the task panel. A queued start that failed says so on the card and in the panel.
 - **A task opens** in the run panel over the screen, and a pipeline's task on its run view.
-- **`lib/crews.ts`** keeps the one list of projects. It is read at launch, again every 2 s until that works, and when the window gets the focus, because the command line can change it too.
+- **`lib/crews.ts`** keeps the one list of projects. It is read at launch, again every 2 s until that works, when the window gets the focus, and on the global event `crew`, which every write to a project sends.
 
 ## "What it's for"
 
@@ -111,12 +115,12 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, and `POST /tasks/:id/unqueue`, for the app and the command line. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, and `POST /crews/:id/trust` for the app only. No phone may call them.
 
 | Answer | When |
 |---|---|
 | 400 | A body of the wrong shape, or `unknown-item`: a folder that isn't saved, a pipeline or an Agent that doesn't exist |
-| 403 `desktop-only` | The command line sent `maxParallel` |
+| 403 `desktop-only` | The command line sent a limit, changed `propose` to `run`, or started a [held task](crew-lead.md#what-holds-a-task) |
 | 404 `not-found` | No such project |
 | 409 `name-taken` | Another project has the name |
 | 409 `busy` | Archiving a project with a running, starting or waiting task |
@@ -133,6 +137,6 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
-| `e2e/project-chat.spec.ts` | the chat with the orchestrator |
+| `e2e/project-chat.spec.ts`, `e2e/project-run.spec.ts` | the chat with the orchestrator, and what it does by itself |
 | `e2e/board-keyboard.spec.ts`, `e2e/board-scroll-position.spec.ts` | the board: moving a card with the keyboard, and its scroll position |
 | `e2e/tasks-scroll-position.spec.ts`, `e2e/task-search-shortcut.spec.ts` | the Tasks panel's scroll position and its search |

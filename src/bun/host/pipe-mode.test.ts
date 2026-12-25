@@ -10,13 +10,16 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 let n = 0;
 const open = () => openHostLog(path.join(root, `p${(n += 1)}.log`));
 
+// These write up to 100 MB each and check what is written, not how fast: a machine with a slow disk may take its time.
+const BIG_WRITE_MS = 60_000;
+
 describe("appendOutput", () => {
   test("a line whose record fits is one record, however long (a 32M-character line)", () => {
     const log = open();
     appendOutput(log, "out", "y".repeat(32 * 1024 * 1024));
     expect(log.lastSeq).toBe(1);
     log.close();
-  });
+  }, BIG_WRITE_MS);
 
   test("a line that would serialise past the record limit is cut into pieces that each fit, in order, lossless", () => {
     const log = open();
@@ -25,7 +28,7 @@ describe("appendOutput", () => {
     expect(log.lastSeq).toBe(5); // 12M + 12M + 12M + 12M + 2M
     expect(log.size).toBeLessThan(MAX_RECORD_BYTES * 5);
     log.close();
-  });
+  }, BIG_WRITE_MS);
 
   test("a surrogate pair is never split between two pieces", () => {
     const log = open();
@@ -38,7 +41,7 @@ describe("appendOutput", () => {
     expect(got[1]!.startsWith("😀")).toBe(true);
     expect(got.join("")).toBe(line);
     log.close();
-  });
+  }, BIG_WRITE_MS);
 
   test("the log itself refuses a record over the limit with a distinct error instead of writing what a reader can't read", () => {
     const log = open();
@@ -46,7 +49,7 @@ describe("appendOutput", () => {
     expect(log.lastSeq).toBe(0);
     expect(log.size).toBe(0);
     log.close();
-  });
+  }, BIG_WRITE_MS);
 });
 
 describe("readLines and makeRedactor", () => {

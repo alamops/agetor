@@ -9,6 +9,7 @@ import { fxAutoResumeCountdownText, isTaskFxPaused } from "../../shared/fx-recov
 import { pipelineStepProgress } from "../../shared/pipeline.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
+import { heldFor } from "../../shared/crew-lead.ts";
 
 const COLUMN_IDS = COLUMNS.map((col) => col.id);
 
@@ -240,6 +241,7 @@ function needsCell(t: Task): string {
   else if (t.pipelineParentId) parts.push(c.dim(`step of ${t.pipelineParentId.slice(0, 8)}`));
   if (t.crewQueuedAt) parts.push(c.yellow("waiting for a free place"));
   else if (t.crewStartError) parts.push(c.yellow("didn't start"));
+  else if (heldFor(t)) parts.push(c.yellow("waits for your OK in the app"));
   // Multi-repository task (issue #291): the card has no single workdir line,
   // so name the count here.
   // A multi task left with one repository still says so ("1 repo").

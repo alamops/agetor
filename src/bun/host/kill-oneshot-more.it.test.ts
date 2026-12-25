@@ -75,12 +75,14 @@ const promptOf = (fleet: Fleet, kind: Kind): string => `work-${kind} __kill1_gat
 const followUpLine = (kind: Kind, gate: string): string => `second-${kind} __kill1_gate_${gate}__ __kill1_after_2__`;
 const followUpNeedle = (kind: Kind, gate: string): string => `second-${kind} __kill1_gate_${gate}__`;
 
-/** The host of each task's run `runIndex`, with its agent launched and `lines` output lines in the host's log. */
+/** The host of each task's run `runIndex`, with its agent launched, its message delivered and `lines` output lines in the host's log. */
 async function untilLive(fleet: Fleet, lines: number, runIndex = 0): Promise<Record<Kind, Host>> {
   const hosts = {} as Record<Kind, Host>;
   for (const kind of KINDS) {
     hosts[kind] = await H.untilHostWithAgent(fleet.tasks[kind], runIndex);
     await H.until(() => H.hostRecords(hosts[kind].id).filter((r) => r.k === "out").length >= lines, 30_000, `${kind}: ${lines} output lines in the host's log`);
+    // The host writes its log before the core has heard of it, so the core may still have to note the message as delivered.
+    await H.until(() => H.messagesOf(fleet.tasks[kind]).every((m) => m.state === "delivered"), 30_000, `${kind}: the message noted as delivered`);
   }
   return hosts;
 }

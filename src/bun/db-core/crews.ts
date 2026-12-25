@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Crew, CrewAgent, CrewFolder, CrewNote, CrewPipeline } from "../../shared/crew.ts";
+import type { Crew, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
 import type { AskQuestion } from "../interactions.ts";
 
 /** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
@@ -45,6 +45,11 @@ type CrewRow = {
   max_parallel: number | null;
   lead_next: string | null;
   lead_off: number;
+  autonomy: Crew["autonomy"];
+  max_starts: number | null;
+  quota_reserve: number | null;
+  lead_starts: number;
+  paused_at: number | null;
 };
 
 /** The reads. Every write is an op (`ops/crew-ops.ts`). */
@@ -68,6 +73,14 @@ export function makeCrews(conn: Database) {
     leadNext: r.lead_next === null ? null : JSON.parse(r.lead_next),
     maxParallel: r.max_parallel,
     leadOff: r.lead_off === 1,
+    autonomy: r.autonomy,
+    maxStarts: r.max_starts,
+    quotaReserve: r.quota_reserve,
+    leadStarts: r.lead_starts,
+    pausedAt: r.paused_at,
+    outside: conn
+      .query<CrewOutside, [string]>(`SELECT id, label, url, task_id AS taskId FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL ORDER BY read_at, rowid`)
+      .all(r.id),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,

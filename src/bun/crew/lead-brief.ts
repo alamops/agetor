@@ -30,6 +30,13 @@ export async function describeSetup(crew: Crew): Promise<string> {
   return [
     `Project: ${crew.name}`,
     `Instructions of the user for all work in this project:\n${crew.instructions.trim() || "(none)"}`,
+    `Tasks you make: ${crew.autonomy === "run" ? "they start by themselves" : "they wait until the user starts them"}${
+      [
+        ...(crew.maxParallel === null ? [] : [`at most ${crew.maxParallel} at work at the same time, the others wait in line`]),
+        ...(crew.maxStarts === null ? [] : [`at most ${crew.maxStarts} started before the user writes again, ${crew.leadStarts} so far`]),
+        ...(crew.quotaReserve === null ? [] : [`${crew.quotaReserve}% of an account's quota is kept free`]),
+      ].map((l) => `; ${l}`).join("")}`,
+    ...(crew.outside.length > 0 ? [`Text from outside that the user has not trusted yet, so new tasks wait for them:\n${crew.outside.map((o) => `- ${o.label.replace(/\s+/g, " ")}`).join("\n")}`] : []),
     section("Folders", crew.folders.map((f) => `- ${f.path}${f.base ? ` (new tasks start from ${f.base})` : ""}`), "(none yet)"),
     section("Skills", crew.skills.map((s) => `- ${s}`), "(none)"),
     section(
@@ -72,7 +79,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + "- You can read the project's folders. You can't change files or run anything that changes them: that is what tasks are for.\n"
       + `- When something has to be done, prepare a task with \`${LEAD_TOOLS.startTask.name}\`. Read the code first where it helps, so that the brief says what to change and where. `
       + "Prefer a pipeline that is meant for the work, else one Agent. Give work that can go on side by side a task of its own, and keep together what only works together. "
-      + "The user starts the task, so say in a sentence what you prepared and why.\n"
+      + "The user decides whether tasks start by themselves, and the answer says what became of this one. Tell the user in a sentence what you made and why.\n"
       + "- Answer questions and give advice yourself, here. Not everything needs a task.\n"
       + `- When something is the user's to decide, ask with \`${LEAD_TOOLS.askUser.name}\`. It doesn't hold you up, and what you can find out or decide yourself, don't ask.\n`
       + `- When something comes up that later work has to know, a decision, a preference or a pitfall, keep it with \`${LEAD_TOOLS.writeNote.name}\`, and change the note that no longer holds. `

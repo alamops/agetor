@@ -15,3 +15,6 @@ export function keyedLock(): <T>(key: string, run: () => Promise<T>) => Promise<
 
 /** The lock around a project's orchestrator: messages to it, and its life. */
 export const withLeadLock = keyedLock();
+
+/** The lock around the tasks it makes and starts: two calls with one key make one task, and Stop all sees every start. */
+export const withStartLock = keyedLock();

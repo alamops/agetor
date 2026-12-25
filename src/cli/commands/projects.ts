@@ -13,7 +13,7 @@ import { cmdLogs } from "./logs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
-import { matchCrewRef, type Crew, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
+import { CREW_AUTONOMY, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
@@ -167,6 +167,16 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       }
       throw usageError("projects notes");
     }
+    case "stop": {
+      if (!ref || ref.startsWith("-") || args.length > 2) throw usageError("projects stop");
+      const client = await getClient(flags);
+      const crew = await resolveCrew(client, ref);
+      const { stopped } = await client.stopCrew(crew.id);
+      if (flags.json) return printJson({ stopped });
+      out(`${c.green("✓")} stopped ${stopped} task${stopped === 1 ? "" : "s"} of ${c.bold(safe(crew.name))}`);
+      if (!crew.leadOff && crew.archivedAt === null) out(c.dim("  its orchestrator does nothing until you write to it"));
+      return;
+    }
     case "archive":
     case "unarchive": {
       if (!ref) throw usageError("projects");
@@ -197,7 +207,7 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       return;
     }
     default:
-      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | lead | notes | add | edit | archive | unarchive | rm)`);
+      throw new Error(`unknown projects subcommand: ${sub} (use ls | show | say | chat | answer | lead | notes | stop | add | edit | archive | unarchive | rm)`);
   }
 }
 
@@ -231,6 +241,7 @@ interface Change {
   name?: string;
   instructions?: string;
   leadOff?: boolean;
+  autonomy?: CrewAutonomy;
   add: Record<ListFlag, string[]>;
   remove: Record<ListFlag, string[]>;
 }
@@ -249,6 +260,11 @@ function parseChange(args: string[], usage: string): Change {
       const state = flagValue(args, ++i, flag);
       if (state !== "on" && state !== "off") throw usageError(usage);
       change.leadOff = state === "off";
+    } else if (flag === "--autonomy") {
+      const state = flagValue(args, ++i, flag);
+      const autonomy = CREW_AUTONOMY.find((a) => a === state);
+      if (!autonomy) throw usageError(usage);
+      change.autonomy = autonomy;
     } else if (flag === "--instructions-file") {
       const file = flagValue(args, ++i, flag, true);
       change.instructions = readFileSync(file === "-" ? 0 : file, "utf8");
@@ -260,11 +276,12 @@ function parseChange(args: string[], usage: string): Change {
 /** The new lists: what the project has, without what is taken out, and with
  *  what is added at the end. A folder that is named again only gets its new
  *  branch, and a pipeline or profile keeps the text it has in this project. */
-async function applyChange(client: AgetorClient, crew: Crew | null, { name, instructions, leadOff, add, remove }: Change): Promise<CrewPatch> {
+async function applyChange(client: AgetorClient, crew: Crew | null, { name, instructions, leadOff, autonomy, add, remove }: Change): Promise<CrewPatch> {
   const patch: CrewPatch = {
     ...(name !== undefined ? { name } : {}),
     ...(instructions !== undefined ? { instructions } : {}),
     ...(leadOff !== undefined ? { leadOff } : {}),
+    ...(autonomy !== undefined ? { autonomy } : {}),
   };
   const changes = (list: ListFlag): boolean => add[list].length + remove[list].length > 0;
   const missing = (what: string, which: string): Error => new Error(`${what} "${safe(which)}" is not in this project`);
@@ -335,6 +352,14 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     })),
     ...list("notes", crew.notes.map(noteLine)),
     `  ${c.dim("orchestrator:")} ${crew.leadOff ? "off, its tasks are on a board" : "on"}`,
+    `  ${c.dim("tasks it makes:")} ${crew.autonomy === "run" ? "start by themselves" : "wait for you to start them"}`,
     `  ${c.dim("tasks at once:")} ${crew.maxParallel ?? "no limit"}`,
+    `  ${c.dim("started since you wrote:")} ${crew.leadStarts}${crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}`,
+    ...(crew.quotaReserve === null ? [] : [`  ${c.dim("quota kept free:")} ${crew.quotaReserve}%`]),
+    ...(crew.pausedAt === null ? [] : [c.yellow(`  stopped: its orchestrator waits for you to write to it`)]),
+    ...(crew.outside.length === 0 ? [] : [
+      c.yellow("  read from outside, and not trusted yet (only the app can do that):"),
+      ...crew.outside.map((o) => `    ${safe(o.label)}${o.url ? c.dim(` ${safe(o.url)}`) : ""}`),
+    ]),
   ];
 }

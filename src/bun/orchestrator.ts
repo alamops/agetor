@@ -1357,6 +1357,11 @@ export async function announceColumn(taskId: string, column: ColumnId, prev: Col
   if (prev !== column) await emitGlobal({ kind: "column", taskId, runId: null, column, prev, ts: Date.now() });
 }
 
+/** Tell the app that a v2 project changed in a way no event of a task shows. */
+export async function announceCrew(crewId: string): Promise<void> {
+  await emitGlobal({ kind: "crew", crewId, ts: Date.now() });
+}
+
 /**
  * Update a task's column and broadcast the transition. The row's current
  * column is read in the same transaction as the write (op
@@ -13848,8 +13853,9 @@ export interface CreateTaskInternal {
   /** The project this task is the orchestrator of (`crew/lead.ts`). Not reachable from a route. */
   leadOf?: string;
   /** Made by the orchestrator of its project (`crew/start.ts`): the name it gave this piece of work, and why it chose what
-   *  the task runs on. Not reachable from a route. */
-  fromLead?: { key: string; reason: string };
+   *  the task runs on. `outside`: it had read text from outside that the user has not trusted; `outsideTask`: what the
+   *  task writes counts as such. Not reachable from a route. */
+  fromLead?: { key: string; reason: string; outside: boolean; outsideTask: boolean };
 }
 
 /** Marks a `pipelineId` that names no saved pipeline. */
@@ -14464,6 +14470,8 @@ export async function createTask(
     crewId,
     crewLeadOf: internal.leadOf ?? null,
     crewReason: internal.fromLead?.reason ?? null,
+    crewHeld: internal.fromLead?.outside ? "outside" : null,
+    crewOutside: internal.fromLead?.outsideTask ?? null,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.

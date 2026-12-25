@@ -41,7 +41,7 @@ import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from
 import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
-import { crewActivity, crewToOpen, readLastProject, useCrews, writeLastProject } from "@/lib/crews";
+import { crewActivity, crewToOpen, readLastProject, refreshCrews, useCrews, writeLastProject } from "@/lib/crews";
 import { EarlierTasks } from "@/components/projects/EarlierTasks";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
 import type { TaskCardWiring } from "@/components/projects/ChatTaskCard";
@@ -1585,6 +1585,7 @@ function AppInner() {
       // fetches its delta (a no-op when the cursor is already held) and the
       // toast logic below never sees it. Skipped while the window is hidden;
       // the visibility handler refreshes on return.
+      if (ev.kind === "crew") return void refreshCrews();
       if (ev.kind === "tasks-changed") {
         if (!document.hidden) taskDeltaRef.current!.notify(ev.cursor);
         return;

@@ -200,6 +200,7 @@ describe("route coverage (server.ts ↔ ROUTE_POLICY)", () => {
 // Plan §3 "Desktop-only set" (D9, P7). Keep this list literal: it is the
 // reviewable statement of what the CLI token cannot reach.
 const DESKTOP_ONLY = [
+  "POST /crews/:id/trust",
   "DELETE /dictation/models/:id",
   "DELETE /dictation/models/:id/download",
   "DELETE /dictation/transcribe/:requestId",

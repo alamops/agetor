@@ -61,7 +61,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, startingTasks, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, isTaskRunLive, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, announceCrew, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, rearmRetriesAfterHarnessEnable, releaseTaskAccountSwitch, startTask, startingTasks, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, isTaskRunLive, reconcileTaskSession, resumeFxRecovery, restartClaudeSession, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -355,11 +355,12 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch } from "../shared/crew.ts";
-import { CREW_MESSAGE_MAX } from "../shared/crew-lead.ts";
+import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit } from "../shared/crew.ts";
+import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
+import { limitsChanged, stopEverything, trustOutside } from "./crew/autonomy.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
@@ -1462,6 +1463,12 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
 /** The orchestrator of a project goes with it: nobody starts, archives, moves or deletes that task by itself. */
 function crewLeadRefusal(req: Request): Response {
   return json({ error: "this is the orchestrator of a project — act on the project", code: "crew-lead" }, { status: 409, headers: corsHeaders(req) });
+}
+
+/** A task that waits for the user's OK is started in the app: an agent can run the command line. */
+function heldRefusal(req: Request, task: Task | null): Response | null {
+  const held = task && callerOf(req) === "cli" ? heldFor(task) : null;
+  return held && json({ error: `start it in the app: ${HELD_TEXT[held]}`, code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
 }
 
 /** The harness, model and effort in a body to a project's orchestrator. */
@@ -6336,10 +6343,12 @@ export function startApiServer(
         POST: authed(async (req) => {
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
-          // Only the app sets the limit: an agent could otherwise lift it for itself.
-          if (input.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          // Only the app sets a limit: an agent could otherwise lift it for itself.
+          if (setsCrewLimit(input.value) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const leadOff = input.value.leadOff ?? (await preferences.get(NEW_PROJECT_LEAD_PREF)) === "off";
-          return crewWriteResponse(req, await op("crew.create", [{ ...input.value, leadOff }]), 201);
+          const result = await op("crew.create", [{ ...input.value, leadOff }]);
+          if (result.ok) void announceCrew(result.crew.id);
+          return crewWriteResponse(req, result, 201);
         }),
       },
 
@@ -6353,12 +6362,15 @@ export function startApiServer(
         PATCH: authed(async (req) => {
           const patch = parseCrewPatch(await req.json().catch(() => null));
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
-          if (patch.value.maxParallel !== undefined && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const before = await crews.get(req.params.id);
+          const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
+          if ((setsCrewLimit(patch.value) || letsRun) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
+          if (result.ok && (setsCrewLimit(patch.value) || letsRun)) await limitsChanged(req.params.id);
+          if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),
         DELETE: authed(async (req) => {
@@ -6366,6 +6378,7 @@ export function startApiServer(
           server.timeout(req, 0);
           await deleteLead(req.params.id);
           const removed = await op("crew.delete", [req.params.id]);
+          if (removed) void announceCrew(req.params.id);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
@@ -6378,14 +6391,40 @@ export function startApiServer(
           const note = parseCrewNote(req.params.noteId, await req.json().catch(() => null));
           if ("error" in note) return json({ error: note.error }, { status: 400, headers: corsHeaders(req) });
           const written = await op("crew.writeNote", [req.params.id, { ...note.value, byLead: false }]);
-          if (written.ok) return json(written.note, { headers: corsHeaders(req) });
+          if (written.ok) {
+            void announceCrew(req.params.id);
+            return json(written.note, { headers: corsHeaders(req) });
+          }
           return json({ error: written.error }, { status: written.code === "full" ? 409 : 404, headers: corsHeaders(req) });
         }),
         DELETE: authed(async (req) => {
           const removed = await op("crew.deleteNote", [req.params.id, req.params.noteId]);
+          if (removed) void announceCrew(req.params.id);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // Stop all: every task of the project ends, and its orchestrator rests until the user writes to it.
+      "/crews/:id/stop": {
+        POST: authed(async (req) => {
+          if (!(await crews.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          // It waits for every agent to end.
+          server.timeout(req, 0);
+          return json({ stopped: await stopEverything(req.params.id) }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app.
+      "/crews/:id/trust": {
+        POST: authed(async (req) => {
+          const ids = ((await req.json().catch(() => null)) as { ids?: unknown } | null)?.ids;
+          if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== "string")) {
+            return json({ error: "ids must be a list of ids" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (!(await trustOutside(req.params.id, ids))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
         }),
       },
 
@@ -6419,6 +6458,7 @@ export function startApiServer(
             text,
             ...choice,
             ...(typedByPerson(req, body?.typed) ? { typed: true } : {}),
+            inApp: callerOf(req) !== "cli",
           });
           if (result.ok) return json(result, { headers: corsHeaders(req) });
           return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, { status: result.status, headers: corsHeaders(req) });
@@ -7570,6 +7610,8 @@ export function startApiServer(
               { status: 409, headers: corsHeaders(req) },
             );
           }
+          const held = heldRefusal(req, existing);
+          if (held) return held;
           server.timeout(req, 0);
           const result = await startOrQueue(req.params.id);
           // A core about to exit (`freezeLaunches`) answers 503: retry against
@@ -8037,6 +8079,8 @@ export function startApiServer(
           if (!task.pipelineId) {
             return json({ error: "task is not a pipeline task" }, { status: 400, headers: corsHeaders(req) });
           }
+          const held = heldRefusal(req, task);
+          if (held) return held;
           server.timeout(req, 0);
           const result = await startPipelineRun(task, { restart: true });
           return "error" in result
@@ -9933,7 +9977,7 @@ export function startApiServer(
           const run = await runs.get(req.params.id);
           const crewId = run ? (await tasks.get(run.taskId))?.crewLeadOf : null;
           if (crewId) {
-            const sent = await messageLead(crewId, { text: line, ...typed });
+            const sent = await messageLead(crewId, { text: line, ...typed, inApp: callerOf(req) !== "cli" });
             return json(sent.ok ? { delivered: true, runId: sent.runId, ...(sent.pending ? { pending: true } : {}), ...(sent.unresolvedRefs ? { unresolvedRefs: sent.unresolvedRefs } : {}) } : { delivered: false, reason: sent.error }, { headers: corsHeaders(req) });
           }
           return json(await sendInput(req.params.id, line, { bounded: true, ...typed }), { headers: corsHeaders(req) });

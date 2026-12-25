@@ -2615,6 +2615,11 @@ export interface Task {
    * in its own words; null for a task somebody else made. Set only at insert.
    */
   crewReason?: string | null;
+  /** Why such a task was not started by itself; null: nothing held it. It says something only while nobody started it
+   *  (`heldFor`, crew-lead.ts). Server-managed (the `crew.*` ops). */
+  crewHeld?: CrewHold | null;
+  /** Whether what this task writes counts as text from outside (crew-lead.md); null: nobody decided. Server-managed. */
+  crewOutside?: boolean | null;
   /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).
@@ -7041,7 +7046,16 @@ export interface SubagentEvent {
  *   send-failed — a message already answered `pending: true` was not
  *                delivered after all (see `SPAWN_RESPONSE_BUDGET_MS`).
  */
+/** Text from outside was read, the orchestrator started as many tasks as it may, or an account's quota runs low. */
+export type CrewHold = "outside" | "starts" | "quota";
+
 export type GlobalEvent =
+  | {
+      /** Something of a v2 project changed that no event of a task tells: read it again. */
+      kind: "crew";
+      crewId: string;
+      ts: number;
+    }
   | {
       kind: "run-status";
       taskId: string;

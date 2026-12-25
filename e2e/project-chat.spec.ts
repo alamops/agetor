@@ -27,7 +27,7 @@ async function call<T>(backend: E2EBackend, method: string, route: string, body?
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-async function project(backend: E2EBackend, name: string): Promise<{ crew: Crew; dir: string }> {
+async function project(backend: E2EBackend, name: string, more: Partial<Crew> = {}): Promise<{ crew: Crew; dir: string }> {
   const dir = path.join(backend.dataDir, "e2e-folders", name.toLowerCase());
   mkdirSync(path.join(dir, "src"), { recursive: true });
   writeFileSync(path.join(dir, "src", "prices.ts"), "export const cents = 100;\n");
@@ -37,7 +37,7 @@ async function project(backend: E2EBackend, name: string): Promise<{ crew: Crew;
   git("add", ".");
   git("commit", "-q", "-m", "first");
   await call(backend, "POST", "/projects", { path: dir, name });
-  return { crew: await call<Crew>(backend, "POST", "/crews", { name, instructions: "Prices are in cents.", folders: [{ path: dir }] }), dir };
+  return { crew: await call<Crew>(backend, "POST", "/crews", { name, instructions: "Prices are in cents.", folders: [{ path: dir }], ...more }), dir };
 }
 
 const leadOf = async (backend: E2EBackend, crew: Crew): Promise<Task | undefined> =>
@@ -150,7 +150,7 @@ test.describe("A project's chat", () => {
   });
 
   test("it prepares a task that starts with Run, and is told when that has finished", async ({ page, freshBackend }) => {
-    const { crew, dir } = await project(freshBackend, "Storefront");
+    const { crew, dir } = await project(freshBackend, "Storefront", { autonomy: "propose" });
     await gotoApp(page, freshBackend.bootBase);
     const start = { key: "k1", title: "Fix the prices", brief: "They are in cents.", reason: "One clear bug.", repositories: [{ path: dir }] };
     await box(page).fill(`${TOOL}[start_task:${JSON.stringify(start)}]`);

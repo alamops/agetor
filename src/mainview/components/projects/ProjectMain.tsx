@@ -4,11 +4,12 @@ import { useConfirm } from "@/components/ui/confirm";
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
-import { deleteCrew, refreshCrews, useCrewEditor } from "@/lib/crews";
+import { deleteCrew, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
-import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew } from "../../../shared/crew.ts";
+import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { ProjectFields } from "./ProjectFields";
@@ -47,12 +48,6 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
     onChatShown(shownLead);
     return () => onChatShown(null);
   }, [shownLead, onChatShown]);
-  // What its orchestrator changes of a project: it writes notes, and a harness that waited takes over at the end of a turn.
-  const follows = tab === "setup" || crew.leadNext !== null;
-  const leadChanged = lead?.updatedAt;
-  useEffect(() => {
-    if (follows) void refreshCrews();
-  }, [follows, leadChanged]);
   const asks = (lead?.pendingInteractionCount ?? 0) > 0;
   const { value, change, saving, error } = useCrewEditor(crew);
   return (
@@ -99,7 +94,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
               <ProjectNotes crew={crew} />
             </>
           )}
-          {tab === "settings" && <ProjectSettings crew={value} onLimit={(maxParallel) => change({ maxParallel })} onArchive={(archived) => change({ archived })} onGone={onGone} />}
+          {tab === "settings" && <ProjectSettings crew={value} onChange={change} onGone={onGone} />}
         </div>
       </TabPanel>
       )}
@@ -107,12 +102,58 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   );
 }
 
-function ProjectSettings({ crew, onLimit, onArchive, onGone }: { crew: Crew; onLimit: (limit: number | null) => void; onArchive: (archived: boolean) => void; onGone: () => void }) {
+interface LimitProps {
+  id: string;
+  label: string;
+  /** What it does, and what an empty field means. */
+  says: string;
+  unit?: string;
+  max: number;
+  value: number | null;
+  onSave: (limit: number | null) => void;
+}
+
+/** A number, or nothing for no limit. Saved when the field is left. */
+function LimitField({ id, label, says, unit, max, value, onSave }: LimitProps) {
+  const [draft, setDraft] = useState(value === null ? "" : String(value));
+  const parsed = draft.trim() === "" ? null : Number(draft);
+  const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= max);
+  return (
+    <Field controlId={id}>
+      <FieldLabel>{label}</FieldLabel>
+      <div className="flex items-center gap-2">
+        <Input
+          id={id}
+          data-testid={id}
+          inputMode="numeric"
+          className="w-40"
+          value={draft}
+          placeholder="No limit"
+          aria-invalid={!valid}
+          aria-describedby={fieldDescriptionId(id)}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            if (valid && parsed !== value) onSave(parsed);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !isImeKey(e)) e.currentTarget.blur();
+          }}
+        />
+        {unit && <span className="text-xs text-muted-foreground">{unit}</span>}
+      </div>
+      <FieldDescription className={valid ? undefined : "text-danger"}>{valid ? says : `A whole number from 1 to ${max}, or empty for no limit.`}</FieldDescription>
+    </Field>
+  );
+}
+
+const STARTS = [
+  { value: "run", label: "By themselves", testId: "project-autonomy-run" },
+  { value: "propose", label: "After your OK", testId: "project-autonomy-propose" },
+];
+
+function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (patch: CrewPatch) => void; onGone: () => void }) {
   const confirm = useConfirm();
-  const [limit, setLimit] = useState(crew.maxParallel === null ? "" : String(crew.maxParallel));
   const [failed, setFailed] = useState<string | null>(null);
-  const parsed = limit.trim() === "" ? null : Number(limit);
-  const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= CREW_LIMITS.maxParallel);
   const remove = async () => {
     const ok = await confirm({
       title: `Delete "${crew.name}"?`,
@@ -130,38 +171,55 @@ function ProjectSettings({ crew, onLimit, onArchive, onGone }: { crew: Crew; onL
   };
   return (
     <div className="space-y-6">
-      <Field controlId="project-limit">
-        <FieldLabel>Tasks at once</FieldLabel>
-        <Input
-          id="project-limit"
-          data-testid="project-limit"
-          inputMode="numeric"
-          className="w-40"
-          value={limit}
-          placeholder="No limit"
-          aria-invalid={!valid}
-          aria-describedby={fieldDescriptionId("project-limit")}
-          onChange={(e) => setLimit(e.target.value)}
-          onBlur={() => {
-            if (valid && parsed !== crew.maxParallel) onLimit(parsed);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !isImeKey(e)) e.currentTarget.blur();
-          }}
-        />
-        <FieldDescription className={valid ? undefined : "text-danger"}>
-          {valid ? "Leave it empty for no limit. Over a limit, tasks wait in line and start by themselves." : `A whole number from 1 to ${CREW_LIMITS.maxParallel}, or empty for no limit.`}
-        </FieldDescription>
-      </Field>
+      {!crew.leadOff && (
+        <div className="space-y-1.5">
+          <span id="project-autonomy" className="block text-xs font-medium text-muted-foreground">Tasks the orchestrator makes start</span>
+          <SegmentedControl size="sm" aria-labelledby="project-autonomy" value={crew.autonomy} items={STARTS} onChange={(v) => onChange({ autonomy: v as CrewAutonomy })} />
+          <p className="text-xs text-muted-foreground">
+            {crew.autonomy === "run"
+              ? "After it read text from outside, such as an issue somebody wrote, they wait until you trust that text."
+              : "Each one waits in Backlog until you press Run on its card."}
+          </p>
+        </div>
+      )}
+      <LimitField
+        id="project-limit"
+        label="Tasks at once"
+        says="Over a limit, tasks wait in line and start by themselves."
+        max={CREW_LIMITS.maxParallel}
+        value={crew.maxParallel}
+        onSave={(maxParallel) => onChange({ maxParallel })}
+      />
+      {!crew.leadOff && crew.autonomy === "run" && (
+        <>
+          <LimitField
+            id="project-max-starts"
+            label="Starts without a message from you"
+            says="How many tasks the orchestrator may start before you write to it again. The ones after that wait for you."
+            max={CREW_LIMITS.maxStarts}
+            value={crew.maxStarts}
+            onSave={(maxStarts) => onChange({ maxStarts })}
+          />
+          <LimitField
+            id="project-quota-reserve"
+            label="Quota to keep free"
+            unit="%"
+            says="With less than this left of an account's quota, the orchestrator starts nothing on it. Only for accounts with a usage meter."
+            max={99}
+            value={crew.quotaReserve}
+            onSave={(quotaReserve) => onChange({ quotaReserve })}
+          />
+        </>
+      )}
       {failed && <Notice tone="danger">{failed}</Notice>}
       <div className="space-y-3 border-t border-border/60 pt-4">
         {crew.archivedAt === null ? (
           <Action title="Archive project" detail="Moves it to Archived, with its tasks. No new task can start in it.">
-            <Button size="sm" variant="outline" onClick={() => onArchive(true)}>Archive</Button>
+            <Button size="sm" variant="outline" onClick={() => onChange({ archived: true })}>Archive</Button>
           </Action>
         ) : (
           <Action title="Restore project" detail="Moves it back to your projects.">
-            <Button size="sm" variant="outline" onClick={() => onArchive(false)}>Restore</Button>
+            <Button size="sm" variant="outline" onClick={() => onChange({ archived: false })}>Restore</Button>
           </Action>
         )}
         <Action title="Delete project" detail={`Its tasks stay, under ${EARLIER_TASKS_NAME}.`}>
