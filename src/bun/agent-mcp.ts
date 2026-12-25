@@ -7,9 +7,9 @@
  */
 import { isDbWorkerError } from "./route-policy.ts";
 
-/** What a tool answers: text for the agent, and whether it is a refusal. */
+/** What a tool answers: text and pictures for the agent, and whether it is a refusal. */
 export interface ToolAnswer {
-  content: Array<{ type: "text"; text: string }>;
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
   isError: boolean;
 }
 

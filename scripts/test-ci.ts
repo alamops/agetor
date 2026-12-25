@@ -188,6 +188,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
 export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/subagent-watcher-tick.test.ts",
   // A real Chrome.
+  "src/bun/browser/agent-tools.test.ts",
   "src/bun/browser/tabs.test.ts",
   "src/bun/orchestrator-send-budget.test.ts",
   "src/bun/event-loop-lag.test.ts",

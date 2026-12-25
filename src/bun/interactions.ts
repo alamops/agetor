@@ -251,7 +251,8 @@ export interface FxPermissionRequest {
   mode: FxPermissionMode;
   /** Which harness raised the card. Absent means fx (every card that
    *  predates OpenCode). */
-  harness?: "fx" | "opencode" | "antigravity" | "rovo";
+  /** `browser`: Agetor itself, for an agent that wants one of the user's browser profiles. */
+  harness?: "fx" | "opencode" | "antigravity" | "rovo" | "browser";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }
@@ -928,7 +929,7 @@ export function registerFxPermission(args: {
   /** The agetor mode the task runs in (Antigravity passes its own ids, e.g. `askAll`). */
   mode: FxPermissionMode;
   /** Absent means fx. */
-  harness?: "antigravity" | "rovo";
+  harness?: "antigravity" | "rovo" | "browser";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
   if (args.cardId !== undefined) {
     const open = fxPermissions.get(args.cardId);

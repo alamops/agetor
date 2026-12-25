@@ -187,3 +187,22 @@ test("GET /agent-models includes an 'fx' key whose value is an array", async () 
   const body = await res.json();
   expect(Array.isArray(body.fx)).toBe(true);
 });
+
+test("whether an agent may use the accounts of the user is not said on the command line, which an agent can run", async () => {
+  const { registerFxPermission } = await import("./interactions.ts");
+  const { CLI_TOKEN } = await import("./api-config.ts");
+  const ask = () => registerFxPermission({
+    taskId: "t-browser", runId: "r-browser", harness: "browser", mode: "ask", toolCall: { toolCallId: "1", title: "Use your browser profile" },
+    options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "reject", name: "No", kind: "reject_once" }],
+  });
+  const say = (id: string, auth: string, body: object) =>
+    fetch(url(`/fx-permissions/${id}/answer`), { method: "POST", headers: { authorization: `Bearer ${auth}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const first = ask();
+  const refused = await say(first.id, CLI_TOKEN, { optionId: "allow" });
+  expect([refused.status, (await refused.json()).code]).toEqual([403, "desktop-only"]);
+  expect((await say(first.id, CLI_TOKEN, { optionId: "reject" })).status).toBe(200);
+  expect(await first.answer).toEqual({ optionId: "reject" });
+  const second = ask();
+  expect((await say(second.id, token, { optionId: "allow" })).status).toBe(200);
+  expect(await second.answer).toEqual({ optionId: "allow" });
+});

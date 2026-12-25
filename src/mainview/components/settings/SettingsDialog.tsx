@@ -31,6 +31,7 @@ import { SavedPromptsSection } from "@/components/settings/SavedPromptsSection";
 import { DictationSection } from "@/components/settings/DictationSection";
 import { useFontSize } from "@/components/font-size-provider";
 import { useTheme } from "@/components/theme-provider";
+import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, type LinksOpenIn } from "@/lib/open-link";
 import { isMacPlatform } from "@/lib/platform";
 import {
@@ -1401,6 +1402,7 @@ function GeneralSection({
   const enabledHarnesses = payload.harnesses.filter((h) => h.enabled);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const linksIn = linksOpenIn.use();
+  const agentsBrowse = agentBrowser.use();
   const { percent: fontSizePercent, increase: increaseFontSize, decrease: decreaseFontSize, reset: resetFontSize } = useFontSize();
   const canDecreaseFontSize = fontSizePercent > FONT_SIZE_MIN;
   const canIncreaseFontSize = fontSizePercent < FONT_SIZE_MAX;
@@ -1500,7 +1502,7 @@ function GeneralSection({
         </section>
       </SettingsGroup>
 
-      <SettingsGroup title="Links">
+      <SettingsGroup title="Browser">
         <section className="space-y-1">
           <div className="flex items-center justify-between gap-4">
             <span id="links-open-in" className="text-xs text-muted-foreground">Open web links in</span>
@@ -1516,6 +1518,15 @@ function GeneralSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             In Agetor, a link opens beside the task or project it is in. {isMacPlatform() ? "Cmd" : "Ctrl"}+click always uses your browser, and so do pages where you sign in to an agent or make a token.
+          </p>
+        </section>
+        <section className="space-y-1">
+          <div className="flex items-center justify-between gap-4">
+            <label htmlFor="agent-browser" className="text-xs text-muted-foreground">Agents can use the browser</label>
+            <Switch id="agent-browser" checked={agentsBrowse === "on"} onCheckedChange={(on) => agentBrowser.choose(on ? "on" : "off")} />
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            They open pages to test their work and take pictures, signed out of everything. For your accounts they ask first. This counts from the next turn of a task.
           </p>
         </section>
       </SettingsGroup>

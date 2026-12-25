@@ -98,7 +98,7 @@ import {
 } from "../shared/fx-recovery.ts";
 import { crewFileScopes, crewLeadMode, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
 import { splitNamedScopePath } from "../shared/file-scope.ts";
-import { CUSTOM_PIPELINE_ID_PREFIX, delegationChannelFor, reachableStepIds, resolveStartStep, resolveStartSteps, validatePipelineGraph } from "../shared/pipeline.ts";
+import { CUSTOM_PIPELINE_ID_PREFIX, reachableStepIds, resolveStartStep, resolveStartSteps, validatePipelineGraph } from "../shared/pipeline.ts";
 import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
 import {
   type AgentMcpServer,
@@ -337,7 +337,7 @@ import {
 import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import { composeBrief } from "./crew/lead-brief.ts";
 import { writeLeadConfig } from "./crew/lead-config.ts";
-import { leadPermissionPolicy } from "./crew/lead-permission.ts";
+import { leadPermissionPolicy, ownToolsPolicy } from "./crew/lead-permission.ts";
 import { resolveCrewFolders } from "./crew/task-folders.ts";
 import { taskServerOf } from "./crew/task-server.ts";
 import { leadLaunched } from "./crew/tool-contact.ts";
@@ -361,6 +361,7 @@ import {
   type ClaudeTrustGrant,
 } from "./claude-trust.ts";
 import { killTerminalsForTask } from "./terminals.ts";
+import { dropShots } from "./browser/agent-access.ts";
 import { closeBrowserOf } from "./browser/tabs.ts";
 import type {
   AgentProfile,
@@ -2348,9 +2349,8 @@ const claudeArgsSetMcp = (): boolean => (process.env.AGETOR_CLAUDE_ARGS ?? "").i
 
 /**
  * The MCP registration of one spawn, or undefined when it gets none: a pipeline
- * step that delegates and the tasks of a project get one (`taskServerOf`), on a
- * harness that takes it at launch (`delegationChannelFor`, the function the
- * step prompt is composed from). The token is minted and its file written
+ * step that delegates, the tasks of a project and every task that may use the
+ * browser get one, on a harness that takes it at launch (`taskServerOf`). The token is minted and its file written
  * here, on every launch.
  *
  * A registration that fails, or that {@link agentMcpBlocker} refuses, leaves
@@ -2359,9 +2359,8 @@ const claudeArgsSetMcp = (): boolean => (process.env.AGETOR_CLAUDE_ARGS ?? "").i
  */
 async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pipelineMcp"]> {
   const kind = args.harness.kind;
-  if (delegationChannelFor(kind) !== "mcp") return undefined;
   const task = await tasks.get(args.taskId);
-  const has = await taskServerOf(task);
+  const has = await taskServerOf(task, kind);
   if (!task || !has) return undefined;
   const { server, delegates } = has;
   if (!delegates && kind === "claude-code" && claudeArgsSetMcp()) return undefined;
@@ -2409,7 +2408,10 @@ async function launchOptsFor(args: SpawnAgentArgs): Promise<AgentRunOptions | un
   const opts = await withTaskRepositoryRoots(args.taskId, args.opts);
   if (opts?.lead) return { ...opts, ...(await leadLaunchOpts(args, opts.extraDirectories ?? [])) };
   const pipelineMcp = await pipelineMcpFor(args);
-  return pipelineMcp ? { ...opts, pipelineMcp } : opts;
+  if (!pipelineMcp) return opts;
+  const permissionPolicy = ownToolsPolicy(pipelineMcp.server!);
+  setPermissionPolicy(args.taskId, permissionPolicy);
+  return { ...opts, pipelineMcp, permissionPolicy };
 }
 
 /**
@@ -14628,7 +14630,7 @@ function enqueueArchiveTeardown(
     // synchronous call returned".
     await endHostsOfTask(cur.id, kind, "the task was archived", { teardown: promise });
     // After the session is gone: nothing is left to read the step's token files.
-    if (cur.pipelineStepId || cur.crewLeadOf || cur.crewId) await releasePipelineMcp(cur.id);
+    await releasePipelineMcp(cur.id);
     // S64: ending a host is not proof its agent stopped. While one is not verified gone the worktree stays: archiving
     // again, or the next boot's sweep, removes it once it is.
     if (!cur.pipelineParentId && await agentMayStillWork(cur.id)) {
@@ -15543,9 +15545,10 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
     await closeBrowserOf({ kind: "task", id: taskId }, { forget: true });
+    await dropShots(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
-    if (task.pipelineStepId || task.crewLeadOf || task.crewId) await releasePipelineMcp(taskId);
+    await releasePipelineMcp(taskId);
     setPermissionPolicy(taskId, null);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
@@ -17981,8 +17984,15 @@ function readyAcp(
   return null;
 }
 
-/** What {@link leadLaunchOpts} gave the turn of an orchestrator that is followed again. */
-async function leadReattachOpts(task: Task, cwd: string): Promise<{ mcpServers: AcpMcpServerHttp[]; permissionPolicy: PermissionPolicy }> {
+/** What {@link launchOptsFor} gave a turn that is followed again, for Agetor's own tools. */
+async function ownToolsReattachOpts(task: Task, cwd: string): Promise<{ mcpServers: AcpMcpServerHttp[]; permissionPolicy: PermissionPolicy } | null> {
+  if (!task.crewLeadOf) {
+    const has = await taskServerOf(task);
+    if (!has) return null;
+    const permissionPolicy = ownToolsPolicy(has.server);
+    setPermissionPolicy(task.id, permissionPolicy);
+    return { mcpServers: [acpMcpServer(pipelineMcpUrl(task.id), stepTokenFor(task.id), has.server.name)], permissionPolicy };
+  }
   const permissionPolicy = leadPermissionPolicy(await projectFoldersOf(task), cwd);
   setPermissionPolicy(task.id, permissionPolicy);
   return { mcpServers: [acpMcpServer(leadMcpUrl(task.id), leadTokenFor(task.id), LEAD_MCP_SERVER.name)], permissionPolicy };
@@ -17999,14 +18009,14 @@ async function reattachAcpKind(
   const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => void recordRunSessionId(row.id, harness.kind, id) };
   const cwd = task.worktreePath ?? task.workdir;
   // Asked again, not frozen with the host: its token is not kept in a file.
-  const lead = task.crewLeadOf ? await leadReattachOpts(task, cwd) : null;
+  const own = await ownToolsReattachOpts(task, cwd);
   // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
   // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
   switch (harness.kind) {
     case "rovo": {
       const r = await reattachRovoOnHost({
         ...common,
-        ...(lead ? { mcpServers: lead.mcpServers } : {}),
+        ...(own ? { mcpServers: own.mcpServers } : {}),
         logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, resumeSessionId: row.rovo_session_id },
       });
       return readyAcp(row.id, hostId, r);
@@ -18015,7 +18025,8 @@ async function reattachAcpKind(
       const r = await reattachCursorOnHost({
         ...common,
         registerAsk: (a) => registerCursorAskQuestions(a),
-        ...(lead ? { mcpServers: lead.mcpServers, decidePermission: lead.permissionPolicy } : {}),
+        ...(own ? { mcpServers: own.mcpServers } : {}),
+        ...(own && task.crewLeadOf ? { decidePermission: own.permissionPolicy } : {}),
         logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, mode: task.mode ?? null, model: task.model ?? DEFAULT_MODEL.cursor, resumeSessionId: null },
       });
       return readyAcp(row.id, hostId, r);
@@ -18025,7 +18036,7 @@ async function reattachAcpKind(
         ...common,
         onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
-        ...(lead ? { mcpServers: async () => lead.mcpServers } : {}),
+        ...(own ? { mcpServers: async () => own.mcpServers } : {}),
         logOnlyFallback: {
           taskId: row.task_id,
           runId: row.id,
@@ -18052,7 +18063,7 @@ async function reattachAcpKind(
         redactStrings: antigravityRedactStrings(childEnv(harness.env)),
         ...antigravityHooksFor(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
-        ...(lead ? { mcpServers: lead.mcpServers } : {}),
+        ...(own ? { mcpServers: own.mcpServers } : {}),
         logOnlyFallback: {
           taskId: row.task_id,
           runId: row.id,

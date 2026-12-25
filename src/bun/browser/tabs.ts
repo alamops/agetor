@@ -30,6 +30,8 @@ interface Tab {
   profile: string;
   /** Only while it is incognito and had a page. */
   context: Context | null;
+  /** An agent opened it. */
+  agents: boolean;
 }
 
 /** Where an incognito tab, and what it opened, keeps its sign-ins. It is gone with the last of them. */
@@ -218,7 +220,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
       const o: Owner = { owner, tabs: [], panels: new Set(), saving: null };
-      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null }));
+      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false }));
       loaded.add(o);
       return o;
     });
@@ -229,7 +231,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
 }
 
 function addTab(owner: Owner, url: string, profile: string, after?: Tab): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null };
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false };
   owner.tabs.splice(after ? owner.tabs.indexOf(after) + 1 : owner.tabs.length, 0, tab);
   save(owner);
   changed(owner);
@@ -257,8 +259,9 @@ function save(owner: Owner): void {
   }, SAVE_MS);
 }
 
-const shape = ({ id, url, title, profile, page, waking, problem }: Tab): BrowserTab => ({
-  id, url, title, profile,
+const shape = ({ id, url, title, profile, page, waking, problem, agents }: Tab): BrowserTab => ({
+  id, url, title, profile, agents,
+  size: page?.size ? { width: page.size.width, height: page.size.height } : null,
   loading: page ? page.state.loading : waking !== null && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
   canGoForward: page?.state.canGoForward ?? false,
@@ -424,6 +427,8 @@ export class Panel {
         // One without a page has nothing but its address to load.
         return done(tab && (tab.page ? tab.page.move(m.to) : m.to === "reload" ? this.#again(tab) : undefined));
       }
+      case "fit":
+        return done(find(m.tab)?.page?.setSize(null).then(() => changed(this.#owner)));
       case "trust":
         return done(find(m.tab)?.page?.trustCertificate());
       case "copy":
@@ -472,6 +477,43 @@ function goTo(tab: Tab, url: string): void {
   tab.url = url;
   if (tab.page) void tab.page.go(url).catch(() => {});
   else void wake(tab).catch(() => {});
+}
+
+// ── for an agent ────────────────────────────────────────────────────────────
+
+/** A tab as an agent has it. */
+export interface AgentTab {
+  id: string;
+  profile: string;
+  url: string;
+  title: string;
+  /** Its page, made now when it sleeps. Somebody uses it from then on. */
+  page(): Promise<LivePage>;
+  close(): void;
+}
+
+const forAgent = (tab: Tab): AgentTab => ({
+  id: tab.id,
+  profile: tab.profile,
+  url: tab.url,
+  title: tab.title,
+  page: () => {
+    if (!tab.owner.tabs.includes(tab)) return Promise.reject(new Error("the tab was closed"));
+    return wake(tab);
+  },
+  close: () => removeTab(tab),
+});
+
+export const agentTabs = async (owner: BrowserOwner): Promise<AgentTab[]> => (await ownerOf(owner)).tabs.map(forAgent);
+
+/** A new tab, which an open panel shows unless the user is in one of their own. Null when there are too many. */
+export async function openAgentTab(owner: BrowserOwner, url: string, profile: string): Promise<AgentTab | null> {
+  const o = await ownerOf(owner);
+  if (o.tabs.length >= BROWSER_LIMITS.tabs) return null;
+  const tab = addTab(o, url, profile);
+  tab.agents = true;
+  for (const p of o.panels) if (!p.shown || p.shown.agents) p.bring(tab);
+  return forAgent(tab);
 }
 
 // ── from outside ────────────────────────────────────────────────────────────

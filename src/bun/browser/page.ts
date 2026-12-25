@@ -10,7 +10,7 @@ import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
 import { chooseExpression, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
 
 type Sender = Pick<Chrome, "send" | "version">;
-type Input = Extract<BrowserClientMessage, { t: "mouse" | "wheel" | "key" | "compose" | "text" }>;
+type Input = Extract<BrowserClientMessage, { t: "mouse" | "wheel" | "key" | "compose" | "text" }> & { commands?: string[] };
 
 export interface PageView {
   /** In the page's own pixels. */
@@ -18,6 +18,8 @@ export interface PageView {
   height: number;
   /** How many of the screen's pixels one of them has. */
   scale: number;
+  /** Laid out as on a phone. */
+  mobile?: boolean;
 }
 
 export interface PageState {
@@ -28,6 +30,15 @@ export interface PageState {
   canGoForward: boolean;
   problem: BrowserProblem | null;
 }
+
+/** Something that went wrong while a page was open. */
+export interface PageTrouble {
+  kind: "error" | "warning" | "request";
+  text: string;
+}
+
+/** The newest that are kept. */
+const TROUBLES = 100;
 
 export interface PageHooks {
   onState: () => void;
@@ -78,7 +89,11 @@ export async function setUpPage({ send, version }: Sender, { sessionId }: Chrome
   ]);
 }
 
-const metrics = (v: PageView) => ({ width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: false });
+const metrics = (v: PageView) => ({ width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
+const sameView = (a: PageView, b: PageView) => a.width === b.width && a.height === b.height && a.scale === b.scale && a.mobile === b.mobile;
+
+/** Most of a page in one picture. */
+const WHOLE_HEIGHT = 8000;
 
 export class LivePage {
   readonly state: PageState = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false, problem: null };
@@ -90,15 +105,27 @@ export class LivePage {
   readonly #hooks: PageHooks;
   #mainFrame: string | null = null;
   #failed = new Map<string, string>();
-  #filming: PageView | null = null;
+  /** The panel's size, while it shows this page. */
+  #seen: PageView | null = null;
+  #filming = false;
   #press = { x: 0, y: 0 };
   /** The world beside the page in which the open list was seen. */
   #listWorld: number | null = null;
   #fileField: number | null = null;
   /** The world the pointer is in, until the page shows another document. */
   #pointer: Promise<number> | null = null;
-  /** A picture is taken without what is typed: that isn't for the screen. */
+  /** A picture is taken that isn't for the screen. */
   #hiding = false;
+  /** A size of its own, whatever the panel has. */
+  #size: PageView | null = null;
+  /** The short names an agent has for the elements of this document. */
+  #refs = new Map<string, number>();
+  #refOf = new Map<number, string>();
+  /** What went wrong on this page since it was opened, the newest last. */
+  problems: PageTrouble[] = [];
+  /** Requests that are under way. */
+  #requests = new Map<string, string>();
+  #waiting = new Set<() => void>();
 
   constructor(chrome: Sender, page: ChromePage, hooks: PageHooks) {
     this.targetId = page.targetId;
@@ -128,7 +155,8 @@ export class LivePage {
       case "Page.screencastFrame": {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-        if (this.#filming && !this.#hiding) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
+        // Not one that was under way while it had another size.
+        if (this.#filming && !this.#hiding && Math.round(metadata.deviceWidth) === this.view.width) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         return;
       }
       case "Page.frameNavigated": {
@@ -136,6 +164,8 @@ export class LivePage {
         if (frame.parentId) return;
         this.#mainFrame = frame.id;
         this.#pointer = null;
+        this.#refs.clear();
+        this.#refOf.clear();
         const lost = frame.unreachableUrl;
         this.state.problem = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
@@ -155,13 +185,45 @@ export class LivePage {
       case "Page.frameStoppedLoading":
         if (params.frameId !== this.#mainFrame) return;
         this.state.loading = method === "Page.frameStartedLoading";
+        if (this.state.loading) {
+          this.problems = [];
+          this.#requests.clear();
+        }
+        this.#poke();
         this.#hooks.onState();
         if (!this.state.loading) void this.#history();
         return;
       case "Network.loadingFailed": {
-        const { requestId, type, errorText } = params as { requestId: string; type?: string; errorText: string };
+        const { requestId, type, errorText, canceled } = params as { requestId: string; type?: string; errorText: string; canceled?: boolean };
+        const code = errorText.replace(/^net::/, "");
         // The request of a document has the id of what it loads.
-        if (type === "Document") this.#failed.set(requestId, errorText.replace(/^net::/, ""));
+        if (type === "Document") this.#failed.set(requestId, code);
+        const asked = this.#requests.get(requestId);
+        this.#requests.delete(requestId);
+        if (asked && !canceled) this.#trouble("request", `${asked} failed: ${code}`);
+        return this.#poke();
+      }
+      case "Network.requestWillBeSent": {
+        const { requestId, request } = params as { requestId: string; request: { method: string; url: string } };
+        if (/^https?:/.test(request.url)) this.#requests.set(requestId, `${request.method} ${request.url.slice(0, 500)}`);
+        return;
+      }
+      case "Network.responseReceived": {
+        const { requestId, response } = params as { requestId: string; response: { status: number; url: string } };
+        // Browsers ask every site for its icon.
+        if (response.status >= 400 && !/\/favicon\.ico$/.test(response.url)) this.#trouble("request", `${this.#requests.get(requestId) ?? "a request"} answered ${response.status}`);
+        return;
+      }
+      case "Network.loadingFinished":
+        this.#requests.delete(params.requestId as string);
+        return this.#poke();
+      case "Runtime.exceptionThrown": {
+        const { exceptionDetails: d } = params as { exceptionDetails: { text: string; url?: string; lineNumber?: number; exception?: { description?: string } } };
+        return this.#trouble("error", `${d.exception?.description ?? d.text}${d.url ? ` (${d.url}:${(d.lineNumber ?? 0) + 1})` : ""}`);
+      }
+      case "Runtime.consoleAPICalled": {
+        const { type, args } = params as { type: string; args: { value?: unknown; description?: string }[] };
+        if (type === "error" || type === "warning" || type === "assert") this.#trouble(type === "warning" ? "warning" : "error", args.map((a) => a.description ?? String(a.value)).join(" "));
         return;
       }
       case "Page.javascriptDialogOpening": {
@@ -216,6 +278,88 @@ export class LivePage {
     if (ask === this.ask) return;
     this.ask = ask;
     this.#hooks.onAsk();
+    this.#poke();
+  }
+
+  /** The user isn't asked after all. */
+  dropAsk(): void {
+    this.#setAsk(null);
+  }
+
+  #trouble(kind: PageTrouble["kind"], text: string): void {
+    this.problems.push({ kind, text: text.slice(0, 1000) });
+    if (this.problems.length > TROUBLES) this.problems.shift();
+  }
+
+  // ── waiting ──────────────────────────────────────────────────────────────
+
+  #poke(): void {
+    for (const look of [...this.#waiting]) look();
+  }
+
+  /** Until `is`, which something the page reports makes true; false when it takes longer than `ms`. */
+  #until(is: () => boolean, ms: number): Promise<boolean> {
+    if (is()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (yes: boolean) => {
+        clearTimeout(timer);
+        this.#waiting.delete(look);
+        resolve(yes);
+      };
+      const look = () => is() && done(true);
+      const timer = setTimeout(done, ms, false);
+      this.#waiting.add(look);
+    });
+  }
+
+  /** It waits for an answer to a question of its own, and does nothing else until then. */
+  get isAsking(): boolean {
+    return this.ask?.kind === "dialog";
+  }
+
+  /** What was asked of the page; null when it first opened a question of its own, behind which nothing is answered. */
+  async unlessAsking<T>(work: Promise<T>): Promise<T | null> {
+    const asking = Promise.withResolvers<null>();
+    const look = () => this.isAsking && asking.resolve(null);
+    this.#waiting.add(look);
+    look();
+    try {
+      return await Promise.race([work, asking.promise]);
+    } finally {
+      this.#waiting.delete(look);
+      work.catch(() => {});
+    }
+  }
+
+  /** Until it did what a click or a new address began, as far as one can tell. */
+  async settled(): Promise<void> {
+    const quiet = () => this.isAsking || (!this.state.loading && this.#requests.size === 0);
+    await Bun.sleep(60);
+    await this.#until(() => this.isAsking || !this.state.loading, 15_000);
+    await this.#until(quiet, 2000);
+    if (!this.isAsking) await this.unlessAsking(this.send("Runtime.evaluate", { expression: "new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)))", awaitPromise: true }).catch(() => null));
+  }
+
+  // ── the names of its elements ────────────────────────────────────────────
+
+  refOf = (node: number): string => {
+    let ref = this.#refOf.get(node);
+    if (!ref) {
+      ref = `e${this.#refOf.size + 1}`;
+      this.#refOf.set(node, ref);
+      this.#refs.set(ref, node);
+    }
+    return ref;
+  };
+
+  /** The element of a name, or the first one a CSS selector finds. */
+  async find(on: string): Promise<number | null> {
+    const named = this.#refs.get(on);
+    if (named !== undefined || /^e\d+$/.test(on)) return named ?? null;
+    const { root } = await this.send<{ root: { nodeId: number } }>("DOM.getDocument", { depth: 0 });
+    const { nodeId } = await this.send<{ nodeId: number }>("DOM.querySelector", { nodeId: root.nodeId, selector: on });
+    if (!nodeId) return null;
+    return (await this.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { nodeId })).node.backendNodeId;
   }
 
   #report(r: PageReport, world: number): void {
@@ -267,21 +411,67 @@ export class LivePage {
   }
 
   /** Its size on the screen; null while nobody looks. */
-  async show(view: PageView | null): Promise<void> {
+  show(view: PageView | null): Promise<void> {
+    this.#seen = view;
+    return this.#look();
+  }
+
+  /** Keep it at a size of its own, or at that of the panel again. */
+  setSize(size: PageView | null): Promise<void> {
+    this.#size = size;
+    return this.#look();
+  }
+
+  get size(): PageView | null {
+    return this.#size;
+  }
+
+  async #look(): Promise<void> {
+    const view = this.#size ?? this.#seen ?? this.view;
+    const film = this.#seen !== null;
+    const other = !sameView(view, this.view);
     const was = this.#filming;
-    if (view === null) {
-      this.#filming = null;
-      if (was) await this.send("Page.stopScreencast");
-      return;
-    }
-    if (was && was.width === view.width && was.height === view.height && was.scale === view.scale) return;
     this.view = view;
-    this.#filming = view;
-    await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
-    if (was) await this.send("Page.stopScreencast");
-    await this.send("Page.startScreencast", {
-      format: "jpeg", quality: 85, maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale), everyNthFrame: 1,
-    });
+    this.#filming = film;
+    if (other) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
+    if (was && (!film || other)) await this.send("Page.stopScreencast");
+    if (film && (!was || other)) {
+      await this.send("Page.startScreencast", {
+        format: "jpeg", quality: 85, maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale), everyNthFrame: 1,
+      });
+    }
+  }
+
+  /** What it looks like at another size, in light or dark, or as a whole, while the screen keeps what it shows. */
+  async picture(as: { view?: PageView; theme?: "light" | "dark"; element?: number; whole?: boolean; longest?: number }): Promise<{ png: Buffer; small: Buffer; width: number; height: number } | null> {
+    const view = as.view ?? this.view;
+    this.#hiding = true;
+    try {
+      if (as.view) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
+      if (as.theme) await this.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: as.theme }] });
+      if (as.element !== undefined) await this.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: as.element });
+      await this.settled();
+      if (this.isAsking) return null;
+      const { cssVisualViewport: v, cssContentSize: all } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number }; cssContentSize: { width: number; height: number } }>("Page.getLayoutMetrics");
+      let clip = { x: v.pageX, y: v.pageY, width: view.width, height: view.height };
+      if (as.whole) clip = { x: 0, y: 0, width: Math.min(all.width, 4000), height: Math.min(all.height, WHOLE_HEIGHT) };
+      if (as.element !== undefined) {
+        const { model } = await this.send<{ model: { border: number[] } }>("DOM.getBoxModel", { backendNodeId: as.element });
+        const xs = model.border.filter((_, i) => i % 2 === 0), ys = model.border.filter((_, i) => i % 2 === 1);
+        const [x, y] = [Math.min(...xs), Math.min(...ys)];
+        clip = { x: x + v.pageX, y: y + v.pageY, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.min(WHOLE_HEIGHT, Math.max(...ys) - y)) };
+      }
+      const shoot = async (format: "png" | "jpeg", scale: number) => {
+        const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format, ...(format === "jpeg" ? { quality: 80 } : {}), clip: { ...clip, scale }, captureBeyondViewport: as.whole === true || as.element !== undefined });
+        return Buffer.from(data, "base64");
+      };
+      const longest = Math.max(clip.width, clip.height) * view.scale;
+      return { png: await shoot("png", 1), small: await shoot("jpeg", Math.min(1, (as.longest ?? longest) / longest)), width: Math.round(clip.width), height: Math.round(clip.height) };
+    } finally {
+      if (as.theme) await this.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
+      if (as.view) await this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).catch(() => {});
+      this.#hiding = false;
+    }
   }
 
   async input(m: Input): Promise<void> {
@@ -304,7 +494,7 @@ export class LivePage {
           type: m.down ? (m.text ? "keyDown" : "rawKeyDown") : "keyUp",
           key: m.key, code: m.code, windowsVirtualKeyCode: m.keyCode, modifiers: m.modifiers, location: m.location, autoRepeat: m.repeat,
           ...(m.down && m.text ? { text: m.text, unmodifiedText: m.text } : {}),
-          ...(m.down ? { commands: editingCommands(m) } : {}),
+          ...(m.down ? { commands: m.commands ?? editingCommands(m) } : {}),
         });
         return;
       case "compose":

@@ -4,6 +4,11 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
 import { browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserServerMessage } from "../../shared/browser.ts";
+import { AGENT_BROWSER_PREF } from "../../shared/browser-tools.ts";
+import { storedChoice } from "./stored-choice.ts";
+
+/** Whether agents get the browser. */
+export const agentBrowser = storedChoice<"on" | "off">(AGENT_BROWSER_PREF, ["on", "off"], "on");
 
 // ── what is open ────────────────────────────────────────────────────────────
 

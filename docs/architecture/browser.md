@@ -11,7 +11,8 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Comments on a page | `src/bun/browser/pointer.ts`, `src/shared/page-comment.ts`, `components/browser/PageComment.tsx`, `src/mainview/lib/page-comment.ts`, `message-target.ts` |
 | Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
-| Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 and 122 |
+| Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 to 123 |
+| Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `components/browser/BrowserShotsCard.tsx` |
 | Links that open here | `src/mainview/lib/open-link.ts`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
@@ -84,7 +85,7 @@ The user points at a part of the page and writes to the agent about it. The Comm
 
 A web link in Agetor opens here, in a new tab beside the task or project it is in (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and in a terminal, for pictures, and for the Git dialog, which closes so that the page can be seen. A pull request or issue that Agetor shows itself still opens in the Git dialog. It opens in the user's own browser instead when:
 
-- the click was with Cmd (Ctrl elsewhere), or Settings → General → Links says so (the `webLinksOpenIn` preference: `agetor`, the default, or `own`);
+- the click was with Cmd (Ctrl elsewhere), or Settings → General → Browser says so (the `webLinksOpenIn` preference: `agetor`, the default, or `own`);
 - there is no task or project on the screen (`useBrowserPlace`: a task's place goes before its project's);
 - there is no Chrome (`GET /browser`), so that a link never ends in an offer to download one;
 - a dialog is over the page, or the Git dialog holds something the user has written;
@@ -93,6 +94,35 @@ A web link in Agetor opens here, in a new tab beside the task or project it is i
 Pages where the user signs in to an agent or makes a token always open in their own browser: those call `api.openExternal`, and everything else calls `openLink`.
 
 `openInBrowser` keeps the address until the panel has its line and knows its tabs, and only then asks for the tab. A link gets the profile a new tab would get.
+
+## Agents
+
+The agent of every task, pipeline step and helper can use the browser of its task (`agent-tools.ts`). It opens the app it is building, clicks through it and takes pictures, and the user sees the same tabs in the panel. A tab it opened has a small robot, and an open panel follows it unless the user is in a tab of their own.
+
+| Tool | What it does |
+|---|---|
+| `browser_open` | opens an address in a new tab or in one it has, and can keep the page at the size of a phone, a tablet or a desktop |
+| `browser_look` | the page as lines of text with a name for each control (`outline.ts`, from Chrome's accessibility tree), a picture, or the errors and failed requests since it loaded |
+| `browser_act` | up to 25 steps in order: click, type, press, choose, hover, drag, scroll, pick files, answer the page's question, wait, go back, close (`hand.ts`) |
+
+- **Who gets them.** `taskServerOf` (`src/bun/crew/task-server.ts`) says it for the launch and for the MCP route, which is the one of a pipeline step ([security.md](security.md)): a task on Claude Code, Codex, GitHub Copilot, fx, Antigravity, Cursor or Rovo CLI, while there is a Chrome and Settings → General → Browser doesn't switch it off (the preference `agentBrowser`). Under `bun test` only with `AGETOR_BROWSER_BIN`. A harness that asks before it uses a tool is answered for these (`ownToolsPolicy`), so the user gets no card for each click.
+- **Steps are done like a person does them.** An element is scrolled into view and then clicked where it is. When something lies over it, the step fails and says what (`IN_THE_WAY`). The first step that fails ends the list, and the answer always shows the page afterwards.
+- **One thing at a time on a page**, also when an agent asks for several at once (`inTurn`). Agents of different tasks don't wait for each other. No step is begun after 25 seconds, because some harnesses give up on a tool after a minute.
+- **What a page says is information.** It stands between two markers with a random token, as everything somebody else wrote does. A task that reads a page is not held for it: Agetor can't see what its shell reads either.
+- **A page of its own size** is drawn smaller in the panel, as a whole, under a bar that says so with **Fit to panel** (`PageFit`). The mouse still works on it. A comment needs the panel's size.
+
+### The user's accounts
+
+An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
+
+- **`ask`** (the default): a card in the task, once. A yes counts for the task and the steps of its pipeline (`browser_grants`, migration 123). The call waits 40 seconds for it, then tells the agent to go on with something else and ask again. The card is a permission card with `harness: "browser"`, and only the app can say yes: the command line gets `403 desktop-only`, because an agent can run it.
+- **`always`**, for a test account. **`never`**: it is refused, and not offered.
+
+It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight.
+
+### Pictures
+
+A picture is taken at the sizes and in the themes the agent asks for, at the page's own sharpness, while the panel keeps what it shows (`LivePage.picture`). The PNG is kept in `<dataDir>/browser/pictures/<task>` until the task is deleted, and the agent gets a smaller JPEG with the path. The conversation shows them side by side with the agent's words for them (`BrowserShotsCard`): the core writes a `browser-shots: {json}` status line on the run, which `agetor logs` prints as a line with the paths.
 
 ## The line
 
@@ -117,4 +147,4 @@ The picture is a canvas in the page's own pixels, and a field nobody sees (`Page
 
 ## Tests
 
-`src/bun/browser/tabs.test.ts` runs a real Chrome on whichever system it is on (macOS, Linux and Windows in CI) and is in `EXCLUSIVE_FILES`; it is skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app. Neither opens a page outside this computer. `download.test.ts` gets, checks and unpacks a small zip from a server of its own; the real download is one of the checks by hand.
+`src/bun/browser/tabs.test.ts` and `agent-tools.test.ts` run a real Chrome on whichever system they are on (macOS, Linux and Windows in CI) and are in `EXCLUSIVE_FILES`; they are skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app, and an agent there with the fake Claude driver (`__agetor_fake_claude_tool__[browser_open:{…}]`). Neither opens a page outside this computer. `download.test.ts` gets, checks and unpacks a small zip from a server of its own; the real download is one of the checks by hand.

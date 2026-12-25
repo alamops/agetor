@@ -14,7 +14,7 @@ import type { Crew } from "../src/shared/crew.ts";
  */
 
 const PAGES: Record<string, string> = {
-  "/": `<title>Checkout</title>
+  "/": `<title>Checkout</title><meta name="viewport" content="width=device-width">
     <style>body{margin:0;font:15px system-ui;background:#fbfaf6}*{box-sizing:border-box}#a>*{position:absolute;left:24px;height:32px}</style>
     <div id="a"><h1 style="top:0;margin:16px 0;font-size:22px">Checkout</h1>
     <input id="name" aria-label="Name" style="top:80px;width:220px">
@@ -72,7 +72,8 @@ async function openTask(page: Page, backend: E2EBackend, started = false, prompt
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
   await page.locator(`[data-task-id="${id}"]`).first().click();
   await page.getByTestId("browser-toggle").click();
-  await expect(address(page)).toBeFocused();
+  // Unless the agent is there first, with a page of its own.
+  if (!prompt.includes("browser_")) await expect(address(page)).toBeFocused();
 }
 
 test.describe("The browser in the app", () => {
@@ -294,6 +295,68 @@ test.describe("The browser in the app", () => {
 
 const linkIn = (page: Page) => page.getByRole("link", { name: `http://${site}/receipt` }).last();
 const inOwnBrowser = (page: Page) => page.waitForRequest((r) => new URL(r.url()).pathname === "/open-external" && r.method() === "POST");
+
+/** `FAKE_CLAUDE_TOOL_PROMPT_MARKER`: the turn calls this tool of Agetor's own. */
+const uses = (tool: string, args: unknown): string => `__agetor_fake_claude_tool__[browser_${tool}:${JSON.stringify(args)}]`;
+
+test("an agent works in the browser of its task, in sight of the user, and shows its pictures", async ({ page, freshBackend }) => {
+  await openTask(page, freshBackend, true, [
+    uses("open", { url: `http://${site}/`, size: "phone" }),
+    uses("act", { steps: [{ do: "type", on: "#name", text: "Ana" }, { do: "choose", on: "#size", option: "Large" }] }),
+    uses("look", { sizes: ["phone", "desktop"], label: "The checkout" }),
+  ].join("\n"));
+  await expect(tabs(page)).toHaveCount(1);
+  await expect(tabs(page).first()).toContainText("Size Large");
+  await expect(tabs(page).getByLabel("Opened by an agent")).toBeVisible();
+
+  // The page has the size the agent gave it, and still takes clicks.
+  await expect(page.getByTestId("browser-size")).toContainText("An agent keeps this page at 390 × 844");
+  await expect(picture(page)).toBeVisible();
+  const { x, y, width } = (await picture(page).boundingBox())!;
+  const by = width / 390;
+  await page.mouse.click(x + 60 * by, y + 195 * by);
+  const question = page.getByTestId("browser-dialog");
+  await expect(question).toContainText("Pay now?");
+  await question.getByRole("button", { name: "OK" }).click();
+  await expect(tabs(page).first()).toContainText("Paid");
+  await page.getByRole("button", { name: "Fit to panel" }).click();
+  await expect(page.getByTestId("browser-size")).toHaveCount(0);
+
+  // Its pictures are in the conversation.
+  const shots = page.getByTestId("browser-shots");
+  await shots.scrollIntoViewIfNeeded();
+  await expect(shots).toContainText("The checkout");
+  await expect(shots.locator("img")).toHaveCount(2);
+  await shots.getByRole("button", { name: "Show The checkout, Phone" }).click();
+  const viewer = page.getByRole("dialog", { name: "The checkout, Phone" });
+  await expect(viewer.getByText("1 of 2")).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "The checkout, Desktop" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("an agent gets a profile of the user only with their OK, given in the app", async ({ page, freshBackend }) => {
+  await openTask(page, freshBackend, true, uses("open", { url: `http://${site}/account`, profile: "Main" }));
+  const card = page.getByTestId("permission-card");
+  await expect(card).toContainText("The agent asks for your accounts");
+  await expect(card).toContainText("Use your browser profile “Main”");
+  await expect(tabs(page)).toHaveCount(0);
+  await card.getByRole("button", { name: "Allow for this task" }).click();
+  await expect(card).toHaveCount(0);
+  await expect(tabs(page).first()).toContainText("Signed out");
+  await expect(tabs(page).first()).toHaveAttribute("title", /Profile: Main/);
+
+  // From the next turn on, without a word when the profile says so.
+  await page.getByRole("button", { name: /^Profile/ }).click();
+  await page.getByRole("menuitem", { name: "Manage profiles" }).click();
+  const dialog = page.getByRole("dialog", { name: "Profiles" });
+  await dialog.getByRole("button", { name: "Edit Main" }).click();
+  await dialog.getByTestId("browser-profile-agents").getByRole("radio", { name: "Never" }).click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await dialog.getByRole("button", { name: "Edit Main" }).click();
+  await expect(dialog.getByRole("radio", { name: "Never" })).toBeChecked();
+});
 
 test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the user's own browser", async ({ page, freshBackend }) => {
   await openTask(page, freshBackend, true, `See http://${site}/receipt`);

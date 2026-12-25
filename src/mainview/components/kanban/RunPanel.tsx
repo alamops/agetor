@@ -235,6 +235,7 @@ import { AgentIcon } from "./AgentIcon";
 import { AgentProfileCard } from "./AgentProfileCard";
 import { AgentProfileDetailsDialog } from "./AgentProfileDetailsDialog";
 import { AttachmentChips } from "./AttachmentChips";
+import { BrowserShotsCard } from "@/components/browser/BrowserShotsCard";
 import { SentFilesCard } from "./SentFilesCard";
 import {
   ReferencesPicker,
@@ -255,6 +256,7 @@ import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@
 import { SpeedPicker } from "./SpeedPicker";
 import { refreshCrews } from "@/lib/crews";
 import type { Crew } from "../../../shared/crew.ts";
+import { parseBrowserShots } from "../../../shared/browser-tools.ts";
 import { type GitNotice, gitNoticeText, parseGitNotice } from "../../../shared/crew-git.ts";
 import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, HELD_TEXT, heldFor, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
@@ -8387,6 +8389,8 @@ const RunEventList = memo(function RunEventList({
           }
           const git = parseGitNotice(e.data);
           if (git) return [wrap(key, evid, <GitNoticeLine notice={git} />)];
+          const shots = parseBrowserShots(e.data);
+          if (shots) return [wrap(key, evid, <BrowserShotsCard notice={shots} />)];
           if (isInternalStatusSentinel(e.data)) return [];
           return [wrap(key, evid, <StatusDivider text={e.data} plain={isCrewStatus(e.data)} />)];
         case "stderr":
@@ -11818,6 +11822,8 @@ function FxPermissionCard({
   // its id, so this starts empty for every new card.
   const opencode = req.harness === "opencode";
   const antigravity = req.harness === "antigravity";
+  // Agetor's own question, not one of a harness: may the agent use this profile.
+  const browser = req.harness === "browser";
   const [reason, setReason] = useState("");
   // Dictated text for the reject reason; the sink keeps it when the box leaves
   // the screen while it is being transcribed. Registered for the card's life.
@@ -11894,15 +11900,19 @@ function FxPermissionCard({
               ? "Antigravity asks to do this"
               : req.harness === "rovo"
                 ? "Rovo is requesting permission"
-                : "Fx is requesting permission"}
+                : browser
+                  ? "The agent asks for your accounts"
+                  : "Fx is requesting permission"}
         </span>
         {/* The agetor mode (`auto`/`ask`) that caused this to surface as a
          *  card — `yolo` auto-allows and never reaches here, so an auto-mode
          *  user seeing this badge knows fx's own LLM review escalated the
          *  call rather than agetor's mode gating it. */}
-        <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground">
-          {req.mode}
-        </Badge>
+        {!browser && (
+          <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground">
+            {req.mode}
+          </Badge>
+        )}
       </div>
       <div className="rounded-md border border-border/40 bg-muted/20 p-2">
         <div className="flex items-center gap-1.5 text-[12px] font-medium">
@@ -11914,7 +11924,7 @@ function FxPermissionCard({
           )}
         </div>
         {req.toolCall.rawInput !== undefined && (
-          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/40 p-1.5 font-mono text-[10px] leading-snug text-muted-foreground">
+          <pre className={cn("mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words text-muted-foreground", browser ? "font-sans text-xs" : "rounded bg-muted/40 p-1.5 font-mono text-[10px] leading-snug")}>
             {typeof req.toolCall.rawInput === "string"
               ? req.toolCall.rawInput
               : JSON.stringify(req.toolCall.rawInput, null, 2)}
@@ -11972,7 +11982,7 @@ function FxPermissionCard({
         })}
         {/* OpenCode's own Reject is the deny path (with or without a reason);
          *  `cancel` is reserved for Stop/delete/driver teardown there. */}
-        {!opencode && (
+        {!opencode && !browser && (
           <Button
             onClick={() => void dismiss()}
             size="sm"

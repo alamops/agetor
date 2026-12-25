@@ -9178,6 +9178,10 @@ export function startApiServer(
           if (!pending) {
             return json({ ok: false }, { headers: corsHeaders(req) });
           }
+          // An agent can run the command line: whether it may use the accounts of the user is said in the app.
+          if (pending.harness === "browser" && callerOf(req) === "cli" && body.optionId !== "reject") {
+            return json({ error: "answer this in the app: it is about the accounts in your browser", code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
+          }
           // Cancel is reserved for the internal Stop/delete sweep
           // (`cancelPendingForTask`) on an OpenCode card: the server keeps
           // waiting for a reply, so a card dropped here would leave it
@@ -10752,9 +10756,9 @@ export function startApiServer(
         POST: authed(async (req) => {
           const asked = parseProfilePatch(await req.json().catch(() => null));
           if ("error" in asked) return json({ error: asked.error }, { status: 400, headers: corsHeaders(req) });
-          const { name, color } = asked;
+          const { name } = asked;
           if (!name) return json({ error: "name required" }, { status: 400, headers: corsHeaders(req) });
-          return profileResponse(req, await addProfile({ name, color }), 201);
+          return profileResponse(req, await addProfile({ ...asked, name }), 201);
         }),
       },
       "/browser/profiles/:id": {
