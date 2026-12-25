@@ -34,6 +34,12 @@ export const BROWSER_TOOLS = {
       "Pin a comment on a part of an open page, for the agent that works on it next. Use it when you review what another agent built: "
       + "one comment for each thing to change, on the element it is about. That agent gets your words, the element, its place in the page and a picture, and the user sees the comment on the page.",
   },
+  test: {
+    name: "browser_test",
+    description:
+      "Run the end-to-end tests this project has with e2e, in a browser the user can watch: all of them, some, or those that failed last. "
+      + "Answers with what failed, at which step, and a picture and a video of it. The user sees the results on the task. Use this rather than running e2e in your shell.",
+  },
 } as const;
 
 /** `comment` is only for the steps of a pipeline and their helpers: nobody else has an agent that works on it next. */
@@ -51,6 +57,8 @@ export interface BrowserShots {
   shots: BrowserShot[];
   /** What it says about that place, for one it commented on. */
   comment?: string;
+  /** They are of tests that failed, and the label says what came of the run. */
+  tests?: true;
 }
 
 export interface BrowserShot {
@@ -82,4 +90,4 @@ export function parseBrowserShots(line: string): BrowserShots | null {
 }
 
 /** The same in words. */
-export const browserShotsText = ({ label, shots, comment }: BrowserShots): string => comment !== undefined ? `Commented on ${label}: ${comment}` : shots.some((s) => s.seconds !== undefined) ? `Made a video: ${label}` : `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;
+export const browserShotsText = ({ label, shots, comment, tests }: BrowserShots): string => tests ? label : comment !== undefined ? `Commented on ${label}: ${comment}` : shots.some((s) => s.seconds !== undefined) ? `Made a video: ${label}` : `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;

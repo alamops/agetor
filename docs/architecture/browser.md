@@ -13,6 +13,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 to 123 |
 | Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `recorder.ts` and `mp4.ts` (videos), `components/browser/BrowserShotsCard.tsx` |
+| Tests of the project | `src/shared/web-tests.ts`, `src/bun/browser/test-run.ts`, `test-line.ts` (the secret address), `test-report.ts` (what the command says), `/tasks/:id/tests` in `server.ts`, `src/mainview/lib/task-tests.ts`, `components/browser/TaskTests.tsx` |
 | Links that open here | `src/mainview/lib/open-link.ts`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
@@ -115,6 +116,7 @@ The agent of every task, pipeline step and helper can use the browser of its tas
 | `browser_act` | up to 25 steps in order: click, type, press, choose, hover, drag, scroll, pick files, answer the page's question, wait, go back, close (`hand.ts`) |
 | `browser_record` | starts and stops a video of a page, while the other tools are used on it |
 | `browser_comment` | pins a comment on an element for the step that works on the page next: only in a pipeline ([Pinned comments](#pinned-comments)) |
+| `browser_test` | runs the project's end-to-end tests, all of them, a file, one test or those that failed, and says what came of them: only where there are some ([Tests of the project](#tests-of-the-project)) |
 
 - **Who gets them.** `taskServerOf` (`src/bun/crew/task-server.ts`) says it for the launch and for the MCP route, which is the one of a pipeline step ([security.md](security.md)): a task on Claude Code, Codex, GitHub Copilot, fx, Antigravity, Cursor, Rovo CLI or OpenCode, while there is a Chrome and Settings → General → Browser doesn't switch it off (the preference `agentBrowser`). Under `bun test` only with `AGETOR_BROWSER_BIN`. A harness that asks before it uses a tool is answered for these (`ownToolsPolicy`), so the user gets no card for each click. A task on Gemini has none ([why](crew-lead.md#acting-in-git)).
 - **Switched off for one.** `browserOff` on an Agent ("May use the browser" in its form, `agetor profile edit <ref> --browser off`, migration 124) keeps the browser from the tasks that use it: they go by the snapshot of the Agent they carry. The same switch on a pipeline step is part of the pipeline's graph, and counts for the helpers of that step too. Both travel in an exported file, which has the key only when it is off. Nothing can switch it on against Settings. A switch counts from the next turn for the list of tools, and at once for the route.
@@ -149,6 +151,26 @@ A video is what Chrome sends for the screen, drawn on a canvas with the mouse po
 
 It has no sound. The file, and a picture that stands for it until it plays, lie beside the task's pictures. `GET /files/preview` hands out an mp4 only from that folder (`isBrowserVideo`). A tab that is filmed has a red dot.
 
+## Tests of the project
+
+A project that has [e2e](https://www.npmjs.com/package/e2e), TesterArmy's open source framework, shows its tests in a **Tests** tab of the task panel. Agetor adds the framework to no project by itself: the user asks an agent for it. Playwright and Maestro tests stay what they were, a command an agent runs in its shell.
+
+**Which there are** is read from the files, never by running them: `git ls-files` finds each `e2e.config.*` and `git grep` the lines on which a test begins (`testTitleOf`), and a test belongs to the config nearest above it (`suitesOf`, kept for 5 s). A test made in a loop shows once it ran. A task with several repositories has the tests of each, below the repository's name. There are none before the task has its worktree, nor on Windows, where e2e runs only inside WSL.
+
+**A run** (`startTests`) is the project's own `node_modules/.bin/e2e run`, in the folder of the config, so it needs the packages in the task's folder. A task has one run at a time. It reports as JSON on its output, from which `readReport` takes what the app shows; what another version says differently is left out, never an error. Its telemetry and its look for updates are off. Its own files go below `node_modules/.cache`, which git does not see, or into `.e2e` beside the config where `node_modules` is a link to the packages of another folder.
+
+**In a browser the user can watch.** Each run gets a Chrome of its own, without a window and with an empty profile that goes with it: a test never meets the user's accounts. Chrome still opens no port. The core opens a WebSocket on `127.0.0.1` at a path of 32 random bytes that only the command is told, in its environment (`AGETOR_TEST_BROWSER`), and passes what is said there on to a session of the Chrome's pipe (`Chrome.share`); it closes with the run ([security.md](security.md)). The project's config is not changed for it: a small module that Node loads first (`--import`, `HOOK`) gives e2e's `web()` that address to connect to. A config that names Firefox or WebKit, or an address of its own, keeps it: its tests run and report, and nobody sees them run.
+
+The page of the test is a tab of the task's browser (`openTestTab`, profile `TEST_PROFILE`) as long as the run lasts. The user looks at it and does nothing to it: the panel sends no key, click or address there (`WHILE_TESTED`), says that a test runs, and doesn't change the size the test gave the page. Agents don't see the tab. Tests that are watched run one after the other (`--workers 1`).
+
+**What came of it** is kept for each test until it runs again, in `<dataDir>/browser/pictures/<task>/tests.json`, with e2e's picture of a failure and a video of every test beside it; the files of a result that was replaced are removed. Agetor makes the videos itself, as those of [an agent](#videos), with the pointer where the test pressed. A run that was stopped, or that never got to its tests, changes nothing about the results; the tab says why.
+
+**The tab** (`TaskTestsPane`) runs all tests, those that failed, a file or one test, shows how far a run is and stops it. A test that failed is open, with its steps, the error, the picture and the video. The user can draw a box on the picture and tell the agent about it: a [comment on a page](#comments) that has the test, the step and the error in it, and a copy of the picture with the box. `useTaskTests` asks every 15 s while the panel is open, every second during a run.
+
+**An agent** runs them with `browser_test`, or a step of a pipeline does, which has the results of the task it works for. It gets the failures with the paths of the pictures and videos, and its conversation a card with them (`BrowserShots.tests`). The call answers after a while even if the run isn't over, and the next call waits on. An agent can't run tests while the user does, and is told when the user stopped them.
+
+What stays outside: an app that is a file on disk (`app.url`) opens in the Chrome like any page, tests of a serial group share the video of the page they share, and phone apps come with the simulators.
+
 ## The line
 
 One WebSocket per panel, never an event stream (WKWebView's connection budget). The app asks `POST /browser/ticket` (desktop-only) and opens `/browser/ws?ticket=…`, under the rules of a terminal's ([security.md](security.md)). Text messages are `BrowserClientMessage` and `BrowserServerMessage`; a binary message is one picture (`packBrowserFrame`: the tab, the page's size, a JPEG).
@@ -172,4 +194,4 @@ The picture is a canvas in the page's own pixels, and a field nobody sees (`Page
 
 ## Tests
 
-`src/bun/browser/tabs.test.ts` and `agent-tools.test.ts` run a real Chrome on whichever system they are on (macOS, Linux and Windows in CI) and are in `EXCLUSIVE_FILES`; they are skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app, and an agent there with the fake Claude driver (`__agetor_fake_claude_tool__[browser_open:{…}]`). Neither opens a page outside this computer. `download.test.ts` gets, checks and unpacks a small zip from a server of its own; the real download is one of the checks by hand.
+`src/bun/browser/tabs.test.ts` and `agent-tools.test.ts` run a real Chrome on whichever system they are on (macOS, Linux and Windows in CI) and are in `EXCLUSIVE_FILES`; they are skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app, and an agent there with the fake Claude driver (`__agetor_fake_claude_tool__[browser_open:{…}]`). `test-run.test.ts` and the last test of the spec run the tests of a small project (`plantTests`, `src/test-web-tests.ts`) with a stand-in for the `e2e` command, `src/bun/fixtures/e2e/`, which drives its page over the secret address and reports like e2e 0.26; they are skipped where Node is too old for the hook (22.15). None of them opens a page outside this computer. `download.test.ts` gets, checks and unpacks a small zip from a server of its own; the real download is one of the checks by hand.

@@ -116,6 +116,7 @@ import type {
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
 import type { BrowserOwner, BrowserProfile, BrowserProfilePatch } from "../../shared/browser.ts";
+import type { TaskWebTests, WebTestAsk } from "../../shared/web-tests.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
 import type {
   DictationErrorCode,
@@ -2382,6 +2383,9 @@ export const api = {
    *  + a `note` when there's no worktree or no diff. */
   getTaskDiff: (taskId: string, repo?: string | null) =>
     j<TaskDiff>(`/tasks/${taskId}/diff${repo ? `?repo=${encodeURIComponent(repo)}` : ""}`),
+  getTaskTests: (taskId: string) => j<TaskWebTests>(`/tasks/${taskId}/tests`),
+  runTaskTests: (taskId: string, ask: WebTestAsk) => j<TaskWebTests>(`/tasks/${taskId}/tests/run`, { method: "POST", body: JSON.stringify(ask) }),
+  stopTaskTests: (taskId: string) => j<{ ok: boolean }>(`/tasks/${taskId}/tests/stop`, { method: "POST" }),
   getTaskGitStatus: (taskId: string) =>
     j<TaskGitStatus>(`/tasks/${taskId}/git-status`),
   /** Which branches deleting the task would remove (`task.branch`, plus the

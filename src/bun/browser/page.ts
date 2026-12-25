@@ -47,6 +47,8 @@ export interface PageHooks {
   onFrame: (image: Uint8Array, width: number, height: number) => void;
   onCursor: (cursor: string) => void;
   onAsk: () => void;
+  /** Each picture of a page that is only watched, also while it is not on the screen. */
+  onWatched?: (jpeg: string, view: PageView) => void;
 }
 
 const CERTIFICATE = /^ERR_CERT_/;
@@ -91,9 +93,14 @@ export async function setUpPage({ send, version }: Sender, { sessionId }: Chrome
   ]);
 }
 
+/** One a test works on is only watched: nothing it could notice is set. */
+export const setUpWatched = ({ send }: Sender, { sessionId }: ChromePage): Promise<unknown> => send("Page.enable", {}, sessionId);
+
 const metrics = (v: PageView) => ({ width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
 const sameView = (a: PageView, b: PageView) => a.width === b.width && a.height === b.height && a.scale === b.scale && a.mobile === b.mobile;
 
+/** The longer side of the picture of a page whose size is a test's. */
+const LONGEST_WATCHED = 1440;
 /** Most of a page in one picture. */
 const WHOLE_HEIGHT = 8000;
 
@@ -105,6 +112,8 @@ export class LivePage {
   readonly #sessionId: string;
   readonly #send: Chrome["send"];
   readonly #hooks: PageHooks;
+  /** A test has it: its size and the answers to its questions are the test's. */
+  readonly #watched: boolean;
   #mainFrame: string | null = null;
   #failed = new Map<string, string>();
   /** The panel's size, while it shows this page. */
@@ -131,7 +140,8 @@ export class LivePage {
   /** Makes a video of it. */
   #recorder: Recorder | null = null;
 
-  constructor(chrome: Sender, page: ChromePage, hooks: PageHooks) {
+  constructor(chrome: Sender, page: ChromePage, hooks: PageHooks, watched = false) {
+    this.#watched = watched;
     this.targetId = page.targetId;
     this.#sessionId = page.sessionId;
     this.#send = chrome.send;
@@ -159,9 +169,11 @@ export class LivePage {
       case "Page.screencastFrame": {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+        if (this.#watched) this.view = { width: Math.round(metadata.deviceWidth), height: Math.round(metadata.deviceHeight), scale: 1 };
         // Not one that was under way while it had another size.
         if (!this.#filming || this.#hiding || Math.round(metadata.deviceWidth) !== this.view.width) return;
         this.#recorder?.frame(data, this.view);
+        if (this.#watched && this.state.url) this.#hooks.onWatched?.(data, this.view);
         if (this.#seen) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         return;
       }
@@ -281,7 +293,7 @@ export class LivePage {
   }
 
   #setAsk(ask: BrowserAsk | null): void {
-    if (ask === this.ask) return;
+    if (ask === this.ask || this.#watched) return;
     this.ask = ask;
     this.#hooks.onAsk();
     this.#poke();
@@ -422,6 +434,11 @@ export class LivePage {
     return this.#look();
   }
 
+  /** Begin with the pictures of one that is watched, whoever looks. */
+  film(): Promise<void> {
+    return this.#look();
+  }
+
   /** Keep it at a size of its own, or at that of the panel again. */
   setSize(size: PageView | null): Promise<void> {
     this.#size = size;
@@ -433,8 +450,8 @@ export class LivePage {
   }
 
   async #look(): Promise<void> {
-    const view = this.#size ?? this.#seen ?? this.view;
-    const film = this.#seen !== null || this.#recorder !== null;
+    const view = this.#watched ? this.view : this.#size ?? this.#seen ?? this.view;
+    const film = this.#seen !== null || this.#recorder !== null || this.#watched;
     const other = !sameView(view, this.view);
     const was = this.#filming;
     this.view = view;
@@ -443,7 +460,8 @@ export class LivePage {
     if (was && (!film || other)) await this.send("Page.stopScreencast");
     if (film && (!was || other)) {
       await this.send("Page.startScreencast", {
-        format: "jpeg", quality: 85, maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale), everyNthFrame: 1,
+        format: "jpeg", quality: 85, everyNthFrame: 1,
+        ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale) }),
       });
     }
   }

@@ -34,6 +34,7 @@ import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
@@ -303,6 +304,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // Voice dictation: model downloads stop (their `.partial` files stay), then the helper closes. Awaited with the agents' choice
   // above, inside the same bound, before the process exits.
   const closingDictation = closeDictation().catch(() => undefined);
+  stopAllTests();
   const closingBrowser = stopBrowser();
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.

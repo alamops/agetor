@@ -364,6 +364,7 @@ import {
 import { killTerminalsForTask } from "./terminals.ts";
 import { dropShots } from "./browser/agent-access.ts";
 import { closeBrowserOf } from "./browser/tabs.ts";
+import { stopTests } from "./browser/test-run.ts";
 import type {
   AgentProfile,
   AgentProfileSnapshot,
@@ -14624,6 +14625,7 @@ function enqueueArchiveTeardown(
     // next paragraph documents, and both must still land before the
     // worktree is detached/removed.
     await killTerminalsForTask(cur.id);
+    await stopTests(cur.id, { drop: true });
     await closeBrowserOf({ kind: "task", id: cur.id }, { forget: false });
     // Same contract as deleteTask: dropSession is non-throwing (it
     // best-efforts its teardown internally). Don't wrap — a silent catch
@@ -15549,6 +15551,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the worktree. A live shell still sitting in the worktree dir would
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
+    await stopTests(taskId, { drop: true });
     await closeBrowserOf({ kind: "task", id: taskId }, { forget: true });
     await dropShots(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).

@@ -34,6 +34,9 @@ export const MAIN_PROFILE = "main";
 /** Not a profile: each of its tabs starts empty and keeps nothing. */
 export const INCOGNITO = "incognito";
 
+/** Not a profile either: a tab in which a test runs, for the user to watch (`src/bun/browser/test-run.ts`). */
+export const TEST_PROFILE = "test";
+
 /** White text on each of them can be read. */
 export const BROWSER_COLORS = {
   blue: "#2563eb", orange: "#b45309", green: "#15803d", purple: "#7c3aed", pink: "#be185d", teal: "#0f766e", red: "#b91c1c", gray: "#52525b",
@@ -90,7 +93,7 @@ export interface BrowserTab {
   /** Empty for a new tab. */
   url: string;
   title: string;
-  /** A profile's id, or `INCOGNITO`. */
+  /** A profile's id, `INCOGNITO` or `TEST_PROFILE`. */
   profile: string;
   /** An agent opened it. */
   agents: boolean;

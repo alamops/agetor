@@ -4,6 +4,7 @@ import { GIT_TOOLS } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browserTools } from "../browser/agent-tools.ts";
+import { suitesOf } from "../browser/test-run.ts";
 import { crews, tasks } from "../db-async.ts";
 import { GIT_ACT_ARGS, gitAct } from "./git-act.ts";
 import { READ_GIT_ARGS, readGit } from "./git-read.ts";
@@ -30,7 +31,7 @@ export async function taskTools(taskId: string): Promise<{ delegates: boolean; t
             { ...GIT_TOOLS.act, inputSchema: GIT_ACT_ARGS, call: inProject((args, { crew, who }) => gitAct(args, crew, { who, speaker })) },
           ]
         : []),
-      ...(has.browser ? browserTools({ speaker, who: has.who, owner: { kind: "task", id: whoId } }) : []),
+      ...(has.browser ? browserTools({ speaker, who: has.who, owner: { kind: "task", id: whoId }, tests: (await suitesOf(speaker)).length > 0 }) : []),
     ],
   };
 }

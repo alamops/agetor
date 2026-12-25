@@ -1,12 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { startGitHubStub } from "./github-stub";
 import { gotoApp, waitForTerminalReady } from "./helpers";
+import { canRunTests, plantTests, SHOP } from "../src/test-web-tests.ts";
 import type { Crew } from "../src/shared/crew.ts";
+import type { TaskWebTests } from "../src/shared/web-tests.ts";
 
 /**
  * Agetor's own browser (docs/architecture/browser.md) on a real Chrome: beside
@@ -14,6 +16,8 @@ import type { Crew } from "../src/shared/crew.ts";
  */
 
 const PAGES: Record<string, string> = {
+  "/shop/": SHOP["/"]!,
+  "/shop/sale": SHOP["/sale"]!,
   "/": `<title>Checkout</title><meta name="viewport" content="width=device-width">
     <style>body{margin:0;font:15px system-ui;background:#fbfaf6}*{box-sizing:border-box}#a>*{position:absolute;left:24px;height:32px}</style>
     <div id="a"><h1 style="top:0;margin:16px 0;font-size:22px">Checkout</h1>
@@ -543,4 +547,67 @@ test("what a review step pins on the page is seen there, can be taken away, and 
   expect(prompt).toContain('"Review" looked at the running app and pinned this comment on it.');
   expect(prompt).toContain("Say when it will be charged.");
   expect(prompt).not.toContain("Fill it in for them.");
+});
+
+test("the project's end-to-end tests run beside the task, and a comment on the picture of a failure goes to the agent", async ({ page, freshBackend: b }) => {
+  test.skip(!canRunTests(), "Node is too old to put the hook in front of the command");
+  const workdir = path.join(b.dataDir, "e2e-folders", "shop");
+  mkdirSync(workdir, { recursive: true });
+  plantTests(workdir, `http://${site}/shop`);
+  const { id } = await call<{ id: string }>(b, "POST", "/tasks", { title: "Fix the cart", prompt: "p", workdir, isolation: "none" });
+  await call(b, "POST", `/tasks/${id}/start`);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoApp(page, b.bootBase);
+  await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
+  await page.locator(`[data-task-id="${id}"]`).first().click();
+  await page.getByTestId("task-panel-tab-tests").click();
+  const pane = page.getByTestId("task-tests");
+  const row = (title: string) => pane.getByTestId("task-test").filter({ hasText: title });
+  await expect(pane.getByTestId("task-tests-summary")).toHaveText("2 tests, not run here yet");
+
+  // While they run the user can watch, and stop them.
+  writeFileSync(path.join(workdir, "__SLOW__"), "");
+  await pane.getByTestId("task-tests-run").click();
+  await pane.getByRole("button", { name: "Watch" }).click();
+  await expect(tabs(page)).toHaveText("Cart");
+  await expect(page.getByTestId("browser-tested")).toHaveText("A test runs here, at 800 × 600. You can watch it.");
+  await expect(address(page)).toHaveJSProperty("readOnly", true);
+  await expect(page.getByTestId("page-comment-button")).toHaveAttribute("aria-disabled", "true");
+  await pane.getByTestId("task-tests-stop").click();
+  await expect(pane).toContainText("The last run was stopped.");
+  await expect(tabs(page)).toHaveCount(0);
+  await page.getByTestId("browser-toggle").click();
+
+  rmSync(path.join(workdir, "__SLOW__"));
+  await pane.getByTestId("task-tests-run").click();
+  await expect(pane.getByTestId("task-tests-summary")).toHaveText("1 passed1 failed", { timeout: 30_000 });
+  await expect(row("adds an item")).toHaveAttribute("data-status", "passed");
+  await expect(row("adds an item").getByTestId("task-test-result")).toHaveCount(0);
+  const failed = row("shows the discount");
+  await expect(failed.getByRole("list", { name: "Steps" }).getByRole("listitem").last()).toContainText("expect getByText('Discount') to be visible");
+  await expect(failed).toContainText("tests/cart.e2e.mjs:7");
+  await expect(failed.getByRole("button", { name: /Video/ })).toBeVisible();
+
+  const shot = failed.getByTestId("task-test-picture");
+  await shot.scrollIntoViewIfNeeded();
+  const box = (await shot.boundingBox())!;
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + 60, { steps: 4 });
+  await page.mouse.up();
+  await failed.getByRole("textbox").fill("The banner is missing here");
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-failed.png") });
+  await failed.getByTestId("reply-menu-button").click();
+  await page.getByTestId("reply-menu-send").click();
+  await page.getByTestId("task-panel-tab-conversation").click();
+  await expect(page.locator("#task-panel-tabpanel-conversation")).toContainText("The banner is missing here");
+  await expect(page.locator("#task-panel-tabpanel-conversation")).toContainText("the test “cart > shows the discount”, which failed");
+
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  // One of them alone, and what failed again.
+  await page.getByTestId("task-panel-tab-tests").click();
+  const { last } = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`);
+  await pane.getByTestId("task-tests-run-failed").click();
+  await expect.poll(async () => { const now = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`); return now.running === null && now.last!.at > last!.at; }, { timeout: 30_000 }).toBe(true);
+  await expect(pane.getByTestId("task-tests-summary")).toHaveText("1 passed1 failed");
 });

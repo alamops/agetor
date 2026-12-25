@@ -8,10 +8,10 @@ export interface CdpEvent {
   sessionId?: string;
 }
 
-interface CdpAnswer {
+export interface CdpAnswer {
   id: number;
   result?: unknown;
-  error?: { message: string };
+  error?: { code?: number; message: string };
 }
 
 export class CdpError extends Error {}
@@ -33,7 +33,7 @@ export function messageSplitter(onMessage: (text: string) => void): (chunk: Uint
   };
 }
 
-type Pending = { method: string; sessionId?: string; resolve: (v: never) => void; reject: (e: Error) => void };
+type Pending = { method: string; sessionId?: string; resolve: (v: never) => void; reject: (e: Error, answer?: CdpAnswer["error"]) => void };
 
 export class CdpConnection {
   #next = 0;
@@ -56,13 +56,24 @@ export class CdpConnection {
     });
   }
 
+  /** Ask for somebody else, who gets Chrome's answer as it is. */
+  relay(method: string, params: Record<string, unknown> | undefined, sessionId: string): Promise<Omit<CdpAnswer, "id">> {
+    const write = this.#write;
+    if (!write) return Promise.resolve({ error: { message: "the browser is closed" } });
+    const id = ++this.#next;
+    return new Promise((resolve) => {
+      this.#pending.set(id, { method, sessionId, resolve: (result: unknown) => resolve({ result }), reject: (e, answer) => resolve({ error: answer ?? { message: e.message } }) });
+      write(`${JSON.stringify({ id, method, params, sessionId })}\0`);
+    });
+  }
+
   receive(text: string): void {
     const message = JSON.parse(text) as CdpEvent | CdpAnswer;
     if (!("id" in message)) return this.#onEvent(message);
     const waiting = this.#pending.get(message.id);
     if (!waiting) return;
     this.#pending.delete(message.id);
-    if (message.error) waiting.reject(new CdpError(`${waiting.method}: ${message.error.message}`));
+    if (message.error) waiting.reject(new CdpError(`${waiting.method}: ${message.error.message}`), message.error);
     else waiting.resolve(message.result as never);
   }
 
