@@ -14,7 +14,8 @@ import {
 } from "../../shared/task-stream-resume.ts";
 import type { RunEvent, GlobalEvent, Task } from "../../shared/types.ts";
 import { CREW_TASK_STATUS_PREFIX, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
-import { crewTaskNoticeText } from "../chat-notices.ts";
+import { crewTaskNoticeText, gitNoticeLine } from "../chat-notices.ts";
+import { parseGitNotice } from "../../shared/crew-git.ts";
 import { FX_RECOVERY_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, isInternalStatusSentinel, retentionTrimNote } from "../../shared/types.ts";
 import { formatHarnessSwapNotice, parseHarnessSwapNotice } from "../../shared/harness-stack.ts";
 import { fxRecoveryNoticeText, parseFxRecoveryPayload } from "../../shared/fx-recovery.ts";
@@ -221,6 +222,8 @@ function createLineRenderer(
       const notice = parseCrewTaskNotice(e.data);
       return notice ? c.cyan(crewTaskNoticeText(notice)) : null;
     }
+    const git = e.stream === "status" ? parseGitNotice(e.data) : null;
+    if (git) return c.cyan(gitNoticeLine(git));
     if (e.stream === "status" && e.data.startsWith(FX_RECOVERY_STATUS_PREFIX)) {
       const payload = parseFxRecoveryPayload(e.data.slice(FX_RECOVERY_STATUS_PREFIX.length));
       return payload && payload.state === "active" && !payload.replayed

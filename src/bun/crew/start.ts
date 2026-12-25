@@ -5,7 +5,7 @@
  * otherwise it waits in Backlog for the user.
  */
 import { type Crew, leadRests } from "../../shared/crew.ts";
-import { crewFileScopes, crewTaskStatus, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
+import { crewFileScopes, crewTaskStatus, GIT_TOOLS, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
 import { composeSteps, OWN_STEPS_NAME, ownStepsOf, STEPS_ARGS, stepsShape } from "../../shared/crew-steps.ts";
 import type { CrewHold, PipelineGraph, Task, TaskRepositoryInput } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
@@ -111,13 +111,28 @@ async function runsOn(args: Record<string, unknown>, crew: Crew, lead: Task): Pr
   return { value: { agent: lead.agent, ...(lead.model ? { model: lead.model } : {}), ...(lead.effort ? { effort: lead.effort } : {}) } };
 }
 
+/** What holds for the agent's own shell too, where Agetor's switches don't reach. */
+function gitRules({ push, comment, issues, merge }: Crew["git"]): string {
+  const never = [
+    ...(merge === "allowed" ? [] : ["merge or close a pull request"]),
+    ...(comment === "allowed" && issues === "allowed" ? [] : ["comment, review or change an issue on the Git host"]),
+  ];
+  return [
+    "In Git: work on the branch of your checkout and commit there.",
+    push === "allowed" ? "Push only that branch, and open a pull request only when you were asked for one." : "Don't push, and don't open a pull request yourself.",
+    ...(never.length > 0 ? [`Don't ${never.join(", or ")} from your shell.`] : []),
+    `If you have the tool \`${GIT_TOOLS.act.name}\`, use it for all of this: it asks the user where it has to.`,
+  ].join(" ");
+}
+
 /** What the agent of the task is asked: the brief, then what holds for all work in the project. */
-export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "notes">, skills: readonly string[]): string {
+export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "notes" | "git">, skills: readonly string[]): string {
   const instructions = crew.instructions.trim();
   return [
     brief,
     ...(skills.length > 0 ? [`Skills to use for this task (invoke each with its skill tool before starting): ${skills.map((s) => `/${s}`).join(", ")}`] : []),
     ...(instructions ? [`For all work in this project:\n${instructions}`] : []),
+    gitRules(crew.git),
     ...(crew.notes.length > 0 ? [`Notes on this project:\n${crew.notes.map((n) => `- ${n.text.replaceAll("\n", "\n  ")}`).join("\n")}`] : []),
   ].join("\n\n");
 }

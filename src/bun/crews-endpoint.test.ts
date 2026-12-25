@@ -181,3 +181,20 @@ test("the command line can use the routes, and an unknown project is a 404", asy
   expect((await call("POST", "/crews", "text")).status).toBe(400);
   expect((await fetch(`${BASE}/crews`)).status).toBe(401);
 });
+
+test("only the app opens a permission for Git, trusts an author or decides what waits", async () => {
+  const crew = await create();
+  expect(crew.git).toEqual({ read: "allowed", push: "allowed", comment: "public", issues: "public", merge: "ask", remove: "off" });
+  const patch = (git: unknown, token?: string) => call("PATCH", `/crews/${crew.id}`, { git }, token);
+  expect((await patch({ merge: "sometimes" })).status).toBe(400);
+  expect((await patch({ merge: "allowed" }, cliToken)).status).toBe(403);
+  // Stricter is fine from anywhere, and the others stay as they are.
+  expect(await (await patch({ merge: "off" }, cliToken)).json()).toMatchObject({ git: { ...crew.git, merge: "off" } });
+  expect((await patch({ merge: "ask" }, cliToken)).status).toBe(403);
+  expect(await (await patch({ merge: "ask" })).json()).toMatchObject({ git: crew.git });
+  // Somebody nobody read anything from can't be trusted, and a patch adds nobody.
+  expect((await call("POST", `/crews/${crew.id}/trust`, { authors: ["github.com/eve"] })).status).toBe(200);
+  expect(await (await call("PATCH", `/crews/${crew.id}`, { trustedAuthors: ["github.com/eve"] })).json()).toMatchObject({ trustedAuthors: [] });
+  expect((await call("POST", `/crews/${crew.id}/trust`, { authors: "eve" })).status).toBe(400);
+  for (const route of ["trust", "actions/a"]) expect((await call("POST", `/crews/${crew.id}/${route}`, { ids: [], allow: true }, cliToken)).status).toBe(403);
+});

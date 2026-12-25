@@ -390,16 +390,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the tools do to a run", () => {
     const listed = [...status.content[0]!.text.matchAll(/^### Helper (\S+) /gm)].map((m) => m[1]);
     expect(listed).toEqual([helperId]);
     expect(status.content[0]!.text).toContain("BEGIN untrusted helper result");
-    const nestedStatus = await callTool(helperId, "helper_status", {});
-    expect(nestedStatus.isError).toBe(true);
-    expect(nestedStatus.content[0]!.text).toContain("only a pipeline step can delegate");
 
-    // The helper's own token is valid for its id and still delegates nothing.
-    const nested = await callTool(helperId, "delegate", {
-      requests: [{ persona: running.persona.id, task: "go deeper" }],
-    });
-    expect(nested.isError).toBe(true);
-    expect(nested.content[0]!.text).toContain("only a pipeline step can delegate");
+    // The helper's own token is valid for its id, and there is no tool behind it.
+    const calls = [["helper_status", {}], ["delegate", { requests: [{ persona: running.persona.id, task: "go deeper" }] }]] as const;
+    for (const [name, args] of calls) {
+      const nested = await send(helperId, mcp.stepTokenFor(helperId), { body: rpc("tools/call", { name, arguments: args }) });
+      expect(nested.status).toBe(200);
+      expect(await nested.json()).toMatchObject({ error: { message: "unknown tool" } });
+    }
     expect(db.tasks.stepsForParent(running.parentId)).toHaveLength(before + 1);
   });
 

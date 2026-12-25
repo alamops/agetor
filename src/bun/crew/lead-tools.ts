@@ -18,6 +18,7 @@ import { DECIDE_REVIEW_ARGS, decideReview, MESSAGE_TASK_ARGS, messageTask, ONE_T
 import { ASK_USER_ARGS, askUser, CLOSE_QUESTION_ARGS, closeQuestion } from "./asks.ts";
 import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
 import { askers, changedFiles, clip, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, TEXT_CHARS, when } from "./describe.ts";
+import { GIT_ACT_ARGS, gitAct } from "./git-act.ts";
 import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
 import { SEARCH_CHAT_ARGS, searchChat, WRITE_NOTE_ARGS, writeNote } from "./memory.ts";
@@ -109,7 +110,8 @@ export function leadTools(lead: Task): McpTool[] {
     { ...LEAD_TOOLS.decideReview, inputSchema: DECIDE_REVIEW_ARGS, call: inProject(decideReview) },
     { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead)) },
     { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
-    { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject(readGit) },
+    { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject((args, crew) => readGit(args, crew)) },
+    { ...LEAD_TOOLS.actGit, inputSchema: GIT_ACT_ARGS, call: inProject((args, crew) => gitAct(args, crew, { who: lead, speaker: lead })) },
     { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead)) },
     { ...LEAD_TOOLS.searchChat, inputSchema: SEARCH_CHAT_ARGS, call: inProject((args) => searchChat(args, lead)) },
   ];

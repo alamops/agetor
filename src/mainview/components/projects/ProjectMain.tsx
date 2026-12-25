@@ -12,7 +12,9 @@ import { cn } from "@/lib/utils";
 import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
+import { TaskHolds } from "./LeadHolds";
 import { ProjectFields } from "./ProjectFields";
+import { ProjectGit } from "./ProjectGit";
 import { ProjectNotes } from "./ProjectNotes";
 
 type Tab = "chat" | "setup" | "settings";
@@ -82,7 +84,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
       {error && tab === "chat" && <Notice tone="danger" className="mx-5 mt-3" data-testid="project-save-error">Not saved: {error}</Notice>}
       {tab === "chat" ? (
         <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
-          {leadOff ? board : <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
+          {leadOff ? <><TaskHolds crew={crew} />{board}</> : <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
         </TabPanel>
       ) : (
       <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
@@ -246,6 +248,7 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
           />
         </>
       )}
+      <ProjectGit crew={crew} onChange={onChange} />
       {failed && <Notice tone="danger">{failed}</Notice>}
       <div className="space-y-3 border-t border-border/60 pt-4">
         {crew.archivedAt === null ? (

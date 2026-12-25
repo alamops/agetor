@@ -1,6 +1,7 @@
 /**
  * The MCP side of a pipeline step's delegation: the tools behind
- * `POST /mcp/pipeline/:stepTaskId` (docs/architecture/pipelines.md), and the
+ * `POST /mcp/pipeline/:stepTaskId` (docs/architecture/pipelines.md), where the
+ * tasks of a project also find its Git tools (`crew/task-tools.ts`), and the
  * tokens of both of Agetor's MCP routes (docs/architecture/security.md).
  *
  * A token is derived, not stored: `hex(HMAC-SHA256(key, scope + "\0" +
@@ -17,6 +18,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { closeSync, fstatSync, linkSync, readSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { LEAD_MCP_SERVER_NAME } from "../shared/crew-lead.ts";
 import {
   DELEGATION_LIMITS,
   PIPELINE_MCP_SERVER_NAME,
@@ -28,7 +30,7 @@ import type { DelegationHelper, DelegationRequest } from "../shared/types.ts";
 import { registerLogSecret } from "./core-log.ts";
 import { dataDir } from "./db-path.ts";
 import { openReadNoFollow } from "./no-follow.ts";
-import { handleMcp, toolText, type McpServer } from "./agent-mcp.ts";
+import { handleMcp, toolText, type McpServer, type McpTool } from "./agent-mcp.ts";
 import { tokenMatches } from "./route-policy.ts";
 
 // ── the tokens ──────────────────────────────────────────────────────────
@@ -141,6 +143,8 @@ export interface PipelineMcpDeps {
   requestDelegation(stepTaskId: string, requests: DelegationRequest[], source: "mcp" | "block"):
     Promise<{ ok: true; round: number; accepted: { helperId: string; persona: string }[]; rejected: { persona: string; reason: string }[] } | { ok: false; error: string }>;
   helperStatus(stepTaskId: string, helperIds?: string[]): Promise<DelegationHelper[] | { error: string }>;
+  /** What the agent of a task gets: whether it may delegate, and the tools of its project (`crew/task-tools.ts`). */
+  toolsOf(taskId: string): Promise<{ delegates: boolean; tools: McpTool[] }>;
 }
 
 /** The tools as `tools/list` returns them. The limits in the schema are the
@@ -199,15 +203,21 @@ async function callHelperStatus(args: Record<string, unknown>, stepTaskId: strin
  * Answer one POST to a step's MCP route. The route has already verified the
  * step token for `ctx.stepTaskId`.
  */
-export function handlePipelineMcp(body: unknown, ctx: { stepTaskId: string }, deps: PipelineMcpDeps): Promise<Response> {
+export async function handlePipelineMcp(body: unknown, ctx: { stepTaskId: string }, deps: PipelineMcpDeps): Promise<Response> {
+  const { delegates, tools } = await deps.toolsOf(ctx.stepTaskId);
   const server: McpServer = {
-    name: PIPELINE_MCP_SERVER_NAME,
+    name: delegates ? PIPELINE_MCP_SERVER_NAME : LEAD_MCP_SERVER_NAME,
     tools: [
-      { ...PIPELINE_MCP_TOOLS.delegate, inputSchema: INPUT_SCHEMAS.delegate, call: (args) => callDelegate(args, ctx.stepTaskId, deps) },
-      { ...PIPELINE_MCP_TOOLS.helperStatus, inputSchema: INPUT_SCHEMAS.helperStatus, call: (args) => callHelperStatus(args, ctx.stepTaskId, deps) },
+      ...(delegates
+        ? [
+            { ...PIPELINE_MCP_TOOLS.delegate, inputSchema: INPUT_SCHEMAS.delegate, call: (args: Record<string, unknown>) => callDelegate(args, ctx.stepTaskId, deps) },
+            { ...PIPELINE_MCP_TOOLS.helperStatus, inputSchema: INPUT_SCHEMAS.helperStatus, call: (args: Record<string, unknown>) => callHelperStatus(args, ctx.stepTaskId, deps) },
+          ]
+        : []),
+      ...tools,
     ],
     // The outcome is unknown: helpers may have started before the failure.
-    failureText: "the request could not be completed; check helper_status before asking again",
+    failureText: `the request could not be completed; ${delegates ? "check helper_status" : "look whether it was done"} before asking again`,
   };
   return handleMcp(body, server);
 }

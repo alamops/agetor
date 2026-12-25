@@ -249,6 +249,7 @@ import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@
 import { SpeedPicker } from "./SpeedPicker";
 import { refreshCrews } from "@/lib/crews";
 import type { Crew } from "../../../shared/crew.ts";
+import { type GitNotice, gitNoticeText, parseGitNotice } from "../../../shared/crew-git.ts";
 import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, HELD_TEXT, heldFor, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
@@ -8345,6 +8346,8 @@ const RunEventList = memo(function RunEventList({
             const notice = parseCrewTaskNotice(e.data);
             return notice ? [wrap(key, evid, <ChatTaskCard notice={notice} />)] : [];
           }
+          const git = parseGitNotice(e.data);
+          if (git) return [wrap(key, evid, <GitNoticeLine notice={git} />)];
           if (isInternalStatusSentinel(e.data)) return [];
           return [wrap(key, evid, <StatusDivider text={e.data} plain={isCrewStatus(e.data)} />)];
         case "stderr":
@@ -9390,6 +9393,17 @@ const StatusDivider = memo(function StatusDivider({ text, testId, plain = false 
       <span className="h-px min-w-4 flex-1 bg-border" />
       <span className={cn(plain && "min-w-0 break-words text-center")}>{content}</span>
       <span className="h-px min-w-4 flex-1 bg-border" />
+    </div>
+  );
+});
+
+/** Something an agent of the project did on a Git host. */
+const GitNoticeLine = memo(function GitNoticeLine({ notice }: { notice: GitNotice }) {
+  const text = gitNoticeText(notice);
+  return (
+    <div data-testid="git-notice" className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
+      <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 [overflow-wrap:anywhere]">{notice.url ? <ExternalLink href={notice.url}>{text}</ExternalLink> : text}</span>
     </div>
   );
 });

@@ -6,6 +6,7 @@
  * all import it.
  */
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "./agent-profile.ts";
+import { allowsMoreGit, type GitAuthor, type GitCall, type GitPermissions, parseGitPermissions } from "./crew-git.ts";
 import type { CrewHold } from "./types.ts";
 
 export const CREW_LIMITS = {
@@ -78,17 +79,22 @@ export interface CrewOutside {
   url: string | null;
   /** The task that wrote it; null for a text on a Git host. */
   taskId: string | null;
+  /** Who wrote it there and can't write to the repository, as far as the host names them. */
+  authors: GitAuthor[];
 }
 
-/** Why an action of its orchestrator waits: as a start does, or the user starts everything here, or it tried this task often enough. */
-export type CrewActionHold = Exclude<CrewHold, "custom" | "agents"> | "user" | "retries";
+/** Why an action of its orchestrator waits: as a start does, or the user starts everything here, or it tried this task often
+ *  enough. An act in Git: the project asks first, or it does for what anybody can read. */
+export type CrewActionHold = Exclude<CrewHold, "custom" | "agents"> | "user" | "retries" | "git" | "public";
 
-export const CREW_ACTION_KINDS = ["message", "retry", "review"] as const;
+export const CREW_ACTION_KINDS = ["message", "retry", "review", "git"] as const;
 export type CrewActionKind = (typeof CREW_ACTION_KINDS)[number];
 
-/** Something its orchestrator wants to do with a task, and may not without the user (crew-lead.md, "Managing tasks"). */
+/** Something its orchestrator wants to do with a task, or it or a task on a Git host, and may not without the user
+ *  (crew-lead.md, "Managing tasks" and "Acting in Git"). */
 export interface CrewAction {
   id: string;
+  /** For `git`: who asks. */
   taskId: string;
   kind: CrewActionKind;
   /** The task's title. */
@@ -101,12 +107,16 @@ export interface CrewAction {
   decision: "accept" | "return" | null;
   next: string[];
   seq: number | null;
+  /** Only for `git`: exactly what is done. */
+  git: GitCall | null;
+  /** `taskId` is the orchestrator's own. */
+  byLead: boolean;
   held: CrewActionHold;
   createdAt: number;
 }
 
 /** What it asked for, before anything is known about whether it may. */
-export type CrewActionInput = Pick<CrewAction, "taskId" | "kind" | "text" | "step" | "decision" | "next" | "seq">;
+export type CrewActionInput = Pick<CrewAction, "taskId" | "kind" | "text" | "step" | "decision" | "next" | "seq" | "git">;
 
 /** Which harness leads a project, with which model and effort. */
 export interface CrewLeadPick {
@@ -149,6 +159,10 @@ export interface Crew {
   maxAgents: number | null;
   /** What waits for the user's OK. Oldest first. */
   actions: CrewAction[];
+  /** What its agents may do on the Git hosts of its repositories. */
+  git: GitPermissions;
+  /** People whose texts count as trusted although they can't write to the repository. */
+  trustedAuthors: GitAuthor[];
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -175,10 +189,14 @@ export interface CrewInput {
   maxRetries?: number | null;
   maxAgents?: number | null;
   quotaReserve?: number | null;
+  /** A switch that is left out stays as it is. Only the app may allow more. */
+  git?: Partial<GitPermissions>;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
 export interface CrewPatch extends Partial<CrewInput> {
+  /** The keys of those that stay trusted. It never adds one: that is `POST /crews/:id/trust`. */
+  trustedAuthors?: string[];
   archived?: boolean;
 }
 
@@ -198,6 +216,8 @@ export interface ParsedCrewPatch {
   maxRetries?: number | null;
   maxAgents?: number | null;
   quotaReserve?: number | null;
+  git?: Partial<GitPermissions>;
+  trustedAuthors?: string[];
   archived?: boolean;
 }
 
@@ -207,6 +227,9 @@ export const NEW_PROJECT_LEAD_PREF = "newProjectOrchestrator";
 /** Whether a body sets a limit, which only the app may. */
 export const setsCrewLimit = (patch: ParsedCrewPatch): boolean =>
   [patch.maxParallel, patch.maxStarts, patch.maxRetries, patch.maxAgents, patch.quotaReserve].some((limit) => limit !== undefined);
+
+/** Whether a body lets its agents do more in Git than before, which only the app may. */
+export const opensGit = (patch: ParsedCrewPatch, before: Pick<Crew, "git">): boolean => patch.git !== undefined && allowsMoreGit(patch.git, before.git);
 
 /** Whether a body lets the orchestrator put more together by itself than before, which only the app may. */
 export const allowsMoreCustom = (patch: ParsedCrewPatch, before: Pick<Crew, "customPipelines">): boolean =>
@@ -382,6 +405,8 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("maxRetries", parseLimit("maxRetries", CREW_LIMITS.maxStarts)) ??
     take("maxAgents", parseLimit("maxAgents", CREW_LIMITS.maxStarts)) ??
     take("quotaReserve", parseLimit("quotaReserve", 99)) ??
+    take("git", parseGitPermissions) ??
+    take("trustedAuthors", (v) => (Array.isArray(v) && v.every((k) => typeof k === "string") ? { value: v } : { error: "trustedAuthors must be a list of keys" })) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };
 }
@@ -390,7 +415,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
 export function parseCrewInput(raw: unknown): Parsed<ParsedCrewPatch & { name: string }> {
   const parsed = parseCrewPatch(raw);
   if ("error" in parsed) return parsed;
-  const { name, archived, ...rest } = parsed.value;
+  const { name, archived, trustedAuthors: _none, ...rest } = parsed.value;
   if (name === undefined) return { error: "name required" };
   if (archived !== undefined) return { error: "a new project can't start archived" };
   return { value: { name, ...rest } };

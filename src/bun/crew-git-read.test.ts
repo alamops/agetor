@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Crew } from "../shared/crew.ts";
+import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { makeGitHubRepo, mockGitHubFetch, type FetchMock, type MockRoute } from "./github-test-util.ts";
 import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
@@ -39,10 +40,11 @@ afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
-const crewOf = (...paths: string[]) => ({ folders: paths.map((p) => ({ path: p, base: null })) }) as Crew;
+const crewOf = (...paths: string[]) => ({ folders: paths.map((p) => ({ path: p, base: null })), git: DEFAULT_GIT_PERMISSIONS, trustedAuthors: [] as Crew["trustedAuthors"] }) as Crew;
 async function read(crew: Crew, args: Record<string, unknown>, routes: MockRoute[] = []): Promise<string> {
   mock?.restore();
-  mock = mockGitHubFetch(routes);
+  // Nobody who wrote these texts can write to the repository.
+  mock = mockGitHubFetch([...routes, { match: /api\.github\.com\/user$/, json: { login: "me" } }, { match: "/collaborators/", json: { permission: "read" } }]);
   const got = await readGit(args, crew);
   return (got.isError ? "refused: " : "") + got.content.map((c) => c.text).join("");
 }

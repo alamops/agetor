@@ -468,7 +468,7 @@ test("normalizeBitbucketReviews maps participant verdicts, stable ids and reques
     },
     {
       id: 32,
-      author: { login: "bob", avatarUrl: null, htmlUrl: null },
+      author: { login: "bob", id: "{acct-32}", avatarUrl: null, htmlUrl: null },
       authorId: "{acct-32}",
       state: "CHANGES_REQUESTED",
       body: "",

@@ -4,8 +4,9 @@
 
 import { randomUUID } from "node:crypto";
 import type { Crew, CrewAction, CrewActionHold, CrewActionInput } from "../../../shared/crew.ts";
+import type { GitAuthor } from "../../../shared/crew-git.ts";
 import type { CrewHold } from "../../../shared/types.ts";
-import { type ActionRow, toAction } from "../crews.ts";
+import { ACTION_COLUMNS, type ActionRow, toAction } from "../crews.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 /** What becomes of a task the orchestrator made. `user`: the project is set so that the user starts its tasks. */
@@ -17,6 +18,7 @@ export interface OutsideText {
   label: string;
   url: string | null;
   taskId: string | null;
+  authors?: GitAuthor[];
 }
 
 const hasOpen = ({ conn }: OpCtx, crewId: string): boolean =>
@@ -62,7 +64,7 @@ export const crewRunOps = {
    */
   "crew.decideAction": defineOp({
     tx: true,
-    run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | CrewActionHold => {
+    run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | Exclude<CrewActionHold, "git" | "public"> => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
       if (!crew || crew.pausedAt !== null) return "paused";
@@ -79,14 +81,15 @@ export const crewRunOps = {
     },
   }),
 
-  /** Keep an action until the user decides. A newer one of its kind for the same task takes its place. */
+  /** Keep an action until the user decides. A newer one of its kind for the same task takes its place; in Git only the same one does. */
   "crew.holdAction": defineOp({
     tx: true,
     run: ({ conn }, crewId: string, a: CrewActionInput, held: CrewActionHold): void => {
       const now = Date.now();
-      conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = ? AND closed_at IS NULL`, [now, a.taskId, a.kind]);
+      const args = JSON.stringify({ text: a.text, step: a.step, decision: a.decision, next: a.next, seq: a.seq, ...(a.git ? { git: a.git } : {}) });
+      conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = ? AND closed_at IS NULL AND (kind <> 'git' OR args = ?)`, [now, a.taskId, a.kind, args]);
       conn.run(`INSERT INTO crew_actions (id, crew_id, task_id, kind, args, held, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
-        randomUUID(), crewId, a.taskId, a.kind, JSON.stringify({ text: a.text, step: a.step, decision: a.decision, next: a.next, seq: a.seq }), held, now,
+        randomUUID(), crewId, a.taskId, a.kind, args, held, now,
       ]);
     },
   }),
@@ -97,7 +100,7 @@ export const crewRunOps = {
     run: ({ conn }, crewId: string, id: string): CrewAction | null => {
       const row = conn
         .query<ActionRow, [string, string]>(
-          `SELECT a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title FROM crew_actions a JOIN tasks t ON t.id = a.task_id
+          `SELECT ${ACTION_COLUMNS} FROM crew_actions a JOIN tasks t ON t.id = a.task_id
             WHERE a.id = ? AND a.crew_id = ? AND a.closed_at IS NULL`,
         )
         .get(id, crewId);
@@ -132,8 +135,8 @@ export const crewRunOps = {
       let open = false;
       for (const t of texts) {
         conn.run(
-          `INSERT OR IGNORE INTO crew_outside (id, crew_id, digest, label, url, task_id, read_at) SELECT ?, id, ?, ?, ?, ?, ? FROM crews WHERE id = ?`,
-          [randomUUID(), t.digest, t.label, t.url, t.taskId, Date.now(), crewId],
+          `INSERT OR IGNORE INTO crew_outside (id, crew_id, digest, label, url, task_id, authors, read_at) SELECT ?, id, ?, ?, ?, ?, ?, ? FROM crews WHERE id = ?`,
+          [randomUUID(), t.digest, t.label, t.url, t.taskId, JSON.stringify(t.authors ?? []), Date.now(), crewId],
         );
         open ||= conn.query(`SELECT 1 FROM crew_outside WHERE crew_id = ? AND digest = ? AND trusted_at IS NULL`).get(crewId, t.digest) !== null;
       }
@@ -141,7 +144,39 @@ export const crewRunOps = {
     },
   }),
 
-  /** Whether the user trusted a text that stands at `url`. */
+  /** Remember that everything at `url` was written by people who can write to the repository, or whom the user trusts. */
+  "crew.readInside": defineOp({
+    tx: true,
+    run: ({ conn }, crewId: string, t: Pick<OutsideText, "digest" | "label"> & { url: string }): void => {
+      const now = Date.now();
+      conn.run(
+        `INSERT OR IGNORE INTO crew_outside (id, crew_id, digest, label, url, read_at, trusted_at) SELECT ?, id, ?, ?, ?, ?, ? FROM crews WHERE id = ?`,
+        [randomUUID(), t.digest, t.label, t.url, now, now, crewId],
+      );
+    },
+  }),
+
+  /** Whether the user trusted this very text. */
+  "crew.trustedText": defineOp({
+    tx: false,
+    run: ({ conn }, crewId: string, digest: string): boolean =>
+      conn.query(`SELECT 1 FROM crew_outside WHERE crew_id = ? AND digest = ? AND trusted_at IS NOT NULL`).get(crewId, digest) !== null,
+  }),
+
+  /** Trust what some of the people whose texts wait write, now and later. Answers which of the waiting texts that settles. */
+  "crew.trustAuthors": defineOp({
+    tx: true,
+    run: ({ conn, modules }, crewId: string, keys: string[]): string[] => {
+      const crew = modules.crews.get(crewId);
+      if (!crew) return [];
+      const waiting = new Map(crew.outside.flatMap((o) => o.authors.map((a) => [a.key, a] as const)));
+      const trusted = new Map([...crew.trustedAuthors.map((a) => [a.key, a] as const), ...keys.flatMap((k) => (waiting.has(k) ? [[k, waiting.get(k)!] as const] : []))]);
+      conn.run(`UPDATE crews SET trusted_authors = ? WHERE id = ?`, [JSON.stringify([...trusted.values()]), crewId]);
+      return crew.outside.filter((o) => o.authors.length > 0 && o.authors.every((a) => trusted.has(a.key))).map((o) => o.id);
+    },
+  }),
+
+  /** Whether the user trusted a text that stands at `url`, or it had no authors from outside when it was read. */
   "crew.trusted": defineOp({
     tx: false,
     run: ({ conn }, crewId: string, url: string): boolean =>

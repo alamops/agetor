@@ -44,6 +44,7 @@ import {
   type SignInStartResponse,
 } from "../../shared/claude-ext.ts";
 import { isValidMcpServerName, parseClaudeMcpAddLine, parseMcpJsonPaste } from "../../shared/claude-ext-parse.ts";
+import { LEAD_MCP_SERVER_NAME } from "../../shared/crew-lead.ts";
 import { PIPELINE_MCP_SERVER_NAME } from "../../shared/pipeline.ts";
 import type { Harness, Task } from "../../shared/types.ts";
 import { isRepository } from "../claude-trust.ts";
@@ -437,7 +438,7 @@ function sourceOf(row: McpStatusRow, caps: CapabilitiesResult, pipelineStep: boo
     default:
       // F6: a project server connected live has scope `dynamic`, as one given with --mcp-config has.
       if (caps.dynamic.some((d) => d.name === row.name)) return "project";
-      return pipelineStep && row.name === PIPELINE_MCP_SERVER_NAME ? "pipeline" : "dynamic";
+      return (pipelineStep && row.name === PIPELINE_MCP_SERVER_NAME) || row.name === LEAD_MCP_SERVER_NAME ? "pipeline" : "dynamic";
   }
 }
 
@@ -533,7 +534,7 @@ function buildRows(input: ListInput): ServerRow[] {
     const running: ServerRow = {
       name: r.name,
       source,
-      sourceLabel: source === "plugin" ? pluginOf(r.name) : source === "project" ? SCOPE_LABELS.project : SOURCE_LABELS[source],
+      sourceLabel: source === "plugin" ? pluginOf(r.name) : source === "project" ? SCOPE_LABELS.project : r.name === LEAD_MCP_SERVER_NAME ? "Project" : SOURCE_LABELS[source],
       scope: null,
       status: r.status,
       config: r.config ? redactMcpConfig(r.config) : null,
@@ -545,7 +546,7 @@ function buildRows(input: ListInput): ServerRow[] {
     };
     out.push(running);
     if (source === "pipeline") {
-      running.displayName = "Pipeline step tools";
+      running.displayName = r.name === LEAD_MCP_SERVER_NAME ? "Project tools" : "Pipeline step tools";
       // Switched off in a terminal: the one thing to do here is to take that back.
       if (r.status === "disabled" && canToggle) running.actions.push("enable");
       continue;

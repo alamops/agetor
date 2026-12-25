@@ -1837,6 +1837,28 @@ export async function getGitLabViewer(repo: ProviderRepoInfo): Promise<GitLabVie
   return { ok: true, login };
 }
 
+/** Whether anybody can read the project; null when GitLab doesn't say. */
+export async function isGitLabRepoPublic(repo: ProviderRepoInfo): Promise<boolean | null> {
+  const res = await fetchGitLab(`${await gitlabApiBase(repo)}/projects/${encodeProjectId(repo.owner, repo.name)}`, await gitlabToken(repo.remoteHost));
+  if (!("status" in res) || !res.ok) return null;
+  const json = (await res.json().catch(() => null)) as { visibility?: unknown } | null;
+  return typeof json?.visibility === "string" ? json.visibility === "public" : null;
+}
+
+/** GitLab's Developer, the first role that can push. */
+const GITLAB_DEVELOPER = 30;
+
+/** Whether an account can write to the project, by itself or through a group. False when GitLab doesn't say. */
+export async function canGitLabUserWrite(repo: ProviderRepoInfo, login: string): Promise<boolean> {
+  const token = await gitlabToken(repo.remoteHost);
+  if (!token) return false;
+  const url = `${await gitlabApiBase(repo)}/projects/${encodeProjectId(repo.owner, repo.name)}/members/all?per_page=100&query=${encodeURIComponent(login)}`;
+  const res = await fetchGitLab(url, token);
+  if (!("status" in res) || !res.ok) return false;
+  const members = (await res.json().catch(() => null)) as unknown;
+  return Array.isArray(members) && members.some((m) => m?.username === login && m.state === "active" && m.access_level >= GITLAB_DEVELOPER);
+}
+
 /** Matches `listGitHubLabels`'s shape (3-page cap, following the next-page
  *  link, alphabetically sorted). */
 export async function listGitLabLabels(repo: ProviderRepoInfo): Promise<GitLabLabelsResponse> {

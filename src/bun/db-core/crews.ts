@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { Crew, CrewAction, CrewActionInput, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
+import { type GitAuthor, readGitPermissions } from "../../shared/crew-git.ts";
 import type { AskQuestion } from "../interactions.ts";
 
 /** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
@@ -10,8 +11,8 @@ export type CrewNewsEvent =
   | { kind: "question"; payload: { requestId: string } }
   | { kind: "start-failed"; payload: { error: string } }
   | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } }
-  /** An action it asked for came to nothing: the user said no, or `error`. */
-  | { kind: "action"; payload: { action: CrewActionInput; error: string | null } }
+  /** An action it asked for came to nothing: the user said no, or `error`. For one in Git `done` says that it was done after all. */
+  | { kind: "action"; payload: { action: CrewActionInput; error: string | null; done?: string } }
   | { kind: "no-tools"; payload: Record<string, never> }
   /** What its tools answered to the calls in its reply; null when those could not be read. */
   | { kind: "tool-answers"; payload: { answers: { tool: string; text: string; failed: boolean }[] | null } };
@@ -37,9 +38,11 @@ const toAsk = (r: AskRow): CrewAsk => ({
   id: r.id, crewId: r.crew_id, runId: r.run_id, questions: JSON.parse(r.questions), createdAt: r.created_at, closedAt: r.closed_at,
 });
 
-export type ActionRow = { id: string; task_id: string; kind: CrewAction["kind"]; args: string; held: CrewAction["held"]; created_at: number; title: string };
+export type ActionRow = { id: string; task_id: string; kind: CrewAction["kind"]; args: string; held: CrewAction["held"]; created_at: number; title: string; by_lead: number };
+export const ACTION_COLUMNS = `a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title, t.crew_lead_of IS NOT NULL AS by_lead`;
+type ActionArgs = Pick<CrewAction, "text" | "step" | "decision" | "next" | "seq"> & Partial<Pick<CrewAction, "git">>;
 export const toAction = (r: ActionRow): CrewAction => ({
-  id: r.id, taskId: r.task_id, kind: r.kind, title: r.title, ...(JSON.parse(r.args) as Pick<CrewAction, "text" | "step" | "decision" | "next" | "seq">), held: r.held, createdAt: r.created_at,
+  id: r.id, taskId: r.task_id, kind: r.kind, title: r.title, git: null, ...(JSON.parse(r.args) as ActionArgs), byLead: r.by_lead === 1, held: r.held, createdAt: r.created_at,
 });
 
 type CrewRow = {
@@ -60,7 +63,11 @@ type CrewRow = {
   quota_reserve: number | null;
   lead_starts: number;
   paused_at: number | null;
+  git_permissions: string | null;
+  trusted_authors: string;
 };
+
+const authorsOf = (saved: string): GitAuthor[] => JSON.parse(saved) as GitAuthor[];
 
 /** The reads. Every write is an op (`ops/crew-ops.ts`). */
 export function makeCrews(conn: Database) {
@@ -95,15 +102,20 @@ export function makeCrews(conn: Database) {
     leadStarts: r.lead_starts,
     pausedAt: r.paused_at,
     outside: conn
-      .query<CrewOutside, [string]>(`SELECT id, label, url, task_id AS taskId FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL ORDER BY read_at, rowid`)
-      .all(r.id),
+      .query<Omit<CrewOutside, "authors"> & { authors: string }, [string]>(
+        `SELECT id, label, url, task_id AS taskId, authors FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL ORDER BY read_at, rowid`,
+      )
+      .all(r.id)
+      .map((o) => ({ ...o, authors: authorsOf(o.authors) })),
     actions: conn
       .query<ActionRow, [string]>(
-        `SELECT a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title FROM crew_actions a JOIN tasks t ON t.id = a.task_id
+        `SELECT ${ACTION_COLUMNS} FROM crew_actions a JOIN tasks t ON t.id = a.task_id
           WHERE a.crew_id = ? AND a.closed_at IS NULL AND t.archived_at IS NULL ORDER BY a.created_at, a.rowid`,
       )
       .all(r.id)
       .map(toAction),
+    git: readGitPermissions(r.git_permissions === null ? {} : JSON.parse(r.git_permissions)),
+    trustedAuthors: authorsOf(r.trusted_authors),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,

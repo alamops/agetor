@@ -19,6 +19,7 @@ import type {
   GitHubPullReviewEvent,
   GitHubPullReviewsResult,
   GitHubRateLimit,
+  GitHubUser,
   GitProvider,
   TaskDiff,
 } from "../shared/types.ts";
@@ -28,6 +29,9 @@ import {
   createGitHubIssue,
   createGitHubPull,
   createGitHubPullLineComment,
+  canGitHubUserWrite,
+  createGitHubRelease,
+  deleteGitHubComment,
   getGitHubBranch,
   getGitHubDefaultBranch,
   listGitHubBranches,
@@ -37,8 +41,10 @@ import {
   getGitHubIssueThread,
   getGitHubPullDetail,
   getGitHubPullDiff,
+  getGitHubPullReviewThreads,
   getGitHubPullMergeability,
   getGitHubViewer,
+  isGitHubRepoPublic,
   listGitHubComments,
   listGitHubItems,
   listGitHubItemsAcrossRepos,
@@ -48,8 +54,11 @@ import {
   mergeGitHubPull,
   reopenGitHubPull,
   replyGitHubPullLineComment,
+  readGitHubComment,
+  requestGitHubPullReviewers,
   reviewGitHubPull,
   run,
+  setGitHubReviewThreadResolved,
   updateGitHubIssue,
 } from "./github.ts";
 import { providerRepoForDir, resolveForgeApiHost } from "./git-provider.ts";
@@ -61,6 +70,7 @@ import {
   createGitLabIssue,
   createGitLabPull,
   createGitLabPullLineComment,
+  canGitLabUserWrite,
   getGitLabBranch,
   getGitLabDefaultBranch,
   listGitLabBranches,
@@ -72,6 +82,7 @@ import {
   getGitLabPullDiff,
   getGitLabPullMergeability,
   getGitLabViewer,
+  isGitLabRepoPublic,
   listGitLabComments,
   listGitLabItems,
   listGitLabLabels,
@@ -89,6 +100,7 @@ import {
   createBitbucketIssue,
   createBitbucketPull,
   createBitbucketPullLineComment,
+  canBitbucketUserWrite,
   getBitbucketBranch,
   getBitbucketDefaultBranch,
   listBitbucketBranches,
@@ -100,6 +112,7 @@ import {
   getBitbucketPullDiff,
   getBitbucketPullMergeability,
   getBitbucketViewer,
+  isBitbucketRepoPublic,
   listBitbucketComments,
   listBitbucketItems,
   listBitbucketPullReviewComments,
@@ -165,7 +178,7 @@ type ChecksResponse = ({ ok: true } & GitHubChecksResult) | FacadeError;
 type MergeabilityResponse = ({ ok: true } & GitHubPullMergeability) | FacadeError;
 type MergeResponse = GitHubPullMergeResult | FacadeError;
 type ActionResponse = ({ ok: true; message?: string; item?: GitHubListItem; commentPosted?: boolean }) | FacadeError;
-type ViewerResponse = ({ ok: true; login: string }) | FacadeError;
+type ViewerResponse = ({ ok: true; login: string; id?: string }) | FacadeError;
 type LabelsResponse = ({ ok: true } & GitHubLabelsResult) | FacadeError;
 
 function withSourcePath(item: GitHubListItem, dir: string): GitHubListItem {
@@ -894,3 +907,50 @@ export async function labels(input: { dir: string }): Promise<LabelsResponse> {
   if (repoInfo.provider === "gitlab") return listGitLabLabels(repoInfo);
   return { ok: true, repo: `${repoInfo.owner}/${repoInfo.name}`, labels: [] };
 }
+
+/** Whether anybody can read the repository; null when its host doesn't say. */
+export async function repoIsPublic(input: { dir: string }): Promise<boolean | null> {
+  const repoInfo = await providerRepoForDir(input.dir);
+  if (!repoInfo) return null;
+  if (repoInfo.provider === "github") return isGitHubRepoPublic(input);
+  return repoInfo.provider === "gitlab" ? isGitLabRepoPublic(repoInfo) : isBitbucketRepoPublic(repoInfo);
+}
+
+/** Whether an account can write to the repository. False as well when its host doesn't say. */
+export async function userMayWrite(input: { dir: string; user: GitHubUser }): Promise<boolean> {
+  const { login, id } = input.user;
+  const repoInfo = await providerRepoForDir(input.dir);
+  if (!repoInfo) return false;
+  if (repoInfo.provider === "github") return canGitHubUserWrite({ dir: input.dir, login });
+  return repoInfo.provider === "gitlab" ? canGitLabUserWrite(repoInfo, login) : id !== undefined && canBitbucketUserWrite(repoInfo, id);
+}
+
+/** What only GitHub offers here. */
+async function onGitHub<T>(dir: string, what: string, act: () => Promise<T>): Promise<T | FacadeError> {
+  const repoInfo = await providerRepoForDir(dir);
+  if (!repoInfo) return { ok: false, error: NO_REMOTE_ERROR };
+  return repoInfo.provider === "github" ? act() : { ok: false, error: `${what} works only on GitHub` };
+}
+
+/** Resolve the review thread that a comment on a line belongs to. `commentId`: its first comment. */
+export const resolveThread = (input: { dir: string; number: number; commentId: number }): Promise<ActionResponse> =>
+  onGitHub(input.dir, "resolving a thread", async () => {
+    const got = await getGitHubPullReviewThreads(input);
+    if (!got.ok) return got;
+    const thread = got.threads.find((t) => t.rootCommentId === input.commentId);
+    if (!thread) return { ok: false, error: `no thread of this pull request begins with the comment ${input.commentId}` };
+    const done = await setGitHubReviewThreadResolved({ dir: input.dir, threadId: thread.threadId, resolved: true });
+    return done.ok ? { ok: true, message: done.message } : done;
+  });
+
+export const requestReviewers = (input: { dir: string; number: number; reviewers: string[] }): Promise<ActionResponse> =>
+  onGitHub(input.dir, "asking for a review", () => requestGitHubPullReviewers(input));
+
+/** A comment, to look at before it is deleted. */
+export const readComment = (input: { dir: string; commentId: number; kind: "issue" | "review" }) => onGitHub(input.dir, "deleting a comment", () => readGitHubComment(input));
+
+export const deleteComment = (input: { dir: string; commentId: number; kind: "issue" | "review" }): Promise<ActionResponse> =>
+  onGitHub(input.dir, "deleting a comment", () => deleteGitHubComment(input));
+
+export const releaseCreate = (input: Parameters<typeof createGitHubRelease>[0]): Promise<Awaited<ReturnType<typeof createGitHubRelease>> | FacadeError> =>
+  onGitHub(input.dir, "publishing a release", () => createGitHubRelease(input));
