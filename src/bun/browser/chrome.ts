@@ -2,6 +2,7 @@
 // (docs/architecture/browser.md#the-chrome-behind-it).
 
 import { mkdirSync } from "node:fs";
+import { connect, type NetConnectOpts, type Socket } from "node:net";
 import { coreSpawn } from "../core-spawn.ts";
 import { CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
 import { findBrowser } from "./find.ts";
@@ -67,6 +68,16 @@ const OURS = "about:blank#ours";
 
 const START_MS = 20_000;
 
+/** The two pipes that carry the protocol. As sockets, because on Windows they are named pipes, which open no other way. */
+function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
+  return [3, 4].map((i) => {
+    const pipe = connect({ fd: proc.stdio[i] as number } as unknown as NetConnectOpts);
+    // One that breaks ends the reading below, and with it this Chrome.
+    pipe.on("error", () => {});
+    return pipe;
+  }) as [Socket, Socket];
+}
+
 export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chrome> {
   const found = findBrowser();
   if (!found) throw new BrowserStartError("No Chrome or Edge was found on this computer.");
@@ -80,15 +91,11 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   } catch (e) {
     throw new BrowserStartError(`${found.name} did not start: ${(e as Error).message}`);
   }
-  const [toChrome, fromChrome] = [proc.stdio[3], proc.stdio[4]] as unknown as [number, number];
-  const sink = Bun.file(toChrome).writer();
+  const [toChrome, fromChrome] = pipesOf(proc);
   const pages = new Map<string, { page: ChromePage; ready: Promise<void> }>();
   const attached = new Map<string, () => void>();
   const conn = new CdpConnection(
-    (text) => {
-      void sink.write(text);
-      void sink.flush();
-    },
+    (text) => void toChrome.write(text),
     (event) => {
       if (event.method === "Target.attachedToTarget") return onAttached(event.params as never);
       if (event.method === "Target.detachedFromTarget") {
@@ -125,16 +132,12 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   const ended = (async () => {
     try {
       const split = messageSplitter((text) => conn.receive(text));
-      for await (const chunk of Bun.file(fromChrome).stream() as unknown as AsyncIterable<Uint8Array>) split(chunk);
+      for await (const chunk of fromChrome) split(chunk as Uint8Array);
     } catch {
       /* the pipe is gone: so is Chrome */
     }
     conn.end();
-    try {
-      await sink.end();
-    } catch {
-      /* closed by Chrome */
-    }
+    toChrome.destroy();
     await proc.exited;
   })();
 

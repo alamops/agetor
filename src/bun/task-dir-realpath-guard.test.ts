@@ -105,6 +105,10 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
       "return realpathSync(resolvedPath) === realpathSync(TRUSTED_MACOS_GIT_BIN);",
     ],
   },
+  "src/bun/browser/find.ts": {
+    why: "resolves the Chrome program itself, to leave out one installed as a snap",
+    sites: ['import { realpathSync, statSync } from "node:fs";', 'return bin.startsWith("/snap/") || /\\/snap(\\/|$)/.test(realpathSync(bin));'],
+  },
   "src/bun/agent-status.ts": {
     why: "resolves the agent's own binary path",
     sites: ['import { existsSync, realpathSync, statSync } from "node:fs";', "real = realpathSync(binPath);"],
