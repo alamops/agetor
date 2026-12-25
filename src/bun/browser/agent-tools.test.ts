@@ -10,11 +10,12 @@ import type { Task } from "../../shared/types.ts";
 import type { ToolAnswer } from "../agent-mcp.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_BROWSER_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_BROWSER_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_SKIP_CLI_VERSION_FLOOR"]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agent-browser-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const found = (await import("./find.ts")).findBrowser();
-Object.assign(process.env, { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", ...(found ? { AGETOR_BROWSER_BIN: found.bin } : {}) });
+// A program that is there on Windows too. Its version is not one of Claude Code.
+Object.assign(process.env, { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: process.execPath, AGETOR_SKIP_CLI_VERSION_FLOOR: "1", ...(found ? { AGETOR_BROWSER_BIN: found.bin } : {}) });
 
 const PAGES: Record<string, string> = {
   "/": `<title>Shop</title><h1>Shop</h1><a href="/order">Order</a><a href="/order" target="_blank">Order in a new tab</a>
@@ -73,9 +74,10 @@ beforeAll(async () => {
   cards = await import("../interactions.ts");
   tools = await import("./agent-tools.ts");
   task = await newTask("Shop");
-  await core.startTask(task.id);
+  const started = await core.startTask(task.id);
+  if ("error" in started) throw new Error(started.error);
   for (const end = Date.now() + 10_000; db.tasks.get(task.id)!.column !== "review"; await Bun.sleep(20)) if (Date.now() > end) throw new Error("the task did not run");
-});
+}, 60_000);
 afterAll(async () => {
   await (await import("./browsers.ts")).stopBrowser();
   void site.stop(true);
@@ -187,7 +189,7 @@ test("which tasks get the tools", async () => {
   const { taskServerOf } = await import("../crew/task-server.ts");
   const { taskTools } = await import("../crew/task-tools.ts");
   const browserBin = process.env.AGETOR_BROWSER_BIN;
-  process.env.AGETOR_BROWSER_BIN = "/bin/echo";
+  process.env.AGETOR_BROWSER_BIN = process.execPath;
   try {
     expect((await taskServerOf(task))?.server).toMatchObject({ name: "project_tools", tools: BROWSER_TOOL_NAMES });
     expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual([...BROWSER_TOOL_NAMES]);
