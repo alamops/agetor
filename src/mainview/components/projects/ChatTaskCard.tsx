@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { TaskCard } from "@/components/kanban/TaskCard";
 import { queuePlaces } from "@/lib/crews";
+import { OwnSteps } from "./OwnSteps";
 import type { CrewTaskNotice } from "../../../shared/crew-lead.ts";
 import type { HarnessLimitState, HarnessStack, Task } from "../../../shared/types.ts";
 
@@ -39,7 +40,7 @@ export function ChatTasksProvider({ tasks, wiring, children }: { tasks: Task[]; 
 }
 
 /** A task the orchestrator made, where it did: the card of the Tasks panel,
- *  live, and why it is a task of its own. */
+ *  live, why it is a task of its own, and the steps put together for it. */
 export function ChatTaskCard({ notice }: { notice: CrewTaskNotice }) {
   const chat = useContext(ChatTasksContext);
   const task = chat?.byId.get(notice.taskId);
@@ -58,6 +59,7 @@ export function ChatTaskCard({ notice }: { notice: CrewTaskNotice }) {
         menuOpen={task.id === menuTaskId}
       />
       {task.crewReason && <p className="px-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{task.crewReason}</p>}
+      <OwnSteps task={task} />
     </div>
   );
 }

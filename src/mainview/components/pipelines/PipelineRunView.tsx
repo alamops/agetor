@@ -11,6 +11,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
 import { MultiSearchSelect, type MultiSearchSelectItem } from "@/components/ui/multi-search-select";
 import { useTheme } from "@/components/theme-provider";
+import { SaveSteps } from "@/components/projects/OwnSteps";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
 import { useHarnesses } from "@/lib/use-harnesses";
@@ -46,6 +47,7 @@ import {
   subagentNodeKey,
   subagentSatellites,
   toFlowEdges,
+  startStepIdsOf,
   toFlowNodes,
   toSubagentFlowEdges,
   toSubagentFlowNodes,
@@ -624,9 +626,10 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
     [snapshotCapturedAt, liveProfiles, liveProfilesLoaded],
   );
 
+  const startKey = JSON.stringify(effectiveGraph ? startStepIdsOf(effectiveGraph) : []);
   const canvasContextValue = useMemo<PipelineCanvasContextValue>(
-    () => ({ startStepId: effectiveGraph?.startStepId ?? null, resolveProfile, harnesses }),
-    [effectiveGraph?.startStepId, resolveProfile, harnesses],
+    () => ({ startStepIds: JSON.parse(startKey), resolveProfile, harnesses }),
+    [startKey, resolveProfile, harnesses],
   );
 
   // ---- Subagent satellites (see PipelineEditor's twin block): one node
@@ -974,6 +977,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
               {actionError}
             </span>
           )}
+          <SaveSteps task={task} variant="outline" />
           {showMarkDone && (
             <Button
               type="button"

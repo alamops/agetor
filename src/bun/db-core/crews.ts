@@ -55,6 +55,8 @@ type CrewRow = {
   autonomy: Crew["autonomy"];
   max_starts: number | null;
   max_retries: number | null;
+  custom_pipelines: Crew["customPipelines"];
+  max_agents: number | null;
   quota_reserve: number | null;
   lead_starts: number;
   paused_at: number | null;
@@ -87,6 +89,8 @@ export function makeCrews(conn: Database) {
     autonomy: r.autonomy,
     maxStarts: r.max_starts,
     maxRetries: r.max_retries,
+    customPipelines: r.custom_pipelines,
+    maxAgents: r.max_agents,
     quotaReserve: r.quota_reserve,
     leadStarts: r.lead_starts,
     pausedAt: r.paused_at,

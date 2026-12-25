@@ -60,7 +60,7 @@ function render(agentProfileId: string | null, subagentIds: string[], cap: numbe
   return renderToStaticMarkup(
     <StepPanel
       step={step} graph={graph} profiles={profiles} harnesses={harnesses}
-      onChange={noop} onConnect={noop} onEdgeLabel={noop} onRemoveEdge={noop} onSetStart={noop} onDelete={noop} onProfilesChanged={noop}
+      onChange={noop} onConnect={noop} onEdgeLabel={noop} onRemoveEdge={noop} onStartWith={noop} onSetStart={noop} onDelete={noop} onProfilesChanged={noop}
     />,
   );
 }

@@ -98,7 +98,7 @@ import {
 } from "../shared/fx-recovery.ts";
 import { crewFileScopes, crewLeadMode, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
 import { splitNamedScopePath } from "../shared/file-scope.ts";
-import { delegationChannelFor, reachableStepIds, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { CUSTOM_PIPELINE_ID_PREFIX, delegationChannelFor, reachableStepIds, resolveStartStep, resolveStartSteps, validatePipelineGraph } from "../shared/pipeline.ts";
 import { leadTokenFor, stepTokenFor } from "./pipeline-mcp.ts";
 import {
   type AgentMcpServer,
@@ -13858,9 +13858,6 @@ export interface CreateTaskInternal {
   fromLead?: { key: string; reason: string; outside: boolean; outsideTask: boolean };
 }
 
-/** Marks a `pipelineId` that names no saved pipeline. */
-const CUSTOM_PIPELINE_ID_PREFIX = "custom:";
-
 /**
  * The kind-default effort id for `model` — "kind default if offered, else
  * strongest offered id, else null" (mirrors the picker's own rule). Shared by
@@ -14163,7 +14160,7 @@ export async function createTask(
     if (custom) {
       // The editor shows a step nothing leads to; here nobody would see that
       // it never runs.
-      const reached = reachableStepIds(pipeline.graph, start.id);
+      const reached = reachableStepIds(pipeline.graph, resolveStartSteps(pipeline.graph).map((s) => s.id));
       const lost = pipeline.graph.steps.find((s) => !reached.has(s.id));
       if (lost) return { error: `nothing leads to step "${lost.name}"` };
       const built = await buildSnapshot(pipeline.graph, pipeline.maxSteps, Date.now());

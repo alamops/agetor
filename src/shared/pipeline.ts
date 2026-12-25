@@ -696,7 +696,19 @@ export function validatePipelineGraph(
     startStepId = g.startStepId;
   }
 
-  return { ok: true, graph: { steps, edges, startStepId } };
+  const startWith: string[] = [];
+  if (g.startWith !== undefined && g.startWith !== null) {
+    if (!Array.isArray(g.startWith)) return { ok: false, error: "startWith must be an array" };
+    for (const id of g.startWith) {
+      const step = typeof id === "string" ? stepById.get(id) : undefined;
+      if (!step) return { ok: false, error: "startWith must reference existing steps" };
+      if (isHumanStep(step)) return { ok: false, error: `step "${step.name}" is a human step and can't start the pipeline` };
+      if (step.id !== startStepId && !startWith.includes(step.id)) startWith.push(step.id);
+    }
+    if (startWith.length > 0 && startStepId === null) return { ok: false, error: "startWith needs a startStepId" };
+  }
+
+  return { ok: true, graph: { steps, edges, startStepId, ...(startWith.length > 0 ? { startWith } : {}) } };
 }
 
 /**
@@ -715,11 +727,41 @@ export function resolveStartStep(g: PipelineGraph): PipelineStep | null {
   return candidates.length === 1 ? (candidates[0] ?? null) : null;
 }
 
-/** Ids of `stepId` and every step a run that starts there can come to. */
-export function reachableStepIds(g: PipelineGraph, stepId: string): Set<string> {
-  const ids = new Set([stepId]);
-  for (const id of ids) for (const next of outgoingSteps(g, id)) ids.add(next.step.id);
+/** In front of the id of steps made for one task (`createTask`'s
+ *  `customPipeline`), which no saved pipeline has. */
+export const CUSTOM_PIPELINE_ID_PREFIX = "custom:";
+
+/** Whether a task runs steps that were put together for it alone. */
+export const hasOwnSteps = (task: { pipelineId?: string | null }): boolean => task.pipelineId?.startsWith(CUSTOM_PIPELINE_ID_PREFIX) === true;
+
+/** Every step a run begins with: {@link resolveStartStep}'s first, then the
+ *  ones that start beside it. Empty when the graph has no start. */
+export function resolveStartSteps(g: PipelineGraph): PipelineStep[] {
+  const start = resolveStartStep(g);
+  if (!start) return [];
+  const beside = (g.startWith ?? []).flatMap((id) => g.steps.find((s) => s.id === id && s.id !== start.id) ?? []);
+  return [start, ...beside];
+}
+
+/** `stepIds` and every step a run that starts there can come to, without
+ *  passing `without`. */
+export function reachableStepIds(g: PipelineGraph, stepIds: string | readonly string[], without?: string): Set<string> {
+  const ids = new Set((typeof stepIds === "string" ? [stepIds] : stepIds).filter((id) => id !== without));
+  for (const id of ids) for (const next of outgoingSteps(g, id)) if (next.step.id !== without) ids.add(next.step.id);
   return ids;
+}
+
+/**
+ * The steps a `join: "all"` step waits for. A step that only comes after the
+ * join, such as a review that sends work back to it, can't arrive before the
+ * join has run, so it is not one of them. When every incoming step comes after
+ * it (it is where the run starts), all of them are.
+ */
+export function joinSources(g: PipelineGraph, joinStepId: string): Set<string> {
+  const incoming = new Set(incomingSteps(g, joinStepId).map((i) => i.step.id));
+  const before = reachableStepIds(g, resolveStartSteps(g).map((s) => s.id), joinStepId);
+  const waited = new Set([...incoming].filter((id) => before.has(id)));
+  return waited.size > 0 ? waited : incoming;
 }
 
 /** Every outgoing edge of `stepId`, paired with its target step, in edge

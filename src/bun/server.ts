@@ -355,7 +355,7 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews } from "../shared/crew.ts";
+import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
@@ -6365,12 +6365,13 @@ export function startApiServer(
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
           const before = await crews.get(req.params.id);
           const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
-          if ((setsCrewLimit(patch.value) || letsRun || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
+          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
-          if (result.ok && (setsCrewLimit(patch.value) || letsRun)) await limitsChanged(req.params.id);
+          if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom)) await limitsChanged(req.params.id);
           if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),

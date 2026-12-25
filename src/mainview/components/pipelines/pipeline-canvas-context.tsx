@@ -10,8 +10,8 @@ export interface StepProfileResolution {
 }
 
 export interface PipelineCanvasContextValue {
-  /** The graph's current start step id, or `null` before one is set. */
-  startStepId: string | null;
+  /** The steps the graph starts with: its start step, then those beside it. */
+  startStepIds: readonly string[];
   resolveProfile: (agentProfileId: string | null) => StepProfileResolution;
   /** Live harness rows. A live {@link AgentProfile} carries only its harness
    *  id, so the agent chip needs these to show the harness's own icon and
@@ -20,7 +20,7 @@ export interface PipelineCanvasContextValue {
 }
 
 const DEFAULT_CONTEXT_VALUE: PipelineCanvasContextValue = {
-  startStepId: null,
+  startStepIds: [],
   resolveProfile: () => ({ profile: null, profileDeleted: false }),
   harnesses: [],
 };
@@ -28,7 +28,7 @@ const DEFAULT_CONTEXT_VALUE: PipelineCanvasContextValue = {
 /**
  * Carries per-canvas lookups (start step, agent-profile resolution) to every
  * {@link StepNode} WITHOUT them being part of a node's own `data` — the
- * whole point (review M11): a profiles refetch, or a `startStepId` change,
+ * whole point (review M11): a profiles refetch, or a change of the start,
  * would otherwise force every node's `data` object to a new identity on the
  * SAME render, and React Flow interprets that as a reason to re-measure
  * every node (root cause of the "trying to drag a node that is not

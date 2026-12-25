@@ -37,8 +37,9 @@ export const BUNDLE_FORMAT = "agetor-bundle";
 /** Highest bundle version this build reads and writes. Version 1 is the
  *  original (human-free) format; version 2 is required only when the file
  *  carries a human step, so a human-free export stays byte-identical to a
- *  v1 export. */
-export const BUNDLE_VERSION = 2;
+ *  v1 export; version 3 only when a pipeline starts with several steps side
+ *  by side, which an older reader would run with one. */
+export const BUNDLE_VERSION = 3;
 /** The version a human-free bundle is written as — old readers keep
  *  importing it. */
 export const BUNDLE_VERSION_BASE = 1;
@@ -123,12 +124,12 @@ export interface BundlePipeline {
   /** The same rule as {@link BundleAgent.purpose}. */
   purpose?: string;
   maxSteps: number;
-  graph: { steps: BundleStep[]; edges: PipelineEdge[]; startStepId: string | null };
+  graph: { steps: BundleStep[]; edges: PipelineEdge[]; startStepId: string | null; startWith?: string[] };
 }
 
 export interface BundleFile {
   format: typeof BUNDLE_FORMAT;
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   exportedAt: string;
   agetorVersion: string;
   agents: BundleAgent[];
@@ -456,7 +457,13 @@ function cleanStoredGraph(graph: PipelineGraph, changes: ExportChanges): Pipelin
       : edge,
   );
   keepReplacedTextDistinct(rawSteps, steps, rawEdges, edges, changes);
-  return { ...graph, steps, edges, startStepId: mapStep(graph.startStepId) } as PipelineGraph;
+  return {
+    ...graph,
+    steps,
+    edges,
+    startStepId: mapStep(graph.startStepId),
+    ...(Array.isArray(graph.startWith) ? { startWith: graph.startWith.map(mapStep) } : {}),
+  } as PipelineGraph;
 }
 
 /**
@@ -988,6 +995,7 @@ export function buildBundle(input: {
         steps,
         edges,
         startStepId: pipeline.graph.startStepId,
+        ...(pipeline.graph.startWith ? { startWith: pipeline.graph.startWith } : {}),
       },
     };
   });
@@ -1025,12 +1033,15 @@ export function buildBundle(input: {
 
   const bundle: BundleFile = {
     format: BUNDLE_FORMAT,
-    // Conditional v2: a human-free bundle keeps version 1 (and no `type`
-    // key anywhere), so an old reader imports it unchanged. Only a file
-    // that actually carries a human step bumps to 2.
-    version: bundlePipelines.some((p) => p.graph.steps.some((s) => s.type === "human"))
+    // Conditional: a human-free bundle keeps version 1 (and no `type` key
+    // anywhere), so an old reader imports it unchanged. Only a file that
+    // actually carries a human step, or steps that start side by side, needs
+    // a newer one.
+    version: bundlePipelines.some((p) => p.graph.startWith)
       ? BUNDLE_VERSION
-      : BUNDLE_VERSION_BASE,
+      : bundlePipelines.some((p) => p.graph.steps.some((s) => s.type === "human"))
+        ? 2
+        : BUNDLE_VERSION_BASE,
     exportedAt: input.now.toISOString(),
     agetorVersion: input.agetorVersion,
     agents,
@@ -1325,6 +1336,9 @@ function parseBundlePipeline(raw: unknown, index: number, keys: Set<string>, ver
   if (!isPlainObject(raw.graph)) return invalid(`${label} graph must be an object`);
   if (!Array.isArray(raw.graph.steps)) return invalid(`${label} graph.steps must be an array`);
   refuseCoercedGraphFields(raw.graph, label);
+  if (raw.graph.startWith !== undefined && version < 3) {
+    invalid(`${label}: startWith needs bundle version 3 — update agetor to import this file`);
+  }
   // Map the public `agent` / `subagents.agents` names onto the internal
   // `agentProfileId` / `subagents.profileIds` (K3), then reuse the one graph
   // validator every other write path runs.

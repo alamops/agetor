@@ -64,6 +64,11 @@ export interface CrewNote {
 export const CREW_AUTONOMY = ["run", "propose"] as const;
 export type CrewAutonomy = (typeof CREW_AUTONOMY)[number];
 
+/** Whether its orchestrator may put steps of its own together from the Agents. `ask`: such a task waits for the user's Run.
+ *  From the strictest on. */
+export const CREW_CUSTOM_PIPELINES = ["off", "ask", "allowed"] as const;
+export type CrewCustomPipelines = (typeof CREW_CUSTOM_PIPELINES)[number];
+
 /** A text its orchestrator read that the user has not trusted yet (crew-lead.md, "Text from outside"). */
 export interface CrewOutside {
   id: string;
@@ -76,7 +81,7 @@ export interface CrewOutside {
 }
 
 /** Why an action of its orchestrator waits: as a start does, or the user starts everything here, or it tried this task often enough. */
-export type CrewActionHold = CrewHold | "user" | "retries";
+export type CrewActionHold = Exclude<CrewHold, "custom" | "agents"> | "user" | "retries";
 
 export const CREW_ACTION_KINDS = ["message", "retry", "review"] as const;
 export type CrewActionKind = (typeof CREW_ACTION_KINDS)[number];
@@ -139,6 +144,9 @@ export interface Crew {
   outside: CrewOutside[];
   /** How often its orchestrator may try one task again before the user writes; null: no limit. */
   maxRetries: number | null;
+  customPipelines: CrewCustomPipelines;
+  /** How many Agents one task may use, helpers of its steps included; null: no limit. */
+  maxAgents: number | null;
   /** What waits for the user's OK. Oldest first. */
   actions: CrewAction[];
   createdAt: number;
@@ -160,9 +168,12 @@ export interface CrewInput {
   leadOff?: boolean;
   /** Left out for a new project: `run`. Only the app may go from `propose` to `run`. */
   autonomy?: CrewAutonomy;
-  /** Only the app may set these three. */
+  /** Left out for a new project: `allowed`. Only the app may give more than there was. */
+  customPipelines?: CrewCustomPipelines;
+  /** Only the app may set these four. */
   maxStarts?: number | null;
   maxRetries?: number | null;
+  maxAgents?: number | null;
   quotaReserve?: number | null;
 }
 
@@ -182,8 +193,10 @@ export interface ParsedCrewPatch {
   maxParallel?: number | null;
   leadOff?: boolean;
   autonomy?: CrewAutonomy;
+  customPipelines?: CrewCustomPipelines;
   maxStarts?: number | null;
   maxRetries?: number | null;
+  maxAgents?: number | null;
   quotaReserve?: number | null;
   archived?: boolean;
 }
@@ -193,7 +206,11 @@ export const NEW_PROJECT_LEAD_PREF = "newProjectOrchestrator";
 
 /** Whether a body sets a limit, which only the app may. */
 export const setsCrewLimit = (patch: ParsedCrewPatch): boolean =>
-  patch.maxParallel !== undefined || patch.maxStarts !== undefined || patch.maxRetries !== undefined || patch.quotaReserve !== undefined;
+  [patch.maxParallel, patch.maxStarts, patch.maxRetries, patch.maxAgents, patch.quotaReserve].some((limit) => limit !== undefined);
+
+/** Whether a body lets the orchestrator put more together by itself than before, which only the app may. */
+export const allowsMoreCustom = (patch: ParsedCrewPatch, before: Pick<Crew, "customPipelines">): boolean =>
+  patch.customPipelines !== undefined && CREW_CUSTOM_PIPELINES.indexOf(patch.customPipelines) > CREW_CUSTOM_PIPELINES.indexOf(before.customPipelines);
 
 /** Whether a body hands the reviews of a pipeline to the orchestrator, which only the app may. */
 export const handsOverReviews = (patch: ParsedCrewPatch, before: Pick<Crew, "pipelines"> | null): boolean =>
@@ -332,8 +349,8 @@ const parseLimit = (what: string, max: number) => (raw: unknown): Parsed<number 
   return { value: raw };
 };
 
-const parseAutonomy = (raw: unknown): Parsed<CrewAutonomy> =>
-  CREW_AUTONOMY.some((a) => a === raw) ? { value: raw as CrewAutonomy } : { error: `autonomy must be one of: ${CREW_AUTONOMY.join(", ")}` };
+const parseOneOf = <T extends string>(what: string, all: readonly T[]) => (raw: unknown): Parsed<T> =>
+  all.some((a) => a === raw) ? { value: raw as T } : { error: `${what} must be one of: ${all.join(", ")}` };
 
 /**
  * Check a `PATCH /crews/:id` body. Only the shape: that a folder, a pipeline
@@ -359,9 +376,11 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
     take("maxParallel", parseLimit("maxParallel", CREW_LIMITS.maxParallel)) ??
     take("leadOff", parseFlag("leadOff")) ??
-    take("autonomy", parseAutonomy) ??
+    take("autonomy", parseOneOf("autonomy", CREW_AUTONOMY)) ??
+    take("customPipelines", parseOneOf("customPipelines", CREW_CUSTOM_PIPELINES)) ??
     take("maxStarts", parseLimit("maxStarts", CREW_LIMITS.maxStarts)) ??
     take("maxRetries", parseLimit("maxRetries", CREW_LIMITS.maxStarts)) ??
+    take("maxAgents", parseLimit("maxAgents", CREW_LIMITS.maxStarts)) ??
     take("quotaReserve", parseLimit("quotaReserve", 99)) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };

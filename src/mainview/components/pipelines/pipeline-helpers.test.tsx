@@ -15,7 +15,7 @@ import { SubagentNode } from "./SubagentNode.tsx";
 import { StepNode, type StepFlowNodeType } from "./StepNode.tsx";
 
 const canvas: PipelineCanvasContextValue = {
-  startStepId: null,
+  startStepIds: [],
   resolveProfile: () => ({ profile: null, profileDeleted: false }),
   harnesses: [],
 };
@@ -68,7 +68,7 @@ describe("StepNode agent chip", () => {
     const step = newStep({ id: "s1", agentProfileId: liveProfile.id });
     const props = { data: { step } } as unknown as NodeProps<StepFlowNodeType>;
     const value: PipelineCanvasContextValue = {
-      startStepId: null,
+      startStepIds: [],
       resolveProfile: () => ({ profile: liveProfile, profileDeleted: false }),
       harnesses,
     };
@@ -94,7 +94,7 @@ describe("SubagentNode harness line", () => {
     const liveProfile = { id: "p1", name: "Reviewer", harness: "codex-work" } as unknown as AgentProfile;
     const props = { data: { stepId: "a", profileId: "p1" } } as unknown as NodeProps<SubagentFlowNode>;
     const value: PipelineCanvasContextValue = {
-      startStepId: null,
+      startStepIds: [],
       resolveProfile: () => ({ profile: liveProfile, profileDeleted: false }),
       harnesses: [{ id: "codex-work", kind: "codex", label: "Codex (work)" } as Harness],
     };

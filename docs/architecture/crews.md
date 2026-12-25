@@ -28,6 +28,8 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `autonomy` | `run` or `propose`: whether the tasks its orchestrator makes start by themselves ([crew-lead.md](crew-lead.md#starting-tasks)). `run` for a new project |
 | `maxStarts` | How many tasks the orchestrator may start before the user writes again. Null, the default, is no limit. Only the app may set it |
 | `maxRetries` | How often the orchestrator may try one task again before the user writes. Null, the default, is no limit. Only the app may set it |
+| `customPipelines` | `allowed`, `ask` or `off`: whether the orchestrator may put [steps of its own](crew-lead.md#steps-of-its-own) together for a task. `allowed` for a new project. The command line can only make it stricter |
+| `maxAgents` | How many Agents one of the orchestrator's tasks may put to work, helpers included. Null, the default, is no limit. Only the app may set it |
 | `quotaReserve` | Percent of an account's quota the orchestrator leaves alone, 1 to 99. Null, the default, is none. Only the app may set it |
 | `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |

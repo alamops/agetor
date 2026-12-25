@@ -7,7 +7,9 @@
 import { createHash } from "node:crypto";
 import type { Crew } from "../../shared/crew.ts";
 import { quotaWithinReserve } from "../../shared/harness-limits.ts";
-import type { Task } from "../../shared/types.ts";
+import { hasOwnSteps } from "../../shared/pipeline.ts";
+import { agentSteps } from "../../shared/crew-steps.ts";
+import type { PipelineGraph, Task } from "../../shared/types.ts";
 import { agentProfiles, crews, harnessUsage, op, pipelines, tasks } from "../db-async.ts";
 import type { OutsideText, StartVerdict } from "../db-core/ops/crew-run-ops.ts";
 import { announceCrew, cancelLiveRunOfTask } from "../orchestrator.ts";
@@ -18,11 +20,15 @@ import { leaveQueue, startOrQueue } from "./queue.ts";
 
 type Started = Awaited<ReturnType<typeof startOrQueue>>;
 
-/** The accounts a task that nobody started will use. */
+/** The steps of a pipeline task: those it runs, or before its first run those of the saved pipeline. */
+const graphOf = async (task: Task): Promise<PipelineGraph | null> =>
+  task.pipelineRun?.snapshot?.graph ?? (task.pipelineId ? ((await pipelines.get(task.pipelineId))?.graph ?? null) : null);
+
+/** The accounts a task uses. */
 async function harnessesOf(task: Task): Promise<string[]> {
-  const pipeline = task.pipelineId ? await pipelines.get(task.pipelineId) : null;
-  if (!pipeline) return [task.agent];
-  const profiles = await Promise.all([...new Set(pipeline.graph.steps.flatMap((s) => s.agentProfileId ?? []))].map((id) => agentProfiles.get(id)));
+  const graph = await graphOf(task);
+  if (!graph) return [task.agent];
+  const profiles = await Promise.all([...new Set(graph.steps.flatMap((s) => s.agentProfileId ?? []))].map((id) => agentProfiles.get(id)));
   return [...new Set(profiles.flatMap((p) => p?.harness ?? []))];
 }
 
@@ -36,7 +42,8 @@ export async function quotaLow(crew: Crew, task: Task): Promise<boolean> {
 /** Start a task the orchestrator made, unless something holds it. Runs under the project's start lock. `started` ends when
  *  the start has, and that can take as long as a checkout does. */
 export async function startByItself(crew: Crew, task: Task): Promise<{ verdict: Exclude<StartVerdict, "start"> } | { started: Promise<Started> }> {
-  const verdict = await op("crew.decideStart", [crew.id, task.id, await quotaLow(crew, task)]);
+  const graph = await graphOf(task);
+  const verdict = await op("crew.decideStart", [crew.id, task.id, { quotaLow: await quotaLow(crew, task), agents: graph ? agentSteps(graph) : 1, own: hasOwnSteps(task) }]);
   void announceCrew(crew.id);
   return verdict === "start" ? { started: startOrQueue(task.id) } : { verdict };
 }

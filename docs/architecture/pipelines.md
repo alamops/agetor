@@ -333,9 +333,14 @@ A step waiting on helpers has no live run of its own, yet Stop finds it and the 
 
 **Tests**: `src/bun/pipeline-runner-delegation.test.ts`, `pipeline-mcp.test.ts`, `db-pipeline-helpers.test.ts`, `pipeline-delegation.integration.test.ts`, `server-pipeline-mcp.test.ts`, `pipeline-mcp-registration.test.ts`, `orchestrator-pipeline-mcp.test.ts`, `e2e/pipelines-delegation.spec.ts`; fake markers in [testing-seams.md](testing-seams.md).
 
+## Several start steps and joins
+
+- **`PipelineGraph.startWith`** holds the steps that start side by side with `startStepId`. It is left out when there are none, and needs a `startStepId`. A human step can't be one. `resolveStartSteps` is what a run begins with, and `startPipelineRun` launches them as one batch. One that could be launched is a start: what stopped the others is on the run as a block. In the editor it is the switch "Start side by side with …" of a step's panel.
+- **A `join: "all"` step waits for `joinSources`**: its incoming steps that a run can come to without passing the join itself. A step that only comes after the join, such as a review that sends work back to it, can't arrive before it has run, so nothing waits for it, and what it sends back starts the join at once. When every incoming step comes after it, because the run starts there, it waits for all of them. `arriveAtJoin` in the runner is the only place that records an arrival.
+
 ## Sending a finished run back, and pipelines that were never saved
 
-Both exist for the v2 orchestrator. No route, screen or command reaches them yet.
+Both are for the orchestrator of a v2 project ([crew-lead.md](crew-lead.md)): `message_task` sends back, and `start_task` makes the steps.
 
 **Send back** (`sendBackPipeline(parentId, {stepId, message, by})`, `pipeline-runner.ts`): a `done` run goes on from an agent step. It is refused for an archived task, an unknown or human step, an empty message, and while a step is still live. History stays and the launch carries the last handoff.
 

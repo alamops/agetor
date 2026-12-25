@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import {
   autoLayout,
   graphFromFlow,
+  startStepIdsOf,
   reconcileFlowItems,
   satellitesSignature,
   subagentEdgeKey,
@@ -196,6 +197,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   // out-of-range values behind a silent clamp instead of disabling Save.
   const [maxStepsInput, setMaxStepsInput] = useState<string>(String(PIPELINE_LIMITS.maxStepsDefault));
   const [startStepId, setStartStepId] = useState<string | null>(null);
+  const [startWith, setStartWith] = useState<string[]>([]);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   // Satellite whose persona details dialog is open (by node id).
   const [detailsNodeId, setDetailsNodeId] = useState<string | null>(null);
@@ -242,11 +244,6 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
       return { profile, profileDeleted: profilesLoaded ? !profile : false };
     },
     [profileById, profilesLoaded],
-  );
-
-  const canvasContextValue = useMemo<PipelineCanvasContextValue>(
-    () => ({ startStepId, resolveProfile, harnesses }),
-    [startStepId, resolveProfile, harnesses],
   );
 
   // ---- Edge mutations (defined first: appendStep/addEdgeToGraph below
@@ -450,6 +447,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         setNodes(toFlowNodes(g, () => ({ onAppend: appendStep })));
         setEdges(toFlowEdges(g).map((e) => ({ ...e, data: { ...e.data, onDelete: removeEdge } })));
         setStartStepId(g.startStepId);
+        setStartWith([]);
         setSelectedStepId(step.id);
         // Seed the debounced graph immediately for a wholesale rebuild —
         // otherwise `liveValidation` would read against the STALE pre-load
@@ -474,6 +472,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         setNodes(toFlowNodes(pipeline.graph, () => ({ onAppend: appendStep })));
         setEdges(toFlowEdges(pipeline.graph).map((e) => ({ ...e, data: { ...e.data, onDelete: removeEdge } })));
         setStartStepId(pipeline.graph.startStepId);
+        setStartWith(pipeline.graph.startWith ?? []);
         setSelectedStepId(pipeline.graph.steps[0]?.id ?? null);
         // Same immediate-seed rationale as the blank-draft branch above.
         setDebouncedGraph(pipeline.graph);
@@ -578,7 +577,14 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
     [onEdgesChange],
   );
 
-  const derivedGraph = useMemo(() => graphFromFlow(nodes, edges, startStepId), [nodes, edges, startStepId]);
+  const derivedGraph = useMemo(() => graphFromFlow(nodes, edges, startStepId, startWith), [nodes, edges, startStepId, startWith]);
+
+  // A key, so moving a step doesn't draw every card again.
+  const startKey = JSON.stringify(startStepIdsOf(derivedGraph));
+  const canvasContextValue = useMemo<PipelineCanvasContextValue>(
+    () => ({ startStepIds: JSON.parse(startKey), resolveProfile, harnesses }),
+    [startKey, resolveProfile, harnesses],
+  );
 
   const selectedStep = useMemo(
     () => (selectedStepId ? (derivedGraph.steps.find((s) => s.id === selectedStepId) ?? null) : null),
@@ -717,6 +723,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
       setNodes(toFlowNodes(validated.graph, () => ({ onAppend: appendStep })));
       setEdges(toFlowEdges(validated.graph).map((e) => ({ ...e, data: { ...e.data, onDelete: removeEdge } })));
       setStartStepId(validated.graph.startStepId);
+      setStartWith(validated.graph.startWith ?? []);
       setDebouncedGraph(validated.graph);
       initialSnapshotRef.current = snapshotOf(trimmedName, trimmedDescription, trimmedPurpose, String(maxSteps), validated.graph);
       onSaved(saved);
@@ -965,6 +972,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
                 onEdgeLabel={onEdgeLabel}
                 onRemoveEdge={removeEdge}
                 onSetStart={() => setStart(selectedStep.id)}
+                onStartWith={(on) => setStartWith((ids) => [...ids.filter((id) => id !== selectedStep.id), ...(on ? [selectedStep.id] : [])])}
                 onDelete={() => deleteStep(selectedStep.id)}
                 onProfilesChanged={refreshProfiles}
                 present={present}

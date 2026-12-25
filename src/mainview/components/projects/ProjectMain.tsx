@@ -9,7 +9,7 @@ import { TabPanel, Tabs } from "@/components/ui/tabs";
 import { deleteCrew, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
-import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { ProjectFields } from "./ProjectFields";
@@ -151,6 +151,18 @@ const STARTS = [
   { value: "propose", label: "After your OK", testId: "project-autonomy-propose" },
 ];
 
+const CUSTOM = [
+  { value: "allowed", label: "Allowed", testId: "project-custom-allowed" },
+  { value: "ask", label: "Ask me", testId: "project-custom-ask" },
+  { value: "off", label: "Off", testId: "project-custom-off" },
+];
+
+const CUSTOM_SAYS: Record<CrewCustomPipelines, string> = {
+  allowed: "When no pipeline fits, the orchestrator can put steps together for one task from the Agents of this project.",
+  ask: "The orchestrator can put steps together for one task from the Agents of this project. Such a task waits until you press Run on its card.",
+  off: "Every task runs on one Agent or on a pipeline of this project.",
+};
+
 function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (patch: CrewPatch) => void; onGone: () => void }) {
   const confirm = useConfirm();
   const [failed, setFailed] = useState<string | null>(null);
@@ -182,6 +194,13 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
           </p>
         </div>
       )}
+      {!crew.leadOff && (
+        <div className="space-y-1.5">
+          <span id="project-custom" className="block text-xs font-medium text-muted-foreground">Custom pipelines</span>
+          <SegmentedControl size="sm" aria-labelledby="project-custom" value={crew.customPipelines} items={CUSTOM} onChange={(v) => onChange({ customPipelines: v as CrewCustomPipelines })} />
+          <p className="text-xs text-muted-foreground">{CUSTOM_SAYS[crew.customPipelines]}</p>
+        </div>
+      )}
       <LimitField
         id="project-limit"
         label="Tasks at once"
@@ -207,6 +226,14 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
             max={CREW_LIMITS.maxStarts}
             value={crew.maxRetries}
             onSave={(maxRetries) => onChange({ maxRetries })}
+          />
+          <LimitField
+            id="project-max-agents"
+            label="Agents in one task"
+            says="Steps and helpers together. A task with more steps waits for your OK, and past it a step gets no helpers."
+            max={CREW_LIMITS.maxStarts}
+            value={crew.maxAgents}
+            onSave={(maxAgents) => onChange({ maxAgents })}
           />
           <LimitField
             id="project-quota-reserve"

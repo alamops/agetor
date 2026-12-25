@@ -11,7 +11,7 @@ import {
   matchPipelineRef,
   outgoingSteps,
   pipelineStepProgress,
-  resolveStartStep,
+  resolveStartSteps,
   stepNameById,
 } from "../../shared/pipeline.ts";
 import type {
@@ -521,9 +521,9 @@ export function pipelineShowLines(p: Pipeline, profiles: AgentProfile[] | null =
   // overprint an earlier one, and printed under the label when there are
   // several.
   lines.push(...labeledLines("description", p.description), ...labeledLines("what it's for", p.purpose ?? ""));
-  const start = resolveStartStep(p.graph);
+  const starts = resolveStartSteps(p.graph);
   lines.push(
-    `  ${label("max steps")} ${p.maxSteps}   ${label("start step")} ${start ? safe(start.name) : c.dim("-")}` +
+    `  ${label("max steps")} ${p.maxSteps}   ${label(starts.length > 1 ? "start steps" : "start step")} ${starts.map((s) => safe(s.name)).join(", ") || c.dim("-")}` +
       `   ${label("used by")} ${taskCountText(p.taskCount ?? 0)}`,
   );
   lines.push("");
@@ -532,7 +532,7 @@ export function pipelineShowLines(p: Pipeline, profiles: AgentProfile[] | null =
     return lines;
   }
   p.graph.steps.forEach((step, i) => {
-    const startMarker = start?.id === step.id ? c.cyan(" (start)") : "";
+    const startMarker = starts.includes(step) ? c.cyan(" (start)") : "";
     const humanMarker = step.type === "human" ? `  ${c.cyan("human")}` : "";
     lines.push(`  ${i + 1}. ${c.bold(safe(step.name))}  ${c.dim(safe(step.id))}${startMarker}${humanMarker}`);
     lines.push(

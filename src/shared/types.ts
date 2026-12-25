@@ -1114,6 +1114,9 @@ export interface PipelineGraph {
   steps: PipelineStep[];
   edges: PipelineEdge[];
   startStepId: string | null;
+  /** Steps that start together with `startStepId`, side by side. Absent when
+   *  there are none, as in every graph written before 2.0. */
+  startWith?: string[];
 }
 
 /**
@@ -7053,7 +7056,7 @@ export interface SubagentEvent {
  *                delivered after all (see `SPAWN_RESPONSE_BUDGET_MS`).
  */
 /** Text from outside was read, the orchestrator started as many tasks as it may, or an account's quota runs low. */
-export type CrewHold = "outside" | "starts" | "quota";
+export type CrewHold = "outside" | "starts" | "quota" | "custom" | "agents";
 
 export type GlobalEvent =
   | {
