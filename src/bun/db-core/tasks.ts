@@ -103,6 +103,8 @@ export const toTaskRow = (r: TaskRow, counts: TaskCounts | undefined, decor: Tas
   crewStartError: r.crew_start_error ?? null,
   crewLeadOf: r.crew_lead_of ?? null,
   crewReason: r.crew_reason ?? null,
+  crewHeld: (r.crew_held ?? null) as Task["crewHeld"],
+  crewOutside: r.crew_outside == null ? null : r.crew_outside === 1,
   harnessState: parseTaskHarnessState(r.harness_state),
   checkoutBranch: r.checkout_branch ?? null,
   // Multi-repository rows keep their stored set — one entry included, once
@@ -309,8 +311,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           checkout_branch,
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
-          run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed, crew_id, crew_lead_of, crew_reason, crew_start_key)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM crews WHERE id = ?), ?, ?, ?)`,
+          run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed, crew_id, crew_lead_of, crew_reason, crew_start_key, crew_held, crew_outside)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM crews WHERE id = ?), ?, ?, ?, ?, ?)`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -353,12 +355,14 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           t.crewLeadOf ?? null,
           t.crewReason ?? null,
           opts.crewStartKey ?? null,
+          t.crewHeld ?? null,
+          t.crewOutside == null ? null : t.crewOutside ? 1 : 0,
         ],
       );
       // Round-trip via `get` so the returned shape carries the computed
       // hasOpenableRun field (false for a brand-new task — but callers
       // that mutate t shouldn't accidentally get a stale shape).
-      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, crewId: t.crewId ?? null, crewQueuedAt: null, crewStartError: null, crewLeadOf: t.crewLeadOf ?? null, crewReason: t.crewReason ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
+      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, crewId: t.crewId ?? null, crewQueuedAt: null, crewStartError: null, crewLeadOf: t.crewLeadOf ?? null, crewReason: t.crewReason ?? null, crewHeld: t.crewHeld ?? null, crewOutside: t.crewOutside ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
     },
     /** `fast` is excluded from the patch type: it is only the derived echo of
      *  `speed` (the column migration 072 dropped), so a caller changes the tier
@@ -411,7 +415,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // too: the first is written by `tasks.insert` and cleared by `crew.delete`,
       // the other two are the project queue (`crew.*` ops). `crew_lead_of`
       // (migration 111) and `crew_reason`/`crew_start_key` (112) are written
-      // only by `tasks.insert`.
+      // only by `tasks.insert`, `crew_held`/`crew_outside` (116) by it and the
+      // `crew.*` ops.
       // `checkout_branch` (migration 063) joins the same skip list: it's
       // written only by `tasks.insert` (create time) and
       // `tasks.setCheckoutBranch` below via its own targeted UPDATE. A generic

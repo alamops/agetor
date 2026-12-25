@@ -9,7 +9,7 @@ import type { Task } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
 import { op, runs } from "../db-async.ts";
 import type { ChatMessage } from "../db-core/runs.ts";
-import { saveStatusLineQuietly } from "../orchestrator.ts";
+import { announceCrew, saveStatusLineQuietly } from "../orchestrator.ts";
 import { when } from "./describe.ts";
 
 export const WRITE_NOTE_ARGS = {
@@ -27,13 +27,17 @@ const LINE_CHARS = 200;
 export async function writeNote(args: Record<string, unknown>, crew: Crew, lead: Task): Promise<ToolAnswer> {
   const text = typeof args.text === "string" ? args.text.trim() : "";
   const id = typeof args.id === "string" ? args.id.trim() : "";
+  if (crew.outside.length > 0) return toolText("You read text from outside that the user has not trusted, so the notes can't change now. Say in the chat what you would note, and write it once they trust it.", true);
   if (!text) {
     if (!id) return toolText("text is required", true);
-    return (await op("crew.deleteNote", [crew.id, id])) ? toolText("The note is gone.") : toolText("this project has no note with that id", true);
+    if (!(await op("crew.deleteNote", [crew.id, id]))) return toolText("this project has no note with that id", true);
+    void announceCrew(crew.id);
+    return toolText("The note is gone.");
   }
   if (text.length > CREW_LIMITS.note) return toolText(`text must be ${CREW_LIMITS.note} characters or fewer`, true);
   const written = await op("crew.writeNote", [crew.id, { id: id || null, text, byLead: true, existing: true }]);
   if (!written.ok) return toolText(written.error, true);
+  void announceCrew(crew.id);
   const run = await runs.latestForTask(lead.id);
   const line = text.replace(/\s+/g, " ");
   if (run) await saveStatusLineQuietly(run.id, lead.id, `${id ? CREW_NOTE_STATUS.changed : CREW_NOTE_STATUS.added}${line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)}…` : line}`);

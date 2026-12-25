@@ -4,6 +4,7 @@ import { ProjectChat, type ProjectChatProps } from "@/components/kanban/RunPanel
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
+import { LeadHolds } from "./LeadHolds";
 import { ChatTasksProvider, type TaskCardWiring } from "./ChatTaskCard";
 import type { Crew } from "../../../shared/crew.ts";
 import type { Task } from "../../../shared/types.ts";
@@ -45,19 +46,20 @@ export function ProjectConversation({ crew, lead: listed, tasks, taskCards, onOp
 
   const noFolders = crew.folders.length === 0;
   const { name } = crew;
+  const runs = crew.autonomy === "run";
   const empty = useMemo(() => (
     <div className="flex flex-col items-center gap-2 px-6 py-16 text-center" data-testid="project-chat-empty">
       <MessagesSquare className="size-6 text-muted-foreground" aria-hidden />
       <p className="text-sm font-medium">Talk about {name}</p>
       <p className="max-w-md text-xs text-muted-foreground">
-        Say what you want done. The orchestrator reads the project's folders, prepares a task for each piece of work on the
-        right pipeline or Agent, and tells you how it goes. Nothing starts before you press Run.
+        Say what you want done. The orchestrator reads the project's folders, {runs ? "starts" : "prepares"} a task for each piece of work on
+        the right pipeline or Agent, and tells you how it goes. {runs ? "In Settings you can have it ask you first." : "Nothing starts before you press Run."}
       </p>
       {noFolders && (
         <Button size="sm" variant="outline" className="mt-2" onClick={onOpenSetup}>Add folders in Setup</Button>
       )}
     </div>
-  ), [name, noFolders, onOpenSetup]);
+  ), [name, runs, noFolders, onOpenSetup]);
 
   if (!lead) {
     return (
@@ -83,6 +85,7 @@ export function ProjectConversation({ crew, lead: listed, tasks, taskCards, onOp
   }
   return (
     <ChatTasksProvider tasks={tasks} wiring={taskCards}>
+      <LeadHolds crew={crew} />
       <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} {...shared} />
     </ChatTasksProvider>
   );

@@ -45,7 +45,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask emits column → running and run-sta
 
   const events: GlobalEvent[] = [];
   const unsub = subscribeGlobal((e) => {
-    if (e.kind !== "update" && e.kind !== "tasks-changed" && e.taskId === created.task.id) events.push(e);
+    if (e.kind !== "update" && e.kind !== "crew" && e.kind !== "tasks-changed" && e.taskId === created.task.id) events.push(e);
   });
 
   const res = await startTask(created.task.id);
@@ -203,7 +203,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans emits run-status → orphaned
 
   const events: GlobalEvent[] = [];
   const unsub = subscribeGlobal((e) => {
-    if (e.kind !== "update" && e.kind !== "tasks-changed" && e.taskId === taskId) events.push(e);
+    if (e.kind !== "update" && e.kind !== "crew" && e.kind !== "tasks-changed" && e.taskId === taskId) events.push(e);
   });
 
   // reconcileOrphans is async: boot awaits it, and it now awaits the OpenCode

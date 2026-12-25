@@ -10,7 +10,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { type Crew, leadRests } from "../../shared/crew.ts";
-import { projectNews, projectNewsMark } from "../../shared/crew-lead.ts";
+import { projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { GlobalEvent, Task } from "../../shared/types.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
@@ -19,6 +19,7 @@ import { type AnyRequest, listPendingForTask } from "../interactions.ts";
 import { isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal } from "../orchestrator.ts";
 import { listAllForTask } from "../queued-inputs.ts";
 import { answerText } from "./asks.ts";
+import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
 import { askers, clip, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS } from "./describe.ts";
 import { withLeadLock } from "./keyed-lock.ts";
 import { applyNext, needsNewSession, startSession } from "./session.ts";
@@ -115,6 +116,12 @@ export async function forgetTheOld(crewId: string): Promise<void> {
   if (news.length > 0) await op("crew.saveNews", [news, true]);
 }
 
+/** What there is to tell about a task was just said in the answer of a tool. */
+export async function alreadyKnown(taskId: string): Promise<void> {
+  const task = await tasks.get(taskId);
+  if (task) await op("crew.saveNews", [await newsOf(task), true]);
+}
+
 /** The user wrote: what could not be sent may be tried again. */
 export function tryAgain(crewId: string): void {
   stuck.delete(crewId);
@@ -123,8 +130,15 @@ export function tryAgain(crewId: string): void {
 const RUN_ENDED: Record<string, string> = { succeeded: "has finished", failed: "failed", cancelled: "was stopped", orphaned: "was interrupted" };
 const PIPELINE_ENDED = { done: "has finished", blocked: "is blocked", cancelled: "was stopped" } as const;
 
+interface Told {
+  headline: string;
+  details: string;
+  /** The task whose words the details quote, when they count as text from outside. */
+  outside?: Task;
+}
+
 /** One event in words: a line, and the details for the agent. Null when it is over and needs no telling. */
-async function describe(news: CrewNews, nonce: string, lead: Task): Promise<{ headline: string; details: string } | null> {
+async function describe(news: CrewNews, nonce: string, lead: Task): Promise<Told | null> {
   if (news.kind === "answer") {
     const { questions, answer } = news.payload;
     if ("skipped" in answer) return { headline: "The user skipped your question.", details: `The question the user skipped:\n${questions.map((q) => q.question).join("\n")}` };
@@ -149,6 +163,7 @@ async function describe(news: CrewNews, nonce: string, lead: Task): Promise<{ he
   const say = (what: string, facts: object) => ({
     headline: `Task "${inlineText(task.title, nonce)}" ${what}.`,
     details: `${inlineText(task.title, nonce)} (${task.id}):\n${fenceUntrusted("task", nonce, facts)}`,
+    ...(worksOnOutside(task) ? { outside: task } : {}),
   });
   switch (news.kind) {
     case "run-ended": {
@@ -179,13 +194,15 @@ async function describe(news: CrewNews, nonce: string, lead: Task): Promise<{ he
 
 async function compose(batch: string, crew: Crew, lead: Task, news: CrewNews[]): Promise<{ text: string; ids: number[]; over: number[] }> {
   const nonce = randomHandoffNonce();
-  const told: { id: number; headline: string; details: string }[] = [];
+  const told: ({ id: number } & Told)[] = [];
   const over: number[] = [];
   for (const n of news) {
     const words = await describe(n, nonce, lead);
     if (words) told.push({ id: n.id, ...words });
     else over.push(n.id);
   }
+  // Before the message goes out, so that nothing it brings about slips through.
+  const waits = await noteOutside(crew.id, told.flatMap((t) => (t.outside ? [reportOf(t.outside)] : [])));
   const automatic = "This message was sent to you automatically: the user did not write it. ";
   if (news.every((n) => n.kind === "no-tools" || n.kind === "tool-answers")) {
     const body = [automatic, ...told.map((t) => t.details), "Go on with what you were doing for the user."].join("\n\n");
@@ -198,6 +215,7 @@ async function compose(batch: string, crew: Crew, lead: Task, news: CrewNews[]):
     ...told.map((t) => t.details),
     open.length === 0 ? "No task of the project is open now." : `The open tasks now${open.length > MAX_LISTED ? `, the ${MAX_LISTED} that changed last of ${open.length}` : ""}:`,
     ...open.slice(0, MAX_LISTED).map((t) => headLines(t, nonce).join("\n")),
+    ...(waits ? [OUTSIDE_WAITS] : []),
     "Go on with what follows from this. Tell the user what they have to know or decide, in a few sentences. If that is nothing, say so in one.",
   ].join("\n\n");
   return { text: projectNews(batch, told.map((t) => t.headline), body), ids: told.map((t) => t.id), over };
@@ -236,7 +254,7 @@ async function tell(crewId: string): Promise<void> {
     news = await crews.owedNews(crewId);
   }
   if (news.length === 0) return void (crew.leadNext === null && owing.delete(crewId));
-  if (leadRests(crew) || launchesFrozen() || stuck.has(crewId)) return;
+  if (leadRests(crew) || crew.pausedAt !== null || launchesFrozen() || stuck.has(crewId)) return;
   const last = await runs.latestForTask(lead.id);
   // A turn the user stopped stays stopped until they write.
   if (!last || last.status === "cancelled" || (await isTaskRunLive(lead.id))) return;

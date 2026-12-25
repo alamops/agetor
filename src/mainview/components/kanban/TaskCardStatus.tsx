@@ -1,10 +1,11 @@
-import { Bot, CircleAlert, Hourglass, ListTodo, Paperclip, PauseCircle, Terminal } from "lucide-react";
+import { Bot, CircleAlert, Hourglass, ListTodo, Paperclip, PauseCircle, ShieldAlert, Terminal } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCountdown, fxPausedBadgeText, fxPausedBadgeTitle } from "@/lib/fx-auto-resume";
 import { activeCooldown, resolvedTaskModel, stackBadgeStateFor } from "@/lib/stack-badge";
 import type { HarnessLimitState, HarnessStack, Task } from "../../../shared/types.ts";
 import { asAgentKind, modelDisplayName } from "../../../shared/model-display.ts";
 import { isTaskFxPaused } from "../../../shared/fx-recovery.ts";
+import { HELD_TEXT, heldFor } from "../../../shared/crew-lead.ts";
 import { sentFileBasename } from "../../../shared/sent-files.ts";
 import { AgentIcon } from "./AgentIcon";
 import { CardChip, CardStat } from "./CardChip";
@@ -70,6 +71,7 @@ export function TaskCardStatus({ task, stacks, limitStates, queuePlace = null }:
   // resolves to; an account-wide row always counts.
   const cooldown = activeCooldown(limitStates, task.agent, resolvedTaskModel(task, stacks), Date.now());
   const subagents = task.runningSubagents ?? 0;
+  const held = heldFor(task);
   const todo = task.todoProgress && task.todoProgress.total > 0 ? task.todoProgress : null;
   const sent = task.sentFiles && task.sentFiles.length > 0 ? task.sentFiles : null;
   return (
@@ -115,6 +117,12 @@ export function TaskCardStatus({ task, stacks, limitStates, queuePlace = null }:
         <CardChip tone="neutral" data-testid="task-card-waiting" title="Its project runs as many tasks at once as it may. This one starts by itself when a place is free.">
           <Hourglass className="size-3 shrink-0" aria-hidden />
           <span className="truncate">{queuePlace === null ? "Waiting in line" : `Waiting · #${queuePlace} in line`}</span>
+        </CardChip>
+      )}
+      {held && (
+        <CardChip tone="warning" data-testid="task-card-held" title={`Press Run to start it: ${HELD_TEXT[held]}.`}>
+          <ShieldAlert className="size-3 shrink-0" aria-hidden />
+          <span className="truncate">Waits for your OK</span>
         </CardChip>
       )}
       {task.crewStartError && (

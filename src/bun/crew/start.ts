@@ -1,16 +1,19 @@
 /**
  * `start_task`: how the orchestrator of a project prepares work
- * (docs/architecture/crew-lead.md#starting-tasks). The task waits in Backlog
- * for the user to run it, so nothing an orchestrator reads can start work.
+ * (docs/architecture/crew-lead.md#starting-tasks). In a project that starts
+ * tasks by itself the task starts, unless something holds it (`autonomy.ts`);
+ * otherwise it waits in Backlog for the user.
  */
 import { type Crew, leadRests } from "../../shared/crew.ts";
 import { crewFileScopes, crewTaskStatus, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
-import type { Task, TaskRepositoryInput } from "../../shared/types.ts";
+import type { CrewHold, Task, TaskRepositoryInput } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
-import { runs, tasks } from "../db-async.ts";
+import { crews, op, runs, tasks } from "../db-async.ts";
 import { archiveTask, createTask, saveStatusLineQuietly } from "../orchestrator.ts";
 import { freshBase, repoRoot } from "../worktree.ts";
-import { keyedLock } from "./keyed-lock.ts";
+import { startByItself } from "./autonomy.ts";
+import { withStartLock } from "./keyed-lock.ts";
+import { alreadyKnown } from "./news.ts";
 
 export const START_TASK_ARGS = {
   type: "object",
@@ -51,8 +54,8 @@ export const START_TASK_ARGS = {
   required: ["key", "title", "brief", "reason", "repositories"],
 };
 
-/** Two calls with one key, at the same time, make one task. */
-const withStartLock = keyedLock();
+/** How long an answer waits for a start. The start goes on, and one that fails later is told as news. */
+const START_ANSWER_MS = 10_000;
 
 const refuse = (text: string): ToolAnswer => toolText(text, true);
 
@@ -105,13 +108,37 @@ export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "not
   ].join("\n\n");
 }
 
-const made = (task: Task, notes: string[]): ToolAnswer => toolText([
-  `The task is prepared: id ${task.id}. It waits in Backlog, and only the user can start it, with Run on its card in this chat or in the Tasks panel. You are told when it has finished or needs something.`,
-  ...notes,
-].join("\n"));
+const RUN = "It waits in Backlog until the user presses Run on its card, in this chat or in the Tasks panel.";
+
+/** `HELD_TEXT`, said to the orchestrator. */
+const HELD: Record<CrewHold, string> = {
+  outside: "you read text from outside that the user has not trusted",
+  starts: "you started as many tasks as this project allows without a message from the user",
+  quota: "the account has only the quota left that this project keeps free",
+};
+
+/** Start a task if it may, and say what became of it. */
+async function made(crew: Crew, task: Task, notes: string[]): Promise<ToolAnswer> {
+  const answer = (says: string, failed = false) => toolText([`${says} Its id is ${task.id}.`, ...notes, "You are told when it has finished or needs something."].join("\n"), failed);
+  const result = await startByItself(crew, task);
+  if ("verdict" in result) {
+    if (result.verdict === "user") return answer(`The task is prepared. ${RUN}`);
+    if (result.verdict === "paused") return answer("The task is prepared, but the user stopped everything in this project. Start nothing until they write to you.");
+    return answer(`The task is prepared, but it did not start: ${HELD[result.verdict]}. ${RUN}`);
+  }
+  const soon = await Promise.race([result.started, new Promise<null>((resolve) => setTimeout(resolve, START_ANSWER_MS, null))]);
+  if (soon === null) return answer("The task is starting.");
+  if ("queued" in soon) return answer(`The task waits for a free place in the project, number ${soon.position} in line, and starts by itself.`);
+  if (!("error" in soon)) return answer("The task has started.");
+  await alreadyKnown(task.id);
+  return answer(`The task is made, but it could not be started: ${soon.error}`, true);
+}
 
 export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: Task): Promise<ToolAnswer> {
   return withStartLock(crew.id, async () => {
+    // What the user changed while this call waited for its turn counts.
+    crew = (await crews.get(crew.id)) ?? crew;
+    if (crew.pausedAt !== null) return refuse("the user stopped everything in this project: start nothing until they write to you");
     if (leadRests(crew)) return refuse(crew.archivedAt !== null ? "this project is archived" : "the user turned the orchestrator of this project off");
     const texts: Record<"key" | "title" | "brief" | "reason", string> = { key: "", title: "", brief: "", reason: "" };
     for (const name of ["key", "title", "brief", "reason"] as const) {
@@ -120,7 +147,7 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
       texts[name] = got.value;
     }
     const before = await tasks.byCrewStartKey(crew.id, texts.key);
-    if (before) return isPrepared(before) ? made(before, ["It was there already: this key made it before."]) : refuse(`the key "${texts.key}" made the task "${before.title}" (${before.id}) before; take another key for other work`);
+    if (before) return isPrepared(before) ? made(crew, before, ["It was there already: this key made it before."]) : refuse(`the key "${texts.key}" made the task "${before.title}" (${before.id}) before; take another key for other work`);
 
     const folders = namedFolders(args.repositories, crew);
     if ("error" in folders) return refuse(folders.error);
@@ -149,7 +176,15 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
 
     const result = await createTask(
       { title: texts.title, prompt: taskPrompt(texts.brief, crew, skills), column: "backlog", crewId: crew.id, repositories, ...worker.value, ...(issue ? { issueUrl: issue } : {}) },
-      { fromLead: { key: texts.key, reason: texts.reason } },
+      {
+        fromLead: {
+          key: texts.key,
+          reason: texts.reason,
+          outside: crew.outside.length > 0,
+          // An issue it names and never read is one the task will read.
+          outsideTask: crew.outside.length > 0 || (issue !== "" && !(await op("crew.trusted", [crew.id, issue]))),
+        },
+      },
     );
     if ("error" in result) return refuse(result.error);
     if (replaced) {
@@ -158,6 +193,6 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
     }
     const run = await runs.latestForTask(lead.id);
     if (run) await saveStatusLineQuietly(run.id, lead.id, crewTaskStatus({ taskId: result.task.id, title: result.task.title }));
-    return made(result.task, notes);
+    return made(crew, result.task, notes);
   });
 }

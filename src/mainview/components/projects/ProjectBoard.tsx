@@ -31,6 +31,7 @@ import { useFindTasks } from "@/lib/use-find-tasks";
 import { cn } from "@/lib/utils";
 import { COLUMNS, type ColumnId, type Task } from "../../../shared/types.ts";
 import type { TaskCardWiring } from "./ChatTaskCard";
+import { StopAll } from "./StopAll";
 
 export interface ProjectBoardProps extends TaskCardWiring {
   /** The project; null for the tasks without one. */
@@ -133,6 +134,7 @@ export function ProjectBoard(props: ProjectBoardProps) {
           <span data-testid="tasks-count" className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
             {filtersActive ? `${shown.length} of ${total}` : `${total} ${total === 1 ? "task" : "tasks"}`}
           </span>
+          {crewId && <StopAll crewId={crewId} tasks={tasks} />}
           {onNewTask && (
             <Button size="sm" variant="outline" data-testid="tasks-new" onClick={onNewTask}>
               <Plus className="size-3.5" /> New task

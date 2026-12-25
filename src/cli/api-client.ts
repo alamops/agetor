@@ -1104,6 +1104,10 @@ export class AgetorClient {
   chooseCrewLead(id: string, choice: { agent?: string; model?: string; effort?: string }): Promise<Task> {
     return this.req("POST", `/crews/${encodeURIComponent(id)}/lead`, choice);
   }
+  /** `POST /crews/:id/stop`: end every task of a project; its orchestrator rests until somebody writes to it. */
+  stopCrew(id: string): Promise<{ stopped: number }> {
+    return this.req("POST", `/crews/${encodeURIComponent(id)}/stop`);
+  }
   /** `POST /crews/:id/messages`: to the project's orchestrator, which the first message makes (docs/architecture/crew-lead.md).
    *  `pending` and `unresolvedRefs` mean what they do for `sendInput`. */
   sendCrewMessage(id: string, text: string): Promise<{ taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }> {

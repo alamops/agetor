@@ -1035,6 +1035,11 @@ export const api = {
   /** The project's orchestrator, made now when it has none, with `choice` applied while it has never run. */
   openCrewLead: (id: string, choice: { agent?: string; model?: string; effort?: string | null } = {}) =>
     j<Task>(`/crews/${encodeURIComponent(id)}/lead`, { method: "POST", body: JSON.stringify(choice) }),
+  /** Stop all: end every task of a project; its orchestrator rests until the user writes to it. */
+  stopCrew: (id: string) => j<{ stopped: number }>(`/crews/${encodeURIComponent(id)}/stop`, { method: "POST" }, { retry: false }),
+  /** Trust texts from outside that the project's orchestrator read (`Crew.outside`). */
+  trustCrewOutside: (id: string, ids: string[]) =>
+    j<Crew>(`/crews/${encodeURIComponent(id)}/trust`, { method: "POST", body: JSON.stringify({ ids }) }, { retry: false }),
   /** A message to the project's orchestrator. Never retried: a replay would send it twice. */
   sendCrewMessage: (id: string, text: string, opts: { typed?: boolean } = {}) =>
     j<{ ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }>(

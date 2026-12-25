@@ -24,9 +24,9 @@ An issue number in the chat becomes an open pull request with green checks and a
 Each goes into `v2` and works by itself.
 
 1. **The switch and the board.** `crews.lead_off`, the board with its drag, keyboard and scroll position from 1.x, the setting for new projects, the command line.
-2. **Run.** Propose or Run for each project, the rule for text from outside, the other limits, the count of runs since the user last wrote, and Stop all.
-3. **It manages tasks.** Tools that write to a task, stop it, run a blocked step again and decide a review that was handed over, a finished pipeline that is entered again for a follow-up, and human steps in the chat.
-4. **Pipelines of its own.** Steps composed for one task, their card in the chat, and Save as pipeline.
+2. **Run.** Propose or Run for each project, the rule for text from outside, the limits on tasks started and on quota, the count of tasks started since the user last wrote, and Stop all.
+3. **It manages tasks.** The limit on how often it tries a task again. Tools that write to a task, stop it, run a blocked step again and decide a review that was handed over, a finished pipeline that is entered again for a follow-up, and human steps in the chat.
+4. **Pipelines of its own.** The limit on Agents in one task. Steps composed for one task, their card in the chat, and Save as pipeline.
 5. **Git.** Actions with permissions for the orchestrator and its tasks, the check of an author, and the cards that ask before something is posted.
 6. **Following.** A task hears about its pull requests and its issue until they are merged or closed, on GitHub, GitLab and Bitbucket.
 

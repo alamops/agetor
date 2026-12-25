@@ -38,14 +38,14 @@ export function ChatTasksProvider({ tasks, wiring, children }: { tasks: Task[]; 
   return <ChatTasksContext.Provider value={value}>{children}</ChatTasksContext.Provider>;
 }
 
-/** A task the orchestrator prepared, where it did: the card of the Tasks panel,
+/** A task the orchestrator made, where it did: the card of the Tasks panel,
  *  live, and why it is a task of its own. */
 export function ChatTaskCard({ notice }: { notice: CrewTaskNotice }) {
   const chat = useContext(ChatTasksContext);
   const task = chat?.byId.get(notice.taskId);
   if (!chat || !task) {
     // Archived, deleted, or so new that the list doesn't have it yet.
-    return <p data-testid="chat-task-gone" className="py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Prepared the task “{notice.title}”</p>;
+    return <p data-testid="chat-task-gone" className="py-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Made the task “{notice.title}”</p>;
   }
   const { selectedTaskId, menuTaskId, ...wiring } = chat.wiring;
   return (

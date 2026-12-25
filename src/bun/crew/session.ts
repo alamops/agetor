@@ -9,6 +9,7 @@ import { CREW_LEAD_STATUS } from "../../shared/crew-lead.ts";
 import { DEFAULT_MODEL, type Task } from "../../shared/types.ts";
 import { harnesses, op, runs, tasks } from "../db-async.ts";
 import {
+  announceCrew,
   defaultEffortFor,
   isTaskRunLive,
   moveIdleTask,
@@ -58,6 +59,11 @@ async function picked(current: CrewLeadPick, choice: LeadChoice): Promise<CrewLe
   return { agent, model, effort };
 }
 
+async function waitsToLead(crewId: string, next: CrewLeadPick | null): Promise<void> {
+  await op("crew.setLeadNext", [crewId, next]);
+  void announceCrew(crewId);
+}
+
 /** Give an orchestrator with nothing at work another harness. False when it took up work meanwhile. */
 async function move(lead: Task, next: CrewLeadPick): Promise<boolean> {
   if (!(await moveIdleTask(lead, { ...next, speed: "off" }))) return false;
@@ -80,11 +86,11 @@ export async function applyChoice(crew: Crew, lead: Task, choice: LeadChoice): P
   if (next.agent !== lead.agent) {
     const problem = await cannotLead(next.agent);
     if (problem) return problem;
-    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) await op("crew.setLeadNext", [crew.id, next]);
-    else if (crew.leadNext) await op("crew.setLeadNext", [crew.id, null]);
+    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) await waitsToLead(crew.id, next);
+    else if (crew.leadNext) await waitsToLead(crew.id, null);
     return null;
   }
-  if (crew.leadNext) await op("crew.setLeadNext", [crew.id, null]);
+  if (crew.leadNext) await waitsToLead(crew.id, null);
   if (next.model === lead.model && next.effort === lead.effort) return null;
   const after = await tasks.update(lead.id, { model: next.model, effort: next.effort });
   if (after) await reconcileTaskSession(lead.id, lead, after);
@@ -98,7 +104,7 @@ export async function applyNext(crew: Crew, lead: Task): Promise<boolean> {
   if (await isTaskRunLive(lead.id)) return false;
   // One that was deleted or can't lead any more: the old one stays.
   if (next.agent !== lead.agent && (await cannotLead(next.agent)) === null && !(await move(lead, next))) return false;
-  await op("crew.setLeadNext", [crew.id, null]);
+  await waitsToLead(crew.id, null);
   return true;
 }
 

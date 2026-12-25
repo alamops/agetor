@@ -249,7 +249,7 @@ import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@
 import { SpeedPicker } from "./SpeedPicker";
 import { refreshCrews } from "@/lib/crews";
 import type { Crew } from "../../../shared/crew.ts";
-import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
+import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, HELD_TEXT, heldFor, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
@@ -1189,6 +1189,15 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
         <span role="status" className="shrink-0 text-xs text-muted-foreground">{waits ? "after this turn" : ""}</span>
       </div>
       <div className="ml-auto flex items-center gap-1.5">
+        {crew.leadStarts > 0 && (
+          <span
+            data-testid="lead-starts"
+            className={cn("whitespace-nowrap text-xs tabular-nums", crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "text-warning" : "text-muted-foreground")}
+            title="Tasks the orchestrator started since you last wrote to it"
+          >
+            {crew.leadStarts}{crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`} started
+          </span>
+        )}
         {says && <TaskStatusPill status={status} todo={null} />}
         {onStop && (
           <Button size="sm" variant="outline" className="h-7 gap-1.5 text-danger hover:text-danger" onClick={onStop} data-testid="lead-stop">
@@ -3353,6 +3362,7 @@ function RunPanelBody({
   // take a message until its history has finished importing — the server
   // refuses the send (`OpenCode history is still importing` for OpenCode).
   const importedSession = importedSessionOf(task);
+  const held = heldFor(task);
   // An orchestrator takes a message at any time, the first one included.
   const canReach = !!resumableRunId || (chat !== null && !archived);
   const canSend = canReach && (!importedSession || importedSession.status === "ready");
@@ -5822,6 +5832,11 @@ function RunPanelBody({
                 </button>
               );
             })}
+          </div>
+        )}
+        {held && (
+          <div className="mt-1 text-xs text-warning" data-testid="task-panel-held">
+            It waits for you to press Run: {HELD_TEXT[held]}.
           </div>
         )}
         {task.crewStartError && (

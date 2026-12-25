@@ -5,7 +5,7 @@
  */
 import type { CrewFolder } from "./crew.ts";
 import { uniqueRepoSlugs } from "./multi-repo.ts";
-import type { AgentKind, Task } from "./types.ts";
+import type { AgentKind, CrewHold, Task } from "./types.ts";
 
 /** The MCP server the orchestrator's tools come from. */
 export const LEAD_MCP_SERVER_NAME = "project_tools";
@@ -27,7 +27,7 @@ export const LEAD_TOOLS = {
     name: "start_task",
     description:
       "Prepare a task for a piece of work: an agent, or a pipeline of agents, in a checkout of its own. "
-      + "It waits in Backlog until the user presses Run, and you are told when it has finished or needs something. "
+      + "The answer says whether it has started or waits for the user, and you are told when it has finished or needs something. "
       + "Name what it runs on: one of the project's pipelines, or one of its Agents.",
   },
   askUser: {
@@ -68,6 +68,19 @@ export const LEAD_TOOLS = {
 /** Whether a task is still what the orchestrator prepared: nobody started it. */
 export const isPrepared = (task: Task): boolean =>
   task.crewReason != null && task.column === "backlog" && task.runId === null && !task.pipelineRun?.startedAt && task.archivedAt == null;
+
+/** Why such a task waits for the user although the project starts tasks by itself; null when nothing holds it. */
+export const heldFor = (task: Task): CrewHold | null => (isPrepared(task) ? (task.crewHeld ?? null) : null);
+
+/** The user can start it in the app alone: a command line an agent can run never gives this OK. */
+export const HELD_TEXT: Record<CrewHold, string> = {
+  outside: "the orchestrator had read text from outside that you have not trusted",
+  starts: "the orchestrator has started as many tasks as this project allows without a message from you",
+  quota: "the account has only the quota left that this project keeps free",
+};
+
+/** Whether what a task writes counts as text from outside: it worked on some, or on an issue the user chose. */
+export const worksOnOutside = (task: Task): boolean => task.crewOutside ?? (task.issueUrl != null && task.crewReason == null);
 
 /** How a notification or a toast names an orchestrator, whose task has the project's name as its title. */
 export const LEAD_SUBTITLE = "Orchestrator";

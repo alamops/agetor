@@ -895,6 +895,8 @@ function describeGlobalEvent(event: GlobalEvent): string {
       return `harness-swap:${event.from}->${event.to}`;
     case "tasks-changed":
       return `tasks-changed:${event.cursor}`;
+    case "crew":
+      return `crew:${event.crewId}`;
     default:
       return assertNever(event);
   }

@@ -11,6 +11,7 @@ import { coolingText, limitRowsForModel } from "../stack-display.ts";
 import { escapeControlChars, escapeFreeText, truncateText } from "../../shared/terminal-text.ts";
 import { asAgentKind, modelDisplayName } from "../../shared/model-display.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
+import { HELD_TEXT, heldFor } from "../../shared/crew-lead.ts";
 import { colorRunStatus } from "./pipeline.ts";
 import { profileHarnessContext, type ProfileHarnessContext } from "./agent-profile.ts";
 
@@ -117,6 +118,8 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
     const crew = await client.getCrew(task.crewId).catch(() => null);
     const waiting = task.crewQueuedAt ? c.yellow("  waiting for a free place") : "";
     out(`  ${label("project")} ${escapeControlChars(crew?.name ?? task.crewId)}${waiting}`);
+    const held = heldFor(task);
+    if (held) out(c.yellow(`    waits for you to start it in the app: ${HELD_TEXT[held]}`));
     if (task.crewStartError) out(c.yellow(`    ⚠ didn't start: ${escapeFreeText(task.crewStartError)}`));
   }
   out(`  ${label("workdir")} ${c.dim(escapeControlChars(task.workdir))}`);

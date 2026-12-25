@@ -13,6 +13,7 @@ import { type ToolAnswer, toolText } from "../agent-mcp.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
 import type { CrewAsk, CrewAskAnswer } from "../db-core/crews.ts";
 import { type AskQuestion, registerAskQuestions, resolveAskQuestions } from "../interactions.ts";
+import { announceCrew } from "../orchestrator.ts";
 import { tellSoon } from "./news.ts";
 
 export const ASK_USER_ARGS = {
@@ -117,7 +118,10 @@ export async function closeQuestion(args: Record<string, unknown>, crew: Crew): 
 export async function answerCrewAsk(id: string, answer: CrewAskAnswer): Promise<CrewAsk | null> {
   const ask = await op("crew.closeAsk", [id, answer]);
   resolveAskQuestions(id);
-  if (ask) tellSoon(ask.crewId);
+  if (!ask) return ask;
+  // After a Stop all, an answer is a word from the user too.
+  if (await op("crew.userWrote", [ask.crewId, false])) void announceCrew(ask.crewId);
+  tellSoon(ask.crewId);
   return ask;
 }
 

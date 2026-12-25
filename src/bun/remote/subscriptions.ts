@@ -36,6 +36,8 @@ export const GLOBAL_EVENT_FORWARD = {
   "fx-auto-resume": true,
   // `update` carries a whole task row for the webview's board; the phone reads the delta (`GET /tasks?delta=1`) instead.
   update: false,
+  // The phone has no project screen.
+  crew: false,
 } as const satisfies Record<GlobalEvent["kind"], boolean>;
 
 export interface SubscriptionDeps {

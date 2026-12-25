@@ -20,6 +20,7 @@ import { useFindTasks } from "@/lib/use-find-tasks";
 import { cn } from "@/lib/utils";
 import { COLUMNS, type ColumnId, type Task } from "../../../shared/types.ts";
 import type { TaskCardWiring } from "./ChatTaskCard";
+import { StopAll } from "./StopAll";
 import { PanelEdgeToggle } from "./PanelEdgeToggle";
 
 interface Props extends TaskCardWiring {
@@ -171,6 +172,7 @@ export function ProjectTasks(props: Props) {
             <span data-testid="tasks-count" className="text-xs tabular-nums text-muted-foreground">
               {filtersActive ? `${shown.length} of ${total}` : `${total} ${total === 1 ? "task" : "tasks"}`}
             </span>
+            {crewId && <StopAll crewId={crewId} tasks={tasks} />}
             <Button
               size="icon"
               variant={searching || filtersActive ? "secondary" : "ghost"}

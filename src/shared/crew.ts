@@ -16,6 +16,7 @@ export const CREW_LIMITS = {
   path: 4_096,
   base: 250,
   maxParallel: 100,
+  maxStarts: 1_000,
   notes: 100,
   note: 2_000,
   /** All notes of a project together: every task it prepares gets them. */
@@ -56,6 +57,21 @@ export interface CrewNote {
   updatedAt: number;
 }
 
+/** `propose`: the user starts every task its orchestrator prepares. `run`: they start by themselves. */
+export const CREW_AUTONOMY = ["run", "propose"] as const;
+export type CrewAutonomy = (typeof CREW_AUTONOMY)[number];
+
+/** A text its orchestrator read that the user has not trusted yet (crew-lead.md, "Text from outside"). */
+export interface CrewOutside {
+  id: string;
+  /** What it is, for the user: `Issue 12 of acme/shop`. */
+  label: string;
+  /** Where to read it; null for what a task wrote. */
+  url: string | null;
+  /** The task that wrote it; null for a text on a Git host. */
+  taskId: string | null;
+}
+
 /** Which harness leads a project, with which model and effort. */
 export interface CrewLeadPick {
   agent: string;
@@ -79,6 +95,17 @@ export interface Crew {
   maxParallel: number | null;
   /** Its orchestrator is off, and its tasks are on a board. */
   leadOff: boolean;
+  autonomy: CrewAutonomy;
+  /** How many tasks its orchestrator may start before the user writes again; null: no limit. */
+  maxStarts: number | null;
+  /** Percent of an account's quota that tasks it starts leave alone; null: none. */
+  quotaReserve: number | null;
+  /** How many tasks its orchestrator started since the user last wrote to it. */
+  leadStarts: number;
+  /** When the user stopped everything. Its orchestrator then rests until they write to it. */
+  pausedAt: number | null;
+  /** While there is one, what its orchestrator starts waits for the user. Oldest first. */
+  outside: CrewOutside[];
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -96,6 +123,11 @@ export interface CrewInput {
   maxParallel?: number | null;
   /** Left out for a new project: what Settings says (`NEW_PROJECT_LEAD_PREF`). */
   leadOff?: boolean;
+  /** Left out for a new project: `run`. Only the app may go from `propose` to `run`. */
+  autonomy?: CrewAutonomy;
+  /** Only the app may set these two. */
+  maxStarts?: number | null;
+  quotaReserve?: number | null;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
@@ -113,11 +145,18 @@ export interface ParsedCrewPatch {
   agents?: CrewAgent[];
   maxParallel?: number | null;
   leadOff?: boolean;
+  autonomy?: CrewAutonomy;
+  maxStarts?: number | null;
+  quotaReserve?: number | null;
   archived?: boolean;
 }
 
 /** The preference that says whether a new project starts with its orchestrator: "off", or anything else for on. */
 export const NEW_PROJECT_LEAD_PREF = "newProjectOrchestrator";
+
+/** Whether a body sets a limit, which only the app may. */
+export const setsCrewLimit = (patch: ParsedCrewPatch): boolean =>
+  patch.maxParallel !== undefined || patch.maxStarts !== undefined || patch.quotaReserve !== undefined;
 
 /** Nobody can talk to its orchestrator now, and it is told nothing. What was said, asked and owed is kept. */
 export const leadRests = (crew: Pick<Crew, "archivedAt" | "leadOff">): boolean => crew.archivedAt !== null || crew.leadOff;
@@ -243,13 +282,16 @@ export function parseCrewNote(id: string, raw: unknown): Parsed<{ id: string; te
   return text.value ? { value: { id, text: text.value } } : { error: "text required" };
 }
 
-function parseMaxParallel(raw: unknown): Parsed<number | null> {
+const parseLimit = (what: string, max: number) => (raw: unknown): Parsed<number | null> => {
   if (raw === null) return { value: null };
-  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > CREW_LIMITS.maxParallel) {
-    return { error: `maxParallel must be a whole number from 1 to ${CREW_LIMITS.maxParallel}, or null for no limit` };
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > max) {
+    return { error: `${what} must be a whole number from 1 to ${max}, or null for no limit` };
   }
   return { value: raw };
-}
+};
+
+const parseAutonomy = (raw: unknown): Parsed<CrewAutonomy> =>
+  CREW_AUTONOMY.some((a) => a === raw) ? { value: raw as CrewAutonomy } : { error: `autonomy must be one of: ${CREW_AUTONOMY.join(", ")}` };
 
 /**
  * Check a `PATCH /crews/:id` body. Only the shape: that a folder, a pipeline
@@ -273,8 +315,11 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("skills", (v) => parseList(v, "skills", parseSkill, (s) => s)) ??
     take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
-    take("maxParallel", parseMaxParallel) ??
+    take("maxParallel", parseLimit("maxParallel", CREW_LIMITS.maxParallel)) ??
     take("leadOff", parseFlag("leadOff")) ??
+    take("autonomy", parseAutonomy) ??
+    take("maxStarts", parseLimit("maxStarts", CREW_LIMITS.maxStarts)) ??
+    take("quotaReserve", parseLimit("quotaReserve", 99)) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };
 }
