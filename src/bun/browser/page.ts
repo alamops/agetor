@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { BrowserAsk, BrowserClientMessage, BrowserPicked, BrowserProblem, BrowserRect, BrowserSpot } from "../../shared/browser.ts";
 import { browserUrl } from "../../shared/browser.ts";
+import type { PageSpot } from "../../shared/page-comment.ts";
 import type { Chrome, ChromePage } from "./chrome.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
@@ -536,13 +537,16 @@ export class LivePage {
 
   // ── pointing at something, to comment on it ──────────────────────────────
 
-  async #inPointer<T>(expression: string): Promise<T | null> {
-    const world = await (this.#pointer ??= (async () => {
+  #inWorld(): Promise<number> {
+    return (this.#pointer ??= (async () => {
       const { executionContextId } = await this.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: this.#mainFrame, worldName: PAGE_WORLD });
       await this.send("Runtime.evaluate", { expression: MAKE_POINTER, contextId: executionContextId });
       return executionContextId;
     })());
-    const { result } = await this.send<{ result: { value?: T } }>("Runtime.evaluate", { expression: `pointer.${expression}`, contextId: world, returnByValue: true });
+  }
+
+  async #inPointer<T>(expression: string): Promise<T | null> {
+    const { result } = await this.send<{ result: { value?: T } }>("Runtime.evaluate", { expression: `pointer.${expression}`, contextId: await this.#inWorld(), returnByValue: true });
     return result.value ?? null;
   }
 
@@ -556,23 +560,46 @@ export class LivePage {
     const got = await this.#inPointer<Described>(on && "width" in on ? `area(${JSON.stringify(inView(on, width, height))})` : `describe(${on ? `${Number(on.x)}, ${Number(on.y)}` : ""})`);
     if (!got) return null;
     const { rect, what, lines } = got;
-    const components = await this.#components().catch(() => []);
-    if (components.length) lines.splice(-1, 0, `Component: ${components.join(", in ")}`);
+    addComponents(lines, await this.#pointedNode().then((node) => (node === null ? [] : this.#components(node))).catch(() => []));
     return { rect, spot: { url, title, width, height, what, lines }, picture: await this.#pictureOf(rect).catch(() => null) };
   }
 
+  async #pointedNode(): Promise<number | null> {
+    const { result } = await this.send<{ result: { objectId?: string } }>("Runtime.evaluate", { expression: "pointer.element()", contextId: await this.#inWorld() });
+    if (!result.objectId) return null;
+    return (await this.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { objectId: result.objectId })).node.backendNodeId;
+  }
+
+  /** What an agent comments on, told as what the user points at is, with a line around it in the picture. Null: the whole page. */
+  async mark(node: number | null): Promise<{ spot: PageSpot; selector: string | null; png: string | null }> {
+    const { width, height } = this.view;
+    const { url, title } = this.state;
+    const spot = { url, title, width, height };
+    if (node === null) {
+      const all = { x: 0, y: 0, width, height };
+      return { spot: { ...spot, what: "the page", lines: [] }, selector: null, png: (await this.#pictureOf(all).catch(() => null))?.png ?? null };
+    }
+    await this.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(() => {});
+    const { object } = await this.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node, executionContextId: await this.#inWorld() });
+    const { result } = await this.send<{ result: { value: Described & { selector: string } } }>("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: "function () { return pointer.tell(this) }", returnByValue: true });
+    const { rect, what, lines, selector } = result.value;
+    addComponents(lines, await this.#components(node).catch(() => []));
+    return { spot: { ...spot, what, lines }, selector, png: (await this.#pictureOf(rect, true).catch(() => null))?.png ?? null };
+  }
+
+  /** Where the elements of these selectors are now. */
+  async rectsOf(selectors: string[]): Promise<(BrowserRect | null)[]> {
+    return (await this.#inPointer<(BrowserRect | null)[]>(`rects(${JSON.stringify(selectors)})`)) ?? selectors.map(() => null);
+  }
+
   /** The names are on the element as the page's own scripts see it. */
-  async #components(): Promise<string[]> {
-    const world = await this.#pointer!;
-    const { result } = await this.send<{ result: { objectId?: string } }>("Runtime.evaluate", { expression: "pointer.element()", contextId: world });
-    if (!result.objectId) return [];
-    const { node } = await this.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { objectId: result.objectId });
-    const { object } = await this.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node.backendNodeId });
+  async #components(node: number): Promise<string[]> {
+    const { object } = await this.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node });
     const { result: names } = await this.send<{ result: { value?: unknown } }>("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: COMPONENTS_OF, returnByValue: true });
     return Array.isArray(names.value) ? names.value.filter((n): n is string => typeof n === "string").map((n) => n.slice(0, 200)) : [];
   }
 
-  async #pictureOf(rect: BrowserRect): Promise<BrowserPicked["picture"]> {
+  async #pictureOf(rect: BrowserRect, framed = false): Promise<BrowserPicked["picture"]> {
     const { width, height, scale } = this.view;
     // With enough around it to see where it is.
     const [dx, dy] = [Math.max(40, (480 - rect.width) / 2), Math.max(40, (320 - rect.height) / 2)];
@@ -581,11 +608,13 @@ export class LivePage {
     this.#hiding = true;
     try {
       await this.#inPointer("hide(true)");
+      if (framed) await this.#inPointer(`frame(${JSON.stringify(rect)})`);
       const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
       const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format: "png", clip: { ...shows, x: shows.x + v.pageX, y: shows.y + v.pageY, scale: 1 } });
       return { png: data, shows };
     } finally {
       await this.#inPointer("hide(false)").catch(() => {});
+      if (framed) await this.#inPointer("frame(null)").catch(() => {});
       this.#hiding = false;
     }
   }
@@ -604,6 +633,10 @@ export class LivePage {
       await this.send("Runtime.evaluate", { expression: chooseExpression(index), contextId: this.#listWorld, userGesture: true });
     }
   }
+}
+
+function addComponents(lines: string[], names: string[]): void {
+  if (names.length) lines.splice(-1, 0, `Component: ${names.join(", in ")}`);
 }
 
 function inView(r: BrowserRect, width: number, height: number): BrowserRect {

@@ -138,6 +138,20 @@ export interface BrowserPicked {
   picture: { png: string; shows: BrowserRect } | null;
 }
 
+/** A comment an agent pinned on the page that is shown. */
+export interface BrowserPin {
+  id: string;
+  /** Its number among those of the task. */
+  n: number;
+  by: string;
+  /** What it is on, in a few words. */
+  what: string;
+  text: string;
+  /** The step that has it now. */
+  with: string | null;
+  rect: BrowserRect;
+}
+
 /** Shift, Ctrl, Alt and Cmd, as the browser counts them. */
 export const BROWSER_MODIFIER = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
 
@@ -175,6 +189,8 @@ export type BrowserClientMessage =
   | { t: "step"; to: "out" | "in" | "next" | "previous" }
   /** Describe what is there, what is in an area, or else what was last pointed at. */
   | { t: "pick"; on: { x: number; y: number } | BrowserRect | null }
+  /** Take a pinned comment away. */
+  | { t: "unpin"; id: string }
   | { t: "answer"; ask: string; choice?: number[]; accept?: boolean; text?: string; paths?: string[] };
 
 /** From the core to the panel. A picture comes as a binary message (`packBrowserFrame`). */
@@ -190,6 +206,8 @@ export type BrowserServerMessage =
   | { t: "pointed"; at: BrowserSpot | null }
   /** The answer to `pick`. Null when it is gone. */
   | { t: "picked"; picked: BrowserPicked | null }
+  /** The comments pinned on the shown page, where their elements are now. */
+  | { t: "pins"; pins: BrowserPin[] }
   /** What the shown page waits for, null when it no longer does. */
   | { t: "ask"; ask: BrowserAsk | null }
   /** Something the browser did not do, to say once. */

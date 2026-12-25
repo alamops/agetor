@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame,
+  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserPin, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame,
 } from "../../shared/browser.ts";
 import { browser as saved, op } from "../db-async.ts";
 import type { CdpEvent } from "./cdp.ts";
@@ -12,7 +12,8 @@ import type { Chrome, ChromePage } from "./chrome.ts";
 import { downloadBrowser, downloadState } from "./download.ts";
 import { needsDownload } from "./find.ts";
 import { Recorder } from "./recorder.ts";
-import { LivePage, type PageHooks, type PageView, setUpPage } from "./page.ts";
+import { LivePage, type PageHooks, type PageView, setUpPage, START_VIEW } from "./page.ts";
+import { commentsOnPage, type ShownComment, shownComments } from "./pins.ts";
 
 interface Tab {
   id: string;
@@ -47,6 +48,8 @@ interface Owner {
   tabs: Tab[];
   panels: Set<Panel>;
   saving: ReturnType<typeof setTimeout> | null;
+  /** What agents pinned on its pages, while a panel is open. */
+  comments: ShownComment[];
 }
 
 /** How a panel is spoken to. */
@@ -64,6 +67,7 @@ const byTarget = new Map<string, Tab>();
 /** A tab nobody looked at or used for this long gives its page back and keeps its address. */
 const ASLEEP_AFTER_MS = 60 * 60_000;
 const SAVE_MS = 500;
+const PINS_MS = 120;
 
 // ── the browser ─────────────────────────────────────────────────────────────
 
@@ -204,12 +208,16 @@ const hooksOf = (tab: Tab): PageHooks => ({
       tab.url = state.url;
       tab.title = state.title;
       save(tab.owner);
+      for (const p of tab.owner.panels) if (p.shown === tab) p.pins();
     }
     changed(tab.owner);
   },
   onFrame: (image, width, height) => {
     const bytes = (tab.picture = packBrowserFrame({ tab: tab.id, width, height, image }));
-    for (const p of tab.owner.panels) if (p.shown === tab) p.picture(bytes);
+    for (const p of tab.owner.panels) if (p.shown === tab) {
+      p.picture(bytes);
+      p.pins();
+    }
   },
   onCursor: (cursor) => tell(tab, { t: "cursor", cursor }),
   onAsk: () => tell(tab, { t: "ask", ask: tab.page?.ask ?? null }),
@@ -222,7 +230,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   let got = owners.get(key);
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
-      const o: Owner = { owner, tabs: [], panels: new Set(), saving: null };
+      const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, comments: [] };
       o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false }));
       loaded.add(o);
       return o;
@@ -312,6 +320,9 @@ export class Panel {
   #drawing = false;
   #next: Uint8Array<ArrayBuffer> | null = null;
   #telling = false;
+  #pinning: ReturnType<typeof setTimeout> | null = null;
+  /** The pins it was told last. */
+  #pinned = "[]";
 
   constructor(owner: Owner, line: PanelLine) {
     this.#owner = owner;
@@ -360,6 +371,32 @@ export class Panel {
     this.line.sendFrame(bytes);
   }
 
+  /** Where the comments on its page are now, soon and once for all that happens until then. */
+  pins(): void {
+    if (this.#owner.comments.length === 0 && this.#pinned === "[]") return;
+    this.#pinning ??= setTimeout(() => void this.#pins().finally(() => {
+      this.#pinning = null;
+    }), PINS_MS);
+  }
+
+  async #pins(): Promise<void> {
+    const tab = this.shown;
+    const page = tab?.page;
+    const here = page ? commentsOnPage(this.#owner.comments, page.state.url) : [];
+    const { width, height } = page?.view ?? START_VIEW;
+    const named = here.filter((c) => c.selector !== null);
+    const rects = named.length && !page!.isAsking ? await page!.rectsOf(named.map((c) => c.selector!)).catch(() => []) : [];
+    if (this.shown !== tab) return;
+    const pins = here.flatMap(({ id, n, by, text, place, selector, with: has }): BrowserPin[] => {
+      const rect = selector === null ? { x: 0, y: 0, width, height } : rects[named.findIndex((c) => c.id === id)];
+      return rect && rect.x < width && rect.y < height && rect.x + rect.width > 0 && rect.y + rect.height > 0 ? [{ id, n, by, what: place.what, text, with: has, rect }] : [];
+    });
+    const now = JSON.stringify(pins);
+    if (now === this.#pinned) return;
+    this.#pinned = now;
+    this.line.send({ t: "pins", pins });
+  }
+
   /** Bring a tab to the screen from here. The panel answers with its size. */
   bring(tab: Tab | null): void {
     this.#put(tab);
@@ -380,6 +417,7 @@ export class Panel {
     }
     if (!tab) return;
     this.line.send({ t: "ask", ask: tab.page?.ask ?? null });
+    this.pins();
     if (tab.picture) this.picture(tab.picture);
     const view = this.#view;
     if (view) wake(tab).then((page) => (this.shown === tab ? page.show(view) : undefined)).catch(() => {});
@@ -447,6 +485,10 @@ export class Panel {
       case "pick":
         this.#pointAt = null;
         return void (page?.pick(m.on) ?? Promise.resolve(null)).catch(() => null).then((picked) => this.line.send({ t: "picked", picked }));
+      case "unpin": {
+        const { owner } = this.#owner;
+        return done(owner.kind === "task" ? op("browser.unpinComment", [owner.id, m.id]).then(() => commentsChanged(owner.id)) : undefined);
+      }
       default:
         if (this.shown) this.shown.usedAt = Date.now();
         return done(page?.input(m));
@@ -472,6 +514,7 @@ export class Panel {
   }
 
   close(): void {
+    if (this.#pinning) clearTimeout(this.#pinning);
     this.#owner.panels.delete(this);
     this.#put(null);
   }
@@ -540,10 +583,21 @@ async function download(): Promise<void> {
 }
 
 export async function openPanel(owner: BrowserOwner, line: PanelLine): Promise<Panel> {
-  const [o, profiles, standard] = await Promise.all([ownerOf(owner), saved.profiles(), saved.standardOf(owner)]);
+  const [o, profiles, standard, comments] = await Promise.all([ownerOf(owner), saved.profiles(), saved.standardOf(owner), owner.kind === "task" ? shownComments(owner.id) : []]);
+  o.comments = comments;
   const panel = new Panel(o, line);
   panel.setProfiles(profiles, standard);
   return panel;
+}
+
+/** An agent pinned a comment on a page of this task, or its pipeline went on. */
+export function commentsChanged(taskId: string): void {
+  const o = [...loaded].find(({ owner, panels }) => panels.size > 0 && owner.kind === "task" && owner.id === taskId);
+  if (!o) return;
+  shownComments(taskId).then((comments) => {
+    o.comments = comments;
+    for (const p of o.panels) p.pins();
+  }, (e: Error) => console.warn(`[agetor:browser] the comments on a page were not read: ${e.message}`));
 }
 
 /** After a profile, or the default of a project, was changed. */

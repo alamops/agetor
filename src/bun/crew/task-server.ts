@@ -5,7 +5,7 @@
  * (docs/architecture/browser.md#agents). The launch registers them and the MCP
  * route offers them by the same answer.
  */
-import { BROWSER_TOOL_NAMES } from "../../shared/browser-tools.ts";
+import { browserToolNames } from "../../shared/browser-tools.ts";
 import type { Crew } from "../../shared/crew.ts";
 import { GIT_GRANTS } from "../../shared/crew-git.ts";
 import { GIT_TOOLS, LEAD_MCP_SERVER_NAME } from "../../shared/crew-lead.ts";
@@ -56,7 +56,7 @@ export async function taskServerOf(task: Task | null, launched?: AgentKind): Pro
     server: {
       // A step's prompt names the server it delegates with.
       name: delegates ? PIPELINE_MCP_SERVER_NAME : LEAD_MCP_SERVER_NAME,
-      tools: [...(delegates ? PIPELINE_MCP_SERVER.tools : []), ...(git ? Object.values(GIT_TOOLS).map((t) => t.name) : []), ...(browser ? BROWSER_TOOL_NAMES : [])],
+      tools: [...(delegates ? PIPELINE_MCP_SERVER.tools : []), ...(git ? Object.values(GIT_TOOLS).map((t) => t.name) : []), ...(browser ? browserToolNames(parent !== null) : [])],
       tokenEnv: PIPELINE_MCP_TOKEN_ENV,
     },
   };

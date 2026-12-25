@@ -13,12 +13,13 @@ import { useMessageTarget } from "@/lib/message-target";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
-  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel,
+  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel,
   unpackBrowserFrame,
 } from "../../../shared/browser.ts";
 import { BrowserOffer, OldBrowser } from "./BrowserOffer";
 import { nextOption, PageChoice, PageDialog } from "./PageAsk";
 import { CommentButton, type CommentHandle, PageComment } from "./PageComment";
+import { PagePins } from "./PagePins";
 import { fitPage, fitStyle, type PageHandle, type PageSize, PageView } from "./PageView";
 import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
 import { ProfilesDialog } from "./ProfilesDialog";
@@ -70,6 +71,8 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const target = useMessageTarget(key);
   const [commenting, setCommenting] = useState(false);
   const comment = useRef<CommentHandle | null>(null);
+  /** What agents pinned on the shown page. */
+  const [pins, setPins] = useState<BrowserPin[]>([]);
 
   const send = useCallback((m: BrowserClientMessage) => line.current?.send(m), []);
   const show = useCallback((id: string | null) => {
@@ -105,6 +108,8 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
       case "pointed":
       case "picked":
         return comment.current?.receive(m);
+      case "pins":
+        return setPins(m.pins);
       case "ask":
         setAsk(m.ask);
         if (m.ask?.kind === "choose") setOption(Math.max(0, m.ask.options.findIndex((o) => o.selected)));
@@ -326,6 +331,9 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           onKeyFirst={onKeyFirst}
           onShortcut={(s) => (s === "address" ? address.current?.focus() : move(s))}
         />
+        {!comments && !waiting && !problem && pins.length > 0 && size && (
+          <PagePins pins={pins} page={tab?.size ?? size} fit={fit} onRemove={(id) => send({ t: "unpin", id })} />
+        )}
         {comments && <PageComment handle={comment} target={target!} size={size} send={send} onLeave={stopCommenting} />}
         {empty && (
           <Middle>

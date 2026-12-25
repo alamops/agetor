@@ -46,6 +46,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { commentsForStep, commentsOfHelpers, takeComments } from "./browser/pins.ts";
+import { commentsChanged } from "./browser/tabs.ts";
+import type { SavedPageComment } from "./db-core/browser.ts";
 import { agentProfiles, crews, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
 import {
   appendRunStatusLine,
@@ -387,6 +390,7 @@ async function persist(parentId: string, run: PipelineRunState, opts?: { preserv
     ...(run.humanSteps?.length && (await crews.leadReviews(parentId)) ? { leadReviews: true as const } : {}),
     ts: Date.now(),
   } satisfies GlobalEvent);
+  commentsChanged(parentId);
 }
 
 /**
@@ -1510,6 +1514,8 @@ async function launchStep(
     .map((id) => snapshot.profiles[id])
     .filter((p): p is AgentProfileSnapshot => p !== undefined);
 
+  const comments = await commentsForStep(parent.id, run, opts?.batchSiblingStepIds ?? []);
+
   const composeArgs = {
     pipelineName: run.pipelineName,
     step,
@@ -1527,6 +1533,7 @@ async function launchStep(
     leadFeedback: leadFeedback.join("\n\n") || null,
     returned: opts?.returned === true || opts?.returnToStepId != null,
     sendBack: opts?.sendBack ?? null,
+    comments,
   };
   // M10: step tasks carry the parent's own references plus every handoff
   // file this launch just wrote.
@@ -1610,6 +1617,7 @@ async function launchStep(
     ...(opts?.returnToStepId ? { returnToStepId: opts.returnToStepId } : {}),
     ...(opts?.sendBack ? { sendBack: opts.sendBack } : {}),
   });
+  await takeComments(comments, childId);
   await persist(parent.id, run);
 
   const started = await startTask(childId);
@@ -5170,6 +5178,7 @@ interface PendingDelivery {
   roundSeq: number;
   runId: string;
   text: string;
+  comments: SavedPageComment[];
 }
 
 /** Step tasks with a results message being sent: the claim that keeps a round
@@ -5232,9 +5241,10 @@ async function claimDelivery(parentId: string, taskId: string): Promise<PendingD
   // The step already handed off: its settle takes that, not more results.
   const canDelegate = stepPersonas(run, activeEntry.stepId).length > 0;
   if (await findHandoffSupplier(taskId, historyEntry, new Map(), undefined, canDelegate)) return null;
-  const text = composeHelperResultsMessage(round, stepNameById(run.snapshot.graph, activeEntry.stepId));
+  const comments = await commentsOfHelpers(parentId, run, round.helpers.map((h) => h.taskId));
+  const text = composeHelperResultsMessage(round, stepNameById(run.snapshot.graph, activeEntry.stepId), comments);
   deliveriesInFlight.add(taskId);
-  return { parentId, taskId, seq: activeEntry.seq, roundSeq: round.seq, runId: row.id, text };
+  return { parentId, taskId, seq: activeEntry.seq, roundSeq: round.seq, runId: row.id, text, comments };
 }
 
 /** Send outside the lock, then record under it. `deliveredAt` is stamped only
@@ -5267,6 +5277,7 @@ async function sendDelivery(p: PendingDelivery): Promise<void> {
     if (sent.delivered) {
       round.deliveredAt = Date.now();
       clearDeliveryRetry(p.taskId);
+      await takeComments(p.comments, p.taskId);
       await persist(p.parentId, run);
       resettleRun = sent.runId;
       return;

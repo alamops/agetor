@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Camera, ChevronLeft, ChevronRight, ExternalLink, ImageOff, Play, Video } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, ExternalLink, ImageOff, MessageSquareText, Play, Video } from "lucide-react";
 import { toast } from "sonner";
 import { AuthedImg } from "@/components/ui/authed-img";
 import { Button } from "@/components/ui/button";
@@ -16,9 +16,9 @@ const captionOf = ({ as, seconds }: BrowserShot): string => [as, seconds !== und
 const sidesOf = ({ path, before }: BrowserShot): { path: string; side: string }[] => (before ? [{ path: before, side: "Before" }, { path, side: "After" }] : [{ path, side: "" }]);
 
 /** What an agent photographed or filmed in the browser, in its conversation (docs/architecture/browser.md#agents). */
-export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label, url, shots } }: { notice: BrowserShots }) {
+export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label, url, shots, comment } }: { notice: BrowserShots }) {
   const [at, setAt] = useState<number | null>(null);
-  const Icon = shots.some((s) => s.seconds !== undefined) ? Video : Camera;
+  const Icon = comment !== undefined ? MessageSquareText : shots.some((s) => s.seconds !== undefined) ? Video : Camera;
   return (
     <div data-testid="browser-shots" className="rounded-md border border-border/60 bg-card p-3">
       <div className="flex items-center gap-2 text-sm">
@@ -26,7 +26,8 @@ export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{label}</span>
         <span className="ml-auto min-w-0 max-w-[45%] truncate text-xs text-muted-foreground" title={url}>{url.replace(/^https?:\/\//, "")}</span>
       </div>
-      <div className="mt-2 flex flex-wrap items-end gap-2">
+      {comment !== undefined && <p className="mt-1.5 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]">{comment}</p>}
+      <div className="mt-2 flex flex-wrap items-end gap-2 empty:hidden">
         {shots.map((shot, i) => (
           <button
             key={shot.path}

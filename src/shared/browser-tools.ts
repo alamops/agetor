@@ -28,9 +28,16 @@ export const BROWSER_TOOLS = {
       "Make a video of an open page for the user: start it, do things on the page with your other browser tools, and stop it. "
       + "The time you think in between is left out. Use it when the user asks for one, or when something moves or takes several steps and pictures don't show it.",
   },
+  comment: {
+    name: "browser_comment",
+    description:
+      "Pin a comment on a part of an open page, for the agent that works on it next. Use it when you review what another agent built: "
+      + "one comment for each thing to change, on the element it is about. That agent gets your words, the element, its place in the page and a picture, and the user sees the comment on the page.",
+  },
 } as const;
 
-export const BROWSER_TOOL_NAMES: readonly string[] = Object.values(BROWSER_TOOLS).map((t) => t.name);
+/** `comment` is only for the steps of a pipeline and their helpers: nobody else has an agent that works on it next. */
+export const browserToolNames = (inPipeline: boolean): string[] => Object.values(BROWSER_TOOLS).filter((t) => inPipeline || t !== BROWSER_TOOLS.comment).map((t) => t.name);
 
 /** The preference that takes the browser from all agents: `off`. */
 export const AGENT_BROWSER_PREF = "agentBrowser";
@@ -42,6 +49,8 @@ export interface BrowserShots {
   /** The page's address. */
   url: string;
   shots: BrowserShot[];
+  /** What it says about that place, for one it commented on. */
+  comment?: string;
 }
 
 export interface BrowserShot {
@@ -73,4 +82,4 @@ export function parseBrowserShots(line: string): BrowserShots | null {
 }
 
 /** The same in words. */
-export const browserShotsText = ({ label, shots }: BrowserShots): string => shots.some((s) => s.seconds !== undefined) ? `Made a video: ${label}` : `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;
+export const browserShotsText = ({ label, shots, comment }: BrowserShots): string => comment !== undefined ? `Commented on ${label}: ${comment}` : shots.some((s) => s.seconds !== undefined) ? `Made a video: ${label}` : `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;

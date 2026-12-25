@@ -9,6 +9,7 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { BROWSER_LIMITS, type BrowserOwner, type BrowserProfile, browserUrl, INCOGNITO, MAIN_PROFILE } from "../../shared/browser.ts";
 import { BROWSER_TOOLS, type BrowserShot, type BrowserShots, browserShotsStatus, posterOf } from "../../shared/browser-tools.ts";
+import { MAX_PINNED, PINNED_LENGTH } from "../../shared/page-comment.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
@@ -20,7 +21,7 @@ import { doStep, MAX_WAIT_MS, type Step, StepError } from "./hand.ts";
 import { clipLines, OUTLINE_CHARS, readOutline } from "./outline.ts";
 import type { LivePage, PageView } from "./page.ts";
 import { LONGEST_VIDEO_MS } from "./recorder.ts";
-import { type AgentTab, agentTabs, openAgentTab } from "./tabs.ts";
+import { type AgentTab, agentTabs, commentsChanged, openAgentTab } from "./tabs.ts";
 
 /** Who uses it. */
 export interface BrowserAgent {
@@ -253,6 +254,16 @@ const RECORD_ARGS = {
   required: ["do"],
 };
 
+const COMMENT_ARGS = {
+  type: "object",
+  properties: {
+    tab: TAB_ARG,
+    on: { type: "string", description: "The element it is about: its name, such as e12, or a CSS selector. Omit for the whole page." },
+    text: { type: "string", maxLength: PINNED_LENGTH, description: "What is wrong there and what it should be." },
+  },
+  required: ["text"],
+};
+
 const on = { type: "string", description: "The element: its name, such as e12, or a CSS selector." };
 const ACT_ARGS = {
   type: "object",
@@ -438,6 +449,36 @@ async function record(args: Record<string, unknown>, agent: BrowserAgent): Promi
   });
 }
 
+// ── comments ────────────────────────────────────────────────────────────────
+
+async function comment(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
+  const { speaker, who } = agent;
+  const words = text(args.text, "text") ?? refuse("text is missing: say what is to change");
+  if (words.length > PINNED_LENGTH) refuse(`text can have ${PINNED_LENGTH} characters`);
+  const tab = await tabFor(agent, text(args.tab, "tab"));
+  return inTurn(tab.id, async () => {
+    const page = await tab.page();
+    await page.settled();
+    if (page.isAsking || page.state.problem) refuse("there is no page to comment on now");
+    const name = text(args.on, "on");
+    const node = name === undefined ? null : ((await page.find(name).catch(() => null)) ?? refuse(`there is no ${name} on the page now`));
+    const marked = await page.mark(node).catch(() => refuse(`${name} can't be commented on. Take what is around it`));
+    const { spot, selector, png } = marked;
+    const picture = png ? await newFile(agent, "png") : null;
+    if (picture) await Bun.write(picture, Buffer.from(png!, "base64"));
+    const step = who.pipelineRun?.snapshot?.graph.steps.find((s) => s.id === speaker.pipelineStepId);
+    const by = step?.name ?? speaker.agentProfile?.name ?? speaker.title;
+    if (!(await op("browser.pinComment", [who.id, speaker.id, { by, text: words, place: { ...spot, picture }, selector }]))) refuse(`you have ${MAX_PINNED} comments on pages, which is the most there can be. Put the rest in your answer`);
+    commentsChanged(who.id);
+    const size = png ? pngSize(Buffer.from(png, "base64")) : null;
+    await tell(agent, { label: inlineText(spot.what, randomHandoffNonce(), 200), url: spot.url, comment: words, shots: picture ? [{ path: picture, as: "", ...size! }] : [] });
+    return toolText(`Pinned on ${inlineText(spot.what, randomHandoffNonce(), 200)}. ${speaker.helperOfTaskId ? "The agent that asked you gets it with your result." : "The step after yours gets it with your handoff: name there the comments that matter most."}`);
+  });
+}
+
+/** From its first bytes. */
+const pngSize = (png: Buffer): { width: number; height: number } => ({ width: png.readUInt32BE(16), height: png.readUInt32BE(20) });
+
 const wordsOf = (s: Step | { do: "close" }): string => ["do" in s ? s.do : "", "on" in s && s.on, "key" in s && s.key, "option" in s && JSON.stringify(s.option)].filter(Boolean).join(" ");
 
 async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
@@ -491,5 +532,6 @@ export function browserTools(agent: BrowserAgent): McpTool[] {
     { ...BROWSER_TOOLS.open, inputSchema: OPEN_ARGS, call: safely(open) },
     { ...BROWSER_TOOLS.look, inputSchema: LOOK_ARGS, call: safely(look) },
     ...(agent.looksOnly ? [] : [{ ...BROWSER_TOOLS.act, inputSchema: ACT_ARGS, call: safely(act) }, { ...BROWSER_TOOLS.record, inputSchema: RECORD_ARGS, call: safely(record) }]),
+    ...(agent.speaker.pipelineParentId ? [{ ...BROWSER_TOOLS.comment, inputSchema: COMMENT_ARGS, call: safely(comment) }] : []),
   ];
 }
