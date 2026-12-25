@@ -209,6 +209,22 @@
             "null"
           ]
         },
+        "crewHeld": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/CrewHold"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crewOutside": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "harnessState": {
           "anyOf": [
             {
@@ -1485,6 +1501,14 @@
         "arrivals"
       ],
       "additionalProperties": false
+    },
+    "CrewHold": {
+      "type": "string",
+      "enum": [
+        "outside",
+        "starts",
+        "quota"
+      ]
     },
     "TaskHarnessState": {
       "type": "object",
