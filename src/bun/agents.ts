@@ -57,7 +57,7 @@ import {
 import { type OpencodeSubagentNotice } from "./opencode-map-helpers.ts";
 import { createOpencodeLineProcessor, type OpencodeBeforeSettle } from "./opencode-run-events.ts";
 import { refreshOpencodeSubagents, registerOpencodeSubagent } from "./opencode-subagents.ts";
-import { attachOpencodeServerLinger, attachOpencodeServerTurn, spawnOpencodeServerTurn, type OpencodeServerTurn } from "./opencode-driver.ts";
+import { attachOpencodeServerLinger, attachOpencodeServerTurn, OWN_TOOLS_PREFIX, spawnOpencodeServerTurn, type OpencodeServerTurn } from "./opencode-driver.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV_KEYS } from "./harness-config-root.ts";
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
@@ -982,6 +982,8 @@ export function buildCommand(
       major,
     });
     env.OPENCODE_DISABLE_AUTOUPDATE ??= "1";
+    // Read besides the user's own settings files.
+    if (opts.pipelineMcp?.configPath) env.OPENCODE_CONFIG = opts.pipelineMcp.configPath;
     const extra = (process.env.AGETOR_OPENCODE_ARGS ?? "").split(/\s+/).filter(Boolean);
     const title = opencodeTitleArg(opts.title);
 
@@ -4504,6 +4506,10 @@ function opencodeServerHandle(turn: OpencodeServerTurn): SpawnedOpencodeServerAg
   return { kill: () => turn.kill(), done: turn.done, opencodeServerTurn: turn };
 }
 
+/** A folder can be the one of several tasks, so the server is named after the task. */
+const opencodeOwnTools = (taskId: string, { url, token, server }: NonNullable<AgentRunOptions["pipelineMcp"]>) =>
+  ({ server: `${OWN_TOOLS_PREFIX}${taskId.replace(/[^A-Za-z0-9]/g, "").slice(0, 8)}`, url, token, names: server?.tools ?? [] });
+
 /**
  * A server-transport OpenCode turn (OpenCode 2.x): the driver talks HTTP to the
  * harness's agetor-owned `opencode serve` (plan D1/D2). Returns at once: the
@@ -4519,6 +4525,7 @@ function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): Spawn
       ...opencodeServerBaseArgs({ taskId, runId, harness, cwd, mode: opts.mode, model: opts.model, effort: opts.effort, onChunk, onSessionId, hooks: opencodeTurnHooks }),
       prompt,
       ...(opts.lead && opts.pipelineMcp ? { lead: { agent: LEAD_AGENT, server: LEAD_MCP_SERVER_NAME, url: opts.pipelineMcp.url } } : {}),
+      ...(!opts.lead && opts.pipelineMcp ? { tools: opencodeOwnTools(taskId, opts.pipelineMcp) } : {}),
       title: opts.title ?? null,
       resumeSessionId: opts.resumeSessionId ?? null,
       ...(onPromptAccepted ? { onPromptAccepted } : {}),

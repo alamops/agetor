@@ -463,16 +463,16 @@ export const USAGE: Record<string, string> = {
   Remove a stack. The accounts themselves are kept; the stack's account-switch
   history is deleted too.`,
 
-  "profile add": `usage: agetor profile add <name> --harness <id> --model <id> [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--skill <name> …]
+  "profile add": `usage: agetor profile add <name> --harness <id> --model <id> [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--browser on|off] [--skill <name> …]
 
   Create a reusable agent profile. --harness and --model are required.
   --instructions-file - reads instructions from stdin. --skill is repeatable.
   --purpose says what the agent is for: when a project should use it, and when
-  not.
+  not. --browser off keeps the browser from its tasks.
   --fast is the same as --speed fast and --no-fast as --speed off; when
   several speed flags are given, the later one wins.`,
 
-  "profile edit": `usage: agetor profile edit <ref> [--name <new>] [--harness <id>] [--model <id>] [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--skill <name> …] [--clear-skills]   (at least one flag)
+  "profile edit": `usage: agetor profile edit <ref> [--name <new>] [--harness <id>] [--model <id>] [--effort <id>] [--mode <id>] [--speed off|fast|ultrafast] [--max-mode|--no-max-mode] [--instructions <text> | --instructions-file <path|-> ] [--purpose <text>] [--browser on|off] [--skill <name> …] [--clear-skills]   (at least one flag)
 
   Update a profile. --skill appends to the existing skill list unless
   --clear-skills is also given (then the list is replaced). --fast is the

@@ -2115,3 +2115,19 @@ describe("purpose", () => {
     expectError(bundleJson({ agents: [agentJson({ purpose: "x".repeat(2_001) })] }), "invalid", "purpose");
   });
 });
+
+describe("browserOff", () => {
+  test("travels with an Agent and a step, and a file without one has no such key", () => {
+    const steps = [step("s1", "Plan", { agentProfileId: "p1" }), step("s2", "Look", { agentProfileId: "p1", browserOff: true })];
+    expect(serializeBundle(mustBuild({ all: true }, [profile("p1", "Worker")], [pipeline("w1", "Ship", steps.slice(0, 1))]).bundle)).not.toContain("browserOff");
+    const made = mustBuild({ all: true }, [profile("p1", "Worker", { browserOff: true })], [pipeline("w1", "Ship", steps)]);
+    const parsed = parseBundleText(serializeBundle(made.bundle));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.bundle.agents[0]!.browserOff).toBe(true);
+    expect(parsed.bundle.pipelines[0]!.graph.steps.map((s) => s.browserOff)).toEqual([undefined, true]);
+  });
+
+  test("one that is not true or false is refused", () => {
+    expectError(bundleJson({ agents: [agentJson({ browserOff: 1 })] }), "invalid", "browserOff");
+  });
+});

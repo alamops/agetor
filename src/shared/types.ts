@@ -1008,6 +1008,8 @@ export interface AgentProfile {
   /** What it's for: when a project should use it, and when not. "" when
    *  nobody wrote one; absent from a core older than 2.0. */
   purpose?: string;
+  /** Its tasks do not get the browser, whatever Settings says (docs/architecture/browser.md#agents). */
+  browserOff?: boolean;
   skills: string[]; // bare skill names, no leading "/", deduped, max 50, each ≤ 100 chars
   createdAt: number;
   updatedAt: number;
@@ -1050,6 +1052,8 @@ export interface AgentProfileSnapshot {
    *  `"shared"` (`parseAgentProfileSnapshot` in `src/bun/db.ts`). */
   opencodeServer?: OpencodeServerMode;
   instructions: string;
+  /** See {@link AgentProfile.browserOff}. */
+  browserOff?: boolean;
   skills: string[];
   capturedAt: number;
 }
@@ -1086,6 +1090,8 @@ export interface PipelineStep {
   /** The personas this step may delegate to (each runs as a helper task), plus
    *  an optional cap on how many one execution may launch (`null` = no limit). */
   subagents: { profileIds: string[]; cap: number | null };
+  /** This step and its helpers do not get the browser (docs/architecture/browser.md#agents). */
+  browserOff?: boolean;
   /** After this step settles: `"choose"` — the agent's handoff `next` field
    *  picks exactly one outgoing edge (ignored when there's only one edge).
    *  `"all"` — every outgoing step starts in parallel (fan-out), regardless

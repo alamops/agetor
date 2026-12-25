@@ -350,6 +350,13 @@ The `--title` value rides as one `--title=<t>` argv item, because v2's parser re
 
 **The orchestrator of a project** runs as the agent `project_lead`, defined in an `opencode.json` in its own folder, which holds what it may do and Agetor's MCP server. On 2.x the driver waits until the server has read the file and has that agent, and fails the turn otherwise (`awaitLeadSetup`) ([crew-lead.md](crew-lead.md#what-it-may-do)).
 
+**The tools of a task** (its [browser](browser.md#agents), its project's [Git](crew-lead.md#acting-in-git)):
+
+- **On 2.x** the driver adds an MCP server to the task's folder over the API (`PUT /api/mcp/{name}`, `setUpTools`), before the turn's prompt. OpenCode keeps it in memory only, until its server ends, so no file is written. The next turn finds it there; it is added again when Agetor's address, the token or the list of tools changed, or when it is not connected.
+- OpenCode shows the servers of a folder to every session in it, and two tasks can share one. So the server is named after the task (`project_tools_<id>`), and the session's last rules deny `project_tools_*` and then allow its own. They come after the rule of Ask mode, so these tools raise no card. A session with no tools of ours gets the rule that denies while another task's are in its folder. Not kept apart: whatever another client starts in that folder.
+- A server that does not connect within 10 seconds is said in the conversation, and the turn goes on without it.
+- **On 1.x** a launch gets a settings file of its own, named in `OPENCODE_CONFIG` ([security.md](security.md#pipeline-mcp-endpoint)). OpenCode reads it besides the user's. A user who set that variable keeps it, and the task goes without the tools. So does one on OpenCode 2.x with `AGETOR_OPENCODE_TRANSPORT=run`.
+
 **Models and effort.** The one curated row is the pinned **“OpenCode default”** sentinel `opencode-default` (`OPENCODE_DEFAULT_MODEL`, `DEFAULT_MODEL.opencode`): it carries no `/`, and means send no model and so no effort. A real model with a `null` or `"auto"` effort keeps the model and omits only the variant; `mergeModelOptions` rule 9 (`AgentOption.pinned`) always lists a pinned curated row first.
 Discovery (`discoverOpencode`, `agent-discovery.ts`; per harness, 8 s budget) runs `models --standalone` and `api --standalone model.list` on v2 and `models --verbose` on v1.
 Discovery and `session list` keep using `--standalone` on v2 (one-shot, no server). **A discovered entry with `efforts: []` means “no variants” (the effort picker collapses), whereas an absent `efforts` key means unknown (`[auto]`).**

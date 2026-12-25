@@ -62,7 +62,7 @@
  * are the fake's best guess; everything else follows a recorded transcript.
  */
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 
 type J = Record<string, any>;
@@ -1311,6 +1311,9 @@ export async function startFakeOpencodeServer(opts: FakeOpencodeOptions = {}): P
     }
   }
 
+  /** The MCP servers a client added, by folder. */
+  const mcpAdded = new Map<string, Map<string, J>>();
+
   async function handle(req: Request): Promise<Response> {
     if (req.headers.get("authorization") !== expectedAuth) {
       return new Response(JSON.stringify({ _tag: "UnauthorizedError", message: "Authentication required" }), {
@@ -1325,12 +1328,26 @@ export async function startFakeOpencodeServer(opts: FakeOpencodeOptions = {}): P
     if (method === "GET" && path === "/api/info") {
       return jsonResponse(200, { version, pid: process.pid, urls: [serverUrl], paths: { tmp: "/tmp/fake-opencode" }, capabilities: { persistentPty: true } });
     }
+    // An MCP server a client adds to a folder; a URL that says "refused" does not connect.
+    const added = /^\/api\/mcp\/([^/]+)$/.exec(path);
+    if (added && (method === "PUT" || method === "DELETE")) {
+      const folder = url.searchParams.get("location[directory]") ?? "/";
+      const servers = mcpAdded.get(folder) ?? new Map<string, J>();
+      mcpAdded.set(folder, servers);
+      const name = decodeURIComponent(added[1]!);
+      if (method === "PUT") servers.set(name, ((await readBody(req)) as J).config);
+      else servers.delete(name);
+      return new Response(null, { status: 204 });
+    }
     // The settings file of a folder, its agents and its MCP servers, read again for every request (the real server watches it).
     if (method === "GET" && (path === "/api/config" || path === "/api/mcp" || path.startsWith("/api/agent/"))) {
       const file = join(url.searchParams.get("location[directory]") ?? "/", "opencode.json");
       const config: J = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
       if (path === "/api/config") return jsonResponse(200, { data: [{ path: file, info: config }] });
-      if (path === "/api/mcp") return jsonResponse(200, { data: Object.keys(config.mcp?.servers ?? {}).map((name) => ({ name, status: { status: "connected" } })) });
+      if (path === "/api/mcp") return jsonResponse(200, { data: [
+        ...Object.keys(config.mcp?.servers ?? {}).map((name) => ({ name, status: { status: "connected" } })),
+        ...[...(mcpAdded.get(dirname(file)) ?? [])].map(([name, server]) => ({ name, status: { status: String(server.url).includes("refused") ? "failed" : "connected" } })),
+      ] });
       const id = decodeURIComponent(path.slice("/api/agent/".length));
       const known = ["build", "plan"].includes(id) || config.agents?.[id];
       return known ? jsonResponse(200, { data: { id } }) : jsonResponse(404, { _tag: "AgentNotFoundError", message: `Agent not found: ${id}` });

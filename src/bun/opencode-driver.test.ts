@@ -3,7 +3,7 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 
 // Several turns per test, on a loaded machine.
 setDefaultTimeout(60_000);
@@ -2553,5 +2553,55 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the orchestrator of a project", () => {
     expect(await doneWithin(failed)).toBe(1);
     expect(failed.sessionId()).toBeNull();
     expect(statusesOf(none).join("\n")).toContain("OpenCode did not load the settings of the orchestrator");
+  });
+});
+
+// docs/architecture/harness-opencode.md
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the tools of a task", () => {
+  const toolsOf = (id: string, url = `http://127.0.0.1:1/mcp/pipeline/${id}`) => ({ server: `project_tools_${id}`, url, token: `t-${id}`, names: ["browser_open"] });
+  const DENY = { action: "project_tools_*", resource: "*", effect: "deny" };
+  const allow = (id: string) => ({ action: `project_tools_${id}_*`, resource: "*", effect: "allow" });
+  const ASK = { action: "*", resource: "*", effect: "ask" };
+  type Turn = Partial<Args> & { cwd: string };
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the folder gets them once, and each session is kept to its own", async () => {
+    const fake = await inproc();
+    const seen: { method: string; body: any }[] = [];
+    const real = globalThis.fetch;
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (input: any, init: any) => {
+      if (String(input).includes("/api/mcp/")) seen.push({ method: init.method, body: init.body ? JSON.parse(init.body) : null });
+      return real(input, init);
+    }) as typeof fetch);
+    cleanups.push(() => spy.mockRestore());
+    const cwd = mkdtempSync(path.join(WORK, "tools-"));
+    const turn = async (args: Turn) => {
+      const run = mk({ ...inprocArgs, prompt: "hello", ...args });
+      const t = start(run);
+      expect(await doneWithin(t)).toBe(0);
+      const session = (await inprocClient(fake).getSession(t.sessionId()!)) as { permissions?: unknown[] };
+      return { id: t.sessionId()!, rules: session.permissions ?? [], run };
+    };
+    const a = await turn({ cwd, tools: toolsOf("aa") });
+    expect(a.rules).toEqual([DENY, allow("aa")]);
+    expect(seen).toEqual([{ method: "PUT", body: { config: { type: "remote", url: toolsOf("aa").url, headers: { Authorization: "Bearer t-aa" }, oauth: false, codemode: false } } }]);
+    // The next turn finds them, also in another mode, where the rules of the tools stay last.
+    expect((await turn({ cwd, tools: toolsOf("aa"), mode: "ask", resumeSessionId: a.id })).rules).toEqual([ASK, DENY, allow("aa")]);
+    expect((await turn({ cwd, tools: toolsOf("aa"), resumeSessionId: a.id })).rules).toEqual([DENY, allow("aa")]);
+    expect(seen).toHaveLength(1);
+    expect((await turn({ cwd, tools: toolsOf("bb") })).rules).toEqual([DENY, allow("bb")]);
+    // A task without tools in the same folder uses nobody else's; one alone in its folder has no rule at all.
+    expect((await turn({ cwd })).rules).toEqual([DENY]);
+    expect((await turn({ cwd: mkdtempSync(path.join(WORK, "tools-")) })).rules).toEqual([]);
+    // Another list of tools: OpenCode asks for it only when it connects.
+    seen.length = 0;
+    await turn({ cwd, tools: { ...toolsOf("aa"), names: ["browser_open", "git_read"] }, resumeSessionId: a.id });
+    expect(seen.map((s) => s.method)).toEqual(["DELETE", "PUT"]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a turn whose tools do not connect goes on without them and says so", async () => {
+    await inproc();
+    const run = mk({ ...inprocArgs, cwd: mkdtempSync(path.join(WORK, "tools-")), prompt: "hello", tools: toolsOf("cc", "http://127.0.0.1:1/refused") });
+    expect(await doneWithin(start(run))).toBe(0);
+    expect(statusesOf(run)).toContain(driver.OWN_TOOLS_FAILED_STATUS);
   });
 });

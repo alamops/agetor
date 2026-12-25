@@ -472,6 +472,7 @@ export const sanitizeAgentProfileSnapshot = (parsed: unknown): AgentProfileSnaps
     // unchanged; an invalid value reads as "shared".
     ...(rec.opencodeServer !== undefined ? { opencodeServer: readOpencodeServer(rec.opencodeServer) } : {}),
     instructions: typeof instructions === "string" ? instructions : "",
+    ...(rec.browserOff === true ? { browserOff: true } : {}),
     skills: sanitizeSkillsList(rec.skills),
     capturedAt: typeof capturedAt === "number" ? capturedAt : 0,
   };

@@ -32,6 +32,7 @@ process.env.AGETOR_DATA_DIR = OWN_DATA_DIR;
 
 const {
   PIPELINE_MCP_MIN_CLI_VERSION,
+  PIPELINE_MCP_SERVER,
   PIPELINE_MCP_TOKEN_ENV,
   codexConfigDefinesServer,
   claudeMcpArgs,
@@ -39,6 +40,7 @@ const {
   pipelineMcpRegistration,
   pipelineMcpUrl,
   releasePipelineMcp,
+  opencodeRunRegistration,
   sweepPipelineMcpFiles,
 } = await import("./pipeline-mcp-registration.ts");
 const { acpMcpServer } = await import("./acp-mcp.ts");
@@ -228,6 +230,17 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writes and removal", () => {
     }
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("OpenCode 1.x gets a 0600 settings file, which goes with the task", async () => {
+    const file = opencodeRunRegistration(mcp("step-oc"), { ...PIPELINE_MCP_SERVER, name: "project_tools" }).configPath!;
+    expect(mode(file)).toBe(0o600);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      mcp: { project_tools: { type: "remote", url: mcp("step-oc").url, headers: { Authorization: `Bearer ${TOKEN}` }, oauth: false } },
+    });
+    expect(redactLogText(TOKEN)).not.toContain(TOKEN);
+    await releasePipelineMcp("step-oc");
+    expect(existsSync(file)).toBe(false);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a step id that is not a file name is refused", async () => {
     expect(() => pipelineMcpRegistration("claude-code", mcp("../escape"))).toThrow();
     expect(existsSync(path.join(dataDir, "escape.claude.json"))).toBe(false);
@@ -239,6 +252,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the boot sweep removes the token files of step
   for (const id of ["sweep-live", "sweep-dead"]) {
     pipelineMcpRegistration("claude-code", mcp(id, "sweep-token-synthetic-0123456789"));
     pipelineMcpRegistration("codex", mcp(id, "sweep-token-synthetic-0123456789"));
+    opencodeRunRegistration(mcp(id, "sweep-token-synthetic-0123456789"), PIPELINE_MCP_SERVER);
   }
   writeFileSync(fileOf("sweep-dead.claude.json.0a1b2c3d4e5f.tmp"), "half-written");
   const key = path.join(dataDir, "pipeline-mcp.key");
@@ -249,7 +263,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the boot sweep removes the token files of step
   await sweepPipelineMcpFiles(async (id) => id === "sweep-live");
 
   expect(launchFiles().filter((f) => f.startsWith("sweep-")).sort())
-    .toEqual(["sweep-live.claude.json", "sweep-live.codex.env"]);
+    .toEqual(["sweep-live.claude.json", "sweep-live.codex.env", "sweep-live.opencode.json"]);
   expect(existsSync(key)).toBe(true);
   expect(existsSync(path.join(dataDir, "unrelated.txt"))).toBe(true);
   rmSync(path.join(dataDir, "unrelated.txt"));

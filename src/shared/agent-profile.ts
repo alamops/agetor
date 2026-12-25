@@ -225,6 +225,7 @@ export function snapshotFromProfile(
     // field; it means "shared".
     opencodeServer: p.opencodeServer ?? "shared",
     instructions: p.instructions,
+    ...(p.browserOff ? { browserOff: true } : {}),
     skills: [...p.skills],
     capturedAt: now,
   };

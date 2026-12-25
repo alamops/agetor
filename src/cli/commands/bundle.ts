@@ -470,6 +470,7 @@ export function importPlanLines(plan: BundleImportPlan, opts: { singleNameFlag?:
       const renamed = a.renamed ? c.dim(` (was "${safe(a.sourceName)}")`) : "";
       lines.push(`  + ${c.bold(safe(a.name))}${renamed} → ${harnessText(a.harnessId, a.harnessLabel)}${resolutionNote(a)}`);
       if (a.skills.length > 0) lines.push(c.dim(`      skills: ${a.skills.map((s) => `/${safe(s)}`).join(", ")}`));
+      if (a.browserOff) lines.push(c.dim("      browser: off"));
       lines.push(...textBlockLines("what it's for", a.purpose ?? ""));
       lines.push(...textBlockLines("instructions", a.instructions));
     }

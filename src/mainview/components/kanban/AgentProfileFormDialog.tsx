@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Dialog, DialogBody, DialogClose, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 import { Field, FieldDescription, fieldDescriptionId, FieldLabel } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { useConfirm } from "@/components/ui/confirm";
@@ -27,10 +28,11 @@ interface FormState {
   name: string;
   instructions: string;
   purpose: string;
+  browserOff: boolean;
   skills: string[];
 }
 
-const EMPTY_FORM: FormState = { name: "", instructions: "", purpose: "", skills: [] };
+const EMPTY_FORM: FormState = { name: "", instructions: "", purpose: "", browserOff: false, skills: [] };
 
 export interface AgentProfileFormProps {
   /** `null` for a create form; an existing profile's id for an edit form —
@@ -227,10 +229,11 @@ function AgentProfileFormBody({
           name: editingProfile.name,
           instructions: editingProfile.instructions,
           purpose: editingProfile.purpose ?? "",
+          browserOff: editingProfile.browserOff ?? false,
           skills: editingProfile.skills,
         }
       : starter
-        ? { name: starter.name, instructions: starter.instructions, purpose: "", skills: [] }
+        ? { name: starter.name, instructions: starter.instructions, purpose: "", browserOff: false, skills: [] }
         : EMPTY_FORM,
   );
   // What the form opened with — `editingProfile` is fixed for this body's
@@ -324,6 +327,7 @@ function AgentProfileFormBody({
         maxMode: launch.maxMode,
         instructions: form.instructions,
         purpose: form.purpose,
+        browserOff: form.browserOff,
         skills: form.skills,
       };
       let saved: AgentProfile;
@@ -413,6 +417,22 @@ function AgentProfileFormBody({
           disabled={saving}
         />
       </div>
+
+      <Field controlId="agent-profile-browser-input">
+        <div className="flex items-center gap-2">
+          <Switch
+            id="agent-profile-browser-input"
+            data-testid="agent-profile-browser"
+            aria-describedby={fieldDescriptionId("agent-profile-browser-input")}
+            checked={!form.browserOff}
+            onCheckedChange={(on) => setForm({ ...form, browserOff: !on })}
+          />
+          <FieldLabel>May use the browser</FieldLabel>
+        </div>
+        <FieldDescription>
+          Its tasks can open pages, take pictures and make videos, while Settings lets agents use the browser.
+        </FieldDescription>
+      </Field>
 
       {typeof duplicateFromId === "string" && duplicateFromId !== "" && (
         <label className="flex items-start gap-2">

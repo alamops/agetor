@@ -315,6 +315,11 @@ export interface OpencodeClient {
   hasAgent(directory: string, id: string): Promise<boolean>;
   /** The state of an MCP server of a folder ("connected", "failed", …); null when it has none of that name. */
   mcpStatus(directory: string, name: string): Promise<string | null>;
+  /** The names of the MCP servers of a folder. */
+  mcpServers(directory: string): Promise<string[]>;
+  /** An MCP server for a folder, until the OpenCode server ends: it is written to no file. */
+  addMcpServer(directory: string, name: string, server: { url: string; token: string }): Promise<void>;
+  removeMcpServer(directory: string, name: string): Promise<void>;
   updateSession(id: string, a: { title?: string; permissions?: OpencodePermissionRule[] }): Promise<void>;
   switchModel(id: string, model: OpencodeModelRef): Promise<void>;
   switchAgent(id: string, agent: string): Promise<void>;
@@ -354,7 +359,7 @@ export interface OpencodeClient {
 
 interface CallArgs {
   op: string;
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   query?: Record<string, string | undefined>;
   body?: unknown;
@@ -516,6 +521,10 @@ export function createOpencodeClient(
 
   const sid = (id: string) => `/api/session/${encodeURIComponent(id)}`;
   const inFolder = (directory: string) => new URLSearchParams({ "location[directory]": directory }).toString();
+  const listMcp = async (op: string, directory: string): Promise<{ name?: unknown; status?: { status?: unknown } }[]> => {
+    const servers = dataOf(op, (await call({ op, method: "GET", path: `/api/mcp?${inFolder(directory)}` })).json);
+    return Array.isArray(servers) ? servers : [];
+  };
 
   return {
     async info() {
@@ -560,9 +569,21 @@ export function createOpencodeClient(
     },
 
     async mcpStatus(directory, name) {
-      const { json } = await call({ op: "mcpStatus", method: "GET", path: `/api/mcp?${inFolder(directory)}` });
-      const servers = dataOf("mcpStatus", json) as { name?: unknown; status?: { status?: unknown } }[];
-      return (Array.isArray(servers) ? servers.find((s) => s.name === name)?.status?.status?.toString() : null) ?? null;
+      return (await listMcp("mcpStatus", directory)).find((s) => s.name === name)?.status?.status?.toString() ?? null;
+    },
+
+    async mcpServers(directory) {
+      return (await listMcp("mcpServers", directory)).flatMap((s) => (typeof s.name === "string" ? [s.name] : []));
+    },
+
+    async addMcpServer(directory, name, { url, token }) {
+      // `codemode: false`: the tools themselves, not one that runs scripts which call them.
+      const config = { type: "remote", url, headers: { Authorization: `Bearer ${token}` }, oauth: false, codemode: false };
+      await call({ op: "addMcpServer", method: "PUT", path: `/api/mcp/${encodeURIComponent(name)}?${inFolder(directory)}`, body: { config } });
+    },
+
+    async removeMcpServer(directory, name) {
+      await call({ op: "removeMcpServer", method: "DELETE", path: `/api/mcp/${encodeURIComponent(name)}?${inFolder(directory)}`, passStatuses: [404] });
     },
 
     async updateSession(id, a) {

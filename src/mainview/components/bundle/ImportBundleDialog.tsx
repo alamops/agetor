@@ -1199,6 +1199,7 @@ function AgentRow({
           {modelDisplayName(agent.harnessKind ?? null, agent.model)}
           {agent.effort ? ` · ${agent.effort}` : ""}
           {agent.mode ? ` · ${agent.mode}` : ""}
+          {agent.browserOff ? " · no browser" : ""}
         </span>
         <span>
           · from{" "}

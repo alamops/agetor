@@ -377,7 +377,7 @@ export function newStep(partial?: Partial<PipelineStep>): PipelineStep {
     // spread so `newStep({ type: "human", agentProfileId: … })` can't build
     // a shape the validator would reject.
     ...(type === "human"
-      ? { type, agentProfileId: null, subagents: { profileIds: [], cap: null }, join: "any" as const }
+      ? { type, agentProfileId: null, subagents: { profileIds: [], cap: null }, browserOff: undefined, join: "any" as const }
       : {}),
   };
 }
@@ -548,6 +548,11 @@ export function validatePipelineGraph(
       return { ok: false, error: `step "${name}" is a human step and can't have subagents` };
     }
 
+    if (rawStep.browserOff !== undefined && typeof rawStep.browserOff !== "boolean") {
+      return { ok: false, error: `step "${name}" browserOff must be true or false` };
+    }
+    if (human && rawStep.browserOff) return { ok: false, error: `step "${name}" is a human step and has no browser to switch off` };
+
     let transition: PipelineStep["transition"];
     if (rawStep.transition === undefined) transition = "choose";
     else if (rawStep.transition === "choose" || rawStep.transition === "all") transition = rawStep.transition;
@@ -562,7 +567,7 @@ export function validatePipelineGraph(
     else if (rawStep.join === "any" || rawStep.join === "all") join = rawStep.join;
     else return { ok: false, error: `step "${name}" has an invalid join value` };
 
-    steps.push({ id, name, type, instructions, agentProfileId, position, subagents: { profileIds, cap }, transition, join });
+    steps.push({ id, name, type, instructions, agentProfileId, position, subagents: { profileIds, cap }, ...(rawStep.browserOff ? { browserOff: true } : {}), transition, join });
   }
 
   const rawEdges = g.edges;

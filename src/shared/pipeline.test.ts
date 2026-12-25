@@ -342,6 +342,15 @@ describe("validatePipelineGraph", () => {
     expect(result.ok).toBe(false);
   });
 
+  test("keeps a browser that is switched off, and only then has the key", () => {
+    const of = (step: object) => validatePipelineGraph({ steps: [{ id: "a", name: "A", ...step }], edges: [], startStepId: "a" });
+    const kept = of({ browserOff: true });
+    expect(kept.ok && kept.graph.steps[0]!.browserOff).toBe(true);
+    const on = of({ browserOff: false });
+    expect(on.ok && "browserOff" in on.graph.steps[0]!).toBe(false);
+    expect(of({ browserOff: "no" })).toMatchObject({ ok: false });
+  });
+
   test("rejects an invalid join value", () => {
     const result = validatePipelineGraph({
       steps: [makeStep({ id: "a", join: "some" as PipelineStep["join"] })],

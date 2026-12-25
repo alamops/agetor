@@ -231,6 +231,9 @@
           ],
           "additionalProperties": false
         },
+        "browserOff": {
+          "type": "boolean"
+        },
         "transition": {
           "type": "string",
           "enum": [
@@ -329,6 +332,9 @@
         },
         "instructions": {
           "type": "string"
+        },
+        "browserOff": {
+          "type": "boolean"
         },
         "skills": {
           "type": "array",

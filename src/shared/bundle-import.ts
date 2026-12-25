@@ -88,6 +88,7 @@ export interface PlannedAgent {
   opencodeServer: OpencodeServerMode;
   instructions: string;
   purpose?: string;
+  browserOff?: boolean;
   skills: string[];
   warnings: BundleIssue[];
   errors: BundleIssue[];
@@ -468,6 +469,7 @@ export function planBundleImport(
       opencodeServer,
       instructions: a.instructions,
       ...(a.purpose ? { purpose: a.purpose } : {}),
+      ...(a.browserOff ? { browserOff: true } : {}),
       skills: [...a.skills],
       warnings,
       errors,

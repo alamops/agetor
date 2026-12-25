@@ -1526,7 +1526,7 @@ function GeneralSection({
             <Switch id="agent-browser" checked={agentsBrowse === "on"} onCheckedChange={(on) => agentBrowser.choose(on ? "on" : "off")} />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            They open pages to test their work and take pictures, signed out of everything. For your accounts they ask first. This counts from the next turn of a task.
+            They open pages to test their work and take pictures, signed out of everything. For your accounts they ask first. This counts from the next turn of a task. You can also switch it off for one Agent or pipeline step. Tasks on Gemini can't use it.
           </p>
         </section>
       </SettingsGroup>

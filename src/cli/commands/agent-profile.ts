@@ -63,6 +63,7 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
         maxMode: f.maxMode ?? false,
         instructions: instructions ?? "",
         ...(f.purpose !== undefined ? { purpose: f.purpose } : {}),
+        ...(f.browserOff !== undefined ? { browserOff: f.browserOff } : {}),
         skills: normalizeSkillList(f.skills),
       };
       const created = await client.createAgentProfile(input);
@@ -85,11 +86,12 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
         f.instructions !== undefined ||
         f.instructionsFile !== undefined ||
         f.purpose !== undefined ||
+        f.browserOff !== undefined ||
         f.skills.length > 0 ||
         f.clearSkills;
       if (!hasAnyFlag && !f.opencodeServerIgnored) {
         throw new Error(
-          "nothing to edit — pass at least one of --name/--harness/--model/--mode/--effort/--speed/--fast/--no-fast/--max-mode/--no-max-mode/--instructions/--instructions-file/--purpose/--skill/--clear-skills",
+          "nothing to edit — pass at least one of --name/--harness/--model/--mode/--effort/--speed/--fast/--no-fast/--max-mode/--no-max-mode/--instructions/--instructions-file/--purpose/--browser/--skill/--clear-skills",
         );
       }
       const profile = await resolveProfile(client, ref);
@@ -108,6 +110,7 @@ export async function cmdAgentProfile(args: string[], flags: Flags): Promise<voi
       if (f.maxMode !== undefined) patch.maxMode = f.maxMode;
       if (instructions !== undefined) patch.instructions = instructions;
       if (f.purpose !== undefined) patch.purpose = f.purpose;
+      if (f.browserOff !== undefined) patch.browserOff = f.browserOff;
       if (f.clearSkills) {
         patch.skills = normalizeSkillList(f.skills);
       } else if (f.skills.length > 0) {
@@ -255,7 +258,7 @@ export function formatAgentProfileShow(profile: AgentProfile): string[] {
     `${c.bold(safe(profile.name))}  ${c.dim(profile.id)}`,
     `  ${label("harness")} ${safe(profile.harness)}   ${label("model")} ${safe(modelName(profile))}` +
       `   ${label("effort")} ${safe(profile.effort ?? "-")}   ${label("mode")} ${safe(profile.mode ?? "-")}`,
-    `  ${label("speed")} ${safe(profile.speed)}   ${label("max mode")} ${profile.maxMode ? "yes" : "no"}`,
+    `  ${label("speed")} ${safe(profile.speed)}   ${label("max mode")} ${profile.maxMode ? "yes" : "no"}${profile.browserOff ? `   ${label("browser")} off` : ""}`,
     `  ${label("skills")} ${profile.skills.length ? profile.skills.map((s) => `/${safe(s)}`).join(", ") : c.dim("none")}`,
     `  ${label("used by")} ${taskCountText(profile.taskCount ?? 0)}`,
     ...labeledLines("what it's for", profile.purpose ?? ""),
@@ -303,6 +306,7 @@ export interface AgentProfileFlags {
   instructionsFile?: string;
   /** "What it's for"; an empty text clears it. */
   purpose?: string;
+  browserOff?: boolean;
   skills: string[];
   clearSkills?: boolean;
 }
@@ -331,6 +335,12 @@ export function parseAgentProfileFlags(args: string[]): AgentProfileFlags {
       case "--instructions": f.instructions = val(); break;
       case "--instructions-file": f.instructionsFile = val(true); break;
       case "--purpose": f.purpose = flagValue(args, ++i, a); break;
+      case "--browser": {
+        const state = flagValue(args, ++i, a);
+        if (state !== "on" && state !== "off") throw new Error("--browser is on or off");
+        f.browserOff = state === "off";
+        break;
+      }
       case "--skill": f.skills.push(val()); break;
       case "--clear-skills": f.clearSkills = true; break;
       default: break;

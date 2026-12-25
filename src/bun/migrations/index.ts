@@ -160,6 +160,7 @@ import m120 from "./120_crew_follow.sql" with { type: "text" };
 import m121 from "./121_browser.sql" with { type: "text" };
 import m122 from "./122_browser_profiles.sql" with { type: "text" };
 import m123 from "./123_browser_agents.sql" with { type: "text" };
+import m124 from "./124_agent_browser_off.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -304,4 +305,5 @@ export const migrations: Migration[] = [
   { id: "121_browser", sql: m121 },
   { id: "122_browser_profiles", sql: m122 },
   { id: "123_browser_agents", sql: m123 },
+  { id: "124_agent_browser_off", sql: m124 },
 ];

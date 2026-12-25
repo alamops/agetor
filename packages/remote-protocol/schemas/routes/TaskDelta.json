@@ -574,6 +574,9 @@
         "instructions": {
           "type": "string"
         },
+        "browserOff": {
+          "type": "boolean"
+        },
         "skills": {
           "type": "array",
           "items": {
@@ -861,6 +864,9 @@
             "cap"
           ],
           "additionalProperties": false
+        },
+        "browserOff": {
+          "type": "boolean"
         },
         "transition": {
           "type": "string",
