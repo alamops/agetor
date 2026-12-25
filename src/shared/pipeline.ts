@@ -1782,6 +1782,8 @@ export function composeStepPrompt(input: {
    *  `## Human review feedback` section OUTSIDE the untrusted-handoff
    *  markers. Optional so every existing call site compiles unchanged. */
   humanFeedback?: string | null;
+  /** The same from the orchestrator of the project: another agent, so the prompt doesn't call it the user's. */
+  leadFeedback?: string | null;
   /** True when this execution is a Return re-run of the step — replaces the
    *  "first step" copy with the owner-requested redo wording. */
   returned?: boolean;
@@ -1858,6 +1860,15 @@ export function composeStepPrompt(input: {
       "A human reviewed the work so far and wrote the feedback below. It is authoritative — follow it.",
     );
     parts.push(feedback);
+  }
+  const leadFeedback = input.leadFeedback?.trim() ?? "";
+  if (leadFeedback.length > 0) {
+    parts.push("## Review feedback");
+    parts.push(
+      "The orchestrator of this project, which is another agent, reviewed the work so far on the user's behalf and " +
+        "wrote the feedback below. Do what it asks.",
+    );
+    parts.push(leadFeedback);
   }
 
   const sendBack = input.sendBack?.message.trim() ?? "";

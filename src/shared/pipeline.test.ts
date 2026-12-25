@@ -3434,6 +3434,17 @@ describe("human steps — prompt", () => {
     expect(prompt.toLowerCase()).not.toContain("agetor");
   });
 
+  test("what the orchestrator of a project says is not given as the user's", () => {
+    const prompt = composeStepPrompt({
+      pipelineName: "P", step: makeStep({ id: "a", name: "A", instructions: "do a" }), stepIndex: 2, stepCap: 25, goal: "goal", previous: [], outgoing: [],
+      transition: "choose", subagentProfiles: [], subagentCap: null, inlineHandoff: true, parallelSiblings: [], nonce: "deadbeef",
+      leadFeedback: "please tighten X",
+    });
+    expect(prompt).toContain("## Review feedback\n\nThe orchestrator of this project, which is another agent,");
+    expect(prompt).toContain("please tighten X");
+    expect(prompt).not.toContain("## Human review feedback");
+  });
+
   test("no feedback keeps an agent prompt byte-identical; returned replaces the first-step copy", () => {
     const args = {
       pipelineName: "P",

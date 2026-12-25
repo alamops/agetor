@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Crew, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
+import type { Crew, CrewAction, CrewActionInput, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
 import type { AskQuestion } from "../interactions.ts";
 
 /** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
@@ -10,6 +10,8 @@ export type CrewNewsEvent =
   | { kind: "question"; payload: { requestId: string } }
   | { kind: "start-failed"; payload: { error: string } }
   | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } }
+  /** An action it asked for came to nothing: the user said no, or `error`. */
+  | { kind: "action"; payload: { action: CrewActionInput; error: string | null } }
   | { kind: "no-tools"; payload: Record<string, never> }
   /** What its tools answered to the calls in its reply; null when those could not be read. */
   | { kind: "tool-answers"; payload: { answers: { tool: string; text: string; failed: boolean }[] | null } };
@@ -35,6 +37,11 @@ const toAsk = (r: AskRow): CrewAsk => ({
   id: r.id, crewId: r.crew_id, runId: r.run_id, questions: JSON.parse(r.questions), createdAt: r.created_at, closedAt: r.closed_at,
 });
 
+export type ActionRow = { id: string; task_id: string; kind: CrewAction["kind"]; args: string; held: CrewAction["held"]; created_at: number; title: string };
+export const toAction = (r: ActionRow): CrewAction => ({
+  id: r.id, taskId: r.task_id, kind: r.kind, title: r.title, ...(JSON.parse(r.args) as Pick<CrewAction, "text" | "step" | "decision" | "next" | "seq">), held: r.held, createdAt: r.created_at,
+});
+
 type CrewRow = {
   id: string;
   name: string;
@@ -47,6 +54,7 @@ type CrewRow = {
   lead_off: number;
   autonomy: Crew["autonomy"];
   max_starts: number | null;
+  max_retries: number | null;
   quota_reserve: number | null;
   lead_starts: number;
   paused_at: number | null;
@@ -61,8 +69,11 @@ export function makeCrews(conn: Database) {
     folders: conn.query<CrewFolder, [string]>(`SELECT path, base FROM crew_folders WHERE crew_id = ? ORDER BY pos`).all(r.id),
     skills: conn.query<{ name: string }, [string]>(`SELECT name FROM crew_skills WHERE crew_id = ? ORDER BY pos`).all(r.id).map((s) => s.name),
     pipelines: conn
-      .query<CrewPipeline, [string]>(`SELECT pipeline_id AS pipelineId, purpose FROM crew_pipelines WHERE crew_id = ? ORDER BY pos`)
-      .all(r.id),
+      .query<Omit<CrewPipeline, "leadReviews"> & { leadReviews: number }, [string]>(
+        `SELECT pipeline_id AS pipelineId, purpose, lead_reviews AS leadReviews FROM crew_pipelines WHERE crew_id = ? ORDER BY pos`,
+      )
+      .all(r.id)
+      .map((p) => ({ ...p, leadReviews: p.leadReviews === 1 })),
     agents: conn.query<CrewAgent, [string]>(`SELECT profile_id AS profileId, purpose FROM crew_agents WHERE crew_id = ? ORDER BY pos`).all(r.id),
     notes: conn
       .query<Omit<CrewNote, "byLead"> & { byLead: number }, [string]>(
@@ -75,12 +86,20 @@ export function makeCrews(conn: Database) {
     leadOff: r.lead_off === 1,
     autonomy: r.autonomy,
     maxStarts: r.max_starts,
+    maxRetries: r.max_retries,
     quotaReserve: r.quota_reserve,
     leadStarts: r.lead_starts,
     pausedAt: r.paused_at,
     outside: conn
       .query<CrewOutside, [string]>(`SELECT id, label, url, task_id AS taskId FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL ORDER BY read_at, rowid`)
       .all(r.id),
+    actions: conn
+      .query<ActionRow, [string]>(
+        `SELECT a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title FROM crew_actions a JOIN tasks t ON t.id = a.task_id
+          WHERE a.crew_id = ? AND a.closed_at IS NULL AND t.archived_at IS NULL ORDER BY a.created_at, a.rowid`,
+      )
+      .all(r.id)
+      .map(toAction),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -93,6 +112,21 @@ export function makeCrews(conn: Database) {
     get(id: string): Crew | null {
       const row = conn.query<CrewRow, [string]>(`SELECT * FROM crews WHERE id = ?`).get(id);
       return row ? toCrew(row) : null;
+    },
+    /**
+     * Whether the orchestrator of its project decides the human steps of this
+     * pipeline task now. Not while it rests or the user has to trust something
+     * first: then nobody would.
+     */
+    leadReviews(taskId: string): boolean {
+      return conn
+        .query<{ n: number }, [string]>(
+          `SELECT 1 AS n FROM tasks t JOIN crews c ON c.id = t.crew_id JOIN crew_pipelines p ON p.crew_id = c.id AND p.pipeline_id = t.pipeline_id
+            WHERE t.id = ? AND p.lead_reviews = 1 AND c.lead_off = 0 AND c.archived_at IS NULL AND c.paused_at IS NULL
+              AND NOT EXISTS (SELECT 1 FROM crew_outside o WHERE o.crew_id = c.id AND o.trusted_at IS NULL)
+              AND EXISTS (SELECT 1 FROM tasks l JOIN runs r ON r.task_id = l.id WHERE l.crew_lead_of = c.id)`,
+        )
+        .get(taskId) !== null;
     },
     /** Ids of the crews with a start that waits for a free place. */
     waiting(): string[] {

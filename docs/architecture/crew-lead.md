@@ -17,6 +17,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/crew/tool-block.ts`, `tool-contact.ts` | the tools without MCP |
 | `src/bun/acp-mcp.ts` | its server in the session of a harness that speaks ACP |
 | `src/bun/crew/start.ts` | `start_task` |
+| `src/bun/crew/actions.ts` | `message_task`, `stop_task`, `retry_task`, `decide_review`, what of it waits for the user, and what goes on when a hold ends |
 | `src/bun/crew/autonomy.ts`, `src/bun/db-core/ops/crew-run-ops.ts` | whether a task starts by itself, the texts from outside, Stop all |
 | `src/bun/crew/asks.ts` | `ask_question`, `close_question`, and the answers |
 | `src/bun/crew/news.ts` | what it is told without asking |
@@ -33,9 +34,10 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/migrations/111_crew_lead.sql` | `tasks.crew_lead_of`, with one lead per project |
 | `src/bun/migrations/112_crew_work.sql` | `tasks.crew_reason`, `tasks.crew_start_key`, `crew_events`, `crew_asks` |
 | `src/bun/migrations/113_crew_notes.sql` | `crew_notes` |
-| `src/mainview/components/projects/LeadHolds.tsx`, `StopAll.tsx` | what holds it, above the chat, and Stop all |
+| `src/mainview/components/projects/LeadHolds.tsx`, `StopAll.tsx` | what holds it and what waits for the user, above the chat, and Stop all |
 | `src/bun/migrations/114_crew_lead_next.sql` | `crews.lead_next` |
 | `src/bun/migrations/116_crew_run.sql` | the limits, `crew_outside`, `tasks.crew_held`, `tasks.crew_outside` |
+| `src/bun/migrations/117_crew_actions.sql` | `crew_actions`, `crews.max_retries`, `crew_pipelines.lead_reviews`, `tasks.crew_retries` |
 
 ## It is a hidden task
 
@@ -140,6 +142,7 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 | `list_tasks` | id, title, status, what it waits for, who does it, branches and pull requests. By `status` and `search`, 50 at a time, archived ones only when asked |
 | `read_task` | one task: what it was asked, what it asks the user, its pipeline's steps with their handoffs, its last answer, the files it changed |
 | `start_task` | the id of the task it made, and whether it started ([Starting tasks](#starting-tasks)) |
+| `message_task`, `stop_task`, `retry_task`, `decide_review` | that it is done, or waits for the user, or why it can't be ([Managing tasks](#managing-tasks)) |
 | `ask_question`, `close_question` | that the card is on the screen, or gone ([Questions](#questions)) |
 | `write_note` | the id of the note it wrote, or that one is gone ([Notes](#notes)) |
 | `search_chat` | old messages of the chat ([Old messages](#old-messages)) |
@@ -200,19 +203,55 @@ A harness can start and never load the tools: a policy of the user's company for
 - **From the command line** a held task can't be started: `POST /tasks/:id/start` and a pipeline's restart answer `403 {code: "desktop-only"}`. Any agent can run `agetor`, so there it would be no OK. For the same reason only the app sets the limits and changes `propose` to `run`, and only a message from the app or the phone starts the count again.
 - The mark counts only while nobody has started the task (`heldFor`).
 
+## Managing tasks
+
+What the lead does with a task that exists. Each tool plans first what the call comes down to as the task stands now (`planOf` in `actions.ts`), and a refusal says why and what would work.
+
+| Tool | Does |
+|---|---|
+| `message_task` | writes to the agent of the task, in its own session: it joins the turn that is going on, or a finished task goes on. In a pipeline that works, the step gets it, named by `step` when several are at work. A finished pipeline is entered again at the named step (`sendBackPipeline`) |
+| `stop_task` | ends the task, or takes it out of the line. Never held |
+| `retry_task` | runs a task again that failed, was stopped, was interrupted or could not start, or goes on with a pipeline that is blocked or was stopped (`retryPipelineStep`) |
+| `decide_review` | accepts or returns the work at a human step, only in a pipeline whose reviews the user [handed over](#reviews) |
+
+- **What it may not do by itself waits on a card** above the chat, with the exact words, and with the buttons Send, Try again or Allow, and Don't. `crew.decideAction` decides in one write, and what waits is a row of `crew_actions` (`Crew.actions`). These hold an action:
+
+| `held` | When |
+|---|---|
+| `outside` | the lead has read a text nobody trusted. Holds everything here, because a message is a way for its instructions to reach an agent that can change things |
+| `user` | the project is set to `propose`, and the action has an agent go to work |
+| `retries` | it tried this task `maxRetries` times since the user last wrote |
+| `starts`, `quota` | as for a [new task](#what-holds-a-task). Waking a task counts as a start |
+
+- A message that joins a turn, and a decision at a review, begin no work of their own, so only `outside` holds them.
+- **One of a kind for each task:** a newer message takes the place of the one that waits.
+- **A yes does it now** (`POST /crews/:id/actions/:actionId` with `{allow}`, for the app only), whatever limits the lead, and counts for no limit. If it can't be done any more, the card says why and the lead is told. A no is told too. When the hold ends, because the user trusts the text, lifts a limit or sets the project to `run`, the lead's own way is tried again (`release`).
+- **What has no point any more goes away:** a retry of a task that works again, or a decision at a review that is over (`closeOutdated` in `news.ts`).
+- **The limit on tasks at once holds here too.** A task in line starts by itself, but a session that goes on has no place in that line. So a message that wakes a task, and going on with a pipeline, are refused while the project is full.
+- **Never as the user's words.** A message is not marked as typed, the task shows the line "The orchestrator of the project sent this message.", and one that begins with a slash is refused, because it would be a command of the harness. What the task writes after a message that was allowed while a text was open counts as text from outside.
+- An answer waits 10 seconds. What takes longer goes on, and is told only if it fails. The end of a task it stopped itself is no news.
+
+### Reviews
+
+A human step is the user's. `CrewPipeline.leadReviews`, the switch in the pipeline's dialog in Setup, hands those of one attached pipeline to the lead, for the tasks of this project. Only the app may turn it on.
+
+- **The lead is told** that a review waits for it, reads the task, and decides with `decide_review`. A return starts the step before afresh. Its comment reaches the next agent under `## Review feedback`, as the word of another agent ([pipelines.md](pipelines.md#11-human-steps-pause--review-gates)), and the history says who decided (`PipelineHumanDecision.by`).
+- **Nobody is alerted** then: the event `pipeline` carries `leadReviews` (`crews.leadReviews`). While the lead rests, or has read a text nobody trusted, it does not, and the user is asked as always. They can decide first at any time.
+- **The other reviews stand above the chat**, with what the step before handed over, Accept, and Review for the whole of it.
+
 ## Text from outside
 
 An issue, a comment or a diff can be written by anybody, and one can hold instructions meant for the agent that reads it. Fences ask an agent not to follow them. This rule doesn't depend on the agent: **after the lead has read a text the user has not trusted, nothing it does starts work or stays behind.**
 
 - **What counts:** everything `git_read` answers, and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made while a text was open, one for an issue nobody trusted yet, and one the user made from an issue.
 - **It is noted before it is handed out** (`noteOutside`), in `crew_outside`, with a digest of its words. The same text is asked about once. A new comment makes it another text, but an issue that was closed or a check that ended doesn't. A task is one entry, whatever it writes.
-- **While one is open:** each new task is held, in `propose` too, and `write_note` is refused, because a note goes into every later task. The lead is told so with the text, and in `list_setup`.
-- **Trust it**, in the notice above the chat, starts what was held for it (`POST /crews/:id/trust`, for the app only). It names what was read, with its address.
+- **While one is open:** each new task is held, in `propose` too, everything it sends to a task or decides waits on a card, and `write_note` is refused, because a note goes into every later task. The lead is told so with the text, and in `list_setup`.
+- **Trust it**, in the notice above the chat, starts what was held for it and does the actions that waited (`POST /crews/:id/trust`, for the app only). It names what was read, with its address.
 - **It stays with the session.** Another message from the user doesn't trust anything, because the text is still in what the agent remembers.
 
 ## Stop all
 
-**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news and `start_task` is refused, until the user writes to it or answers a card. A start that was under way is waited for, and ended too. The tasks are in Ready, with their sessions, and go on when they are run again.
+**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. A start that was under way is waited for, and ended too. The tasks are in Ready, with their sessions, and go on when they are run again.
 
 ## Questions
 
@@ -224,7 +263,7 @@ An issue, a comment or a diff can be written by anybody, and one can hold instru
 
 ## News
 
-The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits for the user's decision, a task asks the user something, or the user answered a card.
+The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits at a review, a task asks the user something, the user answered a card, or an action it asked for came to nothing.
 
 - **Read from the state, not from the event.** `newsOf(task)` lists everything there is to tell about a task as it stands, and each piece has a key (`run:<id>`, `review:<task>:<start>:<seq>`, …) that is unique in `crew_events`. A global event only says which task to look at. So looking twice saves nothing twice, and `initCrewNews` finds what a crash or a closed app missed by looking at every task.
 - **When it is sent.** As one message for everything that is owed, about 2 seconds after the last look, and only while the lead is idle. A lead whose turn the user stopped is told nothing until they write again. An archived project's lead is told nothing, and neither is one that rests after [Stop all](#stop-all).
@@ -270,4 +309,4 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app, and `e2e/project-run.spec.ts` the limits, Trust it and Stop all.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app, `e2e/project-run.spec.ts` the limits, Trust it and Stop all, and `e2e/project-manage.spec.ts` the cards above it.

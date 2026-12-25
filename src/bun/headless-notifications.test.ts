@@ -473,6 +473,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline human gates", () => {
   const review = (seqs: number[], runStartedAt = 10): GlobalEvent =>
     ({ kind: "pipeline", taskId: "p1", status: "review", activeStepIds: [], stepCount: 2, humanStepSeqs: seqs, runStartedAt, ts: 1 }) as GlobalEvent;
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a gate the orchestrator of the project decides is announced only once it is the user's", () => {
+    const { posted, handle } = harness();
+    handle({ ...review([2]), leadReviews: true } as GlobalEvent);
+    expect(posted).toEqual([]);
+    handle(review([2]));
+    expect(posted).toHaveLength(1);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("one review notification per gate announcement; a repeat persist is silent; a later gate notifies once more", () => {
     const { posted, handle } = harness();
     handle(review([2]));

@@ -393,7 +393,8 @@ export function createHeadlessNotificationHandler(deps: HeadlessHandlerDeps): He
         const previous = announcedGates.get(ev.taskId) ?? null;
         const runStartedAt = ev.runStartedAt ?? null;
         const fresh = newHumanGateSeqs(previous, runStartedAt, ev.humanStepSeqs ?? []);
-        if (fresh.length > 0) {
+        // The orchestrator of the project decides these, and is told.
+        if (fresh.length > 0 && !ev.leadReviews) {
           const sameGeneration = previous !== null && previous.runStartedAt === runStartedAt;
           announcedGates.set(ev.taskId, {
             runStartedAt,

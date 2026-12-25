@@ -963,6 +963,10 @@
             "null"
           ]
         },
+        "commentBy": {
+          "type": "string",
+          "const": "orchestrator"
+        },
         "carried": {
           "type": "boolean",
           "const": true
@@ -1099,6 +1103,10 @@
             "string",
             "null"
           ]
+        },
+        "feedbackBy": {
+          "type": "string",
+          "const": "orchestrator"
         },
         "sendBack": {
           "$ref": "#/definitions/PipelineSendBack"
@@ -1291,6 +1299,10 @@
             "string",
             "null"
           ]
+        },
+        "by": {
+          "type": "string",
+          "const": "orchestrator"
         },
         "mode": {
           "type": "string",

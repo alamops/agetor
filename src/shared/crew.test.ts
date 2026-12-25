@@ -19,7 +19,7 @@ test("a body comes back normalized", () => {
       name: "Storefront",
       folders: [{ path: "/a", base: "main" }, { path: "/b", base: null }, { path: "/c", base: null }],
       skills: ["release-notes", "review code"],
-      pipelines: [{ pipelineId: "p1", purpose: "Bugs only" }, { pipelineId: "p2", purpose: null }],
+      pipelines: [{ pipelineId: "p1", purpose: "Bugs only", leadReviews: false }, { pipelineId: "p2", purpose: null, leadReviews: false }],
       agents: [{ profileId: "a1", purpose: null }],
     },
   });

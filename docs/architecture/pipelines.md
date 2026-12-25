@@ -367,7 +367,10 @@ and exists to pause the run for an owner decision. Rules enforced by
 consumes the step cap. `PipelineJoinArrival.comment` carries trusted
 owner feedback to the next step, rendered by `composeStepPrompt` as a
 `## Human review feedback` section **outside** the untrusted-handoff markers;
-a `Handoff` never carries it.
+a `Handoff` never carries it. A comment of a v2 project's orchestrator
+(`commentBy`, `feedbackBy`: `"orchestrator"`) stands under `## Review feedback`
+instead, which says that another agent wrote it
+([crew-lead.md](crew-lead.md#reviews)).
 
 **Status.** `PipelineRunStatus` gains non-terminal `"review"`: a pending gate
 maps to the board's Review column. With a pending gate, `deriveRunStatus`

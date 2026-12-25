@@ -51,7 +51,7 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
   if (patch.pipelines) {
     conn.run(`DELETE FROM crew_pipelines WHERE crew_id = ?`, [id]);
     patch.pipelines.forEach((p, pos) =>
-      conn.run(`INSERT INTO crew_pipelines (crew_id, pipeline_id, purpose, pos) VALUES (?, ?, ?, ?)`, [id, p.pipelineId, p.purpose, pos]));
+      conn.run(`INSERT INTO crew_pipelines (crew_id, pipeline_id, purpose, lead_reviews, pos) VALUES (?, ?, ?, ?, ?)`, [id, p.pipelineId, p.purpose, p.leadReviews ? 1 : 0, pos]));
   }
   if (patch.agents) {
     conn.run(`DELETE FROM crew_agents WHERE crew_id = ?`, [id]);
@@ -100,9 +100,9 @@ export const crewOps = {
       if (refused) return refused;
       const id = randomUUID();
       const now = Date.now();
-      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, quota_reserve, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, input.leadOff ? 1 : 0,
-        input.autonomy ?? "run", input.maxStarts ?? null, input.quotaReserve ?? null, now, now,
+        input.autonomy ?? "run", input.maxStarts ?? null, input.maxRetries ?? null, input.quotaReserve ?? null, now, now,
       ]);
       writeLists(ctx, id, input);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
@@ -125,10 +125,11 @@ export const crewOps = {
       const now = Date.now();
       // Archiving again keeps the first date.
       const archivedAt = patch.archived === undefined ? current.archivedAt : patch.archived ? (current.archivedAt ?? now) : null;
-      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, quota_reserve = ?, updated_at = ? WHERE id = ?`, [
+      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, max_retries = ?, quota_reserve = ?, updated_at = ? WHERE id = ?`, [
         name, crewNameKey(name), patch.instructions ?? current.instructions, archivedAt,
         patch.maxParallel === undefined ? current.maxParallel : patch.maxParallel, (patch.leadOff ?? current.leadOff) ? 1 : 0,
         patch.autonomy ?? current.autonomy, patch.maxStarts === undefined ? current.maxStarts : patch.maxStarts,
+        patch.maxRetries === undefined ? current.maxRetries : patch.maxRetries,
         patch.quotaReserve === undefined ? current.quotaReserve : patch.quotaReserve, now, id,
       ]);
       writeLists(ctx, id, patch);

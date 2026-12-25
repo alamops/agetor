@@ -59,6 +59,10 @@
             "null"
           ]
         },
+        "commentBy": {
+          "type": "string",
+          "const": "orchestrator"
+        },
         "carried": {
           "type": "boolean",
           "const": true

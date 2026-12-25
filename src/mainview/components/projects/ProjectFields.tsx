@@ -77,10 +77,10 @@ export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatu
   // Skill suggestions come from an account; the project has none of its own.
   const skillHarness = harnesses.find((h) => h.enabled)?.id ?? null;
 
-  const save = (kind: Attachable, id: string, purpose: string | null) => {
+  const save = (kind: Attachable, id: string, purpose: string | null, leadReviews: boolean) => {
     if (kind === "pipeline") {
       const others = value.pipelines.filter((p) => p.pipelineId !== id);
-      const entry = { pipelineId: id, purpose };
+      const entry = { pipelineId: id, purpose, leadReviews };
       onChange({ pipelines: others.length < value.pipelines.length ? value.pipelines.map((p) => (p.pipelineId === id ? entry : p)) : [...others, entry] });
     } else {
       const others = value.agents.filter((a) => a.profileId !== id);
@@ -219,8 +219,9 @@ export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatu
           harnesses={harnesses}
           agentStatuses={agentStatuses}
           onClose={() => setAttaching(null)}
-          onSave={(id, purpose) => {
-            save(attaching.kind, id, purpose);
+          leadReviews={value.pipelines.find((p) => p.pipelineId === attaching.id)?.leadReviews ?? false}
+          onSave={(id, purpose, leadReviews) => {
+            save(attaching.kind, id, purpose, leadReviews);
             setAttaching(null);
           }}
         />

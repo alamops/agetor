@@ -147,7 +147,7 @@ test("deleting a pipeline or an Agent takes it off the project", async () => {
 test("an edited pipeline stays attached", async () => {
   const crew = await create({ pipelines: [{ pipelineId, purpose: "Bugs" }] });
   expect((await call("PATCH", `/pipelines/${pipelineId}`, { description: "New text" })).status).toBe(200);
-  expect(mod.crews.get(crew.id)!.pipelines).toEqual([{ pipelineId, purpose: "Bugs" }]);
+  expect(mod.crews.get(crew.id)!.pipelines).toEqual([{ pipelineId, purpose: "Bugs", leadReviews: false }]);
 });
 
 test("archiving twice keeps the first date, and it can be undone", async () => {

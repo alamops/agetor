@@ -1040,6 +1040,9 @@ export const api = {
   /** Trust texts from outside that the project's orchestrator read (`Crew.outside`). */
   trustCrewOutside: (id: string, ids: string[]) =>
     j<Crew>(`/crews/${encodeURIComponent(id)}/trust`, { method: "POST", body: JSON.stringify({ ids }) }, { retry: false }),
+  /** Say yes or no to something its orchestrator wants to do with a task (`Crew.actions`). */
+  decideCrewAction: (id: string, actionId: string, allow: boolean) =>
+    j<Crew>(`/crews/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, { method: "POST", body: JSON.stringify({ allow }) }, { retry: false }),
   /** A message to the project's orchestrator. Never retried: a replay would send it twice. */
   sendCrewMessage: (id: string, text: string, opts: { typed?: boolean } = {}) =>
     j<{ ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }>(

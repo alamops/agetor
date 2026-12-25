@@ -14,6 +14,7 @@ import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } fr
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { CREW_AUTONOMY, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
+import { actionText } from "../../shared/crew-lead.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
@@ -311,7 +312,7 @@ async function applyChange(client: AgetorClient, crew: Crew | null, { name, inst
     };
     const pipelines = new Map((crew?.pipelines ?? []).map((p) => [p.pipelineId, p]));
     for (const typed of remove.pipeline) if (!pipelines.delete(idOf(typed))) throw missing("pipeline", typed);
-    for (const pipelineId of add.pipeline.map(idOf)) if (!pipelines.has(pipelineId)) pipelines.set(pipelineId, { pipelineId, purpose: null });
+    for (const pipelineId of add.pipeline.map(idOf)) if (!pipelines.has(pipelineId)) pipelines.set(pipelineId, { pipelineId, purpose: null, leadReviews: false });
     patch.pipelines = [...pipelines.values()];
   }
   if (changes("profile")) {
@@ -344,7 +345,7 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     ...list("skills", crew.skills.map(safe)),
     ...list("pipelines", crew.pipelines.map((entry) => {
       const pipeline = pipelines.find((p) => p.id === entry.pipelineId);
-      return attached(pipeline?.name, entry.pipelineId, pipeline?.purpose, entry.purpose);
+      return attached(pipeline?.name, entry.pipelineId, pipeline?.purpose, entry.purpose) + (entry.leadReviews ? c.dim(" (its orchestrator decides the reviews)") : "");
     })),
     ...list("profiles", crew.agents.map((entry) => {
       const profile = profiles.find((p) => p.id === entry.profileId);
@@ -355,11 +356,16 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     `  ${c.dim("tasks it makes:")} ${crew.autonomy === "run" ? "start by themselves" : "wait for you to start them"}`,
     `  ${c.dim("tasks at once:")} ${crew.maxParallel ?? "no limit"}`,
     `  ${c.dim("started since you wrote:")} ${crew.leadStarts}${crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}`,
+    ...(crew.maxRetries === null ? [] : [`  ${c.dim("tries of one task:")} ${crew.maxRetries} without a message from you`]),
     ...(crew.quotaReserve === null ? [] : [`  ${c.dim("quota kept free:")} ${crew.quotaReserve}%`]),
     ...(crew.pausedAt === null ? [] : [c.yellow(`  stopped: its orchestrator waits for you to write to it`)]),
     ...(crew.outside.length === 0 ? [] : [
       c.yellow("  read from outside, and not trusted yet (only the app can do that):"),
       ...crew.outside.map((o) => `    ${safe(o.label)}${o.url ? c.dim(` ${safe(o.url)}`) : ""}`),
+    ]),
+    ...(crew.actions.length === 0 ? [] : [
+      c.yellow("  its orchestrator wants to do this, and waits for your OK (only the app can give it):"),
+      ...crew.actions.map((a) => `    ${safe(actionText(a))}`),
     ]),
   ];
 }

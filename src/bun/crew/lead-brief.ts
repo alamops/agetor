@@ -44,7 +44,7 @@ export async function describeSetup(crew: Crew): Promise<string> {
       crew.pipelines.flatMap((p) => {
         const saved = savedPipelines.get(p.pipelineId);
         if (!saved) return [];
-        const steps = saved.graph.steps.map((s) => (s.type === "human" ? `${s.name} (the user decides)` : s.name)).join(", ");
+        const steps = saved.graph.steps.map((s) => (s.type === "human" ? `${s.name} (${p.leadReviews ? "you decide" : "the user decides"})` : s.name)).join(", ");
         return [`- ${saved.name} [${saved.id}]: ${purposeOf(p.purpose, saved.purpose || saved.description)}\n  Steps: ${steps}`];
       }),
       "(none)",
@@ -71,7 +71,7 @@ export const LEAD_MCP_INSTRUCTIONS =
 
 /** What the first message of a session of the orchestrator `lead` begins with, the chat until then included. */
 export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
-  const handover = await composeHandover(crew.id, lead);
+  const handover = await composeHandover(crew, lead);
   return [
     `You coordinate the project "${crew.name}" for the user, who talks to you in this chat. The work itself is done by tasks: `
       + "agents that each work in a checkout of their own.",
@@ -80,6 +80,9 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `- When something has to be done, prepare a task with \`${LEAD_TOOLS.startTask.name}\`. Read the code first where it helps, so that the brief says what to change and where. `
       + "Prefer a pipeline that is meant for the work, else one Agent. Give work that can go on side by side a task of its own, and keep together what only works together. "
       + "The user decides whether tasks start by themselves, and the answer says what became of this one. Tell the user in a sentence what you made and why.\n"
+      + `- A task goes on until it is right. Tell its agent more with \`${LEAD_TOOLS.messageTask.name}\`, stop one that goes the wrong way with \`${LEAD_TOOLS.stopTask.name}\`, and try one that failed again with \`${LEAD_TOOLS.retryTask.name}\`. `
+      + "When the same goes wrong twice, don't try a third time: find out why, or tell the user.\n"
+      + `- Reviews in a pipeline are the user's to decide, except where the setup says that you decide. Then look at the work as strictly as they would and use \`${LEAD_TOOLS.decideReview.name}\`.\n`
       + "- Answer questions and give advice yourself, here. Not everything needs a task.\n"
       + `- When something is the user's to decide, ask with \`${LEAD_TOOLS.askUser.name}\`. It doesn't hold you up, and what you can find out or decide yourself, don't ask.\n`
       + `- When something comes up that later work has to know, a decision, a preference or a pitfall, keep it with \`${LEAD_TOOLS.writeNote.name}\`, and change the note that no longer holds. `
