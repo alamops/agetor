@@ -22,6 +22,12 @@ export const BROWSER_TOOLS = {
       "Do things on an open page like a person would: click, type, press keys, choose from lists, scroll, drag, pick files, answer the page's questions, wait. "
       + "Takes several steps, done in order until one fails. Answers with what the page shows afterwards.",
   },
+  record: {
+    name: "browser_record",
+    description:
+      "Make a video of an open page for the user: start it, do things on the page with your other browser tools, and stop it. "
+      + "The time you think in between is left out. Use it when the user asks for one, or when something moves or takes several steps and pictures don't show it.",
+  },
 } as const;
 
 export const BROWSER_TOOL_NAMES: readonly string[] = Object.values(BROWSER_TOOLS).map((t) => t.name);
@@ -29,7 +35,7 @@ export const BROWSER_TOOL_NAMES: readonly string[] = Object.values(BROWSER_TOOLS
 /** The preference that takes the browser from all agents: `off`. */
 export const AGENT_BROWSER_PREF = "agentBrowser";
 
-/** Pictures an agent took, as the conversation shows them. */
+/** Pictures an agent took, or a video it made, as the conversation shows them. */
 export interface BrowserShots {
   /** What they show, in the agent's words. */
   label: string;
@@ -44,7 +50,14 @@ export interface BrowserShot {
   as: string;
   width: number;
   height: number;
+  /** How long it is, for a video. */
+  seconds?: number;
+  /** The file it is to be compared with, of the same kind. */
+  before?: string;
 }
+
+/** The picture that stands for a video until it plays: it lies beside it. */
+export const posterOf = (video: string): string => video.replace(/\.mp4$/, ".jpg");
 
 const PREFIX = "browser-shots: ";
 export const browserShotsStatus = (shots: BrowserShots): string => `${PREFIX}${JSON.stringify(shots)}`;
@@ -60,4 +73,4 @@ export function parseBrowserShots(line: string): BrowserShots | null {
 }
 
 /** The same in words. */
-export const browserShotsText = ({ label, shots }: BrowserShots): string => `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;
+export const browserShotsText = ({ label, shots }: BrowserShots): string => shots.some((s) => s.seconds !== undefined) ? `Made a video: ${label}` : `${shots.length === 1 ? "Took a picture" : `Took ${shots.length} pictures`}: ${label}`;

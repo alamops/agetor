@@ -116,6 +116,7 @@ const PREVIEW_CONTENT_TYPES: Record<string, string> = {
   avif: "image/avif",
   heic: "image/heic",
   pdf: "application/pdf",
+  mp4: "video/mp4",
 };
 
 /** MIME type for `p`'s extension (basename-only, case-insensitive — same

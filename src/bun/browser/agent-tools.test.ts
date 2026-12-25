@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAIN_PROFILE } from "../../shared/browser.ts";
-import { BROWSER_TOOL_NAMES, parseBrowserShots } from "../../shared/browser-tools.ts";
+import { BROWSER_TOOL_NAMES, parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
 import type { Task } from "../../shared/types.ts";
 import type { ToolAnswer } from "../agent-mcp.ts";
 import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "../test-data-dir.ts";
@@ -41,6 +41,7 @@ let db: typeof import("../db.ts");
 let core: typeof import("../orchestrator.ts");
 let cards: typeof import("../interactions.ts");
 let tools: typeof import("./agent-tools.ts");
+let FAKE_HELPER_HANG_MARKER: string;
 let restoreHarnesses: () => void;
 let dropTasks: () => void;
 let task: Task;
@@ -57,7 +58,7 @@ const use = async (name: string, args: Record<string, unknown> = {}, who = task)
 const words = (a: ToolAnswer): string => (a.isError ? "ERROR " : "") + a.content.map((c) => (c.type === "text" ? c.text : `<${c.mimeType}>`)).join("\n");
 /** The name the outline gives a control. */
 const refIn = (outline: string, line: string): string => new RegExp(`${line}.*\\[(e\\d+)\\]`).exec(outline)?.[1] ?? expect.unreachable(`${line} in ${outline}`);
-const statuses = (): string[] => (db.db.query(`SELECT e.data FROM run_events e JOIN runs r ON r.id = e.run_id WHERE r.task_id = ? AND e.stream = 'status' ORDER BY e.id`).all(task.id) as { data: string }[]).map((r) => r.data);
+const statuses = (of = task): string[] => (db.db.query(`SELECT e.data FROM run_events e JOIN runs r ON r.id = e.run_id WHERE r.task_id = ? AND e.stream = 'status' ORDER BY e.id`).all(of.id) as { data: string }[]).map((r) => r.data);
 
 beforeAll(async () => {
   site = Bun.serve({
@@ -75,6 +76,7 @@ beforeAll(async () => {
   core = await import("../orchestrator.ts");
   cards = await import("../interactions.ts");
   tools = await import("./agent-tools.ts");
+  ({ FAKE_HELPER_HANG_MARKER } = await import("../agents.ts"));
   task = await newTask("Shop");
   const started = await core.startTask(task.id);
   if ("error" in started) throw new Error(started.error);
@@ -213,3 +215,48 @@ test("which tasks get the tools", async () => {
   for (const end = Date.now() + 5000; existsSync(shotsFolder(gone.id)) && Date.now() < end; ) await Bun.sleep(20);
   expect(existsSync(shotsFolder(gone.id))).toBe(false);
 });
+
+withChrome("a flow becomes a video with its pointer, and a later one is shown beside it", async () => {
+  // A turn that goes on until it is stopped.
+  const made = await core.createTask({ title: "Shop, on film", prompt: FAKE_HELPER_HANG_MARKER, agent: "claude-code", workdir: DATA_DIR, isolation: "none" });
+  const filmer = "task" in made ? made.task : expect.unreachable(made.error);
+  await core.startTask(filmer.id);
+  const film = async (name: string, args: Record<string, unknown>) => words(await use(name, args, filmer));
+  const told = async (title: string) => {
+    for (const end = Date.now() + 15_000; ; await Bun.sleep(50)) {
+      const got = statuses(filmer).map(parseBrowserShots).find((s) => s?.label === title);
+      if (got) return got;
+      if (Date.now() > end) throw new Error(`no video "${title}"`);
+    }
+  };
+  await film("open", { url: at("/order") });
+  expect(await film("record", { do: "start" })).toContain("label is missing");
+  expect(await film("record", { do: "stop" })).toContain("is not being filmed");
+  expect(await film("record", { do: "start", label: "Ordering" })).toContain("is being filmed");
+  expect(await film("record", { do: "start", label: "Ordering" })).toContain("already being filmed");
+  await film("act", { steps: [{ do: "type", on: "#name", text: "Ana Pérez" }, { do: "click", on: "#gift" }, { do: "click", on: "form button" }] });
+  // The agent thinks, and nobody has to watch that.
+  await Bun.sleep(4000);
+  await film("act", { steps: [{ do: "click", on: "#gift" }] });
+  const done = await film("record", { do: "stop" });
+  const file = /in (\/.*?|[A-Z]:.*?\.mp4)\. The user/.exec(done)?.[1] ?? expect.unreachable(done);
+  const video = readFileSync(file);
+  expect(video.toString("latin1", 4, 8)).toBe("ftyp");
+  expect(existsSync(posterOf(file))).toBe(true);
+  const { shots: [shot] } = await told("Ordering");
+  expect(shot).toMatchObject({ path: file, width: 1280, height: 800 });
+  expect(shot!.seconds).toBeGreaterThan(3);
+  expect(shot!.seconds).toBeLessThan(9);
+
+  // One that isn't stopped ends with its tab.
+  expect(await film("record", { do: "start", label: "Again", before: "/etc/passwd" })).toContain("before must be a file");
+  await film("record", { do: "start", label: "Again", before: file });
+  await film("act", { steps: [{ do: "close" }] });
+  expect((await told("Again")).shots[0]!.before).toBe(file);
+  // Or with the turn.
+  await film("open", { url: at("/") });
+  await film("record", { do: "start", label: "Forgotten" });
+  await core.cancelLiveRunOfTask(filmer.id);
+  expect((await told("Forgotten")).shots[0]!.seconds).toBeGreaterThan(0);
+  if (process.env.KEEP_VIDEO) await Bun.write(process.env.KEEP_VIDEO, video);
+}, 60_000);

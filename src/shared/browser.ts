@@ -94,6 +94,8 @@ export interface BrowserTab {
   profile: string;
   /** An agent opened it. */
   agents: boolean;
+  /** An agent makes a video of it. */
+  recording: boolean;
   /** The size an agent gave the page, null for that of the panel. */
   size: { width: number; height: number } | null;
   loading: boolean;

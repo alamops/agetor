@@ -327,6 +327,7 @@ import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { type BrowserSocketData, browserOwner, closeBrowserSocket, onBrowserMessage, openBrowserSocket } from "./browser/socket.ts";
+import { isBrowserVideo } from "./browser/agent-access.ts";
 import { findBrowser } from "./browser/find.ts";
 import { addProfile, removeProfile, updateProfile } from "./browser/profiles.ts";
 import { closeBrowserOf, profilesChanged, signOutProfile } from "./browser/tabs.ts";
@@ -1992,7 +1993,8 @@ async function previewFile(req: Request, opts: { followSymlinks: boolean; twin: 
       { status: 400, headers: corsHeaders(req) },
     );
   }
-  if (!isImagePath(raw)) {
+  // Besides pictures only the videos an agent made in the browser.
+  if (!isImagePath(raw) && !(opts.twin && isBrowserVideo(raw))) {
     return json(
       { error: `not an image path: ${raw}` },
       { status: 400, headers: corsHeaders(req) },

@@ -9,6 +9,10 @@ import { findBrowser } from "./find.ts";
 /** Where the pictures of a task are kept. */
 export const shotsFolder = (taskId: string): string => path.join(dataDir, "browser", "pictures", taskId);
 
+/** A video `browser_record` made. */
+export const isBrowserVideo = (file: string): boolean =>
+  file.endsWith(".mp4") && path.normalize(file) === file && path.dirname(path.dirname(file)) === path.join(dataDir, "browser", "pictures");
+
 /** The pictures go with the task. */
 export const dropShots = (taskId: string): Promise<void> =>
   rm(shotsFolder(taskId), { recursive: true, force: true }).catch((err: unknown) => console.warn(`[agetor] could not delete the pictures of task ${taskId}:`, err));

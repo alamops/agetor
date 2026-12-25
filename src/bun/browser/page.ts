@@ -7,6 +7,7 @@ import { browserUrl } from "../../shared/browser.ts";
 import type { Chrome, ChromePage } from "./chrome.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
+import type { Recorder } from "./recorder.ts";
 import { chooseExpression, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
 
 type Sender = Pick<Chrome, "send" | "version">;
@@ -126,6 +127,8 @@ export class LivePage {
   /** Requests that are under way. */
   #requests = new Map<string, string>();
   #waiting = new Set<() => void>();
+  /** Makes a video of it. */
+  #recorder: Recorder | null = null;
 
   constructor(chrome: Sender, page: ChromePage, hooks: PageHooks) {
     this.targetId = page.targetId;
@@ -156,7 +159,9 @@ export class LivePage {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
         // Not one that was under way while it had another size.
-        if (this.#filming && !this.#hiding && Math.round(metadata.deviceWidth) === this.view.width) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
+        if (!this.#filming || this.#hiding || Math.round(metadata.deviceWidth) !== this.view.width) return;
+        this.#recorder?.frame(data, this.view);
+        if (this.#seen) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         return;
       }
       case "Page.frameNavigated": {
@@ -428,7 +433,7 @@ export class LivePage {
 
   async #look(): Promise<void> {
     const view = this.#size ?? this.#seen ?? this.view;
-    const film = this.#seen !== null;
+    const film = this.#seen !== null || this.#recorder !== null;
     const other = !sameView(view, this.view);
     const was = this.#filming;
     this.view = view;
@@ -440,6 +445,21 @@ export class LivePage {
         format: "jpeg", quality: 85, maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale), everyNthFrame: 1,
       });
     }
+  }
+
+  get recorder(): Recorder | null {
+    return this.#recorder;
+  }
+
+  /** Film it for a video, or stop that. */
+  async record(recorder: Recorder | null): Promise<void> {
+    this.#recorder = recorder;
+    this.#hooks.onState();
+    await this.#look();
+    if (!recorder) return;
+    // How it looks now: pictures come only when it changes.
+    const now = await this.unlessAsking(this.send<{ data: string }>("Page.captureScreenshot", { format: "jpeg", quality: 85 }));
+    if (now) recorder.frame(now.data, this.view);
   }
 
   /** What it looks like at another size, in light or dark, or as a whole, while the screen keeps what it shows. */
@@ -477,6 +497,8 @@ export class LivePage {
   async input(m: Input): Promise<void> {
     switch (m.t) {
       case "mouse":
+        this.#recorder?.moveTo(m.x, m.y);
+        if (m.type === "down") this.#recorder?.press();
         if (m.type === "down") {
           this.#press = { x: m.x, y: m.y };
           if (this.ask?.kind === "choose") this.#setAsk(null);

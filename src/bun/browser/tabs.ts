@@ -11,6 +11,7 @@ import { chromeOf, type ChromeHooks, closeUnused, emptyProfile } from "./browser
 import type { Chrome, ChromePage } from "./chrome.ts";
 import { downloadBrowser, downloadState } from "./download.ts";
 import { needsDownload } from "./find.ts";
+import { Recorder } from "./recorder.ts";
 import { LivePage, type PageHooks, type PageView, setUpPage } from "./page.ts";
 
 interface Tab {
@@ -107,6 +108,7 @@ function onPageGone(targetId: string): void {
   if (!tab) return;
   // It closed itself, and its tab goes with it.
   byTarget.delete(targetId);
+  tab.page?.recorder?.onOver?.();
   tab.page = null;
   removeTab(tab);
 }
@@ -135,6 +137,7 @@ function givePage(tab: Tab, page: LivePage): void {
 
 function losePage(tab: Tab, problem: BrowserProblem | null = null): void {
   if (tab.page) byTarget.delete(tab.page.targetId);
+  tab.page?.recorder?.onOver?.();
   tab.page = null;
   tab.picture = null;
   tab.problem = problem;
@@ -261,6 +264,7 @@ function save(owner: Owner): void {
 
 const shape = ({ id, url, title, profile, page, waking, problem, agents }: Tab): BrowserTab => ({
   id, url, title, profile, agents,
+  recording: page?.recorder != null,
   size: page?.size ? { width: page.size.width, height: page.size.height } : null,
   loading: page ? page.state.loading : waking !== null && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
@@ -489,6 +493,8 @@ export interface AgentTab {
   title: string;
   /** Its page, made now when it sleeps. Somebody uses it from then on. */
   page(): Promise<LivePage>;
+  /** Begin a video of it. Whoever asked takes the video from the recorder and then tells the page. */
+  record(): Promise<Recorder>;
   close(): void;
 }
 
@@ -500,6 +506,12 @@ const forAgent = (tab: Tab): AgentTab => ({
   page: () => {
     if (!tab.owner.tabs.includes(tab)) return Promise.reject(new Error("the tab was closed"));
     return wake(tab);
+  },
+  record: async () => {
+    const page = await wake(tab);
+    const recorder = await Recorder.start(await chromeOf(tab.profile, hooks), page.view);
+    await page.record(recorder);
+    return recorder;
   },
   close: () => removeTab(tab),
 });

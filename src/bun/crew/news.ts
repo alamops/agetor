@@ -191,11 +191,11 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     };
   }
   if (news.kind === "no-tools") {
-    return { headline: "The tools did not load. The orchestrator asks for them in its replies instead, which takes more turns.", details: toolManual(lead) };
+    return { headline: "The tools did not load. The orchestrator asks for them in its replies instead, which takes more turns.", details: await toolManual(lead) };
   }
   if (news.kind === "tool-answers") {
     const { answers } = news.payload;
-    if (!answers) return { headline: "What the orchestrator asked for could not be read.", details: `Your block could not be read.\n\n${toolManual(lead)}` };
+    if (!answers) return { headline: "What the orchestrator asked for could not be read.", details: `Your block could not be read.\n\n${await toolManual(lead)}` };
     return {
       headline: `Answered the orchestrator: ${answers.map((a) => inlineText(a.tool, nonce)).join(", ")}`,
       details: answers.map((a) => `Answer of ${inlineText(a.tool, nonce)}${a.failed ? ", which failed" : ""}:\n${a.text}`).join("\n\n"),
