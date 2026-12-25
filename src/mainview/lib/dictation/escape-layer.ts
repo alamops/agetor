@@ -10,7 +10,7 @@
  *   fieldInTopLayer(field, doc?)      true when no modal dialog and no open run panel is above the field: the layers that stack.
  *                                     Also what `insert.ts` asks before it gives the keyboard to a field.
  *   dictationOwnsEscape(field, doc?, target?)
- *                                     `fieldInTopLayer`, plus: no other popover or quote pill is open, focus is not in
+ *                                     `fieldInTopLayer`, plus: no other popover, quote pill or board drag is open, focus is not in
  *                                     a terminal, and nothing outside the field acts on this Escape on its own (the owners below,
  *                                     R6-M1). `target` is the key event's target. Called from the capture-phase Escape listener
  *                                     (`shortcut.ts`).
@@ -20,8 +20,8 @@
  *
  * "Topmost" is read the way the app reads it: the LAST `[role="dialog"][aria-modal="true"]` in the document is the topmost
  * dialog (`dialog.tsx`), and the run panel is open while its `<aside>` carries `data-run-panel-open`. Any other carrier of
- * `data-popover-open` closes itself on Escape (the invariant `dialog.tsx` documents), and the floating quote pill carries
- * `data-quote-open` (one that holds the recording field, the run panel's reply box, is that field's own layer).
+ * `data-popover-open` closes itself on Escape (the invariant `dialog.tsx` documents), the floating quote pill carries
+ * `data-quote-open` (one that holds the recording field, the run panel's reply box, is that field's own layer), and a held board card puts `data-board-drag` on the body.
  *
  * Owners that act on Escape without being a layer (R6-M1): if something other than dictation would act on this Escape and the
  * recording field is not inside it, that thing gets the key and the recording goes on. Each declares itself with a marker, and
@@ -40,6 +40,7 @@
  * all answer "not the owner", so Escape goes through and the recording is left alone. It can still be stopped with its button
  * or Cmd+D.
  */
+import { BOARD_DRAG_SELECTOR } from "../board-keyboard.ts";
 import { keepsNativeContextMenu } from "../context-menu.ts";
 
 /** Set on the recording pill while it carries the popover marker, so "any other popover" can exclude it. */
@@ -49,11 +50,11 @@ const MODAL_DIALOG = '[role="dialog"][aria-modal="true"]';
 /** Set by `RunPanel.tsx` on its `<aside>` only while the panel is open (it stays mounted while it slides out). */
 const RUN_PANEL_OPEN = "[data-run-panel-open]";
 /** Everything else that owns an Escape of its own and sits above a field: an open popover that is not the pill, the quote pill, a drag. */
-const OTHER_LAYERS = `[data-popover-open]:not([${PILL_ATTR}]), [data-quote-open]`;
+const OTHER_LAYERS = `[data-popover-open]:not([${PILL_ATTR}]), [data-quote-open], ${BOARD_DRAG_SELECTOR}`;
 /** The run panel's reply box. It floats over the panel, outside it in the document, so a field in it is in a layer of its own. */
 const REPLY_BOX = "[data-quote-open]";
 /** `OTHER_LAYERS` for a field that is in the reply box: the box is its own layer, not one in its way. */
-const OTHER_LAYERS_IN_REPLY_BOX = `[data-popover-open]:not([${PILL_ATTR}])`;
+const OTHER_LAYERS_IN_REPLY_BOX = `[data-popover-open]:not([${PILL_ATTR}]), ${BOARD_DRAG_SELECTOR}`;
 /** A terminal's root: xterm's hidden helper textarea inside it holds the focus, and vim needs the Escape. */
 const TERMINAL = ".xterm";
 /** Elements whose own Escape acts whatever has focus, while they are rendered (the message search bar, the pipeline editor with a step selected). */

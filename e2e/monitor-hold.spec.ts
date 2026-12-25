@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
+import { tasksWith } from "./launch-helpers";
 
 /**
  * E2E coverage for TT4 of `docs/plans/claude-code-monitors-hold-running.md`:
@@ -155,7 +156,7 @@ function taskCard(page: Page, title: string) {
 
 /** The given task's card, in the status group it has to be in. */
 function taskInGroup(page: Page, status: "running" | "review", title: string) {
-  return page.getByTestId(`task-group-${status}`).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
+  return tasksWith(page, status).locator("[data-task-id]").filter({ has: page.getByText(title, { exact: true }) });
 }
 
 test.describe("claude code monitor hold", () => {

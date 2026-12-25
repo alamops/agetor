@@ -13,7 +13,7 @@ import {
   selectBaseBranch,
   selectProjectsDialog,
 } from "./helpers";
-import { openNewTask } from "./launch-helpers";
+import { openNewTask, showTaskFilters } from "./launch-helpers";
 import { githubRepoRoutes, startGitHubStub, type StubRequest, type StubRoute } from "./github-stub";
 import { uniqueRepoSlugs } from "../src/shared/multi-repo.ts";
 
@@ -472,7 +472,7 @@ test("text search and the repo filter match any selected repository", async ({ b
   // task's workdir is its non-git workspace root, so matching only that (the
   // pre-#291 behavior) would hide the card for every repository name.
   await gotoApp(page, backend.bootBase);
-  await page.getByTestId("tasks-search-toggle").click();
+  await showTaskFilters(page);
   const search = page.getByLabel("Search tasks");
   const secondName = path.basename(repoB);
 

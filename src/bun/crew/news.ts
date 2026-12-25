@@ -9,7 +9,7 @@
  * else. It is sent as one message, only while the orchestrator is idle.
  */
 import { createHash, randomUUID } from "node:crypto";
-import type { Crew } from "../../shared/crew.ts";
+import { type Crew, leadRests } from "../../shared/crew.ts";
 import { projectNews, projectNewsMark } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { GlobalEvent, Task } from "../../shared/types.ts";
@@ -236,7 +236,7 @@ async function tell(crewId: string): Promise<void> {
     news = await crews.owedNews(crewId);
   }
   if (news.length === 0) return void (crew.leadNext === null && owing.delete(crewId));
-  if (crew.archivedAt !== null || launchesFrozen() || stuck.has(crewId)) return;
+  if (leadRests(crew) || launchesFrozen() || stuck.has(crewId)) return;
   const last = await runs.latestForTask(lead.id);
   // A turn the user stopped stays stopped until they write.
   if (!last || last.status === "cancelled" || (await isTaskRunLive(lead.id))) return;

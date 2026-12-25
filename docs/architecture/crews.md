@@ -11,7 +11,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `src/bun/db-core/ops/crew-ops.ts` | `crew.create`, `crew.update`, `crew.delete`, and the line: `crew.enqueue`, `crew.dequeue`, `crew.queueState` |
 | `src/bun/crew/task-folders.ts` | `resolveCrewFolders`: what a new task works on |
 | `src/bun/crew/queue.ts` | the queue: `startOrQueue`, `leaveQueue`, `lookAtQueueSoon`, `initCrewQueue` |
-| `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit) |
+| `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit), `115_crew_lead_off.sql` (the orchestrator's switch) |
 | `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
 | `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
 | `src/mainview/lib/crews.ts`, `src/mainview/components/projects/` | the screen |
@@ -25,6 +25,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `folders` | A saved folder's path, and an optional `base` branch. Null means what the folder has checked out |
 | `skills` | Bare names, normalized as an Agent's skills are |
 | `maxParallel` | How many of its tasks may run at once. Null, the default, is no limit. Only the app may set it |
+| `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
 | `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null |
 
 Each list holds at most 50 entries, in the user's order. An entry that is there twice is refused, because the two could carry different texts.
@@ -65,20 +66,32 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 ## The command line
 
-- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. There is no flag for the limit, because only the app may set it.
+- **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. `--orchestrator on` or `off` is the switch between the orchestrator and the board. There is no flag for the limit, because only the app may set it.
 - **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
 
 ## The screen
 
-It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. It took the place of the 1.x board; where another doc says "the board", it means the tasks of this screen. `App.tsx` holds it as the view `{kind: "project", crewId}`. A null `crewId` is **Earlier tasks**, the view of the tasks without a project. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one, else on Earlier tasks (`crewToOpen`).
+It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. Where another doc says "the board", it means the tasks of this screen, in the panel or on [the board](#the-board). `App.tsx` holds it as the view `{kind: "project", crewId}`. A null `crewId` is **Earlier tasks**, the view of the tasks without a project. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one, else on Earlier tasks (`crewToOpen`).
 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
 | Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: the limit, archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
+
+### The board
+
+The board of 1.x (`ProjectBoard`) is the middle of the screen in two cases: a project whose orchestrator is off, in the place of its Conversation tab, and Earlier tasks, which has nobody to talk to. It isn't shown before there is a first project or task.
+
+- **Six columns**, one per status, `w-72` each. A status filter leaves only its columns. The filters are one bar above, with the count and **New task** at its end, and Cmd/Ctrl+F goes to its search.
+- **A card is dragged** between columns with the mouse or the keyboard ([task-card.md](task-card.md#keyboard)). `App.tsx`'s `moveTask` moves it at once and asks the server after. A pipeline's task stays where its run has it, except to Done when the run is over.
+- **The Tasks panel is there only for New task**, and leaves with the form.
+- **It keeps its place**, on both axes and per project, for as long as the window is open (`lib/board-scroll.ts`). The way back from a pipeline that was opened from its card brings that card into view, once, if it moved out of it.
+- **The switch** is **Orchestrator** in Setup and in the New project dialog. Settings → General has what new projects start with. Neither the tasks nor the chat are lost either way ([crew-lead.md](crew-lead.md#its-life)).
+
+### The parts
 
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out.
@@ -107,6 +120,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | 404 `not-found` | No such project |
 | 409 `name-taken` | Another project has the name |
 | 409 `busy` | Archiving a project with a running, starting or waiting task |
+| 409 `lead-off` | A message to an orchestrator that is off |
 
 ## Tests
 
@@ -120,4 +134,5 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
 | `e2e/project-chat.spec.ts` | the chat with the orchestrator |
+| `e2e/board-keyboard.spec.ts`, `e2e/board-scroll-position.spec.ts` | the board: moving a card with the keyboard, and its scroll position |
 | `e2e/tasks-scroll-position.spec.ts`, `e2e/task-search-shortcut.spec.ts` | the Tasks panel's scroll position and its search |

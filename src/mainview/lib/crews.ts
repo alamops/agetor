@@ -234,6 +234,9 @@ export function crewActivity(tasks: readonly Task[], shownLead: string | null = 
   return out;
 }
 
+/** The tasks of one project; null: those without one. */
+export const crewTasks = (tasks: readonly Task[], crewId: string | null | undefined): Task[] => tasks.filter((t) => (t.crewId ?? null) === crewId);
+
 /** The place in line, from 1, of every task that waits for a free place. */
 export function queuePlaces(tasks: readonly Task[]): Map<string, number> {
   const lines = new Map<string, Task[]>();

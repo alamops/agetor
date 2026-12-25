@@ -229,6 +229,7 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 - **Nobody starts, archives, unarchives, moves or deletes it by itself.** Those routes answer `409 {code: "crew-lead"}`, and `PATCH /tasks/:id` takes only `model`, `effort`, `speed` and `maxMode`.
 - **Archiving the project** stops and archives it. Unarchiving brings it back with its chat.
+- **Turning it off** (`leadOff`, the Orchestrator switch in Setup) does the same to it while the project goes on, with a [board](crews.md#the-board) in the place of the chat. Its cards go off the screen, it is told no news, and a message to it is refused with `409 {code: "lead-off"}`. `leadRests(crew)` is the one test for both. Turning it on again brings back the chat, its cards and its notes, and it is told what happened meanwhile. One whose turn was cut short is told after the user writes, as after Stop.
 - **Deleting the project** deletes it first, with its chat, its session's token files and its folder. The project's tasks stay.
 
 ## How to test it

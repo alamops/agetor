@@ -490,8 +490,8 @@ test.describe("task context menu", () => {
     // Selected read-only text: the native menu is the only mouse path to
     // Copy / Look Up there, so the suppressor lets it through while a
     // non-empty selection exists — and suppresses again once it collapses.
-    // The panel's heading is plain, selectable text (cards are `select-none`).
-    const heading = page.getByTestId("tasks-panel").getByRole("heading", { name: "Tasks" });
+    // The page's heading is plain, selectable text (cards are `select-none`).
+    const heading = page.getByRole("heading", { level: 1, name: "Earlier tasks" });
     await expect(heading).toBeVisible();
     const withSelection = await heading.evaluate((el) => {
       const range = document.createRange();

@@ -3,7 +3,7 @@
  * (docs/architecture/crew-lead.md#starting-tasks). The task waits in Backlog
  * for the user to run it, so nothing an orchestrator reads can start work.
  */
-import type { Crew } from "../../shared/crew.ts";
+import { type Crew, leadRests } from "../../shared/crew.ts";
 import { crewFileScopes, crewTaskStatus, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
 import type { Task, TaskRepositoryInput } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
@@ -112,7 +112,7 @@ const made = (task: Task, notes: string[]): ToolAnswer => toolText([
 
 export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: Task): Promise<ToolAnswer> {
   return withStartLock(crew.id, async () => {
-    if (crew.archivedAt !== null) return refuse("this project is archived");
+    if (leadRests(crew)) return refuse(crew.archivedAt !== null ? "this project is archived" : "the user turned the orchestrator of this project off");
     const texts: Record<"key" | "title" | "brief" | "reason", string> = { key: "", title: "", brief: "", reason: "" };
     for (const name of ["key", "title", "brief", "reason"] as const) {
       const got = text(args, name);

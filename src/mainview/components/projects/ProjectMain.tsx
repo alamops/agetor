@@ -21,6 +21,8 @@ interface Props {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
+  /** The project's board, which stands in the place of its conversation while its orchestrator is off. */
+  board: React.ReactNode;
   /** What the conversation needs from the app. */
   chat: Omit<ProjectConversationProps, "crew" | "onOpenSetup" | "agents" | "harnesses" | "homeDir">;
   /** Raised to bring the conversation up, from a notification for one. */
@@ -33,13 +35,14 @@ interface Props {
 
 /** The middle of the project screen. Mount it under `key={crew.id}`: the tab
  *  and the unsaved edits belong to one project. */
-export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, chatRequest, onChatShown, onGone }: Props) {
+export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, chat, chatRequest, onChatShown, onGone }: Props) {
   const tabsId = useId();
   const [tab, setTab] = useState<Tab>("chat");
   useEffect(() => setTab("chat"), [chatRequest]);
   const openSetup = useCallback(() => setTab("setup"), []);
   const { lead } = chat;
-  const shownLead = tab === "chat" ? lead?.id ?? null : null;
+  const { leadOff } = crew;
+  const shownLead = tab === "chat" && !leadOff ? lead?.id ?? null : null;
   useEffect(() => {
     onChatShown(shownLead);
     return () => onChatShown(null);
@@ -71,7 +74,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, cha
           items={[
             {
               value: "chat",
-              label: "Conversation",
+              label: leadOff ? "Board" : "Conversation",
               badge: tab !== "chat" && (asks || lead?.unread) ? (
                 <span role="img" aria-label={asks ? "Waits for you" : "New reply"} className={cn("inline-block size-2 rounded-full", asks ? "bg-warning" : "bg-info")} />
               ) : undefined,
@@ -84,7 +87,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, chat, cha
       {error && tab === "chat" && <Notice tone="danger" className="mx-5 mt-3" data-testid="project-save-error">Not saved: {error}</Notice>}
       {tab === "chat" ? (
         <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
-          <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />
+          {leadOff ? board : <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
         </TabPanel>
       ) : (
       <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

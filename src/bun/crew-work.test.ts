@@ -437,6 +437,49 @@ test("a card can be skipped by the user and taken back by the orchestrator, and 
   expect(told(crew)).toHaveLength(1);
 });
 
+test("with the orchestrator off nobody can write to it and it is told nothing, and on again it gets all of it", async () => {
+  const crew = await makeCrew();
+  await use(crew, "ask_question", ASK);
+  const open = card(crew)!;
+  const lead = leadOf(crew);
+  const set = (leadOff: boolean) => ok<Crew>(call("PATCH", `/crews/${crew.id}`, { leadOff }));
+
+  expect((await set(true)).leadOff).toBe(true);
+  expect(mod.tasks.get(lead.id)?.archivedAt).not.toBeNull();
+  expect(card(crew)).toBeUndefined();
+  for (const [route, body] of [["messages", { text: "hi" }], ["lead", { model: "opus-5.5" }]] as const) {
+    const refused = await call("POST", `/crews/${crew.id}/${route}`, body);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "lead-off" });
+  }
+  await run(await ownTask(crew, "Meanwhile"));
+  await restart();
+  await quiet();
+  expect(card(crew)).toBeUndefined();
+  expect(told(crew)).toHaveLength(0);
+
+  // Archiving the project and bringing it back doesn't turn it on.
+  await ok(call("PATCH", `/crews/${crew.id}`, { archived: true }));
+  await ok(call("PATCH", `/crews/${crew.id}`, { archived: false }));
+  expect(mod.tasks.get(lead.id)?.archivedAt).not.toBeNull();
+
+  await set(false);
+  expect(card(crew)?.id).toBe(open.id);
+  await until("it is told", () => told(crew).length > 0);
+  expect(told(crew)[0]).toContain('- Task "Meanwhile" has finished.');
+  expect(leadOf(crew).id).toBe(lead.id);
+});
+
+test("turning the orchestrator off ends the turn it is in, and its project's tasks go on", async () => {
+  const crew = await makeCrew();
+  const busy = await say(crew, HANG);
+  const task = await ownTask(crew, "Goes on", HANG);
+  await ok(call("POST", `/tasks/${task.id}/start`));
+  await ok(call("PATCH", `/crews/${crew.id}`, { leadOff: true }));
+  expect(mod.runs.get(busy.runId)?.status).toBe("cancelled");
+  expect(mod.tasks.get(task.id)?.column).toBe("running");
+});
+
 test("questions the card can't show are refused", async () => {
   const crew = await makeCrew();
   for (const [args, said] of [

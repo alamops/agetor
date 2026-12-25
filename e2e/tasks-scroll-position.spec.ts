@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
 import { test, expect, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import {
@@ -27,18 +28,20 @@ async function expectListAt(page: Page, top: number): Promise<void> {
 
 test("the Tasks panel keeps its place across the Pipelines page, the editor and another project", async ({ page, freshBackend: backend }) => {
   const profileId = await createProfileRest(backend, "Runner");
-  await createPlainTasksRest(backend, 12, "Plain");
   await createPipelineRest(backend, "Editable pipeline", [makeStep({ id: randomUUID(), name: "Only", agentProfileId: profileId })], []);
-  const made = await fetch(`${backend.apiBase}/crews`, {
-    method: "POST",
-    headers: auth(backend),
-    body: JSON.stringify({ name: "Storefront" }),
-  });
-  expect(made.ok, await made.text()).toBe(true);
+  const post = async (route: string, body: object): Promise<{ id: string }> => {
+    const res = await fetch(`${backend.apiBase}${route}`, { method: "POST", headers: auth(backend), body: JSON.stringify(body) });
+    expect(res.ok, `POST ${route} -> ${res.status}`).toBe(true);
+    return (await res.json()) as { id: string };
+  };
+  await post("/projects", { path: tmpdir(), name: "tmp" });
+  await post("/crews", { name: "Storefront" });
+  const catalogue = await post("/crews", { name: "Catalogue", folders: [{ path: tmpdir() }] });
+  await createPlainTasksRest(backend, 12, "Plain", catalogue.id);
 
   await gotoApp(page, backend.bootBase);
   const project = (name: string) => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
-  await project("Earlier tasks").click();
+  await project("Catalogue").click();
   await expect.poll(async () => (await scrollRange(tasksList(page))).maxTop, { message: "the list must overflow" }).toBeGreaterThan(100);
   const { maxTop } = await scrollRange(tasksList(page));
   const { top } = await scrollToOffsets(tasksList(page), { top: Math.floor(maxTop / 2) });
@@ -64,6 +67,6 @@ test("the Tasks panel keeps its place across the Pipelines page, the editor and 
   // Another project has its own place.
   await project("Storefront").click();
   await expect(page.locator("[data-task-id]")).toHaveCount(0);
-  await project("Earlier tasks").click();
+  await project("Catalogue").click();
   await expectListAt(page, top);
 });

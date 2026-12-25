@@ -1,9 +1,11 @@
-import { memo, useMemo } from "react";
+import { type CSSProperties, memo, useMemo } from "react";
+import type { DraggableSyntheticListeners } from "@dnd-kit/core";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { AWAITING_RING_CLASS } from "@/lib/awaiting";
 import { AwaitingGlow } from "@/components/ui/awaiting-glow";
 import { taskTypeIcon } from "@/lib/task-type-icon";
+import { handleCardKeyDown } from "@/lib/board-keyboard";
 import { promptPreview } from "@/lib/prompt-preview";
 import { taskActionFlags } from "@/lib/task-card-actions";
 import { PipelineHat } from "@/components/pipelines/PipelineHat";
@@ -11,6 +13,16 @@ import { taskTypeMeta, type HarnessLimitState, type HarnessStack, type Task } fr
 import { TaskCardActions } from "./TaskCardActions";
 import { TaskCardMeta } from "./TaskCardMeta";
 import { TaskCardIdentity, TaskCardStatus } from "./TaskCardStatus";
+
+/** What makes a card draggable: `BoardCard` in `projects/ProjectBoard.tsx`. */
+export interface CardDrag {
+  ref: (node: HTMLDivElement | null) => void;
+  style?: CSSProperties;
+  held: boolean;
+  listeners: DraggableSyntheticListeners;
+  /** The id of the text that says how to move it. */
+  describedBy: string;
+}
 
 /**
  * A task card (layout C1; contract: docs/architecture/task-card.md).
@@ -22,7 +34,8 @@ import { TaskCardIdentity, TaskCardStatus } from "./TaskCardStatus";
  * enforces that in every state.
  *
  * The card is a labelled `group`, not a button: it holds buttons, and a button
- * in a button is invalid. Enter on the card opens it.
+ * in a button is invalid. Enter on the card opens it. On a board (`drag`) it
+ * can also be dragged, and Space picks it up (`lib/board-keyboard.ts`).
  */
 interface Props {
   task: Task;
@@ -67,9 +80,11 @@ interface Props {
   menuOpen?: boolean;
   /** Its place in its project's line, from 1. */
   queuePlace?: number | null;
+  /** Only on a board. */
+  drag?: CardDrag;
 }
 
-function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, onCancel, onOpen, onOpenAttention, onReviewPipeline, onMarkDone, isOpen, onContextMenu, menuOpen = false, queuePlace = null }: Props) {
+function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, onCancel, onOpen, onOpenAttention, onReviewPipeline, onMarkDone, isOpen, onContextMenu, menuOpen = false, queuePlace = null, drag }: Props) {
   const { archived, awaiting } = taskActionFlags(task);
   const type = taskTypeMeta(task.taskType);
   const TypeIcon = taskTypeIcon(type.icon);
@@ -77,16 +92,24 @@ function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, o
 
   return (
     <Card
-      // e2e specs locate the card by it.
+      // The root is also the keyboard activator: dnd-kit starts a drag only
+      // when the key's target is that node, so Space on a nested button stays
+      // with the button.
+      ref={drag?.ref}
+      style={drag?.style}
+      // The board finds a card by it (`lib/board-scroll.ts`), and so do e2e specs.
       data-task-id={task.id}
       className={cn(
-        "relative cursor-pointer select-none border-border/60 border-l-4 hover:border-border transition-colors",
+        "relative select-none border-border/60 border-l-4 hover:border-border transition-colors",
         // `[outline-style:solid]`, not Tailwind v3's `outline`: `cn`'s
         // tailwind-merge 3 reads `outline` as a width and drops it beside
         // `outline-2`, which left the browser's own focus ring in place.
         "focus-visible:[outline-style:solid] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
         type.borderClass,
         awaiting && AWAITING_RING_CLASS,
+        // An archived card stays where it is until it is unarchived.
+        drag && !archived ? "cursor-grab" : "cursor-pointer",
+        drag?.held && "opacity-50",
         archived && "opacity-60",
       )}
       // `onClick` (open) stays untouched by the addition below — a
@@ -109,15 +132,18 @@ function TaskCardImpl({ task, homeDir, stacks = [], limitStates = [], onStart, o
       onMouseDown={(e) => {
         if (e.button === 2) e.preventDefault();
       }}
+      {...drag?.listeners}
       role="group"
+      aria-roledescription={drag && !archived ? "draggable task" : undefined}
+      aria-describedby={drag && !archived ? drag.describedBy : undefined}
       tabIndex={0}
       aria-label={archived ? `${task.title} (archived)` : task.title}
-      // Only on the card itself: a key on a nested button belongs to it.
+      // After the listeners, whose own key handler it calls. A key on a nested
+      // button belongs to that button.
       onKeyDown={(e) => {
-        if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
         // Space would scroll the list.
-        e.preventDefault();
-        if (e.key === "Enter") onOpen(task);
+        if (e.key === " " && e.target === e.currentTarget && (!drag || archived)) e.preventDefault();
+        handleCardKeyDown(e, () => onOpen(task), () => drag?.listeners?.onKeyDown?.(e), drag?.held);
       }}
     >
       {task.unread && !isOpen && (

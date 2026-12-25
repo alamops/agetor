@@ -34,6 +34,8 @@ interface Props {
   /** Attaches directly to the free-text search `<Input>` — the Tasks panel's
    *  Cmd/Ctrl+F handler focuses (and selects) the box through it. */
   searchInputRef?: React.Ref<HTMLInputElement>;
+  /** On a board: one row that wraps, with this at its end. Without it, the grid of the Tasks panel. */
+  trailing?: React.ReactNode;
 }
 
 const basename = (p: string) => {
@@ -59,6 +61,7 @@ export function KanbanFilters({
   harnesses,
   taskAgentIds,
   searchInputRef,
+  trailing,
 }: Props) {
   const repoItems = projects.map((p) => ({
     value: p.path,
@@ -93,6 +96,7 @@ export function KanbanFilters({
       icon: <Icon className={cn("size-3.5", t.iconClass)} />,
     };
   });
+  const bar = trailing !== undefined;
   const anyActive =
     textQuery !== ""
     || repoFilter.length > 0
@@ -102,8 +106,13 @@ export function KanbanFilters({
     || typeFilter.length > 0;
 
   return (
-    // The search on its own row, the rest two to a row.
-    <div className="grid min-w-0 shrink-0 grid-cols-2 items-center gap-2 border-b border-border/60 px-4 py-2 [&>*]:w-full [&>*]:min-w-0">
+    <div
+      className={cn(
+        "min-w-0 shrink-0 items-center gap-2 border-b border-border/60 px-4 py-2",
+        // Every control may shrink to the row, so a narrow window or large text wraps them and never widens the page.
+        bar ? "flex flex-wrap [&>*]:max-w-full" : "grid grid-cols-2 [&>*]:w-full [&>*]:min-w-0",
+      )}
+    >
       <MultiSearchSelect
         values={harnessFilter}
         onChange={onHarnessFilterChange}
@@ -111,8 +120,9 @@ export function KanbanFilters({
         emptyLabel="All harnesses"
         placeholder="Search harnesses…"
         leadingIcon={<Cpu className="size-3.5" />}
+        className={bar ? "w-40" : undefined}
       />
-      <div className="relative -order-1 col-span-2">
+      <div className={cn("relative", bar ? "min-w-[min(10rem,100%)] max-w-md flex-1" : "-order-1 col-span-2")}>
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" aria-hidden />
         <Input
           {...IDENTIFIER_INPUT_PROPS}
@@ -153,6 +163,7 @@ export function KanbanFilters({
         emptyLabel="All repos"
         placeholder="Search repos and folders…"
         leadingIcon={<Folder className="size-3.5" />}
+        className={bar ? "w-40" : undefined}
       />
       <MultiSearchSelect
         values={statusFilter}
@@ -161,6 +172,7 @@ export function KanbanFilters({
         emptyLabel="All statuses"
         placeholder="Search statuses…"
         leadingIcon={<Tag className="size-3.5" />}
+        className={bar ? "w-40" : undefined}
       />
       <MultiSearchSelect
         values={typeFilter}
@@ -169,8 +181,9 @@ export function KanbanFilters({
         emptyLabel="All types"
         placeholder="Search types…"
         leadingIcon={<Shapes className="size-3.5" />}
+        className={bar ? "w-36" : undefined}
       />
-      <div>
+      <div className={bar ? "w-32" : undefined}>
         <Select
           value={archivedView}
           onChange={(e) => onArchivedViewChange(e.target.value as ArchivedView)}
@@ -197,6 +210,7 @@ export function KanbanFilters({
           Clear
         </Button>
       )}
+      {trailing}
     </div>
   );
 }

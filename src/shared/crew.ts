@@ -77,6 +77,8 @@ export interface Crew {
   leadNext: CrewLeadPick | null;
   /** How many of its tasks may run at once; null: no limit. */
   maxParallel: number | null;
+  /** Its orchestrator is off, and its tasks are on a board. */
+  leadOff: boolean;
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -92,6 +94,8 @@ export interface CrewInput {
   agents?: { profileId: string; purpose?: string | null }[];
   /** Only the app may set it. */
   maxParallel?: number | null;
+  /** Left out for a new project: what Settings says (`NEW_PROJECT_LEAD_PREF`). */
+  leadOff?: boolean;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
@@ -108,8 +112,15 @@ export interface ParsedCrewPatch {
   pipelines?: CrewPipeline[];
   agents?: CrewAgent[];
   maxParallel?: number | null;
+  leadOff?: boolean;
   archived?: boolean;
 }
+
+/** The preference that says whether a new project starts with its orchestrator: "off", or anything else for on. */
+export const NEW_PROJECT_LEAD_PREF = "newProjectOrchestrator";
+
+/** Nobody can talk to its orchestrator now, and it is told nothing. What was said, asked and owed is kept. */
+export const leadRests = (crew: Pick<Crew, "archivedAt" | "leadOff">): boolean => crew.archivedAt !== null || crew.leadOff;
 
 /** What a start answers when the task has to wait for a free place. */
 export interface QueuedStart {
@@ -127,6 +138,9 @@ type Parsed<T> = { value: T } | { error: string };
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 /** Half of a UTF-16 pair: SQLite would store another text than the one sent. */
 const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+
+const parseFlag = (what: string) => (value: unknown): Parsed<boolean> =>
+  typeof value === "boolean" ? { value } : { error: `${what} must be true or false` };
 
 export function crewNameKey(name: string): string {
   return name.trim().toLowerCase();
@@ -260,7 +274,8 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
     take("maxParallel", parseMaxParallel) ??
-    take("archived", (v) => (typeof v === "boolean" ? { value: v } : { error: "archived must be true or false" }));
+    take("leadOff", parseFlag("leadOff")) ??
+    take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };
 }
 

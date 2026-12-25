@@ -44,6 +44,7 @@ type CrewRow = {
   archived_at: number | null;
   max_parallel: number | null;
   lead_next: string | null;
+  lead_off: number;
 };
 
 /** The reads. Every write is an op (`ops/crew-ops.ts`). */
@@ -66,6 +67,7 @@ export function makeCrews(conn: Database) {
       .map((n) => ({ ...n, byLead: n.byLead === 1 })),
     leadNext: r.lead_next === null ? null : JSON.parse(r.lead_next),
     maxParallel: r.max_parallel,
+    leadOff: r.lead_off === 1,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
@@ -110,10 +112,10 @@ export function makeCrews(conn: Database) {
       const row = conn.query<AskRow, [string]>(`SELECT * FROM crew_asks WHERE id = ?`).get(id);
       return row ? toAsk(row) : null;
     },
-    /** The open questions of one project, or of every one that isn't archived. */
+    /** The open questions of one project, or of every one whose orchestrator doesn't rest. */
     openAsks(crewId?: string): CrewAsk[] {
       const rows = crewId === undefined
-        ? conn.query<AskRow, []>(`SELECT a.* FROM crew_asks a JOIN crews c ON c.id = a.crew_id WHERE a.closed_at IS NULL AND c.archived_at IS NULL ORDER BY a.created_at`).all()
+        ? conn.query<AskRow, []>(`SELECT a.* FROM crew_asks a JOIN crews c ON c.id = a.crew_id WHERE a.closed_at IS NULL AND c.archived_at IS NULL AND c.lead_off = 0 ORDER BY a.created_at`).all()
         : conn.query<AskRow, [string]>(`SELECT * FROM crew_asks WHERE crew_id = ? AND closed_at IS NULL ORDER BY created_at`).all(crewId);
       return rows.map(toAsk);
     },

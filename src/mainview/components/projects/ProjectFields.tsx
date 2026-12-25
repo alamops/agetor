@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { Folder, GitBranch, Pencil, Plus, TriangleAlert, Workflow, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { SelectProjectsDialog } from "@/components/kanban/SelectProjectsDialog";
@@ -18,7 +19,10 @@ import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { AttachDialog, type Attachable } from "./AttachDialog";
 
 /** What a person selects for a project, before it exists as well as after. */
-export type ProjectSelection = Pick<Crew, "name" | "instructions" | "folders" | "skills" | "pipelines" | "agents">;
+export type ProjectSelection = Pick<Crew, "name" | "instructions" | "folders" | "skills" | "pipelines" | "agents"> & {
+  /** Absent for a new project until Settings is read. */
+  leadOff?: boolean;
+};
 
 export const EMPTY_SELECTION: ProjectSelection = { name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [] };
 
@@ -111,6 +115,24 @@ export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatu
           onChange={(e) => onChange({ instructions: e.target.value })}
           dictate="prose"
         />
+      </Field>
+
+      <Field controlId={`${idPrefix}-orchestrator`}>
+        <div className="flex items-center justify-between gap-4">
+          <FieldLabel>Orchestrator</FieldLabel>
+          <Switch
+            id={`${idPrefix}-orchestrator`}
+            data-testid="project-orchestrator"
+            checked={!value.leadOff}
+            onCheckedChange={(on) => onChange({ leadOff: !on })}
+            aria-describedby={fieldDescriptionId(`${idPrefix}-orchestrator`)}
+          />
+        </div>
+        <FieldDescription>
+          {value.leadOff
+            ? "Off: the project shows a board. You create the tasks and move them yourself."
+            : "On: you talk to it, and it prepares the tasks. Turn it off to work on a board instead."}
+        </FieldDescription>
       </Field>
 
       <Section title="Repositories and folders" action="Add" testId="project-folders" onAction={() => setPickingFolders(true)} empty="No folders yet. Tasks need at least one.">
