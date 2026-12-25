@@ -7,11 +7,12 @@ permissions:
 jobs:
   diag:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        bun: ["1.3.10", "1.4.5"]
+        bun: ["1.3.10"]
+        copy: [1, 2, 3, 4]
     env:
       CI: "true"
     steps:
@@ -20,11 +21,18 @@ jobs:
         with:
           bun-version: ${{ matrix.bun }}
       - run: bun install --frozen-lockfile
-      - name: loop
+      - name: like CI
+        run: |
+          SHARD=$(bun -e 'import { discoverTestFiles, partitionShards } from "./scripts/test-ci.ts"; console.log(partitionShards(discoverTestFiles(), 4).findIndex((f) => f.includes("src/bun/browser/tabs.test.ts")) + 1)')
+          BROWSER_DIAG=1 bun scripts/test-ci.ts --shard $SHARD/4 --workers 3 --unit-timeout-ms 240000 > /tmp/shard.log 2>&1 || true
+          grep -v "applied migrations" /tmp/shard.log | grep -A400 "FAIL.*tabs.test" | cut -c1-3000 | head -700
+          tail -15 /tmp/shard.log
+          ps -axo pid,ppid,etime,%cpu,command | sort -k4 -rn | cut -c1-180 | head -25
+      - name: loop after it
         run: |
           ok=0; bad=0
-          for i in $(seq 1 25); do
-            BROWSER_DIAG=1 bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1 && ok=$((ok+1)) || { bad=$((bad+1)); [ $bad -le 3 ] && { grep -v "applied migrations" /tmp/run.log | cut -c1-3000; }; }
+          for i in $(seq 1 15); do
+            BROWSER_DIAG=1 bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1 && ok=$((ok+1)) || { bad=$((bad+1)); if [ $bad -le 2 ]; then grep -v "applied migrations" /tmp/run.log | cut -c1-3000; fi; }
             echo "run $i ok=$ok bad=$bad"
-            [ $bad -ge 5 ] && break
+            if [ $bad -ge 3 ]; then break; fi
           done
