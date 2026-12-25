@@ -34,6 +34,14 @@ describe("platform", () => {
     expect(env).toEqual({ PATH: "bin;custom" });
   });
 
+  test.skipIf(!IS_WINDOWS)("a program started with that environment sees the folder first", () => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    prependToPath(env, "C:\\agetor bin");
+    const cmd = process.env.COMSPEC || "cmd.exe";
+    const r = Bun.spawnSync([cmd, "/d", "/c", "echo %PATH%"], { env });
+    expect(r.stdout.toString()).toStartWith("C:\\agetor bin;");
+  });
+
   test("~ expands without touching a shell", () => {
     expect(expandHome("~")).toBe(homeDir());
     expect(expandHome("~/x")).toBe(path.join(homeDir(), "x"));
