@@ -1,4 +1,5 @@
-import type { QuotedReply } from "../../shared/types.ts";
+import { formatPageComment } from "../../shared/page-comment.ts";
+import type { QuotedReply, TaskReference } from "../../shared/types.ts";
 
 // Turn a text selection from the run panel's messages list into a markdown
 // blockquote: appended to the composer, or sent with a reply written about it.
@@ -55,13 +56,18 @@ export function appendQuote(existing: string, quoted: string): { text: string; c
   return { text, caret: text.length };
 }
 
-/** The message that goes out: each reply as its quote and what was written about it, then the text of the message box,
+/** The message that goes out: each reply as its quote (or the place on a page it is about) and what was written about it, then the text of the message box,
  *  a blank line between them. `text` comes back unchanged when there are no replies. */
 export function withReplies(replies: readonly QuotedReply[], text: string): string {
   if (replies.length === 0) return text;
-  const parts = replies.map((r) => `${formatQuote(r.quote)}\n\n${r.text.trim()}`);
+  const parts = replies.map((r) => `${r.page ? formatPageComment(r.page) : formatQuote(r.quote)}\n\n${r.text.trim()}`);
   if (text.trim()) parts.push(text.trim());
   return parts.join("\n\n");
+}
+
+/** The pictures of the replies about a page, to send along as attached files. */
+export function replyPictures(replies: readonly QuotedReply[]): TaskReference[] {
+  return replies.flatMap((r) => (r.page?.picture ? [{ path: r.page.picture, isDirectory: false }] : []));
 }
 
 /** A quote on one line, for the reply card's caption. */

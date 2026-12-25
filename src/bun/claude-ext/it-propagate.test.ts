@@ -428,6 +428,8 @@ describe.skipIf(WINDOWS_SKIP)("a stack", () => {
     await untilStatus(onSecond, "notes", "disabled", "the switch reaches the backup's session");
     const back = await ask<ExtChangeResult>(onFirst, "POST", "servers/notes/toggle", { enabled: true });
     expect([back.note, off()]).toEqual([undefined, [[], []]]);
+    // Before the backup's own switch: taken after it, this one would switch the server on again.
+    await untilStatus(onSecond, "notes", "needs-auth", "the switch back reaches the backup's session");
     const onBackup = await ask<ExtChangeResult>(onSecond, "POST", "servers/notes/toggle", { enabled: false });
     expect([onBackup.note, off()]).toEqual([undefined, [["notes"], ["notes"]]]);
     expect(await onSecond.status("notes")).toBe("disabled");

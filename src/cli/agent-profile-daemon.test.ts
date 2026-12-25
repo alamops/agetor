@@ -29,7 +29,7 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cli-agent-profile-daemo
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Unique port — disjoint from every src/bun/*.test.ts AGETOR_API_PORT (up to
 // 4597 at last check) and from e2e/fixtures.ts's worker range (4600+).
-process.env.AGETOR_API_PORT = "4598";
+process.env.AGETOR_API_PORT = "5516";
 // No task is ever started in this file (see individual test comments), but
 // set per the task brief so nothing could accidentally shell out to a real
 // claude-code binary if that ever changed.
@@ -86,7 +86,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { CLI_TOKEN } = await import("../bun/api-config.ts");
   const { AgetorClient: RealAgetorClient } = await import("./api-client.ts");
   server = startApiServer() as unknown as { stop: () => void };
-  currentClient = new RealAgetorClient({ port: 4598, token: CLI_TOKEN });
+  currentClient = new RealAgetorClient({ port: 5516, token: CLI_TOKEN });
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {

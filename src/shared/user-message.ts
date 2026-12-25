@@ -23,6 +23,7 @@
 import { REFS_HEADING } from "./refs.ts";
 import { AGENT_INSTRUCTIONS_TAG } from "./agent-profile.ts";
 import { newsHeadlines, PROJECT_BRIEF_TAG, PROJECT_NEWS_TAG } from "./crew-lead.ts";
+import { PAGE_COMMENT_TAG, readPageComment } from "./page-comment.ts";
 import { HANDOFF_REMINDER_MARKER, isHandoffReminderMarker } from "./pipeline.ts";
 import { isHarnessStackContinuation, stripHarnessStackContinuation } from "./harness-stack.ts";
 
@@ -1213,6 +1214,11 @@ function segmentPlainLines(segments: readonly MessageSegment[]): PlainLine[] {
     }
     if (seg.name === PROJECT_BRIEF_TAG) {
       lines.push({ label: "brief›", text: seg.body.trim(), tone: "tag" });
+      continue;
+    }
+    if (seg.name === PAGE_COMMENT_TAG) {
+      const { what, url } = readPageComment(seg.attrs, seg.body);
+      lines.push({ label: "page›", text: `${what} on ${url}`, tone: "tag" });
       continue;
     }
     if (seg.name === PROJECT_NEWS_TAG) {

@@ -36,7 +36,7 @@ delete process.env.AGETOR_CLAUDE_DRIVER;
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
 // The API port is fixed by the first import of the config in a `bun test` process: the same one claude-sdk-driver-test-util.ts sets, whichever file loads first.
-process.env.AGETOR_API_PORT = "4467";
+process.env.AGETOR_API_PORT = "5513";
 
 // Other files of the same `bun test` process set their own values when they load, which can be after this file's top
 // level: take them back before each of this file's tests.

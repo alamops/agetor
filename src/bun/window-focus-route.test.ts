@@ -8,7 +8,7 @@ import { focusWindow } from "./window-focus.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-window-focus-route-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Distinct from other server-test ports so parallel test runs don't fight.
-process.env.AGETOR_API_PORT = "4402";
+process.env.AGETOR_API_PORT = "5512";
 
 // No mock.module("electrobun/bun") here, deliberately: server.ts must never
 // import Electrobun (that would drag it, and `three`, into the headless CLI
@@ -46,7 +46,7 @@ afterEach(() => {
   setMainWindow(null);
 });
 
-const url = (p: string) => `http://127.0.0.1:4402${p}`;
+const url = (p: string) => `http://127.0.0.1:5512${p}`;
 const auth = () => ({ authorization: `Bearer ${token}`, "content-type": "application/json" });
 
 function makeFakeWindow(over: Partial<{

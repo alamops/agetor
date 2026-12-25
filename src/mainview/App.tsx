@@ -102,7 +102,7 @@ import type { SettingsSectionId } from "@/lib/settings-dialog-view";
 import { reconcileById } from "@/lib/reconcile";
 import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-client";
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
-import { REPLY_DEFAULT_PREF, seedReplyDefault } from "@/lib/reply-default";
+import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
 import { parseFxAutoResumePrefs } from "../shared/fx-recovery.ts";
 
@@ -717,7 +717,8 @@ function AppInner() {
       setOnboardingDismissedPref(prefs[ONBOARDING_DISMISSED_PREF]);
       setStickyUserMessages(parseStickyUserMessagesPreference(prefs[STICKY_USER_MESSAGES_PREF]));
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
-      seedReplyDefault(prefs[REPLY_DEFAULT_PREF]);
+      quoteDefault.seed(prefs);
+      pageCommentDefault.seed(prefs);
       setPrefsLoaded(true);
     }).catch(() => { /* keep the boot-seeded preferences; onboarding stays hidden (prefsLoaded=false) rather than guess */ });
     // Run once at boot only — intentionally not re-run when either local

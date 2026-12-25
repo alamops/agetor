@@ -1,10 +1,10 @@
 // Agetor's own browser over a real Chrome, on whichever system this runs.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserProfile, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
+import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserPicked, type BrowserProfile, type BrowserSpot, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 import { CdpConnection } from "./cdp.ts";
 import { findBrowser } from "./find.ts";
@@ -20,6 +20,18 @@ const PAGES: Record<string, string> = {
     </script><a href="/who" target="_blank" style="position:absolute;left:20px;top:200px;width:100px;height:30px">New</a>`,
   "/": `<title>Shop</title><h1>Shop</h1><a id="next" href="/cart" style="position:absolute;left:20px;top:100px;width:100px;height:30px">Cart</a>
     <a href="/cart" target="_blank" style="position:absolute;left:20px;top:200px;width:100px;height:30px">New</a>`,
+  "/pay": `<title>Pay</title><style>body { margin: 0; height: 3000px } iframe, #card, #host { position: absolute; left: 20px }</style>
+    <div id="card" style="top:1020px;width:300px;height:100px;background:rgb(1, 2, 3)"><button class="pay big" style="margin:0;width:120px;height:40px">Pay $54.00</button><button>Later</button><input value="4111 1111" placeholder="Card number" style="display:block;width:200px;height:30px;border:0;background:#fff;color:#000"></div>
+    <div id="host" style="top:1200px;width:200px;height:40px"></div>
+    <iframe style="top:1300px;width:200px;height:60px;border:5px solid" srcdoc="<body style='margin:0'><a href='/x' style='display:block;height:30px'>Terms</a>"></iframe>
+    <script>
+      host.attachShadow({ mode: "open" }).innerHTML = "<button style='width:100px;height:30px'>Inside</button>";
+      function Checkout() {} function Shop() {}
+      document.querySelector(".pay")["__reactFiber$x"] = { type: "button", _debugOwner: null, return: { type: Checkout, _debugOwner: null, _debugSource: { fileName: "/w/app/src/Checkout.tsx", lineNumber: 7 }, return: { type: Shop, _debugOwner: null } } };
+      scrollTo(0, 1000);
+      frames[0].addEventListener("load", () => { document.title = "Pay now" });
+      setTimeout(() => { document.title = "Pay now" }, 300);
+    </script>`,
   "/cart": `<title>Cart</title><body style="margin:0"><input id="i" style="position:absolute;left:20px;top:20px;width:200px;height:30px">
     <select id="s" style="position:absolute;left:20px;top:100px;width:100px;height:30px"><optgroup label="Small"><option>S<option disabled>M</optgroup><option>L</select>
     <input type="file" id="f" style="position:absolute;left:20px;top:200px;width:200px;height:30px">
@@ -58,6 +70,8 @@ class Screen {
   cursor = "";
   copied = "";
   notices: string[] = [];
+  pointed: BrowserSpot | null = null;
+  picked: BrowserPicked | null | undefined;
   profiles: BrowserProfile[] = [];
   standard = "";
   download: BrowserDownload | null = null;
@@ -77,6 +91,8 @@ class Screen {
         else if (m.t === "copied") s.copied = m.text;
         else if (m.t === "profiles") Object.assign(s, { profiles: m.profiles, standard: m.standard });
         else if (m.t === "download") s.download = m.download;
+        else if (m.t === "pointed") s.pointed = m.at;
+        else if (m.t === "picked") s.picked = m.picked;
         else s.notices.push(m.text);
       },
       sendFrame: (bytes) => {
@@ -102,7 +118,7 @@ class Screen {
   }
   async until(what: string, check: () => unknown): Promise<void> {
     for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
-      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ pointed: this.pointed, tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
   async visit(url: string, title: string): Promise<void> {
@@ -253,9 +269,8 @@ withChrome("a page that opens another one gets a tab beside it, and one that clo
 
 withChrome("a page that isn't there says why, and loads once it is", async () => {
   const s = await Screen.open();
-  const later = Bun.serve({ port: 0, fetch: () => new Response("x") });
-  const { port } = later;
-  await later.stop(true);
+  // Not one the system gives out: another test could be given it in between.
+  const port = 5519;
   s.say({ t: "open", url: `http://localhost:${port}/` });
   await s.until("the reason", () => s.tab?.problem !== null && s.tab !== undefined && !s.tab.loading);
   expect(s.tab).toMatchObject({ url: `http://localhost:${port}/`, problem: { kind: "load", code: "ERR_CONNECTION_REFUSED" } });
@@ -368,3 +383,74 @@ test("the default of a project is what its tasks start with, and Main when that 
   expect(await saved.standardOf(owner)).toBe("main");
   await op("crew.delete", [made.crew.id]);
 });
+
+withChrome("something on a page is found, described and pictured", async () => {
+  const s = await Screen.open();
+  s.show(null);
+  await s.visit(at("/pay"), "Pay now");
+  const point = async (x: number, y: number, what: string) => {
+    s.say({ t: "point", x, y });
+    await s.until(what, () => s.pointed?.what === what);
+    return s.pointed!.rect;
+  };
+  const pick = async (on: BrowserPicked["rect"] | { x: number; y: number } | null = null) => {
+    s.picked = undefined;
+    s.say({ t: "pick", on });
+    await s.until("the answer", () => s.picked !== undefined);
+    return s.picked!;
+  };
+
+  expect(await point(60, 40, 'button "Pay $54.00"')).toEqual({ x: 20, y: 20, width: 120, height: 40 });
+  const pay = await pick({ x: 61, y: 41 });
+  expect(pay.spot).toMatchObject({ url: at("/pay"), title: "Pay now", width: 800, height: 600, what: 'button "Pay $54.00"' });
+  expect(pay.spot.lines).toContain("In: body > div#card > button.pay.big:nth-of-type(1)");
+  expect(pay.spot.lines).toContain("Component: Checkout (app/src/Checkout.tsx:7), in Shop");
+  expect(pay.spot.lines.at(-1)).toStartWith("Styles: color: ");
+  // The part of the page that is on the screen, although it is scrolled.
+  const { png, shows } = pay.picture!;
+  expect(shows).toEqual({ x: 0, y: 0, width: 320, height: 200 });
+  const bytes = Buffer.from(png, "base64");
+  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([320, 200]);
+
+  s.say({ t: "step", to: "next" });
+  await s.until("the one beside it", () => s.pointed?.what === 'button "Later"');
+  s.say({ t: "step", to: "out" });
+  await s.until("what is around it", () => s.pointed?.what === "div#card");
+  s.say({ t: "step", to: "in" });
+  await s.until("back in", () => s.pointed?.what === 'button "Later"');
+
+  // What the user typed is neither told nor shown.
+  s.click(60, 80);
+  await point(60, 80, 'field "Card number"');
+  const field = await pick();
+  expect(JSON.stringify(field.spot)).not.toContain("4111");
+  s.say({ t: "text", text: "WWWW" });
+  await Bun.sleep(200);
+  expect((await pick()).picture).toEqual(field.picture);
+
+  expect(await point(30, 210, 'button "Inside"')).toMatchObject({ x: 20, y: 200 });
+  expect(await point(40, 315, 'link "Terms"')).toMatchObject({ x: 25, y: 305, height: 30 });
+  const area = await pick({ x: 10, y: 10, width: 400, height: 120 });
+  expect(area.rect).toEqual({ x: 10, y: 10, width: 400, height: 120 });
+  expect(area.spot.lines[1]).toBe('Shows: button "Pay $54.00", button "Later", field "Card number"');
+  s.panel.close();
+}, 30_000);
+
+withChrome("a Chrome that ended closes nothing that was opened since", async () => {
+  const { startChrome } = await import("./chrome.ts");
+  // In a function of its own, so that nothing here holds on to it.
+  const use = async (dir: string) => {
+    const chrome = await startChrome(path.join(DATA_DIR, dir), { onPage: async () => {}, onPageGone: () => {}, onEvent: () => {} });
+    chrome.close();
+    await chrome.ended;
+  };
+  await use("short-1");
+  await Bun.sleep(50);
+  const opened = Array.from({ length: 12 }, () => openSync(import.meta.path, "r"));
+  for (let i = 0; i < 10; i++) {
+    Bun.gc(true);
+    await Bun.sleep(10);
+  }
+  for (const fd of opened) expect(fstatSync(fd).isFile()).toBe(true);
+  for (const fd of opened) closeSync(fd);
+}, 40_000);

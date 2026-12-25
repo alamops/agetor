@@ -6,7 +6,7 @@ import type { BranchNamingConfig } from "../shared/types.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-project-settings-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-process.env.AGETOR_API_PORT = "4401";
+process.env.AGETOR_API_PORT = "5511";
 
 let server: { stop: () => void; port: number };
 let token: string;
@@ -23,7 +23,7 @@ afterAll(() => {
   server?.stop?.();
 });
 
-const url = (p: string) => `http://127.0.0.1:4401${p}`;
+const url = (p: string) => `http://127.0.0.1:5511${p}`;
 // Built lazily — `token` is only assigned in beforeAll, after module load.
 const auth = () => ({ authorization: `Bearer ${token}` });
 

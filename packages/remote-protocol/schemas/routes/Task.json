@@ -1801,6 +1801,9 @@
         "quote": {
           "type": "string"
         },
+        "page": {
+          "$ref": "#/definitions/PageCommentPlace"
+        },
         "text": {
           "type": "string"
         }
@@ -1809,6 +1812,48 @@
         "id",
         "quote",
         "text"
+      ],
+      "additionalProperties": false
+    },
+    "PageCommentPlace": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "width": {
+          "type": "number"
+        },
+        "height": {
+          "type": "number"
+        },
+        "what": {
+          "type": "string"
+        },
+        "lines": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "picture": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "height",
+        "lines",
+        "picture",
+        "title",
+        "url",
+        "what",
+        "width"
       ],
       "additionalProperties": false
     },

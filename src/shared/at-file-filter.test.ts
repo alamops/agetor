@@ -323,23 +323,17 @@ test("filters a 20k-entry listing within a tight per-keystroke budget", () => {
 });
 
 test("blank query over a 20k-entry listing stays O(n)-ish — no full sort of the whole listing", () => {
-  // Regression for the review finding that `sortListingOrder` used to
-  // `Array#sort` every entry (with `{entry, index}` wrapper allocation) just
-  // to keep the top `limit` (default 50) — measured ~2.5s at 315k real
-  // entries. A tight ceiling here catches a regression back to that
-  // O(n log n) shape without needing the full 315k fixture in the unit
-  // suite (see the standalone `bun -e` benchmark in the review response for
-  // the 315k-scale before/after numbers).
+  // `sortListingOrder` used to `Array#sort` every entry, wrapped with its index,
+  // just to keep the top `limit`: about 2.5 s at 315k real entries. Measured
+  // against that sort on the same machine, since a slow one is slow at both.
   const entries = buildPerfFixture();
   expect(entries.length).toBeGreaterThan(20_000);
-
-  const hardCeilingMs = 15;
+  const depth = (e: FileEntry) => e.path.split("/").length;
+  const fullSort = bestMs(() => {
+    entries.map((entry, index) => ({ entry, index })).sort((a, b) => depth(a.entry) - depth(b.entry) || Number(b.entry.isDirectory) - Number(a.entry.isDirectory) || a.index - b.index);
+  }, 5);
   const elapsed = bestMs(() => {
-    const result = filterFileEntries(entries, "", 50);
-    expect(result.length).toBe(50);
+    expect(filterFileEntries(entries, "", 50).length).toBe(50);
   });
-  if (elapsed > 3) {
-    console.warn(`filterFileEntries(entries, "", 50) best ${elapsed.toFixed(2)}ms over the 20k fixture`);
-  }
-  expect(elapsed).toBeLessThan(hardCeilingMs);
+  expect(elapsed).toBeLessThan(fullSort);
 });

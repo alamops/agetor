@@ -1,6 +1,8 @@
 // Agetor's own browser (docs/architecture/browser.md): what the app and the
 // core say to each other about it. Free of imports from either side.
 
+import type { PageSpot } from "./page-comment.ts";
+
 /** Whose browser it is. A project's id is null for the tasks without a project. */
 export type BrowserOwner = { kind: "task"; id: string } | { kind: "crew"; id: string | null };
 
@@ -107,6 +109,19 @@ export interface BrowserRect {
   height: number;
 }
 
+/** Something on the page, in a few words. */
+export interface BrowserSpot {
+  rect: BrowserRect;
+  what: string;
+}
+
+export interface BrowserPicked {
+  rect: BrowserRect;
+  spot: PageSpot;
+  /** Around it, without what is typed in fields: a PNG in base64, and which part of the page it shows. */
+  picture: { png: string; shows: BrowserRect } | null;
+}
+
 /** Shift, Ctrl, Alt and Cmd, as the browser counts them. */
 export const BROWSER_MODIFIER = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
 
@@ -136,6 +151,12 @@ export type BrowserClientMessage =
   | { t: "compose"; text: string; start: number; end: number }
   | { t: "text"; text: string }
   | { t: "copy"; cut: boolean }
+  /** Where the user points to comment on something. */
+  | { t: "point"; x: number; y: number }
+  /** From there to what is around it, inside it or beside it. */
+  | { t: "step"; to: "out" | "in" | "next" | "previous" }
+  /** Describe what is there, what is in an area, or else what was last pointed at. */
+  | { t: "pick"; on: { x: number; y: number } | BrowserRect | null }
   | { t: "answer"; ask: string; choice?: number[]; accept?: boolean; text?: string; paths?: string[] };
 
 /** From the core to the panel. A picture comes as a binary message (`packBrowserFrame`). */
@@ -147,6 +168,10 @@ export type BrowserServerMessage =
   | { t: "shown"; tab: string | null }
   | { t: "cursor"; cursor: string }
   | { t: "copied"; text: string }
+  /** What is under the pointer of a user who comments. */
+  | { t: "pointed"; at: BrowserSpot | null }
+  /** The answer to `pick`. Null when it is gone. */
+  | { t: "picked"; picked: BrowserPicked | null }
   /** What the shown page waits for, null when it no longer does. */
   | { t: "ask"; ask: BrowserAsk | null }
   /** Something the browser did not do, to say once. */

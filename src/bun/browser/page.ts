@@ -2,10 +2,11 @@
 // (docs/architecture/browser.md#a-page).
 
 import { randomUUID } from "node:crypto";
-import type { BrowserAsk, BrowserClientMessage, BrowserProblem } from "../../shared/browser.ts";
+import type { BrowserAsk, BrowserClientMessage, BrowserPicked, BrowserProblem, BrowserRect, BrowserSpot } from "../../shared/browser.ts";
 import { browserUrl } from "../../shared/browser.ts";
 import type { Chrome, ChromePage } from "./chrome.ts";
 import type { CdpEvent } from "./cdp.ts";
+import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
 import { chooseExpression, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
 
 type Sender = Pick<Chrome, "send" | "version">;
@@ -94,6 +95,10 @@ export class LivePage {
   /** The world beside the page in which the open list was seen. */
   #listWorld: number | null = null;
   #fileField: number | null = null;
+  /** The world the pointer is in, until the page shows another document. */
+  #pointer: Promise<number> | null = null;
+  /** A picture is taken without what is typed: that isn't for the screen. */
+  #hiding = false;
 
   constructor(chrome: Sender, page: ChromePage, hooks: PageHooks) {
     this.targetId = page.targetId;
@@ -123,13 +128,14 @@ export class LivePage {
       case "Page.screencastFrame": {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-        if (this.#filming) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
+        if (this.#filming && !this.#hiding) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         return;
       }
       case "Page.frameNavigated": {
         const { frame } = params as { frame: { id: string; parentId?: string; url: string; unreachableUrl?: string; loaderId: string } };
         if (frame.parentId) return;
         this.#mainFrame = frame.id;
+        this.#pointer = null;
         const lost = frame.unreachableUrl;
         this.state.problem = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
@@ -316,6 +322,62 @@ export class LivePage {
     return text;
   }
 
+  // ── pointing at something, to comment on it ──────────────────────────────
+
+  async #inPointer<T>(expression: string): Promise<T | null> {
+    const world = await (this.#pointer ??= (async () => {
+      const { executionContextId } = await this.send<{ executionContextId: number }>("Page.createIsolatedWorld", { frameId: this.#mainFrame, worldName: PAGE_WORLD });
+      await this.send("Runtime.evaluate", { expression: MAKE_POINTER, contextId: executionContextId });
+      return executionContextId;
+    })());
+    const { result } = await this.send<{ result: { value?: T } }>("Runtime.evaluate", { expression: `pointer.${expression}`, contextId: world, returnByValue: true });
+    return result.value ?? null;
+  }
+
+  point = (x: number, y: number): Promise<BrowserSpot | null> => this.#inPointer(`at(${Number(x)}, ${Number(y)})`);
+  step = (to: "out" | "in" | "next" | "previous"): Promise<BrowserSpot | null> => this.#inPointer(`step(${JSON.stringify(to)})`);
+
+  /** Null when what was pointed at is gone. */
+  async pick(on: { x: number; y: number } | BrowserRect | null): Promise<BrowserPicked | null> {
+    const { width, height } = this.view;
+    const { url, title } = this.state;
+    const got = await this.#inPointer<Described>(on && "width" in on ? `area(${JSON.stringify(inView(on, width, height))})` : `describe(${on ? `${Number(on.x)}, ${Number(on.y)}` : ""})`);
+    if (!got) return null;
+    const { rect, what, lines } = got;
+    const components = await this.#components().catch(() => []);
+    if (components.length) lines.splice(-1, 0, `Component: ${components.join(", in ")}`);
+    return { rect, spot: { url, title, width, height, what, lines }, picture: await this.#pictureOf(rect).catch(() => null) };
+  }
+
+  /** The names are on the element as the page's own scripts see it. */
+  async #components(): Promise<string[]> {
+    const world = await this.#pointer!;
+    const { result } = await this.send<{ result: { objectId?: string } }>("Runtime.evaluate", { expression: "pointer.element()", contextId: world });
+    if (!result.objectId) return [];
+    const { node } = await this.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { objectId: result.objectId });
+    const { object } = await this.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node.backendNodeId });
+    const { result: names } = await this.send<{ result: { value?: unknown } }>("Runtime.callFunctionOn", { objectId: object.objectId, functionDeclaration: COMPONENTS_OF, returnByValue: true });
+    return Array.isArray(names.value) ? names.value.filter((n): n is string => typeof n === "string").map((n) => n.slice(0, 200)) : [];
+  }
+
+  async #pictureOf(rect: BrowserRect): Promise<BrowserPicked["picture"]> {
+    const { width, height, scale } = this.view;
+    // With enough around it to see where it is.
+    const [dx, dy] = [Math.max(40, (480 - rect.width) / 2), Math.max(40, (320 - rect.height) / 2)];
+    const shows = inView({ x: rect.x - dx, y: rect.y - dy, width: rect.width + 2 * dx, height: rect.height + 2 * dy }, width, height);
+    if (shows.width < 1 || shows.height < 1) return null;
+    this.#hiding = true;
+    try {
+      await this.#inPointer("hide(true)");
+      const { cssVisualViewport: v } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number } }>("Page.getLayoutMetrics");
+      const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format: "png", clip: { ...shows, x: shows.x + v.pageX, y: shows.y + v.pageY, scale: 1 } });
+      return { png: data, shows };
+    } finally {
+      await this.#inPointer("hide(false)").catch(() => {});
+      this.#hiding = false;
+    }
+  }
+
   async answer(m: Extract<BrowserClientMessage, { t: "answer" }>): Promise<void> {
     const { ask } = this;
     if (!ask || ask.id !== m.ask) return;
@@ -330,6 +392,11 @@ export class LivePage {
       await this.send("Runtime.evaluate", { expression: chooseExpression(index), contextId: this.#listWorld, userGesture: true });
     }
   }
+}
+
+function inView(r: BrowserRect, width: number, height: number): BrowserRect {
+  const [x, y] = [Math.max(0, Math.round(r.x)), Math.max(0, Math.round(r.y))];
+  return { x, y, width: Math.max(0, Math.min(width, Math.round(r.x + r.width)) - x), height: Math.max(0, Math.min(height, Math.round(r.y + r.height)) - y) };
 }
 
 /** On a Mac the system turns these keys into commands, and there is no system between the panel and the page. */

@@ -5,13 +5,13 @@ import path from "node:path";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-server-cursor-ask-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-process.env.AGETOR_API_PORT = "4491";
+process.env.AGETOR_API_PORT = "5515";
 process.env.AGETOR_CURSOR_DRIVER = "fake";
 process.env.AGETOR_SKIP_CLI_VERSION_FLOOR = "1";
 
 let server: { stop: () => void } | null = null;
 let token: string;
-const url = (p: string) => `http://127.0.0.1:4491${p}`;
+const url = (p: string) => `http://127.0.0.1:5515${p}`;
 
 // Only the rows this file adds are dropped at the end: a blanket delete hides what earlier files left, or exposes it, by order (N34).
 let dropNewTasks: (() => void) | undefined;

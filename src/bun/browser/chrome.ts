@@ -77,6 +77,13 @@ const NO_DOWNLOADS = { behavior: "deny", eventsEnabled: true };
 
 const START_MS = 20_000;
 
+/**
+ * Every Chrome that was started, also after it ended. When Bun 1.3 throws away a process, it closes the numbers of its pipes
+ * once more. The sockets below have closed them long before, and by then they are often those of another file: the pipe of the
+ * next Chrome, which then never answers again.
+ */
+const kept: Bun.Subprocess[] = [];
+
 /** The two pipes that carry the protocol. As sockets, because on Windows they are named pipes, which open no other way. */
 function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
   return [3, 4].map((i) => {
@@ -100,6 +107,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   } catch (e) {
     throw new BrowserStartError(`${found.name} did not start: ${(e as Error).message}`);
   }
+  kept.push(proc);
   const [toChrome, fromChrome] = pipesOf(proc);
   const pages = new Map<string, { page: ChromePage; ready: Promise<void> }>();
   const attached = new Map<string, () => void>();

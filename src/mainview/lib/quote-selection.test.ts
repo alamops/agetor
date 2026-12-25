@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { appendQuote, formatQuote, placeReplyBox, quoteCaption, REPLY_BOX_GAP, REPLY_BOX_MAX_HEIGHT, withReplies } from "./quote-selection.ts";
+import { appendQuote, formatQuote, placeReplyBox, quoteCaption, replyPictures, REPLY_BOX_GAP, REPLY_BOX_MAX_HEIGHT, withReplies } from "./quote-selection.ts";
 
 // --- formatQuote ---------------------------------------------------------
 
@@ -131,6 +131,13 @@ test("withReplies puts each reply under its quote, then the text of the box", ()
 
 test("withReplies leaves the text alone when there are none", () => {
   expect(withReplies([], "  /mcp ")).toBe("  /mcp ");
+});
+
+test("a comment on a page goes out with its place in place of a quote, and its picture beside it", () => {
+  const page = { url: "http://localhost:5173/", title: "", width: 800, height: 600, what: 'button "Pay"', lines: [], picture: "/a/b.png" };
+  const replies = [{ id: "1", quote: page.what, text: "Make it green", page }, { id: "2", quote: "second", text: "why?" }, { id: "3", quote: page.what, text: "x", page: { ...page, picture: null } }];
+  expect(withReplies(replies.slice(0, 2), "")).toMatch(/^<page_comment [^>]*>\n[\s\S]*\nOn: button "Pay"\n<\/page_comment>\n\nMake it green\n\n> second\n\nwhy\?$/);
+  expect(replyPictures(replies)).toEqual([{ path: "/a/b.png", isDirectory: false }]);
 });
 
 test("quoteCaption is one line", () => {
