@@ -541,7 +541,7 @@ test.describe("fx recovery", () => {
     await expect(panel.getByText("Auto-resume cancelled.", { exact: true })).toBeVisible();
 
     // --- The Gateway URL inside the notice is a real, clickable link that
-    // hands off to the OS default browser (never in-app navigation) via
+    // Cmd/Ctrl+click hands off to the OS default browser (never in-app navigation) via
     // `POST /open-external` — 501 in this headless harness (no native
     // bridge), surfaced as an error toast rather than a silent no-op. Safe
     // to do now (no more race): cancelling only clears the countdown line,
@@ -550,7 +550,7 @@ test.describe("fx recovery", () => {
     const openExternalRequested = page.waitForRequest(
       (r) => new URL(r.url()).pathname === "/open-external" && r.method() === "POST",
     );
-    await paused.getByRole("link", { name: GATEWAY_URL }).click();
+    await paused.getByRole("link", { name: GATEWAY_URL }).click({ modifiers: ["ControlOrMeta"] });
     await openExternalRequested;
     await expect(page.getByText("not available in headless mode")).toBeVisible();
     expect(page.url()).toBe(urlBefore);

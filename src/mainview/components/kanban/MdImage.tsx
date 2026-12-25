@@ -52,11 +52,11 @@ import { createPortal } from "react-dom";
 import type React from "react";
 import type { KeyboardEvent, MouseEvent } from "react";
 import { ImageOff } from "lucide-react";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { iconForRef, refBasename } from "@/lib/file-icons";
 import { classifyMdImageSrc } from "@/lib/md-image";
+import { openLink } from "@/lib/open-link";
 import { NEUTRAL_CHIP_CLASS, previewFailureTitle } from "@/lib/preview-copy";
 import { AuthedImg } from "@/components/ui/authed-img";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "./AttachmentDialogs";
@@ -155,11 +155,6 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
     }
   };
 
-  const openRemote = (url: string) => {
-    void api.openExternal(url).catch((err: unknown) => {
-      toast.error(err instanceof Error ? err.message : "Could not open link");
-    });
-  };
 
   let content: React.ReactNode;
 
@@ -178,7 +173,7 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
           type="button"
           data-testid="md-image-fallback"
           title={`Image not found: ${source.url}`}
-          onClick={(e) => stopAnd(e, () => openRemote(source.url))}
+          onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
           className={FALLBACK_CHIP_CLASS}
         >
           <ImageOff className="size-3 shrink-0" aria-hidden />
@@ -199,9 +194,9 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
             decoding="async"
             role="button"
             tabIndex={0}
-            onClick={(e) => stopAnd(e, () => openRemote(source.url))}
+            onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
             onKeyDown={(e) => {
-              if (isActivationKey(e)) stopAnd(e, () => openRemote(source.url));
+              if (isActivationKey(e)) stopAnd(e, () => openLink(source.url));
             }}
             onError={() => setFailed(true)}
             className={IMAGE_CLASS}

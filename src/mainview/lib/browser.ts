@@ -1,7 +1,7 @@
 // Agetor's own browser as the app sees it (docs/architecture/browser.md#the-panel):
 // whose is open, which tab was last looked at, and the line to the core.
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { api } from "@/lib/api";
 import { browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserServerMessage } from "../../shared/browser.ts";
 
@@ -25,6 +25,50 @@ export function setBrowserOpen(owner: BrowserOwner, on: boolean): void {
 export function useBrowserOpen(owner: BrowserOwner | null): boolean {
   const key = owner && browserOwnerKey(owner);
   return useSyncExternalStore(subscribe, useCallback(() => key !== null && open.has(key), [key]));
+}
+
+// ── links that open here ────────────────────────────────────────────────────
+
+const places = new Map<symbol, BrowserOwner>();
+
+/** Say whose browser would be seen: a task's while it is on the screen, and under it the project's. */
+export function useBrowserPlace(owner: BrowserOwner | null): void {
+  const kind = owner?.kind;
+  const id = owner?.id;
+  useEffect(() => {
+    if (kind === undefined || id === undefined) return;
+    const key = Symbol();
+    places.set(key, { kind, id } as BrowserOwner);
+    return () => void places.delete(key);
+  }, [kind, id]);
+}
+
+export function browserPlace(): BrowserOwner | null {
+  const all = [...places.values()];
+  return all.findLast((o) => o.kind === "task") ?? all.at(-1) ?? null;
+}
+
+/** Until the panel is there and its line stands. */
+const links = new Map<string, string[]>();
+
+/** In a tab of its own, with the panel open. */
+export function openInBrowser(owner: BrowserOwner, url: string): void {
+  const key = browserOwnerKey(owner);
+  links.set(key, [...(links.get(key) ?? []), url]);
+  setBrowserOpen(owner, true);
+  for (const listener of listeners) listener();
+}
+
+/** Those waiting for this panel, each once. */
+export function useLinks(key: string, ready: boolean, onLink: (url: string) => void): void {
+  const waiting = useSyncExternalStore(subscribe, useCallback(() => links.get(key), [key]));
+  const now = useRef(onLink);
+  now.current = onLink;
+  useEffect(() => {
+    if (!ready || !waiting) return;
+    links.delete(key);
+    for (const url of waiting) now.current(url);
+  }, [key, ready, waiting]);
 }
 
 /** The tab each owner's panel showed last, so that it comes back to it. */

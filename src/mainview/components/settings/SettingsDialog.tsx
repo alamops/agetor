@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
@@ -30,6 +31,7 @@ import { SavedPromptsSection } from "@/components/settings/SavedPromptsSection";
 import { DictationSection } from "@/components/settings/DictationSection";
 import { useFontSize } from "@/components/font-size-provider";
 import { useTheme } from "@/components/theme-provider";
+import { linksOpenIn, type LinksOpenIn } from "@/lib/open-link";
 import { isMacPlatform } from "@/lib/platform";
 import {
   DEFAULT_KEEP_AWAKE_PREFERENCE,
@@ -1398,6 +1400,7 @@ function GeneralSection({
   // soft-deleted harness can't silently become the default for new tasks.
   const enabledHarnesses = payload.harnesses.filter((h) => h.enabled);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
+  const linksIn = linksOpenIn.use();
   const { percent: fontSizePercent, increase: increaseFontSize, decrease: decreaseFontSize, reset: resetFontSize } = useFontSize();
   const canDecreaseFontSize = fontSizePercent > FONT_SIZE_MIN;
   const canIncreaseFontSize = fontSizePercent < FONT_SIZE_MAX;
@@ -1493,6 +1496,26 @@ function GeneralSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             Keep your latest sent message visible while its response scrolls. Turn this off for a standard chat list.
+          </p>
+        </section>
+      </SettingsGroup>
+
+      <SettingsGroup title="Links">
+        <section className="space-y-1">
+          <div className="flex items-center justify-between gap-4">
+            <span id="links-open-in" className="text-xs text-muted-foreground">Open web links in</span>
+            <SegmentedControl
+              size="sm"
+              className="w-56 shrink-0"
+              aria-labelledby="links-open-in"
+              value={linksIn}
+              onChange={(v) => linksOpenIn.choose(v as LinksOpenIn)}
+              items={[{ value: "agetor", label: "Agetor" }, { value: "own", label: "My browser" }]}
+              testId="links-open-in"
+            />
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            In Agetor, a link opens beside the task or project it is in. {isMacPlatform() ? "Cmd" : "Ctrl"}+click always uses your browser, and so do pages where you sign in to an agent or make a token.
           </p>
         </section>
       </SettingsGroup>

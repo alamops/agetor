@@ -9,7 +9,7 @@ import { ResizeHandle } from "@/components/ui/resize-handle";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
 import { BrowserButton } from "@/components/browser/BrowserButton";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
-import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
+import { setBrowserOpen, useBrowserOpen, useBrowserPlace } from "@/lib/browser";
 import { deleteCrew, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { CHAT_BESIDE_BROWSER, readChatWidth, writeChatWidth } from "@/lib/panel-width";
@@ -61,6 +61,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   const { value, change, saving, error } = useCrewEditor(crew);
   const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
   const browserOpen = useBrowserOpen(browserOwner);
+  useBrowserPlace(browserOwner);
   const [chatWidth, setChatWidth] = useState(readChatWidth);
   const main = (
     <section

@@ -684,6 +684,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/terminals/:id": { DELETE: APP },
   "/terminals/:id/ws-ticket": { POST: APP },
+  "/browser": { GET: APP },
   "/browser/ticket": { POST: APP },
   "/browser/profiles": { GET: APP, POST: APP },
   "/browser/profiles/:id": { PATCH: APP, DELETE: APP },

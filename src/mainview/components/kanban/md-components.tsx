@@ -4,7 +4,7 @@ import ReactMarkdown from "react-markdown";
 import { Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { api } from "@/lib/api";
+import { openLink } from "@/lib/open-link";
 import { MdImage } from "./MdImage";
 
 /**
@@ -27,10 +27,9 @@ import { MdImage } from "./MdImage";
 export type MdComponents = NonNullable<React.ComponentProps<typeof ReactMarkdown>["components"]>;
 
 /**
- * Anchor that hands off http(s)/mailto navigation to the OS default browser
- * via Electrobun's `Utils.openExternal`. The webview is sandboxed —
- * `target="_blank"` is a no-op there — so every link in agent output has to
- * round-trip through the main process to reach a real browser.
+ * An anchor whose http(s)/mailto address opens in Agetor's browser or the
+ * user's own (`openLink`). The webview is sandboxed: `target="_blank"` is a
+ * no-op there, so a link never navigates by itself.
  */
 export function ExternalLink({
   href,
@@ -46,9 +45,7 @@ export function ExternalLink({
       onClick={(e) => {
         e.preventDefault();
         if (!safe) return;
-        void api.openExternal(safe).catch((err: unknown) => {
-          toast.error(err instanceof Error ? err.message : "Could not open link");
-        });
+        openLink(safe, e);
       }}
       className={cn("text-primary underline-offset-2 hover:underline", className)}
     >
@@ -57,7 +54,6 @@ export function ExternalLink({
   );
 }
 
-// External links open in the system browser via the OS handler.
 const mdRenderLink: NonNullable<MdComponents["a"]> = ({ href, children, ...rest }) => (
   <ExternalLink {...rest} href={href}>
     {children}

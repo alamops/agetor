@@ -1,9 +1,11 @@
+import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { startGitHubStub } from "./github-stub";
+import { gotoApp, waitForTerminalReady } from "./helpers";
 import type { Crew } from "../src/shared/crew.ts";
 
 /**
@@ -61,10 +63,10 @@ const tabs = (page: Page) => page.getByTestId("browser-tab");
 const address = (page: Page) => page.getByTestId("browser-address");
 const picture = (page: Page) => page.getByTestId("browser-page");
 
-async function openTask(page: Page, backend: E2EBackend, started = false): Promise<void> {
+async function openTask(page: Page, backend: E2EBackend, started = false, prompt = "p"): Promise<void> {
   const workdir = path.join(backend.dataDir, "e2e-folders", "shop");
   mkdirSync(workdir, { recursive: true });
-  const { id } = await call<{ id: string }>(backend, "POST", "/tasks", { title: "Fix the checkout", prompt: "p", workdir, isolation: "none" });
+  const { id } = await call<{ id: string }>(backend, "POST", "/tasks", { title: "Fix the checkout", prompt, workdir, isolation: "none" });
   if (started) await call(backend, "POST", `/tasks/${id}/start`);
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
@@ -290,8 +292,97 @@ test.describe("The browser in the app", () => {
   });
 });
 
+const linkIn = (page: Page) => page.getByRole("link", { name: `http://${site}/receipt` }).last();
+const inOwnBrowser = (page: Page) => page.waitForRequest((r) => new URL(r.url()).pathname === "/open-external" && r.method() === "POST");
+
+test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the user's own browser", async ({ page, freshBackend }) => {
+  await openTask(page, freshBackend, true, `See http://${site}/receipt`);
+  const panel = page.getByTestId("browser-panel");
+  await page.getByTestId("browser-toggle").click();
+  await expect(panel).toHaveCount(0);
+
+  await linkIn(page).click();
+  await expect(tabs(page)).toHaveText(["Receipt"]);
+  await expect(address(page)).toHaveValue(`${site}/receipt`);
+  await linkIn(page).click();
+  await expect(tabs(page)).toHaveText(["Receipt", "Receipt"]);
+
+  // A terminal's too.
+  await page.getByTestId("task-panel-tab-terminal").click();
+  await page.getByTestId("terminal-open").first().click();
+  await waitForTerminalReady(page.locator("body"));
+  await page.locator(".xterm").click();
+  await page.keyboard.type(`clear; echo http://${site}/account`);
+  await page.keyboard.press("Enter");
+  // xterm looks for a link where the pointer is, on a layer over the text.
+  const written = page.locator(".xterm-rows").getByText(new RegExp(`^http://${site}/account`));
+  await written.hover({ force: true });
+  await expect(page.locator(".xterm-cursor-pointer")).toBeVisible();
+  await written.click({ force: true });
+  await expect(tabs(page)).toHaveText(["Receipt", "Receipt", "Signed out"]);
+  await page.getByTestId("task-panel-tab-conversation").click();
+
+  let own = inOwnBrowser(page);
+  await linkIn(page).click({ modifiers: ["ControlOrMeta"] });
+  await own;
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByTestId("links-open-in").getByRole("radio", { name: "My browser" }).click();
+  await page.keyboard.press("Escape");
+  own = inOwnBrowser(page);
+  await linkIn(page).click();
+  await own;
+  await expect(tabs(page)).toHaveCount(3);
+});
+
+test("a web link in the Git dialog closes it for the page, unless something is written there", async ({ page, freshBackend }) => {
+  const shop = path.join(freshBackend.dataDir, "e2e-folders", "shop");
+  mkdirSync(shop, { recursive: true });
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: shop });
+  execFileSync("git", ["remote", "add", "origin", "https://github.com/e2e-org/shop.git"], { cwd: shop });
+  const issue = {
+    number: 7, title: "Receipt is empty", state: "open", html_url: "https://github.com/e2e-org/shop/issues/7", user: { login: "ada" },
+    assignees: [], labels: [], comments: 0, body: `See http://${site}/receipt`, created_at: "2026-12-20T09:00:00Z", updated_at: "2026-12-20T09:00:00Z",
+  };
+  const stub = await startGitHubStub(freshBackend.githubStubPort, [
+    { method: "GET", path: "/user", body: { login: "ada", id: 1 } },
+    { method: "GET", path: "/repos/e2e-org/shop", body: { permissions: { push: true }, default_branch: "main" } },
+    { method: "GET", path: "/repos/e2e-org/shop/issues/7", body: issue },
+    { method: "GET", path: "/repos/e2e-org/shop/issues", body: [issue] },
+    { method: "GET", path: /./, body: [] },
+    { method: "POST", path: "/graphql", body: { data: {} } },
+  ]);
+  try {
+    await openTask(page, freshBackend, true);
+    const git = page.getByRole("dialog");
+    await page.getByRole("button", { name: "Git", exact: true }).press("Enter");
+    await git.getByRole("tab", { name: "Issues" }).or(git.getByRole("button", { name: "Issues", exact: true })).first().click();
+    await git.getByRole("button", { name: "#7 Receipt is empty" }).click();
+    await linkIn(page).click();
+    await expect(git).toHaveCount(0);
+    await expect(tabs(page)).toHaveText(["Receipt"]);
+
+    // It opens again where it was. A comment that is being written stays, and the link goes elsewhere.
+    await page.getByRole("button", { name: "Git", exact: true }).press("Enter");
+    await git.getByPlaceholder(/comment/i).first().fill("I will look at it");
+    const own = inOwnBrowser(page);
+    await linkIn(page).click();
+    await own;
+    await expect(git).toBeVisible();
+    await expect(tabs(page)).toHaveCount(1);
+  } finally {
+    await stub.close();
+  }
+});
+
 test.describe("Without a browser on the computer", () => {
   test.use({ backendEnv: { AGETOR_BROWSER_BIN: "/nowhere/chrome" } });
+  test("a web link opens in the user's own", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend, true, `See http://${site}/receipt`);
+    const own = inOwnBrowser(page);
+    await linkIn(page).click();
+    await own;
+    await expect(tabs(page)).toHaveCount(0);
+  });
   test("a Chrome is offered, and nothing is fetched before the button", async ({ page, freshBackend }) => {
     await openTask(page, freshBackend);
     await page.keyboard.type(site);

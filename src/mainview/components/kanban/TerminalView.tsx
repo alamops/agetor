@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Plus, X, TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
+import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useFontSize } from "../font-size-provider.tsx";
 import { useTheme } from "../theme-provider.tsx";
@@ -133,7 +135,10 @@ function TerminalPane({
       // This is the same behavior as iTerm2/Terminal.app "Use Option as Meta".
       // On Windows/Linux xterm already maps Alt→Meta, so this is a no-op there.
       macOptionIsMeta: true,
+      // The links a program marks as such. The ones that are only written out are the addon's.
+      linkHandler: { activate: (e, url) => openLink(url, e) },
     });
+    term.loadAddon(new WebLinksAddon((e, url) => openLink(url, e)));
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);

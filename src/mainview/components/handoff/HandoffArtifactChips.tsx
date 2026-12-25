@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "@/components/kanban/AttachmentDialogs";
 import type { HandoffArtifact } from "@/lib/handoff-artifacts";
+import { openLinkOrThrow } from "@/lib/open-link";
 import {
   artifactCandidatePaths,
   artifactOpenOrder,
@@ -116,8 +117,7 @@ function useArtifactActions(
 
   const openUrl = useCallback(async (a: UrlArtifact) => {
     try {
-      const r = await api.openExternal(a.url);
-      if (!r.opened) setOpenError({ path: a.url, message: "The OS declined to open this link." });
+      await openLinkOrThrow(a.url);
     } catch (e) {
       setOpenError({ path: a.url, message: e instanceof Error ? e.message : String(e) });
     }
