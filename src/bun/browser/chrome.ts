@@ -56,6 +56,10 @@ const FLAGS = [
   "--no-pings",
   "--disable-background-networking",
   "--disable-component-update",
+  // Its own key for the cookies it keeps, not one of the Mac's or the desktop's key store: that one can ask for a password, in a
+  // window nobody expects, and every page waits for the answer.
+  "--use-mock-keychain",
+  "--password-store=basic",
   // A page an agent tests is seldom the one on the screen.
   "--disable-background-timer-throttling",
   "--disable-backgrounding-occluded-windows",

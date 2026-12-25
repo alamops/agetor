@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserProfile, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
+import { CdpConnection } from "./cdp.ts";
 import { findBrowser } from "./find.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_BROWSER_BIN"]);
@@ -37,6 +38,18 @@ let browser: typeof import("./profiles.ts");
 let browsers: typeof import("./browsers.ts");
 let db: typeof import("../db.ts");
 const OWNER: BrowserOwner = { kind: "crew", id: null };
+
+/** What a Chrome was asked and has not answered: said when a test waits in vain. */
+const unanswered = new Set<{ method: string }>();
+const realSend = CdpConnection.prototype.send;
+CdpConnection.prototype.send = function <T>(this: CdpConnection, method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T> {
+  const question = { method };
+  unanswered.add(question);
+  const answer = realSend.call(this, method, params, sessionId) as Promise<T>;
+  const done = () => void unanswered.delete(question);
+  answer.then(done, done);
+  return answer;
+};
 
 class Screen {
   tabs: BrowserTab[] = [];
@@ -89,7 +102,7 @@ class Screen {
   }
   async until(what: string, check: () => unknown): Promise<void> {
     for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
-      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices })}`);
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
   async visit(url: string, title: string): Promise<void> {
@@ -122,6 +135,7 @@ beforeEach(async () => {
   db.db.run(`DELETE FROM browser_tabs`);
 });
 afterAll(async () => {
+  CdpConnection.prototype.send = realSend;
   await browsers.stopBrowser();
   db.db.run(`DELETE FROM browser_tabs`);
   void site.stop(true);
