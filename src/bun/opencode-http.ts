@@ -310,6 +310,11 @@ export interface OpencodeClient {
   /** `null` when the server has no such session (404). */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   getSession(id: string): Promise<any | null>;
+  /** What the server read of a folder's settings files, as JSON; null on a server that can't say. */
+  folderConfig(directory: string): Promise<string | null>;
+  hasAgent(directory: string, id: string): Promise<boolean>;
+  /** The state of an MCP server of a folder ("connected", "failed", …); null when it has none of that name. */
+  mcpStatus(directory: string, name: string): Promise<string | null>;
   updateSession(id: string, a: { title?: string; permissions?: OpencodePermissionRule[] }): Promise<void>;
   switchModel(id: string, model: OpencodeModelRef): Promise<void>;
   switchAgent(id: string, agent: string): Promise<void>;
@@ -510,6 +515,7 @@ export function createOpencodeClient(
   }
 
   const sid = (id: string) => `/api/session/${encodeURIComponent(id)}`;
+  const inFolder = (directory: string) => new URLSearchParams({ "location[directory]": directory }).toString();
 
   return {
     async info() {
@@ -541,6 +547,22 @@ export function createOpencodeClient(
       const { status, json } = await call({ op: "getSession", method: "GET", path: sid(id), passStatuses: [404] });
       if (status === 404) return null;
       return dataOf("getSession", json);
+    },
+
+    async folderConfig(directory) {
+      const { status, json } = await call({ op: "folderConfig", method: "GET", path: `/api/config?${inFolder(directory)}`, passStatuses: [404] });
+      return status === 404 ? null : JSON.stringify(json);
+    },
+
+    async hasAgent(directory, id) {
+      const path = `/api/agent/${encodeURIComponent(id)}?${inFolder(directory)}`;
+      return (await call({ op: "hasAgent", method: "GET", path, passStatuses: [404] })).status !== 404;
+    },
+
+    async mcpStatus(directory, name) {
+      const { json } = await call({ op: "mcpStatus", method: "GET", path: `/api/mcp?${inFolder(directory)}` });
+      const servers = dataOf("mcpStatus", json) as { name?: unknown; status?: { status?: unknown } }[];
+      return (Array.isArray(servers) ? servers.find((s) => s.name === name)?.status?.status?.toString() : null) ?? null;
     },
 
     async updateSession(id, a) {

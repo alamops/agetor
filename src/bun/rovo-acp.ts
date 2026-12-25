@@ -12,6 +12,7 @@ import {
   type AcpLogOnlyFallback,
   type AcpTransport,
 } from "./acp-host-transport.ts";
+import { httpMcpCapable, mcpSecrets, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import type { AcpDriverAgent } from "./acp-turn.ts";
 import type { ChunkHandler } from "./agent-types.ts";
 import { acpChunkText, acpGenericToolData, acpToolResultData } from "./cursor-events.ts";
@@ -31,6 +32,8 @@ interface FrozenRovo extends AcpFrozenDriver {
 }
 
 interface Callbacks {
+  /** The tools of a project's orchestrator. */
+  mcpServers?: AcpMcpServerHttp[];
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
 }
@@ -61,7 +64,7 @@ export function driveRovo(
   transport: AcpTransport,
   frozen: FrozenRovo,
   prompt: string,
-  { onChunk, onSessionId }: Callbacks,
+  { onChunk, onSessionId, mcpServers = [] }: Callbacks,
 ): AcpDriverAgent {
   const prefix = `rovo:${frozen.runId}:${frozen.hostOrdinal ?? 1}`;
   let resolveDone!: (code: number) => void;
@@ -219,7 +222,7 @@ export function driveRovo(
         return stop(1, "This Rovo CLI cannot load the previous session.");
       }
       request(2, resume ? "session/load" : "session/new", {
-        cwd: frozen.cwd, mcpServers: [], ...(resume ? { sessionId: resume } : {}),
+        cwd: frozen.cwd, mcpServers: httpMcpCapable(result) ? mcpServers : [], ...(resume ? { sessionId: resume } : {}),
       });
     } else if (step === 2) {
       const reported = result.sessionId ?? frozen.resumeSessionId;
@@ -282,7 +285,7 @@ export async function spawnRovoOnHost(opts: Launch) {
   const driver: FrozenRovo = { version: DRIVER_VERSION, taskId, runId, cwd, resumeSessionId, hostOrdinal };
   const redact = Object.entries(env).filter(([key, value]) =>
     /API_?KEY|TOKEN|SECRET|PASSWORD/i.test(key) && value.length >= 8,
-  ).map(([, value]) => value);
+  ).map(([, value]) => value).concat(mcpSecrets(opts.mcpServers));
   const made = await createAcpHostTransport({
     dataDir, taskId, runId, driver, currentDriverVersion: DRIVER_VERSION,
     how: { launch: {

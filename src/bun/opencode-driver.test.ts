@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, te
 
 // Several turns per test, on a loaded machine.
 setDefaultTimeout(60_000);
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -2508,5 +2508,50 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop hand-back, children and sync bookkeep
     expect(proxy.hooks.replyBodies.map((r) => r.path)).toEqual([`/api/session/${sid}/permission/per_declined_sib/reply`]);
     t.kill();
     expect(await doneWithin(t)).toBe(130);
+  });
+});
+
+// docs/architecture/crew-lead.md#who-leads-it
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the orchestrator of a project", () => {
+  const LEAD = { agent: "project_lead", server: "project_tools", url: "http://127.0.0.1:1/mcp/project/lead" };
+  const leadFolder = (config?: object) => {
+    const dir = mkdtempSync(path.join(WORK, "lead-"));
+    if (config) writeFileSync(path.join(dir, "opencode.json"), JSON.stringify(config));
+    return dir;
+  };
+  const SETTINGS = { agents: { project_lead: { mode: "primary" } }, mcp: { servers: { project_tools: { url: LEAD.url } } } };
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("its session runs as the agent of its settings file, with no rule of ours on top, also when it is resumed", async () => {
+    const fake = await inproc();
+    const cwd = leadFolder(SETTINGS);
+    const first = mk({ ...inprocArgs, cwd, prompt: "hello", mode: "ask", lead: LEAD });
+    const t = start(first);
+    expect(await doneWithin(t)).toBe(0);
+    const sid = t.sessionId()!;
+    const session = async () => (await inprocClient(fake).getSession(sid)) as { agent?: string; permissions?: unknown[] };
+    expect(await session()).toMatchObject({ agent: "project_lead" });
+    expect((await session()).permissions ?? []).toEqual([]);
+    const next = start(mk({ ...inprocArgs, cwd, prompt: "again", mode: "ask", lead: LEAD, resumeSessionId: sid }));
+    expect(await doneWithin(next)).toBe(0);
+    expect(next.sessionId()).toBe(sid);
+    expect((await session()).permissions ?? []).toEqual([]);
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("it waits for a settings file that is not read yet, and never starts without its agent", async () => {
+    await inproc();
+    const cwd = leadFolder();
+    const run = mk({ ...inprocArgs, cwd, prompt: "hello", mode: "ask", lead: LEAD });
+    const t = start(run);
+    await sleep(400);
+    expect(t.sessionId()).toBeNull();
+    writeFileSync(path.join(cwd, "opencode.json"), JSON.stringify(SETTINGS));
+    expect(await doneWithin(t)).toBe(0);
+
+    cleanups.push(__forTest.setTimings({ leadSetupMs: 300 }));
+    const none = mk({ ...inprocArgs, cwd: leadFolder(), prompt: "hello", mode: "ask", lead: LEAD });
+    const failed = start(none);
+    expect(await doneWithin(failed)).toBe(1);
+    expect(failed.sessionId()).toBeNull();
+    expect(statusesOf(none).join("\n")).toContain("OpenCode did not load the settings of the orchestrator");
   });
 });

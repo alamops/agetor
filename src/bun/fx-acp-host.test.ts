@@ -38,7 +38,7 @@ const { launchHost } = await import("./host/launcher.ts");
 const { makeDataDir, pidAlive, waitUntil } = await import("./host/host-test-util.ts");
 const acp = await import("./acp-host-transport.ts");
 const fx = await import("./fx-acp.ts");
-const { acpMcpServer } = await import("./pipeline-mcp-registration.ts");
+const { acpMcpServer } = await import("./acp-mcp.ts");
 const { FX_RECOVERY_STATUS_PREFIX } = await import("../shared/types.ts");
 const { isFxRecoveryResumable, parseFxRecoveryPayload } = await import("../shared/fx-recovery.ts");
 import type { FxPermissionAnswer } from "./interactions.ts";
@@ -1040,7 +1040,7 @@ function filesHolding(dataDir: string, secret: string): string[] {
 describe.skipIf(WINDOWS_SKIP)("the step token never reaches the host's files", () => {
   const TOKEN = "tok_Zq9xK3mV7nB2cL5dR8wT1yU4pA6sE0hJ";
   const STEP = "step-task-1";
-  const servers = () => [acpMcpServer(`http://127.0.0.1:9/mcp/pipeline/${STEP}`, TOKEN)];
+  const servers = () => [acpMcpServer(`http://127.0.0.1:9/mcp/pipeline/${STEP}`, TOKEN, "pipeline")];
 
   test("fx gets the token, an error that echoes it is redacted by the host, and neither the log, the state nor the rows hold it", async () => {
     const run = await startOnHost("happy", {

@@ -1,12 +1,11 @@
 // Gemini over the agent host (docs/plans/agent-host-claude-sdk.md T52, P14; T70 removed the old tmux driver).
 // A turn is the one-shot
-// `gemini -m <model> --output-format stream-json [--session-id|--resume <uuid>] ... -p <prompt>` the earlier
+// `gemini -m <model> --output-format stream-json [--session-id|--resume <uuid>] ...` the earlier
 // driver ran, but a `oneshot` host owns the process instead of a terminal session, and its log, not a tailed
 // file, is the truth (`oneshot-host.ts`).
 //
 // What the old tmux driver did and this keeps:
-//   - the argv `buildCommand` made, prompt included: the prompt rides in argv (`-p`), and the 4 KB cap
-//     (`GEMINI_PROMPT_ARGV_MAX_BYTES`) is `buildCommand`'s refusal, untouched: it can't be tried on the real CLI;
+//   - the argv `buildCommand` made, which refuses a prompt longer than gemini reads (`GEMINI_PROMPT_MAX_BYTES`);
 //   - the environment rules: this process's environment and PATH plus the harness env map
 //     (`GEMINI_CLI_HOME`), minus the master API token (`childEnv`);
 //   - the parser: `mapGeminiEvent` over each JSON line, a line that is not an event is a stderr chunk
@@ -14,8 +13,7 @@
 //     terminal event (0 on `status: "success"`, else 1), an exit with no `result` is a death with the shared
 //     sentinel that blocks the card.
 // What differs, on purpose:
-//   - stdin: gemini reads no prompt from it, so the host closes it at once (a CLI that waits on stdin sees
-//     the end of input; the earlier driver's pane had a terminal there);
+//   - the prompt goes to stdin, byte for byte (`promptText`), where the earlier driver put it in argv (`-p`);
 //   - every chunk id is `gemini:<run id>:<record seq>:<index>` (F36: the old ids were `message:<n>`, which
 //     repeat on every turn), and a non-JSON line has one too;
 //   - the session id: the stream's `init` event carries it, so it is reported whenever it appears, replay
@@ -32,6 +30,7 @@ import {
   attachOneshotOnHost,
   startOneshotOnHost,
   type OneshotAdapter,
+  type OneshotEmit,
   type OneshotHostAgent,
   type OneshotHostSeams,
   type OneshotParser,
@@ -50,10 +49,16 @@ function describeEnd(code: number | null, signal: string | null): string {
   return signal ? `was ended by ${signal}` : `exited with code ${code === null ? "unknown" : code}`;
 }
 
-/** The parser of `gemini --output-format stream-json`, one per run (map each line, settle from the exit). */
+/** The parser of `gemini --output-format stream-json`, one per run (map each line, settle from the exit). Gemini streams an
+ *  answer in pieces (`delta: true`): they become one row, when something else follows. */
 export function createGeminiParser(): OneshotParser {
   const seq = { n: 0 };
   let terminalCode: number | null = null;
+  let said = "";
+  const flush = (emit: OneshotEmit): void => {
+    if (said) emit("assistant", said);
+    said = "";
+  };
   return {
     line(_stream, text, emit) {
       const trimmed = text.trim();
@@ -70,6 +75,11 @@ export function createGeminiParser(): OneshotParser {
         emit("stderr", trimmed);
         return;
       }
+      if (evt.type === "message" && evt.role === "assistant" && evt.delta === true) {
+        said += evt.content ?? "";
+        return;
+      }
+      flush(emit);
       const result = mapGeminiEvent(evt, (stream, data) => emit(stream, data), seq);
       // The first terminal event is the turn's: a `result` is the only one gemini prints.
       if (typeof result.done === "number" && terminalCode === null) terminalCode = result.done;
@@ -77,7 +87,12 @@ export function createGeminiParser(): OneshotParser {
       return sessionId === undefined ? undefined : { sessionId };
     },
     finished: () => terminalCode,
+    lost(emit) {
+      flush(emit);
+      return null;
+    },
     exit({ code, signal, stopped }, emit) {
+      flush(emit);
       if (terminalCode !== null) return terminalCode;
       // A Stop ends the turn on purpose: the orchestrator decides cancelled from its own flag, so no sentinel is
       // added (as `killGeminiState` does). Otherwise the shared sentinel makes the orchestrator flip the card to
@@ -101,11 +116,14 @@ export interface GeminiHostLaunchOptions {
   dataDir: string;
   taskId: string;
   runId: string;
-  /** gemini argv from `buildCommand`: `[bin, "-m", ...flags, "-p", prompt]`. The prompt is in it. */
+  /** gemini argv from `buildCommand`: `[bin, "-m", ...flags]`. The prompt is not in it. */
   argv: string[];
   /** The harness env map (`GEMINI_CLI_HOME` and the harness env), as `buildCommand` returns it. */
   env: Record<string, string>;
   cwd: string;
+  promptText: string;
+  /** The `queued_inputs` id of the prompt. */
+  messageId: string;
   onChunk: ChunkHandler;
   /** Called with the session id whenever the stream shows one, replay included; save it idempotently. */
   onSessionId?: (id: string) => void;
@@ -134,8 +152,7 @@ const MIN_REDACT_LENGTH = 8;
 
 /**
  * The argv and environment of a Gemini turn on a host: what the old tmux driver handed tmux (the argv inside
- * `exec ... > log 2>&1`, the environment as this process's plus `-e` PATH and the harness env). There is no
- * stdin to build: the prompt is in the argv. `processEnv` is this process's environment (a test passes its own).
+ * `exec ... > log 2>&1`, the environment as this process's plus `-e` PATH and the harness env). `processEnv` is this process's environment (a test passes its own).
  */
 export function buildGeminiHostLaunch(
   opts: Pick<GeminiHostLaunchOptions, "argv" | "env">,
@@ -159,7 +176,7 @@ export async function spawnGeminiOnHost(opts: GeminiHostLaunchOptions): Promise<
     cwd: opts.cwd,
     env: launch.env,
     redact: launch.redact,
-    // No `prompt`: gemini reads none from stdin, so the host closes stdin as soon as the agent starts.
+    prompt: { msg: opts.messageId, text: opts.promptText },
     onChunk: opts.onChunk,
     onSessionId: opts.onSessionId,
     onLaunched: opts.onLaunched,

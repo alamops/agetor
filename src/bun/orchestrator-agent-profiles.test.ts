@@ -32,7 +32,7 @@ process.env.AGETOR_CODEX_BIN = "/bin/echo";
 
 // gemini's fake spawn branch still calls the real buildCommand(...) before
 // constructing the fake agent, so a genuinely oversized prompt hits a real,
-// deterministic synchronous throw (GEMINI_PROMPT_ARGV_MAX_BYTES) without
+// deterministic synchronous throw (GEMINI_PROMPT_MAX_BYTES) without
 // touching any real CLI — see orchestrator-fx.test.ts's "spawn-throw
 // hardening (gemini)" test, which this file's TT6 mirrors.
 process.env.AGETOR_GEMINI_DRIVER = "fake";
@@ -734,28 +734,27 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("live-before-first-run: startTask copies down l
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("gemini budget: a profile whose instructions push the RAW prompt+preamble over GEMINI_PROMPT_ARGV_MAX_BYTES takes the pre-existing spawn-throw path, not the '@ file references' overage error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gemini budget: a prompt that its profile's instructions push over GEMINI_PROMPT_MAX_BYTES takes the spawn-throw path, not the '@ file references' overage error", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses, agentProfiles } = await import("./db.ts");
-  const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
+  const { GEMINI_PROMPT_MAX_BYTES } = await import("./agents.ts");
   // gemini ships disabled by default (migration 037) — enable it for this test.
   harnesses.setEnabled("gemini", true);
 
-  const oversizedInstructions = "x".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES + 200);
   const profile = agentProfiles.insert({
     name: uniqueProfileName("gemini-oversized"),
     harness: "gemini",
     model: "model-gemini",
-    instructions: oversizedInstructions,
+    instructions: "Be brief.",
     skills: [],
   });
 
   const created = await createTask({
     title: "gemini oversized profile instructions",
-    // Deliberately small — no `@` tokens at all, so expansion is a no-op and
+    // Fits by itself. No `@` tokens at all, so expansion is a no-op and
     // rawOverage === expandedOverage (the "expanding @ file references"
     // early-return path is unreachable here by construction).
-    prompt: "hi",
+    prompt: "x".repeat(GEMINI_PROMPT_MAX_BYTES - 5),
     workdir: process.cwd(),
     isolation: "none",
     agentProfileId: profile.id,
@@ -767,7 +766,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("gemini budget: a profile whose instructions pu
     const started = await startTask(taskId);
     expect("error" in started).toBe(true);
     if ("error" in started) {
-      expect(started.error).toContain(`prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes`);
+      expect(started.error).toContain(`prompt exceeds ${GEMINI_PROMPT_MAX_BYTES} bytes`);
       // This must NOT be the client-facing "@ file references" overage
       // error — that path requires expandedOverage && !rawOverage, which
       // can't happen here since there are no `@` tokens to expand.

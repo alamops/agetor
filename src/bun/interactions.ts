@@ -905,6 +905,16 @@ export function findTmuxPromptById(id: string): TmuxPromptRequest | null {
  * fx ACP permission requests
  * ────────────────────────────────────────────────────────────────────────── */
 
+/** Answers a permission request without a card; null leaves it to the user. */
+export type PermissionPolicy = (toolCall: FxPermissionToolCall, options: readonly FxPermissionOption[]) => FxPermissionAnswer | null;
+const permissionPolicies = new Map<string, PermissionPolicy>();
+
+/** Who answers the permission requests of a task before a card is shown (the orchestrator of a project: `crew/lead-permission.ts`). */
+export function setPermissionPolicy(taskId: string, policy: PermissionPolicy | null): void {
+  if (policy) permissionPolicies.set(taskId, policy);
+  else permissionPolicies.delete(taskId);
+}
+
 export function registerFxPermission(args: {
   /** The card's id when the driver derives one from the run and the request (`fxCardId`, `antigravityCardId`), so the
    *  card of a request that is replayed after a restart is the same card: a second registration of an id that is still
@@ -937,6 +947,8 @@ export function registerFxPermission(args: {
     mode: args.mode,
     ...(args.harness ? { harness: args.harness } : {}),
   };
+  const decided = permissionPolicies.get(args.taskId)?.(args.toolCall, args.options);
+  if (decided) return { id, req, answer: Promise.resolve(decided) };
   const answer: Promise<FxPermissionAnswer> = new Promise<FxPermissionAnswer>((resolve) => {
     fxPermissions.set(id, { req, resolve });
     noteCardRegistered(req.taskId);

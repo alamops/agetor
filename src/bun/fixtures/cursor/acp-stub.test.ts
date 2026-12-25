@@ -108,7 +108,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("each reply carries the id of its request, numb
     stub.send({ jsonrpc: "2.0", id: 10, method: "session/resume", params: { sessionId: "sess-old2", cwd: "/x", mcpServers: [] } });
     stub.send({ jsonrpc: "2.0", id: 11, method: "session/set_mode", params: { sessionId: "sess-new", modeId: "agent" } });
     stub.send({ jsonrpc: "2.0", id: 12, method: "session/set_config_option", params: { sessionId: "sess-new", configId: "model", value: "m" } });
-    expect((await stub.reply(7)).result).toEqual({ protocolVersion: 1 });
+    expect((await stub.reply(7)).result).toEqual({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true } } });
     expect((await stub.reply("abc")).result).toEqual({ sessionId: "sess-new" });
     expect((await stub.reply(9)).result).toEqual({ sessionId: "sess-old" });
     // The real cursor-agent has no session/resume: methodNotFound, with the request's own id.

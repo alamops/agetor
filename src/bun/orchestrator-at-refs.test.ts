@@ -193,28 +193,23 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (claude follow-up) expands @tokens a
   tasks.delete(taskId);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (gemini) rejects before any run row exists when @ expansion pushes the prompt over the argv budget, even though the raw prompt fits", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (gemini) rejects before any run row exists when @ expansion pushes the prompt over the limit, even though the raw prompt fits", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   const { expandAtReferences } = await import("./project-files.ts");
-  const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("../shared/prompt-limits.ts");
+  const { GEMINI_PROMPT_MAX_BYTES } = await import("../shared/prompt-limits.ts");
   harnesses.setEnabled("gemini", true);
 
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-at-refs-gemini-"));
   writeFileSync(path.join(dir, "README.md"), "hi\n");
 
-  // Repeat a short `@README.md` token enough times that the RAW prompt stays
-  // comfortably under the argv budget, but the fully EXPANDED prompt (each
-  // token replaced by the absolute path) blows past it — true regardless of
-  // how long this machine's tmpdir path happens to be: even in the
-  // pathological limit of an empty `dir`, 350 * len("/README.md") alone
-  // already exceeds the 4096-byte budget.
+  // The raw prompt just fits, and each `@README.md` token becomes a longer absolute path.
   const count = 350;
-  const rawPrompt = Array(count).fill("@README.md").join(" ");
+  const rawPrompt = "x".repeat(GEMINI_PROMPT_MAX_BYTES - 4000) + " " + Array(count).fill("@README.md").join(" ");
   const rawBytes = new TextEncoder().encode(rawPrompt).length;
-  expect(rawBytes).toBeLessThan(GEMINI_PROMPT_ARGV_MAX_BYTES);
+  expect(rawBytes).toBeLessThan(GEMINI_PROMPT_MAX_BYTES);
   const expandedBytes = new TextEncoder().encode(expandAtReferences(rawPrompt, dir)).length;
-  expect(expandedBytes).toBeGreaterThan(GEMINI_PROMPT_ARGV_MAX_BYTES);
+  expect(expandedBytes).toBeGreaterThan(GEMINI_PROMPT_MAX_BYTES);
 
   const created = await createTask({
     title: "at refs gemini overage",
@@ -242,11 +237,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (gemini) rejects before any run row 
   tasks.delete(taskId);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini follow-up) rejects a message that only exceeds the argv budget after @ expansion, even though the raw follow-up fits (R5)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini follow-up) rejects a message that only exceeds the limit after @ expansion, even though the raw follow-up fits (R5)", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   const { expandAtReferences } = await import("./project-files.ts");
-  const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("../shared/prompt-limits.ts");
+  const { GEMINI_PROMPT_MAX_BYTES } = await import("../shared/prompt-limits.ts");
   harnesses.setEnabled("gemini", true);
 
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-at-refs-gemini-followup-"));
@@ -266,15 +261,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini follow-up) rejects a message
   if ("error" in started) throw new Error(started.error);
   await settle(500); // let the fake gemini driver's first turn resolve
 
-  // Same shape as the startTask overage test above: the raw follow-up fits
-  // gemini's argv budget, but each `@README.md` token expands to an absolute
-  // path, and enough of them together blow past it.
+  // Same shape as the startTask overage test above.
   const count = 350;
-  const rawLine = Array(count).fill("@README.md").join(" ");
+  const rawLine = "x".repeat(GEMINI_PROMPT_MAX_BYTES - 4000) + " " + Array(count).fill("@README.md").join(" ");
   const rawBytes = new TextEncoder().encode(rawLine).length;
-  expect(rawBytes).toBeLessThan(GEMINI_PROMPT_ARGV_MAX_BYTES);
+  expect(rawBytes).toBeLessThan(GEMINI_PROMPT_MAX_BYTES);
   const expandedBytes = new TextEncoder().encode(expandAtReferences(rawLine, dir)).length;
-  expect(expandedBytes).toBeGreaterThan(GEMINI_PROMPT_ARGV_MAX_BYTES);
+  expect(expandedBytes).toBeGreaterThan(GEMINI_PROMPT_MAX_BYTES);
 
   const sent = await sendInput(started.runId, rawLine);
   expect(sent.delivered).toBe(false);

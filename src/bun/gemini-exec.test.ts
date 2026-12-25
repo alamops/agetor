@@ -27,7 +27,6 @@ const { readLogFrom } = await import("./host/client.ts");
 const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/host-test-util.ts");
 const { coreSpawn } = await import("./core-spawn.ts");
 const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
-const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("../shared/prompt-limits.ts");
 // The data dir the driver modules resolved when first imported: under `bun test` every file shares one process, so
 // the first file to load wins and process.env.AGETOR_DATA_DIR may by now name another file's.
 const { dataDir: DRIVER_DATA_DIR } = await import("./db-path.ts");
@@ -65,8 +64,8 @@ dirs.push(stubDir);
 
 const SESSION = "5b6f7a52-0d0e-4f4a-a1d9-123456789abc";
 const GEMINI_FLAGS = ["-m", "auto", "--output-format", "stream-json"];
-/** `gemini ... [--session-id|--resume <id>] --yolo --skip-trust -p <prompt>`, the argv shape `buildCommand` builds. */
-const stubArgv = (prompt: string, ...extra: string[]): string[] => [...oneshotStubArgv("gemini"), ...GEMINI_FLAGS, ...(extra.length > 0 ? extra : ["--session-id", SESSION]), "--yolo", "--skip-trust", "-p", prompt];
+/** `gemini ... [--session-id|--resume <id>] --yolo --skip-trust`, the argv shape `buildCommand` builds. */
+const stubArgv = (...extra: string[]): string[] => [...oneshotStubArgv("gemini"), ...GEMINI_FLAGS, ...(extra.length > 0 ? extra : ["--session-id", SESSION]), "--yolo", "--skip-trust"];
 const scriptArgv = (script: string, ...args: string[]): string[] => [process.execPath, script, ...args];
 
 interface Turn {
@@ -87,7 +86,9 @@ async function startTurn(dd: string, over: { argv?: string[]; prompt?: string; e
     dataDir: dd,
     taskId: turn.taskId,
     runId: turn.runId,
-    argv: over.argv ?? stubArgv(over.prompt ?? "say hello"),
+    argv: over.argv ?? stubArgv(),
+    promptText: over.prompt ?? "say hello",
+    messageId: uid("msg"),
     env: { ONESHOT_STUB_STATE_DIR: stubDir, ONESHOT_STUB_LOG: path.join(dd, "stub.log"), ...over.env },
     cwd: dd,
     onChunk: c.onChunk,
@@ -112,31 +113,17 @@ const cmdTypes = (dd: string, hostId: string): string[] => readLogFrom(dd, hostI
 // ---------------------------------------------------------------------------------------------------------
 
 describe.skipIf(WINDOWS)("the launch", () => {
-  const PROMPTS = [
-    "say hello",
-    "multi\nline\n  with 'quotes', \"double\", $HOME, `ticks`, \\ and unicode é 😀\n",
-    "-p looks like a flag",
-    "x".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES), // exactly at buildCommand's cap
-  ];
-
   for (const [name, env] of [
     ["a harness env with GEMINI_CLI_HOME", { GEMINI_CLI_HOME: "/pinned/gemini", FOO: "bar baz" }],
     ["no harness env", {}],
   ] as const) {
-    test(`${name}: the argv is unchanged and the prompt stays last in argv, byte for byte; the environment is this process's plus the harness env`, () => {
+    test(`${name}: the argv is unchanged; the environment is this process's plus the harness env`, () => {
       const processEnv = { PATH: "/usr/bin:/bin", HOME: "/h", AGETOR_API_TOKEN: "master" };
-      for (const prompt of PROMPTS) {
-        for (const session of [["--session-id", SESSION], ["--resume", SESSION]]) {
-          const argv = stubArgv(prompt, ...session);
-          const host = buildGeminiHostLaunch({ argv, env: { ...env } }, processEnv);
-          expect(host.argv).toEqual(argv);
-          expect(host.argv.at(-1)).toBe(prompt); // byte for byte
-          expect("stdin" in host).toBe(false); // the prompt rides in argv: nothing is piped to gemini's stdin
-          expect(host.env.PATH).toBe("/usr/bin:/bin");
-          expect(host.env.HOME).toBe("/h");
-          for (const [k, v] of Object.entries(env)) expect(host.env[k]).toBe(v);
-          expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
-        }
+      for (const session of [["--session-id", SESSION], ["--resume", SESSION]]) {
+        const argv = stubArgv(...session);
+        const host = buildGeminiHostLaunch({ argv, env: { ...env } }, processEnv);
+        expect(host.argv).toEqual(argv);
+        expect(host.env).toEqual({ PATH: "/usr/bin:/bin", HOME: "/h", ...env });
       }
     });
   }
@@ -174,14 +161,15 @@ describe("the parser", () => {
     '{"type":"result","status":"success","stats":{}}',
   ];
 
-  test("every line gives the chunks and the verdict mapGeminiEvent gives, with an id of the new shape", () => {
+  test("every line gives the chunks and the verdict mapGeminiEvent gives, the pieces of an answer as one, with an id of the new shape", () => {
     const direct: Array<{ stream: RunEventStream; data: string }> = [];
     const seq = { n: 0 };
     const results = LINES.map((l) => mapGeminiEvent(JSON.parse(l), (stream, data) => direct.push({ stream, data }), seq));
     const parser = createGeminiParser();
     const rows: Row[] = [];
     const sessions = LINES.map((l) => parser.line("out", l, (stream, data, key) => rows.push({ stream, data, id: key })));
-    expect(rows.map(({ stream, data }) => ({ stream, data }))).toEqual(direct);
+    const pieces = direct.findIndex((c) => c.data === "hel");
+    expect(rows.map(({ stream, data }) => ({ stream, data }))).toEqual(direct.toSpliced(pieces, 2, { stream: "assistant", data: "hello" }));
     expect(direct.length).toBeGreaterThan(4);
     expect(rows.every((r) => r.id === undefined)).toBe(true); // the runner gives every row `gemini:<run>:<seq>:<index>`
     expect(sessions.map((r) => r && r.sessionId)).toEqual(["s-1", ...LINES.slice(1).map(() => undefined)]);
@@ -222,6 +210,22 @@ describe("the parser", () => {
     expect(exit(["{}"], { code: 130, stopped: true })).toEqual({ code: 130, out: [] });
   });
 
+  test("what was said before the end is kept, whatever the end is, and a line of text on stderr does not cut it in two", () => {
+    const said = (end: (p: ReturnType<typeof createGeminiParser>, emit: (stream: string, data: string) => void) => unknown) => {
+      const p = createGeminiParser();
+      const out: string[] = [];
+      const emit = (stream: string, data: string) => void out.push(`${stream}:${data}`);
+      p.line("out", '{"type":"message","role":"assistant","content":"hel","delta":true}', emit);
+      p.line("err", "retrying", emit);
+      p.line("out", '{"type":"message","role":"assistant","content":"lo","delta":true}', emit);
+      end(p, emit);
+      return out;
+    };
+    expect(said((p, emit) => p.line("out", '{"type":"result","status":"success"}', emit))).toEqual(["stderr:retrying", "assistant:hello"]);
+    expect(said((p, emit) => p.lost!(emit))).toEqual(["stderr:retrying", "assistant:hello"]);
+    expect(said((p, emit) => p.exit({ code: 1, signal: null, stopped: true }, emit))).toEqual(["stderr:retrying", "assistant:hello"]);
+  });
+
   test("an init without a session id reports none, and the first terminal event is the turn's", () => {
     const p = createGeminiParser();
     expect(p.line("out", '{"type":"init","model":"m"}', () => {})).toBeUndefined();
@@ -237,51 +241,32 @@ describe("the parser", () => {
 // ---------------------------------------------------------------------------------------------------------
 
 describe.skipIf(WINDOWS)("a turn through a real host (the T24 gemini stub)", () => {
-  test("success: the prompt is in argv, stdin is closed at once, rows have ids of the new shape, the session id is saved, the host id and launch are reported", async () => {
+  test("success: the prompt arrives on stdin, byte for byte, and not in argv, rows have ids of the new shape, the session id is saved, the host id and launch are reported", async () => {
     const dd = dataDir();
     const prompt = "say hello\nsecond line with 'quotes' é";
     const t = await startTurn(dd, { prompt });
     expect(await t.agent.done).toBe(0);
     const calls = stubLog(dd);
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.argv).toEqual([...GEMINI_FLAGS, "--session-id", SESSION, "--yolo", "--skip-trust", "-p", prompt]);
+    expect(calls[0]!.argv).toEqual([...GEMINI_FLAGS, "--session-id", SESSION, "--yolo", "--skip-trust"]);
+    expect(calls[0]!.stdin).toBe(prompt);
     expect(t.rows.map((r) => `${r.stream}:${r.data}`)).toEqual(["assistant:Hello from the gemini stub."]);
     expect(t.rows[0]!.id).toMatch(new RegExp(`^gemini:${t.runId}:\\d+:0$`));
     expect(t.sessions).toEqual([SESSION]);
     expect(t.launched).toBe(1);
     expect(t.hostIds).toEqual([t.agent.hostId]);
     const recs = readLogFrom(dd, t.agent.hostId).records;
-    expect(cmdTypes(dd, t.agent.hostId)).toEqual([]); // no prompt command: nothing is fed on stdin
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt"]);
     expect(recs.at(-1)).toMatchObject({ k: "exit", code: 0 });
     expect(await findHostsOfRun(dd, t.runId)).toEqual([t.agent.hostId]);
   });
 
-  test("stdin is empty: a CLI that reads it to the end sees zero bytes and does not wait", async () => {
+  test("a prompt longer than an argument can be arrives whole", async () => {
     const dd = dataDir();
-    const script = path.join(dd, "read-stdin.ts");
-    writeFileSync(
-      script,
-      [
-        "const chunks: Buffer[] = []; for await (const c of process.stdin) chunks.push(c as Buffer);",
-        "const n = Buffer.concat(chunks).length;",
-        'await Bun.write(Bun.stdout, JSON.stringify({ type: "init", session_id: "s-stdin" }) + "\\n");',
-        'await Bun.write(Bun.stdout, JSON.stringify({ type: "message", role: "assistant", content: "stdin bytes: " + n }) + "\\n");',
-        'await Bun.write(Bun.stdout, JSON.stringify({ type: "result", status: "success" }) + "\\n");',
-        "",
-      ].join("\n"),
-    );
-    const t = await startTurn(dd, { argv: scriptArgv(script, "-p", "x") });
-    expect(await t.agent.done).toBe(0);
-    expect(t.rows.map((r) => r.data)).toEqual(["stdin bytes: 0"]);
-  });
-
-  test("a prompt exactly at the 4 KB argv cap arrives whole; buildCommand's refusal above it is agents.test.ts's", async () => {
-    const dd = dataDir();
-    const prompt = "é".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES / 2); // 4096 bytes
-    expect(Buffer.byteLength(prompt, "utf8")).toBe(GEMINI_PROMPT_ARGV_MAX_BYTES);
+    const prompt = "é".repeat(100_000);
     const t = await startTurn(dd, { prompt });
     expect(await t.agent.done).toBe(0);
-    expect(stubLog(dd)[0]!.argv.at(-1)).toBe(prompt);
+    expect(stubLog(dd)[0]!.stdin).toBe(prompt);
   });
 
   test("the agent runs with the environment the launch built", async () => {
@@ -308,8 +293,8 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 gemini stub)", () 
     const t = await startTurn(dd, { prompt: "__stub_crash_7__" });
     expect(await t.agent.done).toBe(7);
     expect(t.rows.map((r) => `${r.stream}:${r.data.startsWith(SESSION_DIED_STATUS_PREFIX) ? "DIED" : r.data}`)).toEqual([
-      "assistant:working on it",
       "stderr:gemini stub: crashed",
+      "assistant:working on it",
       "status:DIED",
     ]);
     expect(t.rows.every((r) => r.id !== undefined)).toBe(true);
@@ -340,7 +325,7 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 gemini stub)", () 
     const taskId = uid("task");
     const first = await startTurn(dd, { taskId, prompt: "turn one" });
     expect(await first.agent.done).toBe(0);
-    const second = await startTurn(dd, { taskId, argv: stubArgv("turn two", "--resume", SESSION) });
+    const second = await startTurn(dd, { taskId, argv: stubArgv("--resume", SESSION), prompt: "turn two" });
     expect(await second.agent.done).toBe(0);
     expect(second.sessions).toEqual([SESSION]);
     expect(stubLog(dd).map((c) => c.argv.includes("--resume"))).toEqual([false, true]);
@@ -354,7 +339,7 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 gemini stub)", () 
 
   test("an agent that cannot start: the host's fail record becomes a stderr row and code 1", async () => {
     const dd = dataDir();
-    const t = await startTurn(dd, { argv: ["/no/such/gemini-binary", "-p", "x"] });
+    const t = await startTurn(dd, { argv: ["/no/such/gemini-binary"] });
     expect(await t.agent.done).toBe(1);
     expect(t.rows).toHaveLength(1);
     expect(t.rows[0]!.stream).toBe("stderr");
@@ -378,9 +363,10 @@ function writeGated(dir: string): string {
       "const [gateStart, gateEnd] = process.argv.slice(2);",
       'const wait = async (f: string) => { while (f !== "-" && !existsSync(f)) await Bun.sleep(20); };',
       'const line = (o: unknown) => Bun.write(Bun.stdout, JSON.stringify(o) + "\\n");',
+      "await Bun.stdin.text();",
       "await wait(gateStart!);",
       'await line({ type: "init", session_id: "sess-gated", model: "auto" });',
-      'await line({ type: "message", role: "assistant", content: "first", delta: true });',
+      'await line({ type: "message", role: "assistant", content: "first" });',
       "await wait(gateEnd!);",
       'await line({ type: "tool_use", tool_name: "ls", tool_id: "t1", parameters: {} });',
       'await line({ type: "tool_result", tool_id: "t1", status: "success", output: "x" });',
@@ -524,7 +510,7 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
     expect(t.rows.some((r) => r.data.includes("Hello from the gemini stub."))).toBe(true);
     expect(t.rows.some((r) => r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
     await waitUntil(() => readLogFrom(dd, t.agent.hostId).records.some((r) => r.k === "exit"), 15_000, "the exit record");
-    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["stop"]);
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt", "stop"]);
     expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" });
     expect(pidAlive(agentPid)).toBe(false);
     await waitUntil(() => {
@@ -540,7 +526,7 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
     const dd = dataDir();
     const t = await startTurn(dd, { prompt: "say hi" });
     expect(await t.agent.done).toBe(0);
-    expect(cmdTypes(dd, t.agent.hostId)).toEqual([]);
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt"]);
     expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", code: 0, signal: null });
   });
 
@@ -552,13 +538,13 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
       return recs.some((r) => r.k === "out" && r.line.includes('"result"')) ? launchedPid(dd, t.agent.hostId) : null;
     }, 15_000, "the terminal event");
     t.agent.detach();
-    expect(cmdTypes(dd, t.agent.hostId)).toEqual([]);
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt"]);
     const again = collector();
     const back = await reattachGeminiOnHost({ dataDir: dd, runId: t.runId, onChunk: again.onChunk, lingerGraceMs: 200 });
     expect(back).not.toBeNull();
     expect(await Promise.race([back!.done, new Promise<"hung">((r) => setTimeout(() => r("hung"), 20_000))])).toBe(0);
     await waitUntil(() => !pidAlive(agentPid), 15_000, "the lingering agent to be ended");
-    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["stop"]);
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt", "stop"]);
   });
 });
 
@@ -572,7 +558,7 @@ describe.skipIf(WINDOWS)("Stop", () => {
     expect(await t.agent.done).toBe(1);
     expect(await t.agent.stop(5000)).toBe(true);
     const recs = readLogFrom(dd, t.agent.hostId).records;
-    expect(recs.filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type)).toEqual(["stop"]);
+    expect(recs.filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type)).toEqual(["prompt", "stop"]);
     expect(recs.at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" });
     expect(pidAlive(agentPid)).toBe(false);
     expect(t.rows.some((r) => r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
@@ -592,7 +578,7 @@ describe.skipIf(WINDOWS)("Stop", () => {
         "",
       ].join("\n"),
     );
-    const t = await startTurn(dd, { argv: scriptArgv(script, "-p", "x") });
+    const t = await startTurn(dd, { argv: scriptArgv(script) });
     await waitUntil(() => t.sessions.length === 1, 15_000, "the session id");
     const t0 = Date.now();
     expect(await t.agent.stop(15_000)).toBe(true);
@@ -613,7 +599,7 @@ describe.skipIf(WINDOWS)("Stop", () => {
         "",
       ].join("\n"),
     );
-    const t = await startTurn(dd, { argv: scriptArgv(script, "-p", "x"), hostEnv: { AGETOR_HOST_TERM_WAIT_MS: "1500" } });
+    const t = await startTurn(dd, { argv: scriptArgv(script), hostEnv: { AGETOR_HOST_TERM_WAIT_MS: "1500" } });
     await waitUntil(() => t.sessions.length === 1, 15_000, "the handlers to be installed");
     expect(await t.agent.stop(200)).toBe(false);
     expect(await t.agent.stop(20_000)).toBe(true);
@@ -649,7 +635,7 @@ describe.skipIf(WINDOWS)("Stop", () => {
         "",
       ].join("\n"),
     );
-    const t = await startTurn(dd, { argv: scriptArgv(script, "-p", "x") });
+    const t = await startTurn(dd, { argv: scriptArgv(script) });
     const childPid = await waitUntil(() => {
       try {
         return Number(readFileSync(pidFile, "utf8")) || null;

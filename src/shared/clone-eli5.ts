@@ -2,7 +2,7 @@
  * ELI5 explainer task text for the Clone repository flow. Pure and
  * runtime-import-free (no `node:*`, no Bun) so both the Bun process
  * (`src/bun/clone.ts`, `src/bun/server.ts`) and the webview
- * (`src/mainview/lib/api.ts` and friends, e.g. for the gemini argv-overage
+ * (`src/mainview/lib/api.ts` and friends, e.g. for the gemini length
  * pre-check against the real prompt) can import it directly.
  */
 

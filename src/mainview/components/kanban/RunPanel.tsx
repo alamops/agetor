@@ -240,7 +240,7 @@ import { deriveTodoProgress, type TodoProgress } from "@/lib/todo-progress";
 import { TodoProgressCard } from "./TodoProgressCard";
 import { PlanDialog, PlanStatusBadge } from "./PlanDialog";
 import { ASSISTANT_MD_COMPONENTS, ExternalLink, MD_URL_TRANSFORM, MdImageScopeContext, EMPTY_MD_IMAGE_SCOPE, type MdImageScope } from "./md-components";
-import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, ProjectNewsBlock, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
+import { MachineLabel, CommandOutputBody, MessageSegments, OpenManagerButton, ProjectNewsBlock, ToolRequestBlock, hasAuthoredContent, HandoffReminderBadge, managerCommandLines } from "./MessageSegments";
 import { CompactionSummaryBlock } from "./CompactionSummaryBlock";
 import { HandoffViewContext, stepNameFor, useHandoffView, type HandoffViewValue } from "@/components/handoff/handoff-context";
 import { AssistantHandoffMessage, UserHandoffMarkdown } from "@/components/handoff/HandoffMessage";
@@ -248,7 +248,7 @@ import { handoffCardsEnabled, handoffUsage, indexLastHandoffEventByRun } from "@
 import { SpeedPicker } from "./SpeedPicker";
 import { refreshCrews } from "@/lib/crews";
 import type { Crew } from "../../../shared/crew.ts";
-import { CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewLeadKind, isCrewStatus, parseCrewTaskNotice, projectNewsBody } from "../../../shared/crew-lead.ts";
+import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
@@ -1159,7 +1159,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           disabled={archived}
           onChange={(e) => void save({ agent: e.target.value })}
         >
-          {harnesses.filter((h) => h.id === agent || h.id === lead.agent || (h.enabled && isCrewLeadKind(h.kind))).map((h) => (
+          {harnesses.filter((h) => h.id === agent || h.id === lead.agent || h.enabled).map((h) => (
             <option key={h.id} value={h.id}>{h.label}{agents.find((a) => a.harnessId === h.id)?.loggedIn === false ? " (not signed in)" : ""}</option>
           ))}
         </Select>
@@ -1200,6 +1200,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           </Button>
         </Tooltip>
       </div>
+      {CREW_LEAD_LOOSE[kind] && <p className="basis-full text-xs text-warning" data-testid="lead-loose">{CREW_LEAD_LOOSE[kind]}</p>}
     </div>
   );
 }
@@ -8234,7 +8235,18 @@ const RunEventList = memo(function RunEventList({
           // `memo` holds across renders.
           const runUsage = handoffUsageByRun.get(e.runId);
           const usage = runUsage ? (evid === runUsage.lastIndex ? runUsage.last : runUsage.other) : null;
-          return [wrap(key, evid, <AssistantBlock text={e.data} usage={usage} />)];
+          const asked = parseToolBlock(e.data);
+          if (!asked) return [wrap(key, evid, <AssistantBlock text={e.data} usage={usage} />)];
+          return [
+            wrap(
+              key,
+              evid,
+              <>
+                {asked.before && <AssistantBlock text={asked.before} usage={usage} />}
+                <ToolRequestBlock calls={asked.calls} body={e.data.slice(asked.before.length)} />
+              </>,
+            ),
+          ];
         }
         case "thinking":
           return [wrap(key, evid, <ThinkingBlock text={e.data} />)];

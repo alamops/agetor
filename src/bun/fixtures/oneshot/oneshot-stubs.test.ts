@@ -648,13 +648,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invoked with the argv buildCommand builds"
     expect(mapCodex(r2.lines)).toMatchObject({ threadId, done: 0 });
   });
 
-  test("gemini: the prompt is the -p value; --session-id then --resume give one session id", async () => {
+  test("gemini: the prompt on stdin; --session-id then --resume give one session id", async () => {
     const first = buildCommand(harness("gemini", "gemini"), "hello gemini", { model: "gemini-3.1-pro-preview", sessionId: "g-sess", mode: "auto" });
-    const r1 = await runBuilt(first.cmd, null);
+    const r1 = await runBuilt(first.cmd, "hello gemini");
     expect(mapGemini(r1.lines)).toMatchObject({ sessionId: "g-sess", done: 0 });
     expect(r1.lines[1]).toContain("hello gemini");
     const resumed = buildCommand(harness("gemini", "gemini"), "again", { model: "gemini-3.1-pro-preview", resumeSessionId: "g-sess", mode: "ask" });
-    expect(mapGemini((await runBuilt(resumed.cmd, null)).lines).sessionId).toBe("g-sess");
+    expect(mapGemini((await runBuilt(resumed.cmd, "again")).lines).sessionId).toBe("g-sess");
   });
 
   test("copilot: --session-id and --usage-output-file are honoured, the prompt on stdin", async () => {

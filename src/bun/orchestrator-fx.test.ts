@@ -88,7 +88,7 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 // still calls the real `buildCommand` synchronously (gemini's does, to keep
 // the fake's argv-validation behavior honest — see agents.ts's spawnAgent
 // gemini branch) so a real, deterministic synchronous throw (the
-// GEMINI_PROMPT_ARGV_MAX_BYTES cap) is reachable without touching a real
+// GEMINI_PROMPT_MAX_BYTES cap) is reachable without touching a real
 // CLI. Same convention as orchestrator-gemini.test.ts.
 process.env.AGETOR_GEMINI_DRIVER = "fake";
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
@@ -1247,17 +1247,17 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("model-null fallback regression (claude-code): 
 // (agents.ts's spawnAgent) calls the real `buildCommand(harness, prompt,
 // opts)` before ever constructing the fake agent — unlike fx/claude-code's
 // fake branches, which build the command too but gemini's is the one with a
-// throw condition (GEMINI_PROMPT_ARGV_MAX_BYTES) that's trivial to trigger
+// throw condition (GEMINI_PROMPT_MAX_BYTES) that's trivial to trigger
 // from a test without touching any real CLI. That throw propagates through
 // `spawnAgent` into `spawnAgentOrFail`'s catch, which is exactly the path
 // this test pins.
 test.skipIf(AGETOR_WINDOWS_SKIP)("spawn-throw hardening (gemini): an oversized prompt hits spawnAgentOrFail's catch — startTask returns {error}, the run row is failed, the task is back in ready with runId null", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
-  const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
+  const { GEMINI_PROMPT_MAX_BYTES } = await import("./agents.ts");
   harnesses.setEnabled("gemini", true);
 
-  const oversizedPrompt = "x".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES + 200);
+  const oversizedPrompt = "x".repeat(GEMINI_PROMPT_MAX_BYTES + 200);
   const created = await createTask({
     title: "gemini oversized prompt",
     prompt: oversizedPrompt,
@@ -1272,7 +1272,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawn-throw hardening (gemini): an oversized p
   const started = await startTask(taskId);
   expect("error" in started).toBe(true);
   if ("error" in started) {
-    expect(started.error).toContain(`prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes`);
+    expect(started.error).toContain(`prompt exceeds ${GEMINI_PROMPT_MAX_BYTES} bytes`);
   }
 
   const list = runs.listForTask(taskId);

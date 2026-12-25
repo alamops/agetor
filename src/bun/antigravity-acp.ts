@@ -92,6 +92,7 @@ import {
   antigravityToolResultData,
   antigravityToolUseData,
 } from "./antigravity-events.ts";
+import { httpMcpCapable, mcpSecrets, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { dataDir } from "./db-path.ts";
 import { queuedInputs, runs } from "./db-async.ts";
@@ -283,6 +284,8 @@ export interface AntigravityAcpLaunch {
    *  completing (Stop, an error, the child's exit). Called at most once, before
    *  `done` resolves. */
   onSteerDropped?: (texts: string[]) => void;
+  /** The tools of a project's orchestrator. */
+  mcpServers?: AcpMcpServerHttp[];
   /** How the child is reached. Default: today's direct `coreSpawn` child. */
   transport?: AcpTransport;
   /** Raises the card of a permission request. Default: `registerFxPermission` (the card id is chosen there). */
@@ -1379,7 +1382,7 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
     caps: Record<string, unknown>,
     afterSeq: number,
   ): Promise<{ result: unknown; seq: number; resumed: boolean } | null> {
-    const base = { cwd: opts.cwd, mcpServers: [] as unknown[] };
+    const base = { cwd: opts.cwd, mcpServers: httpMcpCapable(init) ? (opts.mcpServers ?? []) : [] };
     if (opts.resumeSessionId) {
       let lastSeq = afterSeq;
       const sc = isRecord(caps.sessionCapabilities) ? caps.sessionCapabilities : {};
@@ -2078,7 +2081,7 @@ export async function spawnAntigravityOnHost(given: AntigravityHostLaunch & Anti
         cwd: opts.cwd,
         env: opts.env,
         first: { msg: opts.firstMsg, text: opts.promptText },
-        acp: { autoReply: antigravityHostAutoReply(opts.mode), redact: [...antigravityRedactStrings(opts.env), ...(opts.redact ?? [])] },
+        acp: { autoReply: antigravityHostAutoReply(opts.mode), redact: [...antigravityRedactStrings(opts.env), ...mcpSecrets(opts.mcpServers), ...(opts.redact ?? [])] },
         ...(opts.hostOptions ? { hostOptions: opts.hostOptions } : {}),
       },
     },
@@ -2109,6 +2112,7 @@ export interface AntigravityReattach extends AntigravityHostSeams {
   onTier?: AntigravityAcpLaunch["onTier"];
   onSubagent?: AntigravityAcpLaunch["onSubagent"];
   onSteerDropped?: AntigravityAcpLaunch["onSteerDropped"];
+  mcpServers?: AcpMcpServerHttp[];
   /** What a log-only follow builds its driver from when the host's frozen options cannot be read (or the first prompt's
    *  text is gone from `queued_inputs`): the run's own facts (§3.1 rule 5). Absent, those cases are `bad-driver` /
    *  `no-first-prompt` and the caller waits. */
@@ -2188,6 +2192,7 @@ export async function reattachAntigravityOnHost(opts: AntigravityReattach): Prom
     ...(opts.onSubagent ? { onSubagent: opts.onSubagent } : {}),
     ...(opts.onSteerDropped ? { onSteerDropped: opts.onSteerDropped } : {}),
     ...(opts.registerPermission ? { registerPermission: opts.registerPermission } : {}),
+    ...(opts.mcpServers ? { mcpServers: opts.mcpServers } : {}),
     transport: made.transport,
     driverVersion: frozen.version,
     advertiseElicitation: frozen.elicitation,

@@ -5,7 +5,7 @@
  * session. All of it runs under the project's `withLeadLock`.
  */
 import type { Crew, CrewLeadPick } from "../../shared/crew.ts";
-import { CREW_LEAD_STATUS, isCrewLeadKind } from "../../shared/crew-lead.ts";
+import { CREW_LEAD_STATUS } from "../../shared/crew-lead.ts";
 import { DEFAULT_MODEL, type Task } from "../../shared/types.ts";
 import { harnesses, op, runs, tasks } from "../db-async.ts";
 import {
@@ -35,17 +35,15 @@ export interface LeadChoice {
 const SESSION_CHARS = 560_000;
 let sessionChars = SESSION_CHARS;
 
-/** The harness a project starts with when nobody chose one: Claude Code, else the first that is on and can lead. */
+/** The harness a project starts with when nobody chose one: Claude Code, else the first that is on. */
 export async function defaultHarness(): Promise<string | null> {
-  const usable = (await harnesses.list()).filter((h) => h.enabled && isCrewLeadKind(h.kind));
+  const usable = (await harnesses.list()).filter((h) => h.enabled);
   return (usable.find((h) => h.id === "claude-code") ?? usable[0])?.id ?? null;
 }
 
 /** Null when `agent` can lead a project, else why not. */
 export async function cannotLead(agent: string): Promise<string | null> {
-  const harness = await harnesses.getByIdOrKind(agent);
-  if (!harness) return `unknown harness "${agent}"`;
-  return isCrewLeadKind(harness.kind) ? null : `${harness.label} can't lead a project yet: choose Claude Code or Codex`;
+  return (await harnesses.getByIdOrKind(agent)) ? null : `unknown harness "${agent}"`;
 }
 
 async function picked(current: CrewLeadPick, choice: LeadChoice): Promise<CrewLeadPick> {

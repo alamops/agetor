@@ -29,7 +29,7 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agents-db-
 const {
   buildCommand,
   buildHarnessTerminalCommand,
-  GEMINI_PROMPT_ARGV_MAX_BYTES,
+  GEMINI_PROMPT_MAX_BYTES,
   isValidEnvKey,
   toTerminalAppleScript,
   toClaudeModelArg,
@@ -1256,9 +1256,7 @@ test("fake cursor accepts plan mode (the run's opening mode= breadcrumb reads th
   expect(code).toBe(0);
 });
 
-// Prompt rides in argv (`-p <prompt>`) — see GEMINI_PROMPT_ARGV_MAX_BYTES's
-// doc comment for why this differs from codex's stdin delivery.
-test("gemini with defaults emits -m + stream-json + --yolo + --skip-trust, prompt via -p", () => {
+test("gemini with defaults emits -m + stream-json + --yolo + --skip-trust, and no prompt", () => {
   const { cmd } = buildCommand(builtin("gemini"), "hi", { ...geminiDefaults });
   expect(cmd).toEqual([
     "gemini",
@@ -1266,7 +1264,6 @@ test("gemini with defaults emits -m + stream-json + --yolo + --skip-trust, promp
     "--output-format", "stream-json",
     "--yolo",
     "--skip-trust",
-    "-p", "hi",
   ]);
 });
 
@@ -1278,7 +1275,6 @@ test("gemini-4-argon model id is emitted verbatim via -m", () => {
     "--output-format", "stream-json",
     "--yolo",
     "--skip-trust",
-    "-p", "hi",
   ]);
 });
 
@@ -1290,7 +1286,6 @@ test("gemini-3.8-flash model id is emitted verbatim via -m", () => {
     "--output-format", "stream-json",
     "--yolo",
     "--skip-trust",
-    "-p", "hi",
   ]);
 });
 
@@ -1302,7 +1297,6 @@ test("gemini-3.8-flash-cyber (Fairwind-gated) model id is emitted verbatim via -
     "--output-format", "stream-json",
     "--yolo",
     "--skip-trust",
-    "-p", "hi",
   ]);
 });
 
@@ -1527,7 +1521,6 @@ test("gemini 'ask' mode uses --approval-mode plan instead of --yolo", () => {
     "--output-format", "stream-json",
     "--approval-mode", "plan",
     "--skip-trust",
-    "-p", "hi",
   ]);
 });
 
@@ -1576,7 +1569,6 @@ test("gemini throws when model is missing", () => {
 
 test("gemini never requires effort — no flag emitted, no throw, even when omitted", () => {
   const { cmd, env } = buildCommand(builtin("gemini"), "hi", { mode: "auto", model: "gemini-3.1-pro-preview" });
-  expect(cmd).toContain("-p");
   // No effort-shaped flag anywhere in argv, and no env var either.
   expect(cmd.join(" ")).not.toMatch(/effort/i);
   expect(env?.CLAUDE_CODE_EFFORT_LEVEL).toBeUndefined();
@@ -1588,24 +1580,22 @@ test("gemini throws when the prompt is missing", () => {
   ).toThrow(/prompt is required/);
 });
 
-test("gemini throws above GEMINI_PROMPT_ARGV_MAX_BYTES — no deferred-paste fallback exists", () => {
-  const prompt = "a".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES + 1);
+test("gemini throws above GEMINI_PROMPT_MAX_BYTES", () => {
+  const prompt = "a".repeat(GEMINI_PROMPT_MAX_BYTES + 1);
   expect(() =>
     buildCommand(builtin("gemini"), prompt, { ...geminiDefaults }),
   ).toThrow(/exceeds .* bytes/);
 });
 
-test("gemini stays within GEMINI_PROMPT_ARGV_MAX_BYTES for an at-budget prompt", () => {
-  const prompt = "a".repeat(GEMINI_PROMPT_ARGV_MAX_BYTES);
-  const { cmd } = buildCommand(builtin("gemini"), prompt, { ...geminiDefaults });
-  expect(cmd).toContain(prompt);
+test("gemini stays within GEMINI_PROMPT_MAX_BYTES for an at-budget prompt", () => {
+  const prompt = "a".repeat(GEMINI_PROMPT_MAX_BYTES);
+  expect(buildCommand(builtin("gemini"), prompt, { ...geminiDefaults }).cmd).not.toContain(prompt);
 });
 
-test("AGETOR_GEMINI_ARGS extra args land before -p", () => {
+test("AGETOR_GEMINI_ARGS extra args land last", () => {
   process.env.AGETOR_GEMINI_ARGS = "--include-directories /tmp/extra";
   const { cmd } = buildCommand(builtin("gemini"), "hi", { ...geminiDefaults });
-  expect(cmd.indexOf("--include-directories")).toBeLessThan(cmd.indexOf("-p"));
-  expect(cmd.slice(-2)).toEqual(["-p", "hi"]);
+  expect(cmd.slice(-2)).toEqual(["--include-directories", "/tmp/extra"]);
 });
 
 test("aliased gemini with a home override emits GEMINI_CLI_HOME (not HOME)", () => {
@@ -1924,6 +1914,14 @@ test("fx launch options: profileMcpServers is on unless the harness explicitly t
   expect(fxLaunch(builtin("fx"), { ...fxDefaults }).profileMcpServers).toBe(true);
   expect(fxLaunch({ ...builtin("fx"), profileMcpServers: true }, { ...fxDefaults }).profileMcpServers).toBe(true);
   expect(fxLaunch({ ...builtin("fx"), profileMcpServers: false }, { ...fxDefaults }).profileMcpServers).toBe(false);
+});
+
+test("fx launch options carry the server a pipeline step delegates with", () => {
+  const pipelineMcp = { url: "http://127.0.0.1:1/mcp/pipeline/s", token: "t", stepTaskId: "s" };
+  expect(fxLaunch(builtin("fx"), { ...fxDefaults, pipelineMcp }).mcpServers).toEqual([
+    { type: "http", name: "pipeline", url: pipelineMcp.url, headers: [{ name: "Authorization", value: "Bearer t" }] },
+  ]);
+  expect(fxLaunch(builtin("fx"), { ...fxDefaults }).mcpServers).toBeUndefined();
 });
 
 test("fx launch options forward onSteerDropped from the spawn args (absent when the caller passed none)", () => {
@@ -3593,7 +3591,7 @@ test("claude launch with a pipeline server: --mcp-config and the two tools allow
   const built = buildCommand(builtin("claude-code"), "do it", {
     ...claudeOpts,
     extraDirectories: ["/r/one"],
-    pipelineMcp: mcpFor({ claudeConfigPath: "/d/pipeline-mcp/step-1.claude.json" }),
+    pipelineMcp: mcpFor({ configPath: "/d/pipeline-mcp/step-1.claude.json" }),
   });
   const at = built.cmd.indexOf("--mcp-config");
   expect(built.cmd.slice(at, at + 5)).toEqual([
@@ -3615,7 +3613,7 @@ test("claude resume keeps the pipeline server flags", () => {
   const built = buildCommand(builtin("claude-code"), "again", {
     ...claudeOpts,
     resumeSessionId: "sess-1",
-    pipelineMcp: mcpFor({ claudeConfigPath: "/d/c.json" }),
+    pipelineMcp: mcpFor({ configPath: "/d/c.json" }),
   });
   expect(built.cmd).toContain("--mcp-config");
   expect(built.cmd).toContain("--resume");
@@ -3655,7 +3653,7 @@ test("a kind that delegates with the block ignores pipelineMcp in argv and env",
     ["cursor", { model: "auto" }],
   ] as const) {
     const plain = buildCommand(builtin(kind), "p", opts);
-    const built = buildCommand(builtin(kind), "p", { ...opts, pipelineMcp: mcpFor({ claudeConfigPath: "/d/c.json", envFile: "/d/e" }) });
+    const built = buildCommand(builtin(kind), "p", { ...opts, pipelineMcp: mcpFor({ configPath: "/d/c.json", envFile: "/d/e" }) });
     expect(built.cmd).toEqual(plain.cmd);
     expect(launchText(built)).not.toContain(MCP_TOKEN);
   }
@@ -3664,8 +3662,8 @@ test("a kind that delegates with the block ignores pipelineMcp in argv and env",
 // Every kind, from the table a new kind must join (not a list kept here): what
 // a launch handed a step's server puts in its argv, env and launch options.
 // The server reaches a kind exactly when its step prompt names the tool.
-test("every kind: only claude and codex argv gain the server's flags, only fx's launch options carry its entry, and no build holds the token", async () => {
-  const { claudeMcpArgs, codexMcpArgs } = await import("./pipeline-mcp-registration.ts");
+test("every kind: only claude, codex and copilot argv gain the server's flags, only fx's launch options carry its entry, and no build holds the token", async () => {
+  const { claudeMcpArgs, codexMcpArgs, copilotMcpArgs } = await import("./pipeline-mcp-registration.ts");
   const defaults: Record<AgentKind, Record<string, unknown>> = {
     "claude-code": claudeDefaults,
     codex: codexDefaults,
@@ -3677,10 +3675,11 @@ test("every kind: only claude and codex argv gain the server's flags, only fx's 
     opencode: opencodeDefaults,
     rovo: { mode: "ask", model: "auto" },
   };
-  const full = { ...MCP, claudeConfigPath: "/d/pipeline-mcp.step-1.claude.json", envFile: "/d/pipeline-mcp.step-1.codex.env" };
+  const full = { ...MCP, configPath: "/d/pipeline-mcp.step-1.claude.json", envFile: "/d/pipeline-mcp.step-1.codex.env" };
   const flags: Partial<Record<AgentKind, string[]>> = {
-    "claude-code": claudeMcpArgs(full.claudeConfigPath),
+    "claude-code": claudeMcpArgs(full.configPath),
     codex: codexMcpArgs(full.url),
+    copilot: copilotMcpArgs(full.configPath),
   };
   /** `cmd` with the run `seq` taken out once. */
   const without = (cmd: string[], seq: string[]) => {
@@ -3701,6 +3700,27 @@ test("every kind: only claude and codex argv gain the server's flags, only fx's 
     rows.push({ kind, carried: inArgv || inOptions });
   }
   expect(rows).toEqual(kinds.map((kind) => ({ kind, carried: delegationChannelFor(kind) === "mcp" })));
+});
+
+test("the orchestrator of a project is launched with what only reads, on every kind that is told so on its command line", async () => {
+  const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
+  const { crewLeadMode } = await import("../shared/crew-lead.ts");
+  const lead = (kind: AgentKind, opts: Record<string, unknown>) =>
+    buildCommand(builtin(kind), "p", { ...opts, mode: crewLeadMode(kind), lead: true, pipelineMcp: { ...MCP, server: LEAD_MCP_SERVER, configPath: "/d/mcp.json" } });
+  const copilot = lead("copilot", { model: "gpt-5", runId: "run-1", sessionId: "sess-1" }).cmd;
+  const at = copilot.indexOf("--available-tools") + 1;
+  const end = copilot.findIndex((a, i) => i > at && a.startsWith("-"));
+  expect(copilot.slice(at, end < 0 ? undefined : end).sort()).toEqual([...LEAD_MCP_SERVER.tools.map((t) => `project_tools-${t}`), "view", "grep", "glob"].sort());
+  for (const flag of ["--allow-all-tools", "--allow-all", "--yolo", "--allow-all-paths"]) expect(copilot).not.toContain(flag);
+  expect(copilot.join(" ")).toContain("@/d/mcp.json");
+
+  const gemini = lead("gemini", geminiDefaults);
+  expect(gemini.cmd.some((a) => a === "--yolo" || a.startsWith("--approval-mode"))).toBe(false);
+  expect(gemini.env?.GEMINI_CLI_TRUST_WORKSPACE).toBe("true");
+
+  const opencode = lead("opencode", { ...opencodeDefaults, cliVersion: "1.19.6" }).cmd;
+  expect(opencode[opencode.indexOf("--agent") + 1]).toBe("project_lead");
+  expect(opencode).not.toContain("--dangerously-skip-permissions");
 });
 
 test("fx launch options carry the one HTTP server entry, and none without pipelineMcp", () => {

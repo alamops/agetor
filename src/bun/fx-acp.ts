@@ -28,7 +28,8 @@ import { FxRowIds, type FxRowKind } from "./fx-events.ts";
 import type { AcpAutoReply } from "./host/protocol.ts";
 import { readHostState } from "./host/registry.ts";
 // Type only: the module reaches the data dir, which this driver doesn't load.
-import type { AcpMcpServerHttp } from "./pipeline-mcp-registration.ts";
+import { PIPELINE_MCP_SERVER_NAME } from "../shared/pipeline.ts";
+import { acpMcpServer, httpMcpCapable, mcpSecrets, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import {
   answerFxPermission,
   registerFxPermission,
@@ -2582,13 +2583,6 @@ function killProc(state: FxSessionState): void {
  * Steering (fx ≥0.0.13) — see the file header's steering facts.
  * ────────────────────────────────────────────────────────────────────────── */
 
-/** `initialize.result.agentCapabilities.mcpCapabilities.http === true`. */
-function fxHttpMcpCapable(initResult: unknown): boolean {
-  const caps = (initResult as { agentCapabilities?: { mcpCapabilities?: { http?: unknown } } } | null | undefined)
-    ?.agentCapabilities;
-  return caps?.mcpCapabilities?.http === true;
-}
-
 /** `initialize.result.agentCapabilities._meta.fx.steering === true`. */
 function fxSteeringCapable(initResult: unknown): boolean {
   const caps = (initResult as { agentCapabilities?: { _meta?: { fx?: { steering?: unknown } } } } | null | undefined)
@@ -3296,7 +3290,7 @@ async function runFxTurn(
       if (state.resolved) return;
       state.steeringSupported = fxSteeringCapable(initResult);
       if (opts.mcpServers?.length) {
-        if (fxHttpMcpCapable(initResult)) mcpServers = opts.mcpServers;
+        if (httpMcpCapable(initResult)) mcpServers = opts.mcpServers;
         else emitStatus(state, FX_MCP_UNSUPPORTED_STATUS);
       }
     } else if (step === "session") {
@@ -3617,15 +3611,10 @@ export interface FxLaunchOptions {
   hostOrdinal?: number;
 }
 
-/** The bearer tokens of the MCP servers: what fx's errors and stderr may echo (it echoes the params it was sent). */
-export function fxMcpSecrets(servers: AcpMcpServerHttp[] | undefined): string[] {
-  return (servers ?? []).flatMap((s) => s.headers.map((h) => h.value.replace(/^Bearer /, ""))).filter(Boolean);
-}
-
 /** Strip the MCP servers' bearer tokens from emitted text: fx's errors and
  *  stderr may echo the params it was sent, and chunks are persisted. */
 function redactMcpSecrets(onChunk: ChunkHandler, servers: AcpMcpServerHttp[] | undefined): ChunkHandler {
-  const secrets = fxMcpSecrets(servers);
+  const secrets = mcpSecrets(servers);
   if (secrets.length === 0) return onChunk;
   return (stream, data, lineUuid) =>
     onChunk(stream, secrets.reduce((text, secret) => text.replaceAll(secret, "[redacted]"), data), lineUuid);
@@ -3978,7 +3967,7 @@ export async function spawnFxOnHost(opts: FxHostLaunch & FxHostSeams): Promise<F
         cwd: opts.cwd,
         env: opts.env,
         first: { msg: opts.firstMsg, text: opts.promptText },
-        acp: { autoReply: fxHostAutoReply(opts.mode), redact: fxMcpSecrets(opts.mcpServers) },
+        acp: { autoReply: fxHostAutoReply(opts.mode), redact: mcpSecrets(opts.mcpServers) },
         ...(opts.hostOptions ? { hostOptions: opts.hostOptions } : {}),
       },
     },
@@ -4027,8 +4016,8 @@ export type FxReattachResult =
 async function defaultMcpServers(stepTaskId: string): Promise<AcpMcpServerHttp[]> {
   // Loaded here: both modules reach the data directory and the API port.
   const { stepTokenFor } = await import("./pipeline-mcp.ts");
-  const { acpMcpServer, pipelineMcpUrl } = await import("./pipeline-mcp-registration.ts");
-  return [acpMcpServer(pipelineMcpUrl(stepTaskId), stepTokenFor(stepTaskId))];
+  const { pipelineMcpUrl } = await import("./pipeline-mcp-registration.ts");
+  return [acpMcpServer(pipelineMcpUrl(stepTaskId), stepTokenFor(stepTaskId), PIPELINE_MCP_SERVER_NAME)];
 }
 
 /**

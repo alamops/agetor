@@ -46,6 +46,7 @@
  * flushed under its final id: `INSERT OR IGNORE` would keep the cut-off row (F37).
  */
 import { CURSOR_ASK_RESUME } from "../shared/cursor-ask-verdict.ts";
+import { httpMcpCapable, mcpSecrets, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import {
   createAcpHostTransport,
@@ -78,6 +79,9 @@ import {
   retargetLiveCursorAsksForRun,
   type CursorAskAnswer,
   type CursorAskQuestionInput,
+  type FxPermissionOption,
+  type FxPermissionToolCall,
+  type PermissionPolicy,
   type RegisterCursorAskArgs,
 } from "./interactions.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
@@ -126,6 +130,10 @@ export interface CursorAcpLaunch {
   onSessionId?: (id: string) => void;
   /** How the child is reached. Default: today's direct `coreSpawn` child. */
   transport?: AcpTransport;
+  /** The tools of a project's orchestrator. */
+  mcpServers?: AcpMcpServerHttp[];
+  /** Answers a permission request in place of the usual yes to all. What it leaves to the user is refused: Cursor has no card for it. */
+  decidePermission?: PermissionPolicy;
   /** Default: `registerCursorAskQuestions` (the card id is chosen there). */
   registerAsk?: CursorRegisterAsk;
   /** The driver version the run was frozen with: it picks the request order (`CURSOR_HANDSHAKE_ORDERS`), so a run
@@ -190,6 +198,12 @@ export function cursorAskRpcResult(answer: CursorAskAnswer): Record<string, unkn
     return { outcome: { outcome: "skipped", ...(answer.reason !== undefined ? { reason: answer.reason } : {}) } };
   }
   return { outcome: { outcome: "cancelled" } };
+}
+
+function pickedByPolicy(policy: PermissionPolicy, params: Record<string, unknown>): string {
+  const options = (Array.isArray(params.options) ? params.options : []).filter((o): o is FxPermissionOption => isRecord(o) && typeof o.optionId === "string");
+  const answer = policy((isRecord(params.toolCall) ? params.toolCall : {}) as unknown as FxPermissionToolCall, options);
+  return answer && "optionId" in answer ? answer.optionId : (options.find((o) => o.kind === "reject_once")?.optionId ?? "reject-once");
 }
 
 function questionsFromRpc(params: unknown): CursorAskQuestionInput[] {
@@ -725,12 +739,14 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   async function handleRequest(id: number | string, method: string, params: unknown, meta: AcpLineMeta): Promise<void> {
     if (method === "session/request_permission") {
       // Over a host, the host's launch policy answers (P7): a second answer would reach the agent twice.
-      if (transport.answersPermissions) return;
+      if (transport.answersPermissions || meta.answered !== undefined) return;
+      const stopping = killed || userCancelled || settled;
+      const picked = !stopping && opts.decidePermission && isRecord(params) ? pickedByPolicy(opts.decidePermission, params) : null;
       try {
         writeMsg({
           jsonrpc: "2.0",
           id,
-          result: cursorPermissionRpcResult(killed || userCancelled || settled),
+          result: picked ? { outcome: { outcome: "selected", optionId: picked } } : cursorPermissionRpcResult(stopping),
         });
       } catch {
         /* the child is gone */
@@ -922,12 +938,13 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     if (!settled && !detached) settle(typeof code === "number" ? code : 1);
   });
 
+  let mcpServers: AcpMcpServerHttp[] = [];
   const order = cursorHandshakeOrder(opts.driverVersion ?? CURSOR_ACP_DRIVER_VERSION, opts.handshakeOrders);
   void (async () => {
     try {
       for (const name of order) {
         if (name === "initialize") {
-          await step(
+          const init = await step(
             sendRpc("initialize", {
               protocolVersion: 1,
               clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
@@ -935,11 +952,12 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
             }),
             "initialize",
           );
+          if (httpMcpCapable(init)) mcpServers = opts.mcpServers ?? [];
         } else if (name === "session") {
           const sessionMethod = opts.resumeSessionId ? "session/load" : "session/new";
           const sessionParams = opts.resumeSessionId
-            ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }
-            : { cwd: opts.cwd, mcpServers: [] };
+            ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers }
+            : { cwd: opts.cwd, mcpServers };
           const sessionResult = await step(sendRpc(sessionMethod, sessionParams), sessionMethod);
           if (settled) return;
           const reported = isRecord(sessionResult) ? asString(sessionResult.sessionId) : undefined;
@@ -1051,6 +1069,8 @@ export const CURSOR_HOST_ACP_POLICY: { autoReply: AcpAutoReply; redact: string[]
   autoReply: { kind: "fixed-option", optionId: "allow-once", cancelWhenStopped: true },
   redact: [],
 };
+/** With `decidePermission` this process answers instead. */
+const cursorAutoReply = (o: Pick<CursorAcpLaunch, "decidePermission">): AcpAutoReply => (o.decidePermission ? { kind: "none" } : CURSOR_HOST_ACP_POLICY.autoReply);
 
 export function freezeCursorDriver(
   o: Pick<CursorAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "model" | "resumeSessionId" | "hostOrdinal">,
@@ -1146,7 +1166,7 @@ export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams
         cwd: opts.cwd,
         env: opts.env,
         first: { msg: opts.firstMsg, text: opts.promptText },
-        acp: { autoReply: CURSOR_HOST_ACP_POLICY.autoReply, redact: [...CURSOR_HOST_ACP_POLICY.redact, ...(opts.redact ?? [])] },
+        acp: { autoReply: cursorAutoReply(opts), redact: [...CURSOR_HOST_ACP_POLICY.redact, ...mcpSecrets(opts.mcpServers), ...(opts.redact ?? [])] },
         ...(opts.hostOptions ? { hostOptions: opts.hostOptions } : {}),
       },
     },
@@ -1160,7 +1180,7 @@ export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams
   return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, hostId: made.hostId, launchPending: made.launchPending };
 }
 
-export interface CursorReattach extends CursorHostSeams {
+export interface CursorReattach extends CursorHostSeams, Pick<CursorAcpLaunch, "mcpServers" | "decidePermission"> {
   dataDir: string;
   hostId: string;
   onChunk: ChunkHandler;
@@ -1218,7 +1238,7 @@ export async function reattachCursorOnHost(opts: CursorReattach): Promise<Cursor
     runId: frozen.runId,
     currentDriverVersion: CURSOR_ACP_DRIVER_VERSION,
     driver: frozen,
-    how: { attach: { hostId: opts.hostId, acp: { autoReply: CURSOR_HOST_ACP_POLICY.autoReply } } },
+    how: { attach: { hostId: opts.hostId, acp: { autoReply: cursorAutoReply(opts) } } },
     steerText,
     ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
     ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}),
@@ -1239,6 +1259,8 @@ export async function reattachCursorOnHost(opts: CursorReattach): Promise<Cursor
     transport: made.transport,
     driverVersion: frozen.version,
     ...(opts.registerAsk ? { registerAsk: opts.registerAsk } : {}),
+    ...(opts.mcpServers ? { mcpServers: opts.mcpServers } : {}),
+    ...(opts.decidePermission ? { decidePermission: opts.decidePermission } : {}),
   });
   return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, frozen };
 }

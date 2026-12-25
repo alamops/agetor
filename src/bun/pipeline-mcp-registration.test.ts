@@ -34,7 +34,6 @@ const {
   PIPELINE_MCP_MIN_CLI_VERSION,
   PIPELINE_MCP_TOKEN_ENV,
   codexConfigDefinesServer,
-  acpMcpServer,
   claudeMcpArgs,
   codexMcpArgs,
   pipelineMcpRegistration,
@@ -42,6 +41,7 @@ const {
   releasePipelineMcp,
   sweepPipelineMcpFiles,
 } = await import("./pipeline-mcp-registration.ts");
+const { acpMcpServer } = await import("./acp-mcp.ts");
 const { dataDir } = await import("./db-path.ts");
 const { redactLogText } = await import("./core-log.ts");
 
@@ -79,9 +79,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the URL is the core's loopback address on the 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("per-kind pieces", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code: a 0600 config file in the data dir, carrying the url and the bearer header", () => {
     const pieces = pipelineMcpRegistration("claude-code", mcp("step-claude"));
-    expect(pieces).toEqual({ claudeConfigPath: fileOf("step-claude.claude.json") });
-    expect(mode(pieces.claudeConfigPath!)).toBe(0o600);
-    expect(JSON.parse(readFileSync(pieces.claudeConfigPath!, "utf8"))).toEqual({
+    expect(pieces).toEqual({ configPath: fileOf("step-claude.claude.json") });
+    expect(mode(pieces.configPath!)).toBe(0o600);
+    expect(JSON.parse(readFileSync(pieces.configPath!, "utf8"))).toEqual({
       mcpServers: {
         pipeline: { type: "http", url: mcp("step-claude").url, headers: { Authorization: `Bearer ${TOKEN}` } },
       },
@@ -100,7 +100,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("per-kind pieces", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("fx writes no file; its entry carries the token in a header only", () => {
     expect(pipelineMcpRegistration("fx", mcp("step-fx"))).toEqual({});
     expect(launchFiles().filter((f) => f.startsWith("step-fx"))).toEqual([]);
-    const entry = acpMcpServer(mcp("step-fx").url, TOKEN);
+    const entry = acpMcpServer(mcp("step-fx").url, TOKEN, "pipeline");
     expect(entry).toEqual({
       type: "http",
       name: "pipeline",
@@ -112,12 +112,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("per-kind pieces", () => {
 
   // What argv and env carry is pinned per kind in agents.test.ts; here, what a
   // registration leaves on disk.
-  test.skipIf(AGETOR_WINDOWS_SKIP)("only claude's and codex's own file holds a launch's token; every other kind leaves nothing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the file of claude, copilot and codex holds a launch's token; every other kind leaves nothing", () => {
     const secret = "0ddba11-0ddba11-0ddba11-token-for-this-test-only";
     const kinds: AgentKind[] = ["claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"];
     for (const kind of kinds) pipelineMcpRegistration(kind, mcp(`step-disk-${kind}`, secret));
     const holding = launchFiles().filter((f) => readFileSync(fileOf(f), "utf8").includes(secret));
-    expect(holding.sort()).toEqual(["step-disk-claude-code.claude.json", "step-disk-codex.codex.env"]);
+    expect(holding.sort()).toEqual(["step-disk-claude-code.claude.json", "step-disk-codex.codex.env", "step-disk-copilot.claude.json"]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the token is registered for log redaction", () => {
@@ -174,8 +174,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
     }
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("only the kinds whose registration rides argv have a version floor", () => {
-    expect(Object.keys(PIPELINE_MCP_MIN_CLI_VERSION).sort()).toEqual(["claude-code", "codex"]);
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the kinds that take the server from argv or a file have a version floor", () => {
+    expect(Object.keys(PIPELINE_MCP_MIN_CLI_VERSION).sort()).toEqual(["claude-code", "codex", "copilot", "gemini"]);
   });
 });
 
@@ -183,13 +183,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writes and removal", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a later launch replaces the file; release removes both and is safe to repeat", async () => {
     const first = pipelineMcpRegistration("claude-code", mcp("step-again", "first-token-value"));
     const second = pipelineMcpRegistration("claude-code", mcp("step-again", "second-token-value"));
-    expect(second.claudeConfigPath).toBe(first.claudeConfigPath!);
-    expect(readFileSync(second.claudeConfigPath!, "utf8")).toContain("second-token-value");
+    expect(second.configPath).toBe(first.configPath!);
+    expect(readFileSync(second.configPath!, "utf8")).toContain("second-token-value");
     const env = pipelineMcpRegistration("codex", mcp("step-again")).envFile!;
-    const other = pipelineMcpRegistration("claude-code", mcp("step-other")).claudeConfigPath!;
+    const other = pipelineMcpRegistration("claude-code", mcp("step-other")).configPath!;
 
     await releasePipelineMcp("step-again");
-    expect(existsSync(second.claudeConfigPath!)).toBe(false);
+    expect(existsSync(second.configPath!)).toBe(false);
     expect(existsSync(env)).toBe(false);
     expect(existsSync(other)).toBe(true);
     expect(launchFiles().filter((f) => f.endsWith(".tmp"))).toEqual([]);
@@ -216,7 +216,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writes and removal", () => {
     const planted = path.join(dataDir, "pipeline-mcp");
     symlinkSync(elsewhere, planted);
     try {
-      const file = pipelineMcpRegistration("claude-code", mcp("step-dir")).claudeConfigPath!;
+      const file = pipelineMcpRegistration("claude-code", mcp("step-dir")).configPath!;
       expect(path.dirname(file)).toBe(dataDir);
       await releasePipelineMcp("step-dir");
       await sweepPipelineMcpFiles(async () => false);

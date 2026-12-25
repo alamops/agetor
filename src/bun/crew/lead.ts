@@ -41,7 +41,7 @@ const folderOf = (crewId: string): string => join(dataDir, "crews", crewId);
 
 async function createLead(crew: Crew, message: LeadChoice & { text?: string }): Promise<{ task: Task } | { error: string }> {
   const agent = message.agent ?? (await defaultHarness());
-  if (!agent) return { error: "turn on Claude Code or Codex in Settings: one of them has to lead the project" };
+  if (!agent) return { error: "turn on a harness in Settings: one has to lead the project" };
   const problem = await cannotLead(agent);
   if (problem) return { error: problem };
   const folder = folderOf(crew.id);

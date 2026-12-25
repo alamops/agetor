@@ -50,7 +50,7 @@ export const ASK_USER_ARGS = {
 };
 export const CLOSE_QUESTION_ARGS = {
   type: "object",
-  properties: { questionId: { type: "string", description: "The id `ask_user` answered with." } },
+  properties: { questionId: { type: "string", description: "The id `ask_question` answered with." } },
   required: ["questionId"],
 };
 

@@ -798,56 +798,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a refusal on a helper task calls it a helper t
   expect("error" in step && step.error).toStartWith("step task belongs to a pipeline");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("the results message is cut to fit a harness that takes its prompt on argv", async () => {
-  const { __forTest } = await import("./pipeline-runner.ts");
-  const { promptByteOverage } = await import("../shared/prompt-limits.ts");
-  const round: DelegationRound = {
-    seq: 1,
-    requestedAt: 1,
-    source: "block",
-    nonce: "abcd1234",
-    deliveredAt: null,
-    rejected: [],
-    helpers: Array.from({ length: 4 }, (_, i) => ({
-      taskId: `t${i}`,
-      profileId: "p",
-      persona: `Persona ${i}`,
-      task: "t".repeat(2000),
-      status: "succeeded" as const,
-      summary: "s".repeat(8000),
-      artifacts: ["a".repeat(500)],
-    })),
-  };
-  expect(promptByteOverage("gemini", __forTest.resultsMessageFor(round, "A", "gemini"))).toBeNull();
-  expect(__forTest.resultsMessageFor(round, "A", "claude-code").length).toBeGreaterThan(8000);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("the results message still fits that cap with the most helpers and rejections, in long non-Latin names", async () => {
-  const { __forTest } = await import("./pipeline-runner.ts");
-  const { promptByteOverage } = await import("../shared/prompt-limits.ts");
-  const name = "\u4EE3".repeat(200);
-  const round: DelegationRound = {
-    seq: 50,
-    requestedAt: 1,
-    source: "block",
-    nonce: "abcd1234",
-    deliveredAt: null,
-    rejected: Array.from({ length: 8 }, () => ({ persona: name, reason: "\u7406".repeat(300) })),
-    helpers: Array.from({ length: 8 }, (_, i) => ({
-      taskId: `t${i}`,
-      profileId: "p",
-      persona: name,
-      task: "t".repeat(2000),
-      status: "failed" as const,
-      error: "\u8AA4".repeat(500),
-      summary: "s".repeat(8000),
-    })),
-  };
-  const message = __forTest.resultsMessageFor(round, name, "gemini");
-  expect(promptByteOverage("gemini", message)).toBeNull();
-  expect(message).toContain("8 requests were rejected");
-});
-
 test.skipIf(AGETOR_WINDOWS_SKIP)("a <delegate> block that doesn't parse is reported back as a rejected request, never failing the step", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { cancelRun } = await import("./orchestrator.ts");

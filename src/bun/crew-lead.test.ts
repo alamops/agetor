@@ -187,17 +187,17 @@ test("it is no task of the project: it takes no place and is in no line", async 
   expect(await ok<Record<string, unknown>>(call("POST", `/tasks/${task.id}/start`))).toHaveProperty("runId");
 });
 
-test("only the kinds that can lead a project may be chosen", async () => {
+test("only a harness there is may be chosen", async () => {
   const crew = await makeCrew();
-  const refused = await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "gemini" });
+  const refused = await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "nope" });
   expect(refused.status).toBe(400);
-  expect(((await refused.json()) as { error: string }).error).toContain("can't lead a project yet");
+  expect(((await refused.json()) as { error: string }).error).toContain('unknown harness "nope"');
   expect(leads()).toHaveLength(0);
 
   const sent = await say(crew, "hi", { agent: "claude-code", model: "opus-5.5", effort: "high" });
   expect(mod.tasks.get(sent.taskId)).toMatchObject({ model: "opus-5.5", effort: "high" });
   await ended(sent);
-  expect((await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "gemini" })).status).toBe(400);
+  expect((await call("POST", `/crews/${crew.id}/messages`, { text: "hi", agent: "nope" })).status).toBe(400);
   await ended(await say(crew, "hi", { agent: "claude-code", model: "opus-5.5" }));
 });
 
@@ -306,18 +306,19 @@ test("a long conversation goes on in a new session, with the oldest messages cut
   expect(sentTexts(first.taskId).at(-1)).toBe("Go on.");
 });
 
-test("opening the chat is refused for an unknown or archived project, a bad pick, and with no harness that can lead", async () => {
+test("opening the chat is refused for an unknown or archived project, a bad pick, and with no harness on", async () => {
   const crew = await makeCrew();
   const open = (body?: unknown, id = crew.id) => call("POST", `/crews/${id}/lead`, body);
   expect((await open({}, "nope")).status).toBe(404);
   expect((await open({ model: 3 })).status).toBe(400);
-  for (const id of ["claude-code", "codex"]) mod.harnesses.setEnabled(id, false);
+  const on = mod.harnesses.list().filter((h) => h.enabled).map((h) => h.id);
+  for (const id of on) mod.harnesses.setEnabled(id, false);
   try {
     const none = await open();
     expect(none.status).toBe(400);
     expect(await none.json()).toMatchObject({ code: "no-lead-harness" });
   } finally {
-    mod.harnesses.setEnabled("claude-code", true);
+    for (const id of on) mod.harnesses.setEnabled(id, true);
   }
   await ok(call("PATCH", `/crews/${crew.id}`, { archived: true }));
   expect((await open()).status).toBe(409);
@@ -424,7 +425,7 @@ test("its tools take only its own token", async () => {
   // A task that leads nothing has nothing to read, whatever its token says.
   const task = await ok<Task>(call("POST", "/tasks", { title: "t", prompt: "p", workdir: SHOP, isolation: "none" }));
   const res = await call("POST", `/mcp/project/${task.id}`, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "list_tasks", arguments: {} } }, leadTokenFor(task.id));
-  expect(((await res.json()) as { result: { isError: boolean } }).result.isError).toBe(true);
+  expect(await res.json()).toHaveProperty("error");
 });
 
 // ── its life with the project ───────────────────────────────────────────────

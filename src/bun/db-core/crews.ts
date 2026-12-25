@@ -9,7 +9,10 @@ export type CrewNewsEvent =
   | { kind: "review"; payload: { stepId: string; seq: number } }
   | { kind: "question"; payload: { requestId: string } }
   | { kind: "start-failed"; payload: { error: string } }
-  | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } };
+  | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } }
+  | { kind: "no-tools"; payload: Record<string, never> }
+  /** What its tools answered to the calls in its reply; null when those could not be read. */
+  | { kind: "tool-answers"; payload: { answers: { tool: string; text: string; failed: boolean }[] | null } };
 
 /** `key` names the event itself: the same one is saved once. */
 export type CrewNewsInput = CrewNewsEvent & { crewId: string; key: string; taskId: string | null };
@@ -91,6 +94,10 @@ export function makeCrews(conn: Database) {
         )
         .all(crewId)
         .map((r) => ({ id: r.id, crewId: r.crew_id, kind: r.kind, taskId: r.task_id, payload: JSON.parse(r.payload), batch: r.batch }) as CrewNews);
+    },
+    /** Whether an event with this key was saved, delivered or not. */
+    hasNews(key: string): boolean {
+      return conn.query<{ n: number }, [string]>(`SELECT 1 AS n FROM crew_events WHERE key = ?`).get(key) !== null;
     },
     /** Ids of the crews with something their orchestrator has not been told, or another harness that waits to lead them. */
     owing(): string[] {
