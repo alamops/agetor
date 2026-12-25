@@ -198,3 +198,25 @@ test("only the app opens a permission for Git, trusts an author or decides what 
   expect((await call("POST", `/crews/${crew.id}/trust`, { authors: "eve" })).status).toBe(400);
   for (const route of ["trust", "actions/a"]) expect((await call("POST", `/crews/${crew.id}/${route}`, { ids: [], allow: true }, cliToken)).status).toBe(403);
 });
+
+test("only the app has the tasks follow more, or one task follow or not", async () => {
+  const crew = await create();
+  expect(crew.follow).toBe("act");
+  expect(crew.maxRounds).toBe(5);
+  expect((await call("PATCH", `/crews/${crew.id}`, { maxRounds: null }, cliToken)).status).toBe(403);
+  expect(((await (await call("PATCH", `/crews/${crew.id}`, { maxRounds: null })).json()) as Crew).maxRounds).toBeNull();
+  const patch = async (follow: unknown, token?: string) => (await call("PATCH", `/crews/${crew.id}`, { follow }, token)).status;
+  expect([await patch("always"), await patch("tell", cliToken), await patch("act", cliToken), await patch("off", cliToken), await patch("tell", cliToken), await patch("act")]).toEqual([400, 200, 403, 200, 403, 200]);
+  const insert = mod.db.query(`INSERT INTO tasks (id, title, prompt, agent, "column", workdir, created_at, updated_at, crew_id) VALUES (?, 'T', 'p', 'claude-code', 'backlog', '/repos/shop', 1, 1, ?)`);
+  insert.run("in", crew.id);
+  insert.run("out", null);
+  try {
+    expect(await (await call("GET", "/tasks/in/follow", undefined, cliToken)).json()).toEqual({ on: true, project: "act", items: [] });
+    expect((await call("PUT", "/tasks/in/follow", { on: false }, cliToken)).status).toBe(403);
+    expect(await (await call("PUT", "/tasks/in/follow", { on: false })).json()).toEqual({ on: false, project: "act", items: [] });
+    expect((await call("PUT", "/tasks/in/follow", { on: "yes" })).status).toBe(400);
+    for (const id of ["out", "nobody"]) for (const [method, body] of [["GET", undefined], ["PUT", { on: true }]] as const) expect((await call(method, `/tasks/${id}/follow`, body)).status).toBe(404);
+  } finally {
+    mod.db.run(`DELETE FROM tasks WHERE id IN ('in', 'out')`);
+  }
+});

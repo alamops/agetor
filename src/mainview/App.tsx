@@ -73,7 +73,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { createPresenceReporter, type PresenceReport, type PresenceReporter } from "@/lib/presence-report";
-import { dismissPending, dismissTaskToast, hasPendingToast, notifyFilesSent, notifyWaitingInput, toastApiError, toastError, toastFxAutoResumeExhausted, toastFxAutoResumeFired, toastHarnessExhausted, toastHarnessSwap, toastHarnessUnusable, toastPending, toastPipelineReview, toastSendFailed, toastSessionEnded, toastSuccess, type ToastArgs } from "@/lib/toasts";
+import { dismissPending, dismissTaskToast, hasPendingToast, notifyFilesSent, notifyWaitingInput, toastApiError, toastError, toastFxAutoResumeExhausted, toastFollow, toastFxAutoResumeFired, toastHarnessExhausted, toastHarnessSwap, toastHarnessUnusable, toastPending, toastPipelineReview, toastSendFailed, toastSessionEnded, toastSuccess, type ToastArgs } from "@/lib/toasts";
 import { PendingInputTracker } from "@/lib/pending-input-tracker";
 import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
@@ -1822,6 +1822,7 @@ function AppInner() {
         }
         return;
       }
+      if (ev.kind === "follow") return toastFollow({ ...target, text: ev.text });
       // Pipeline run-state changes ride their own kind (D12,
       // `docs/plans/pipelines.md`). The event only carries a status/active-
       // step-ids summary, not the full `PipelineRunState` the card's

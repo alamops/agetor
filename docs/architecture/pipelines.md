@@ -342,7 +342,7 @@ A step waiting on helpers has no live run of its own, yet Stop finds it and the 
 
 Both are for the orchestrator of a v2 project ([crew-lead.md](crew-lead.md)): `message_task` sends back, and `start_task` makes the steps.
 
-**Send back** (`sendBackPipeline(parentId, {stepId, message, by})`, `pipeline-runner.ts`): a `done` run goes on from an agent step. It is refused for an archived task, an unknown or human step, an empty message, and while a step is still live. History stays and the launch carries the last handoff.
+**Send back** (`sendBackPipeline(parentId, {stepId, message, by})`, `pipeline-runner.ts`): a `done` run goes on from an agent step. It is refused for an archived task, an unknown or human step, an empty message, and while a step is still live. History stays and the launch carries the last handoff. `by` is `lead`, or `news` when something happened on its pull request or issue ([crew-lead.md](crew-lead.md#following)).
 
 - The step's prompt gets a `## What to change now` section (`composeStepPrompt`). `by` names the author: `"user"`, or `"orchestrator"`, which the text calls another agent. A stored value that is neither reads as `"orchestrator"` (`sanitizeSendBack`), so an agent's text is never taken for the user's.
 - **Joins.** Only what is reachable from the step runs again (`reachableStepIds`), so a later `join: "all"` step would wait forever for a branch that does not. `carriedJoins` seeds those arrivals with the branch's last result, marked `carried`. A join that holds only carried arrivals is not `join-incomplete`.

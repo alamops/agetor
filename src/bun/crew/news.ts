@@ -10,6 +10,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { type Crew, type CrewActionInput, leadRests } from "../../shared/crew.ts";
+import { gitPlaceOf, placeText } from "../../shared/crew-follow.ts";
 import { gitDid, gitWants } from "../../shared/crew-git.ts";
 import { projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
@@ -158,6 +159,27 @@ interface Told {
   outside?: Task;
 }
 
+/** What happened on the pull request or the issue of a task. */
+async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Task, nonce: string): Promise<Told> {
+  const { what, url, comment, wrong } = news.payload;
+  const title = inlineText(task.title, nonce);
+  const place = gitPlaceOf(url);
+  const where = place ? inlineText(placeText(place), nonce) : "its pull request";
+  const say = (headline: string, now: string, facts: object = {}): Told => ({ headline, details: `${title} (${task.id}): ${now}\n${fenceUntrusted("follow", nonce, { url, ...facts })}` });
+  switch (what) {
+    case "merged": {
+      const open = (await op("follow.of", [task.id]))?.items.filter((i) => i.kind === "pull" && i.state === "open") ?? [];
+      return say(`The task "${title}" is merged: ${where}.`, open.length > 0
+        ? `it still has ${open.length === 1 ? "one other pull request" : `${open.length} other pull requests`} open.`
+        : "begin now with what waited for it, from the new state of the base branch.");
+    }
+    case "closed": return say(`The task "${title}" was closed without a merge: ${where}.`, "ask the user what should become of the task, unless this chat says so.");
+    case "stuck": return say(`The task "${title}" does not get ${where} right.`, "it went back to work on it as often as it may by itself, and this is still wrong. Look why, and say what you suggest.", { wrong });
+    case "comment": return say(`${inlineText(comment!.by?.name ?? "Somebody", nonce)} ${inlineText(comment!.did, nonce)}, the issue of the task "${title}".`,
+      "the task gets this too. See whether it changes what the project has to do.", { text: clip(comment!.text, STEP_CHARS) });
+  }
+}
+
 /** One event in words: a line, and the details for the agent. Null when it is over and needs no telling. */
 async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): Promise<Told | null> {
   if (news.kind === "answer") {
@@ -221,12 +243,13 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     }
     case "action": {
       const { action, error } = news.payload;
-      const what = { message: "the message to it", retry: "trying it again", review: "the decision at its review", git: "what it wanted to do in Git" }[action.kind];
+      const what = { message: "the message to it", retry: "trying it again", review: "the decision at its review", git: "what it wanted to do in Git", comment: "what was written to it" }[action.kind];
       const facts = { ...(action.step ? { step: action.step } : {}), ...(action.decision ? { decision: action.decision } : {}), ...(action.text ? { text: clip(action.text, STEP_CHARS) } : {}) };
       return error === null
         ? say(`stays as it is: the user said no to ${what}`, facts)
         : say(`stays as it is: ${what} failed`, { ...facts, error: clip(error, STEP_CHARS) });
     }
+    case "follow": return followNews(news, task, nonce);
     case "start-failed":
       return task.crewStartError ? say("could not be started", { error: clip(news.payload.error, STEP_CHARS) }) : null;
   }
@@ -261,21 +284,23 @@ async function compose(batch: string, crew: Crew, lead: Task, news: CrewNews[]):
   return { text: projectNews(batch, told.map((t) => t.headline), body), ids: told.map((t) => t.id), over };
 }
 
+/** What became of a message that was sent to a task, by how it begins. */
+export async function fateOf(taskId: string, mark: string): Promise<"arrived" | "lost" | "waiting"> {
+  const live = await isTaskRunLive(taskId);
+  const message = (await listAllForTask(taskId)).find((m) => m.raw.startsWith(mark));
+  if (!message) return live ? "waiting" : "lost";
+  // With no turn left that could still confirm it, a message that was handed over counts as read: twice would be worse.
+  return message.state === "delivered" || (!live && message.state !== "queued") ? "arrived" : "waiting";
+}
+
 /** Find out about messages that were sent. True while one is still on its way. */
 async function settle(crewId: string, news: CrewNews[], leadTaskId: string): Promise<boolean> {
-  const batches = new Set(news.flatMap((n) => n.batch ?? []));
-  if (batches.size === 0) return false;
-  const live = await isTaskRunLive(leadTaskId);
-  const sent = await listAllForTask(leadTaskId);
   let waiting = false;
-  for (const batch of batches) {
-    const message = sent.find((m) => m.raw.startsWith(projectNewsMark(batch)));
-    // With no turn left that could still confirm it, a message that was handed over counts as read: twice would be worse.
-    if (message && (message.state === "delivered" || (!live && message.state !== "queued"))) await op("crew.settleNews", [batch, true]);
-    else if (!message && !live) {
-      await op("crew.settleNews", [batch, false]);
-      stuck.add(crewId);
-    } else waiting = true;
+  for (const batch of new Set(news.flatMap((n) => n.batch ?? []))) {
+    const fate = await fateOf(leadTaskId, projectNewsMark(batch));
+    if (fate === "waiting") waiting = true;
+    else await op("crew.settleNews", [batch, fate === "arrived"]);
+    if (fate === "lost") stuck.add(crewId);
   }
   return waiting;
 }

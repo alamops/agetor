@@ -16,10 +16,11 @@ import { announceCrew, cancelLiveRunOfTask, isTaskRunLive, saveStatusLineQuietly
 import { cancelPipelineRun, retryPipelineStep, reviewHumanStep, sendBackPipeline } from "../pipeline-runner.ts";
 import { quotaLow, startByItself } from "./autonomy.ts";
 import { askers, canTryAgain, decidesReviews } from "./describe.ts";
+import { judgeComments } from "./follow.ts";
 import { doHeld, editedAction, gitHold } from "./git-act.ts";
 import { withStartLock } from "./keyed-lock.ts";
 import { alreadyKnown, tellAction } from "./news.ts";
-import { leaveQueue, startOrQueue } from "./queue.ts";
+import { isFull, leaveQueue, startOrQueue } from "./queue.ts";
 
 /** How long an answer waits for what it set going. It goes on, and a failure after that is told as news. */
 const ANSWER_MS = 10_000;
@@ -178,13 +179,6 @@ async function planOf(crew: Crew, action: CrewActionInput): Promise<{ task: Task
   return "error" in plan ? plan : { task, plan };
 }
 
-/** Whether the project already runs as many tasks as it may. A new start gets in line; work in a session that exists can't. */
-async function isFull(crew: Crew, task: Task): Promise<boolean> {
-  if (crew.maxParallel === null) return false;
-  const { busy } = await op("crew.queueState", [crew.id, startingTasks()]);
-  return busy.length >= crew.maxParallel && !busy.includes(task.id);
-}
-
 /** Do it. What the task writes from then on counts as text from outside while the orchestrator reads some. */
 async function perform(crew: Crew, task: Task, plan: Plan): Promise<Outcome> {
   if (crew.outside.length > 0) await op("crew.workedOnOutside", [task.id]);
@@ -208,7 +202,7 @@ async function tryAction(crew: Crew, action: CrewActionInput): Promise<Tried> {
   return verdict === "go" ? { plan, doing: perform(crew, task, plan) } : { held: verdict };
 }
 
-const HELD: Record<Exclude<CrewActionHold, "git" | "public">, string> = {
+const HELD: Record<Exclude<CrewActionHold, "rounds" | "git" | "public">, string> = {
   user: "the user decides here when an agent goes to work",
   outside: "you read text from outside that the user has not trusted",
   starts: "you started as much as this project allows without a message from the user",
@@ -304,6 +298,7 @@ const GONE = "this no longer waits for you";
 export async function decideAction(crewId: string, id: string, allow: boolean, how: { text?: unknown; always?: boolean } = {}): Promise<Decided> {
   const waiting = (await crews.get(crewId))?.actions.find((a) => a.id === id);
   if (waiting?.git) return decideGit(crewId, waiting, allow, how);
+  if (waiting?.comments) return (await judgeComments(crewId, { ids: waiting.comments.map((c) => c.id), allow })) ? { ok: true } : { error: GONE, status: 404 };
   return withStartLock(crewId, async () => {
     const [crew, action] = [await crews.get(crewId), await op("crew.closeAction", [crewId, id])];
     if (!crew || !action) return { error: GONE, status: 404 as const };
@@ -342,6 +337,8 @@ function release(crewId: string, holds: CrewHold[]): Promise<void> {
     // Any of them: with other limits, one that waited for something else may go too.
     for (const action of (await crews.get(crewId))?.actions ?? []) {
       const crew = (await crews.get(crewId))!;
+      // Only the user can say whether a task may have what a stranger wrote.
+      if (action.kind === "comment") continue;
       if (action.git) {
         await releaseGit(crew, action);
         continue;
@@ -366,6 +363,8 @@ export const limitsChanged = (crewId: string): Promise<void> => release(crewId, 
  *  for that, what it held goes on. False: nothing with these ids. */
 export async function trustOutside(crewId: string, ids: string[], authors: string[] = []): Promise<boolean> {
   const theirs = authors.length > 0 ? await op("crew.trustAuthors", [crewId, authors]) : [];
+  // What they wrote to a task goes to it now.
+  if (authors.length > 0) await judgeComments(crewId);
   const { trusted, open } = await op("crew.trust", [crewId, [...new Set([...ids, ...theirs])]]);
   // Someone else had a hand in every text of theirs: nothing is trusted yet, but they are.
   if (trusted === 0 && authors.length > 0) {

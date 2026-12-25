@@ -38,6 +38,8 @@ export const GLOBAL_EVENT_FORWARD = {
   update: false,
   // The phone has no project screen.
   crew: false,
+  // As its notification does, for the desktop.
+  follow: false,
 } as const satisfies Record<GlobalEvent["kind"], boolean>;
 
 export interface SubscriptionDeps {

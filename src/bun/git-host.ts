@@ -36,6 +36,7 @@ import {
   getGitHubDefaultBranch,
   listGitHubBranches,
   getGitHubPullBlob,
+  getGitHubCommitStatus,
   getGitHubPullChecks,
   getGitHubPullDefaults,
   getGitHubIssueThread,
@@ -43,6 +44,7 @@ import {
   getGitHubPullDiff,
   getGitHubPullReviewThreads,
   getGitHubPullMergeability,
+  getGitHubPullOfBranch,
   getGitHubViewer,
   isGitHubRepoPublic,
   listGitHubComments,
@@ -61,6 +63,7 @@ import {
   setGitHubReviewThreadResolved,
   updateGitHubIssue,
 } from "./github.ts";
+import type { OpenPull } from "./open-pull.ts";
 import { providerRepoForDir, resolveForgeApiHost } from "./git-provider.ts";
 import { isSafeRelPath } from "./worktree.ts";
 import { shellQuote } from "../shared/shell-quote.ts";
@@ -81,6 +84,7 @@ import {
   getGitLabPullDetail,
   getGitLabPullDiff,
   getGitLabPullMergeability,
+  getGitLabPullOfBranch,
   getGitLabViewer,
   isGitLabRepoPublic,
   listGitLabComments,
@@ -111,6 +115,7 @@ import {
   getBitbucketPullDetail,
   getBitbucketPullDiff,
   getBitbucketPullMergeability,
+  getBitbucketPullOfBranch,
   getBitbucketViewer,
   isBitbucketRepoPublic,
   listBitbucketComments,
@@ -718,6 +723,32 @@ export async function pullChecks(input: { dir: string; number: number }): Promis
   if (!repoInfo) return { ok: false, error: NO_REMOTE_ERROR };
   if (repoInfo.provider === "github") return getGitHubPullChecks(input);
   return repoInfo.provider === "gitlab" ? getGitLabPullChecks(repoInfo, input.number) : getBitbucketPullChecks(repoInfo, input.number);
+}
+
+/** Everything that was checked on the last commit of a pull request. On GitHub also what still comes as a status, not as a check. */
+export async function pullResults(input: { dir: string; number: number }): Promise<ChecksResponse> {
+  const got = await pullChecks(input);
+  if (!got.ok || (await providerRepoForDir(input.dir))?.provider !== "github") return got;
+  const more = await getGitHubCommitStatus({ dir: input.dir, ref: got.sha });
+  if (!more.ok) return more;
+  const RESULT: Record<string, string | undefined> = { success: "success", failure: "failure", error: "failure" };
+  return {
+    ...got,
+    checkRuns: [
+      ...got.checkRuns,
+      ...more.statuses.map((s) => ({
+        id: 0, name: s.context, status: RESULT[s.state] ? "completed" : "in_progress", conclusion: RESULT[s.state] ?? null, htmlUrl: s.targetUrl, startedAt: null, completedAt: null,
+      })),
+    ],
+  };
+}
+
+/** The open pull request of a branch, if its host says there is one. */
+export async function pullOfBranch(input: { dir: string; head: string }): Promise<OpenPull | null> {
+  const repoInfo = await providerRepoForDir(input.dir);
+  if (!repoInfo) return null;
+  if (repoInfo.provider === "github") return getGitHubPullOfBranch(input);
+  return repoInfo.provider === "gitlab" ? getGitLabPullOfBranch(repoInfo, input.head) : getBitbucketPullOfBranch(repoInfo, input.head);
 }
 
 export async function pullMergeability(input: { dir: string; number: number }): Promise<MergeabilityResponse> {

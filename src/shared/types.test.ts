@@ -897,6 +897,8 @@ function describeGlobalEvent(event: GlobalEvent): string {
       return `tasks-changed:${event.cursor}`;
     case "crew":
       return `crew:${event.crewId}`;
+    case "follow":
+      return `follow:${event.taskId}`;
     default:
       return assertNever(event);
   }

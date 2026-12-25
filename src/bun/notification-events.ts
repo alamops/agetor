@@ -252,6 +252,9 @@ export function headlessNotificationFor(
       };
     }
 
+    case "follow":
+      return { title: ev.text, body: describe, taskId, kind: "pull-news" };
+
     case "files-sent": {
       const copy = filesSentCopy(ev.count, ev.caption);
       return {

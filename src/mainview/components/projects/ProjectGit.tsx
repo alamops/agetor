@@ -6,6 +6,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { api } from "@/lib/api";
 import { updateCrew } from "@/lib/crews";
 import type { Crew, CrewPatch } from "../../../shared/crew.ts";
+import { CREW_FOLLOW, type CrewFollow, FOLLOW_TEXT } from "../../../shared/crew-follow.ts";
 import { GIT_GRANT_LEVELS, GIT_GRANT_TEXT, GIT_GRANTS, GIT_LEVEL_LABEL, type GitLevel } from "../../../shared/crew-git.ts";
 
 /** Settings of a project: its repositories on their Git hosts, what its agents may do there, and whose words they may trust. */
@@ -44,6 +45,23 @@ export function ProjectGit({ crew, onChange }: { crew: Crew; onChange: (patch: C
         “Ask if public” asks you first where everybody can read the repository. A task's agent also has your shell. If it runs git or gh by itself,
         its instructions hold it back, not these switches.
       </p>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+          <p id={`${uid}-follow`} className="min-w-0 flex-1 basis-52 text-sm">When something happens on a pull request</p>
+          <SegmentedControl
+            size="sm"
+            className="[&>button]:flex-none"
+            aria-labelledby={`${uid}-follow`}
+            value={crew.follow}
+            items={CREW_FOLLOW.map((f) => ({ value: f, label: FOLLOW_TEXT[f].label, testId: `project-follow-${f}` }))}
+            onChange={(follow) => onChange({ follow: follow as CrewFollow })}
+          />
+        </div>
+        <p className="text-xs text-muted-foreground" data-testid="project-follow-what">
+          {crew.git.read === "off" && crew.follow !== "off" ? `“${GIT_GRANT_TEXT.read.label}” is off, so nobody looks.` : FOLLOW_TEXT[crew.follow].what}
+          {crew.follow === "act" && crew.git.read !== "off" && " What people write who can't write to the repository waits for your OK."}
+        </p>
+      </div>
       {crew.trustedAuthors.length > 0 && <Trusted crew={crew} />}
     </section>
   );

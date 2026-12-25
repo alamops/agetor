@@ -2,7 +2,7 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plans are [crew-stage-3-build.md](../plans/crew-stage-3-build.md) and [crew-stage-4-build.md](../plans/crew-stage-4-build.md).
 
-**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, pipelines it puts together for one task, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, what it and its tasks do on a Git host within the user's permissions, and a change of its harness at any time.
+**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, pipelines it puts together for one task, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, what it and its tasks do on a Git host within the user's permissions, how its tasks follow their pull requests, and a change of its harness at any time.
 
 | File | What it holds |
 |---|---|
@@ -26,6 +26,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/crew/git-read.ts`, `git-authors.ts` | `git_read`, and whose words count as text from outside |
 | `src/shared/crew-git.ts` | the permissions, what `git_act` can do and which permission each needs, and the words for it on the card and in the chat |
 | `src/bun/crew/git-act.ts` | `git_act` |
+| `src/shared/crew-follow.ts`, `src/bun/crew/follow.ts`, `src/bun/db-core/ops/crew-follow-ops.ts` | how tasks follow their pull requests and issues: the words and addresses, the looks and the messages, what was heard and what of it waits |
 | `src/bun/crew/task-server.ts`, `task-tools.ts` | the tools the agent of a task gets |
 | `src/bun/crew/describe.ts` | a task in words, for the tools and the news |
 | `src/bun/crew/keyed-lock.ts` | `withLeadLock`: one thing at a time for each project's lead. `withStartLock`: the same for the tasks it makes |
@@ -45,7 +46,9 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/migrations/117_crew_actions.sql` | `crew_actions`, `crews.max_retries`, `crew_pipelines.lead_reviews`, `tasks.crew_retries` |
 | `src/bun/migrations/118_crew_custom_pipelines.sql` | `crews.custom_pipelines`, `crews.max_agents` |
 | `src/bun/migrations/119_crew_git.sql` | `crews.git_permissions`, `crews.trusted_authors`, `crew_outside.authors` |
+| `src/bun/migrations/120_crew_follow.sql` | `crews.follow`, `crews.max_rounds`, `tasks.crew_follow_off`, `tasks.crew_bot_rounds`, `crew_follows`, `crew_heard`, `crew_posted` |
 | `src/mainview/components/projects/ProjectGit.tsx` | the Git section of the Settings tab |
+| `src/mainview/components/projects/TaskFollowing.tsx` | what a task follows, in its Details |
 
 ## It is a hidden task
 
@@ -286,7 +289,7 @@ An issue, a comment or a diff can be written by anybody, and one can hold instru
 
 ## News
 
-The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits at a review, a task asks the user something, the user answered a card, or an action it asked for came to nothing.
+The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits at a review, a task asks the user something, the user answered a card, an action it asked for came to nothing, or something happened on a [pull request](#following).
 
 - **Read from the state, not from the event.** `newsOf(task)` lists everything there is to tell about a task as it stands, and each piece has a key (`run:<id>`, `review:<task>:<start>:<seq>`, …) that is unique in `crew_events`. A global event only says which task to look at. So looking twice saves nothing twice, and `initCrewNews` finds what a crash or a closed app missed by looking at every task.
 - **When it is sent.** As one message for everything that is owed, about 2 seconds after the last look, and only while the lead is idle. A lead whose turn the user stopped is told nothing until they write again. An archived project's lead is told nothing, and neither is one that rests after [Stop all](#stop-all).
@@ -372,6 +375,37 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 
 **Not everywhere:** resolving a thread, asking for a review, releases and deleting a comment work only on GitHub. Elsewhere a review with comments on lines is posted as single comments, then the verdict.
 
+## Following
+
+Every task of a project follows its pull requests, all of them, and the issue it came from. When something happens there the task gets it in the session it has, also when it had finished. The core asks the Git hosts (`crew/follow.ts`), because they can't call this computer. No agent runs for that, so waiting costs nothing.
+
+| What happens | The task | The lead |
+|---|---|---|
+| A comment or a review on the pull request | gets the text and the line it is about | hears later what the task did |
+| A comment on the issue | gets the text | is told |
+| A check fails, or there is a conflict with the base | gets the check's name, its log's address and the commit, and puts it right | is told when three tries in a row did not help |
+| Somebody else pushes to the branch | is told with the next news, never woken for it | nothing |
+| It is merged | when all its pull requests are, it moves to Done | is told, and starts what waited for it |
+| It is closed without a merge | moves to Review | is told, and asks the user |
+
+**What a project does** (`Crew.follow`, in the Git section of Settings): `act` is all of the above. `tell` wakes nobody: the user gets a notification and a line in the chat of the task and of the project. `off` doesn't look. With `git.read` off nobody looks either. One task can be left out with the switch in its Details (`tasks.crew_follow_off`, `PUT /tasks/:id/follow`). The command line can only turn it down (`followsMore`), and can't use that switch.
+
+**What is followed** is made anew from the tasks before every round (`follow.sync`): `tasks.prs`, the `prs` of each repository, and `issueUrl`. So archiving or deleting a task, or moving it to another project, needs no call. A pull request that an agent opened with a `gh` of its own is found when the task rests, by asking the host for the open one of its branch (`findPulls`), and only when the branch is on the remote.
+
+**How often.** A round every 15 seconds looks at what is due, four at once. A pull request is looked at every minute while its checks run, its task works, or something changed in the last half hour. After that every 3 minutes, from 6 hours on every 10, from three days on every 30. All looks at one host share a third of what it allows in an hour (`HOURLY`), so with many pull requests open they are further apart. A host that doesn't answer is asked again after 2, 4, 8, … minutes, at most 30, and the task's Details say so.
+
+**Once each.** What is found is saved first, one row of `crew_heard` for each key (`comment:<id>`, `check:<commit>:<name>`, `conflict:<commit>`, …), so a restart or a second look tells nothing twice. What happened before the task followed is not told. For a pull request it opened within the last hour, that is before it was opened.
+
+**When the task gets it** (`deliver`): at once when it rests, or right after its turn. Not while it is in line, waits for an answer, was stopped by the user, or has never run. Going to work counts as a start of the project, so [the limits, the free places](#what-holds-a-task) and [Stop all](#stop-all) hold it too. What waits is looked at again before it goes out: a check that is right by now, and an old commit, are left out. One message holds up to 20 things. It is a `<project_news>` message like the lead's, and the batch is settled the same way (`fateOf`). A pipeline goes on at the last step an agent did (`sendBackPipeline`), once it is done.
+
+**It doesn't answer itself.** Agents write under the user's account, so a name can't tell the user's comment from an agent's. What `git_act` posts is remembered before it goes out (`crew_posted`, a digest of the text). A comment by the connected account is also left out when its text stands in what the task did in the ten minutes before, as with `gh pr comment` (`isEcho`). Everything else under that account is the user, and the task gets it.
+
+**Strangers wait for the user.** A comment by somebody who [can't write to the repository](#whose-words-count) is `held`. All of a task's stand on one card (`CrewAction` of the kind `comment`; `Comments` in `LeadHolds.tsx`, above the board when the orchestrator is off), with Pass it on, Leave it out and Always trust. No limit that is lifted lets one through (`release` skips them).
+
+**A task and a bot don't answer each other forever.** `Crew.maxRounds` (5 in a new project, null for no limit, only from the app) is how often in a row a task goes to work on comments that only bots wrote. `tasks.crew_bot_rounds` counts it. After that the next ones wait on the same card, with the reason `rounds`. A comment by a person, a message of the user to the task in the app or on the phone, and a yes on the card begin the count again. Failing checks and conflicts don't count here, because they have a limit of their own. A bot is known by its name (`isBotName`), which guesses wide: a person taken for one is only asked about more often.
+
+**The lead** is told through its [news](#news), kind `follow`.
+
 ## Its life
 
 - **Nobody starts, archives, unarchives, moves or deletes it by itself.** Those routes answer `409 {code: "crew-lead"}`, and `PATCH /tasks/:id` takes only `model`, `effort`, `speed` and `maxMode`.
@@ -381,4 +415,4 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-steps.test.ts` is about the steps it puts together. `crew-git-read.test.ts` and `crew-git-act.test.ts` answer for the Git host with `mockGitHubFetch`; the second pushes to a bare repository next door (`pushInsteadOf`). `e2e/project-chat.spec.ts` uses the chat in the app, `e2e/project-run.spec.ts` the limits, Trust it and Stop all, `e2e/project-manage.spec.ts` the cards above it, `e2e/project-steps.spec.ts` steps of its own and Save as pipeline, and `e2e/project-git.spec.ts` the cards and settings for Git, on a stub of GitHub.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-steps.test.ts` is about the steps it puts together. `crew-git-read.test.ts` and `crew-git-act.test.ts` answer for the Git host with `mockGitHubFetch`; the second pushes to a bare repository next door (`pushInsteadOf`). `crew-follow.test.ts` does so for the looks, which it makes by hand (`lookNow`, after setting `next_at` to 0). `e2e/project-chat.spec.ts` uses the chat in the app, `e2e/project-run.spec.ts` the limits, Trust it and Stop all, `e2e/project-manage.spec.ts` the cards above it, `e2e/project-steps.spec.ts` steps of its own and Save as pipeline, and `e2e/project-git.spec.ts` the cards and settings for Git, on a stub of GitHub.

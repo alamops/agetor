@@ -11,6 +11,7 @@ import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
 import { type GitAct, type GitCall, gitDetails } from "../../../shared/crew-git.ts";
 import { actionText, askerText, heldText } from "../../../shared/crew-lead.ts";
+import type { HeldComment } from "../../../shared/crew-follow.ts";
 import type { PipelineHumanStep, Task } from "../../../shared/types.ts";
 
 /** Texts listed by name; the others are counted. */
@@ -23,11 +24,14 @@ interface Props {
   onReview: (task: Task) => void;
 }
 
-const byKind = (crewId: string) => (a: CrewAction) => (a.git ? <GitAction key={a.id} crewId={crewId} action={a} git={a.git} /> : <Action key={a.id} crewId={crewId} action={a} />);
+const byKind = (crewId: string) => (a: CrewAction) =>
+  a.git ? <GitAction key={a.id} crewId={crewId} action={a} git={a.git} />
+    : a.comments ? <Comments key={a.id} crewId={crewId} action={a} comments={a.comments} />
+    : <Action key={a.id} crewId={crewId} action={a} />;
 
-/** Above the board of a project whose orchestrator is off: what its tasks want to do in Git, and may not without the person. */
+/** Above the board of a project whose orchestrator is off: what its tasks want to do in Git, and what strangers wrote to them. */
 export function TaskHolds({ crew }: { crew: Crew }) {
-  const actions = crew.actions.filter((a) => a.git && !a.byLead);
+  const actions = crew.actions.filter((a) => (a.git || a.comments) && !a.byLead);
   return actions.length === 0 ? null : <div className={HOLDS} data-testid="task-holds">{actions.map(byKind(crew.id))}</div>;
 }
 
@@ -108,7 +112,7 @@ function Outside({ crew: { id, outside } }: { crew: Crew }) {
   );
 }
 
-const YES: Record<Exclude<CrewAction["kind"], "git">, string> = { message: "Send", retry: "Try again", review: "Allow" };
+const YES: Partial<Record<CrewAction["kind"], string>> = { message: "Send", retry: "Try again", review: "Allow" };
 
 /** Something the orchestrator wants to do with a task, word for word. */
 function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
@@ -123,7 +127,7 @@ function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
       action={
         <div className="flex gap-1.5">
           <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => decide(false)} data-testid="lead-action-no">Don't</Button>
-          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{action.kind !== "git" && YES[action.kind]}</Button>
+          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{YES[action.kind]}</Button>
         </div>
       }
     >
@@ -176,6 +180,38 @@ function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction
             <Button size="sm" variant="ghost" className={BTN} blocked={saving || empty} onClick={() => void decide(true, true)} data-testid="git-action-always">{yes} and don't ask again</Button>
           )}
           <Button size="sm" variant="outline" className={BTN} blocked={saving || empty} onClick={() => void decide(true)} data-testid="git-action-yes">{yes}</Button>
+        </div>
+      </div>
+    </Notice>
+  );
+}
+
+/** What people wrote on a task's pull request or issue who can't write to the repository, or bots it answered often enough. The task gets it when the person says so. */
+function Comments({ crewId, action, comments }: { crewId: string; action: CrewAction; comments: HeldComment[] }) {
+  const { saving, failed, save } = useSaving();
+  const decide = (allow: boolean) => save(() => decideAction(crewId, action.id, { allow }));
+  // That a bot wrote too often is no question of trust.
+  const people = action.held === "rounds" ? [] : [...new Map(comments.flatMap((c) => (c.by.key ? [[c.by.key, c.by] as const] : []))).values()];
+  return (
+    <Notice tone="warning" role="status" icon={<ShieldAlert className="size-3.5" />} data-testid="comment-action">
+      <div className="space-y-1.5">
+        <p className="font-medium [overflow-wrap:anywhere]">Should “{action.title}” work on {comments.length === 1 ? "this comment" : `these ${comments.length} comments`}?</p>
+        <ul className="max-h-60 space-y-2 overflow-y-auto" tabIndex={0}>
+          {comments.map((c) => (
+            <li key={c.id} className="border-l-2 border-border pl-2 [overflow-wrap:anywhere]" data-testid="comment-action-item">
+              <p>{c.url ? <ExternalLink href={c.url}>{c.by.name} {c.did}</ExternalLink> : `${c.by.name} ${c.did}`}</p>
+              <p className="whitespace-pre-wrap">{c.text}</p>
+            </li>
+          ))}
+        </ul>
+        <p className="text-muted-foreground">You are asked because {heldText(action)}.</p>
+        {failed}
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {people.slice(0, LISTED).map((a) => (
+            <Button key={a.key} size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(crewId, { authors: [a.key] }))} data-testid="comment-action-trust">Always trust {a.name}</Button>
+          ))}
+          <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => decide(false)} data-testid="comment-action-no">Leave it out</Button>
+          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="comment-action-yes">Pass it on</Button>
         </div>
       </div>
     </Notice>

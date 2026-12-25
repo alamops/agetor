@@ -1241,7 +1241,8 @@ export interface PipelineJoinArrival {
  *  only the user's own words carry the user's authority. */
 export interface PipelineSendBack {
   message: string;
-  by: "user" | "orchestrator";
+  /** `news`: nobody did, it says what happened on the pull request. */
+  by: "user" | "orchestrator" | "news";
 }
 
 /** One pending human gate on a {@link PipelineRunState}: the run has reached
@@ -7065,6 +7066,14 @@ export type GlobalEvent =
       /** Something of a v2 project changed that no event of a task tells: read it again. */
       kind: "crew";
       crewId: string;
+      ts: number;
+    }
+  | {
+      /** Something happened on a task's pull request or issue, and only the user hears of it. Live-only. */
+      kind: "follow";
+      taskId: string;
+      /** "New comment on pull request 42 of acme/shop" */
+      text: string;
       ts: number;
     }
   | {

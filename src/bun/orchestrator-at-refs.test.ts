@@ -376,11 +376,11 @@ if (!AGETOR_WINDOWS_SKIP) test.each(["swap-window", "switch-now"] as const)(
   },
 );
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("only the pipeline runner and a project's news set `verbatim`: no route, client or CLI can", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("only the pipeline runner and the news of a project set `verbatim`: no route, client or CLI can", () => {
   const src = path.join(import.meta.dir, "..");
   const setters = [...new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: src })]
     .filter((f) => !/\.test\.tsx?$/.test(f))
     .filter((f) => /\bverbatim\s*:\s*true\b|\.verbatim\b/.test(readFileSync(path.join(src, f), "utf8")))
     .sort();
-  expect(setters).toEqual(["bun/crew/news.ts", "bun/orchestrator.ts", "bun/pipeline-runner.ts"]);
+  expect(setters).toEqual(["bun/crew/follow.ts", "bun/crew/news.ts", "bun/orchestrator.ts", "bun/pipeline-runner.ts"]);
 });

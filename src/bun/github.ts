@@ -72,6 +72,7 @@ import { canonicalGitHost } from "../shared/git-host.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
 import { tokenForHost } from "./github-tokens.ts";
+import { openPull, type OpenPull } from "./open-pull.ts";
 import { coreSpawn } from "./core-spawn.ts";
 
 /** GitHub REST/GraphQL API origin. `AGETOR_GITHUB_API_BASE` is a dev/test-only
@@ -1694,21 +1695,22 @@ function createErrorMessage(body: unknown, status: number, statusText: string): 
   return detail.length > 0 ? `${base}: ${detail.join("; ")}` : base;
 }
 
-/**
- * The URL of the open pull request from `head` into `base`, if GitHub says
- * there is one. Best effort. `base` matters: one head may have open PRs into
- * several bases, and the duplicate is the one this create targeted.
- */
-async function findOpenPullUrl(repo: GitHubRepo, token: string | null, head: string, base: string): Promise<string | null> {
+/** The open pull request from `head`, into `base` when that is said, if GitHub says there is one. Best effort. */
+async function findOpenPull(repo: GitHubRepo, token: string | null, head: string, base?: string): Promise<OpenPull | null> {
   const qualified = head.includes(":") ? head : `${repo.owner}:${head}`;
-  const url = `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/pulls?head=${encodeURIComponent(qualified)}&base=${encodeURIComponent(base)}&state=open&per_page=1`;
+  const into = base === undefined ? "" : `&base=${encodeURIComponent(base)}`;
+  const url = `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/pulls?head=${encodeURIComponent(qualified)}${into}&state=open&per_page=1`;
   const res = await fetchGitHub(url, token, "application/vnd.github+json");
   if (!("status" in res) || !res.ok) return null;
   const json = await res.json().catch(() => null);
-  const first = Array.isArray(json) ? json[0] : null;
-  const htmlUrl = first && typeof first === "object" ? (first as { html_url?: unknown }).html_url : null;
-  // The URL is shown as a link: only an http(s) one is passed on.
-  return typeof htmlUrl === "string" && /^https?:\/\//i.test(htmlUrl) ? htmlUrl : null;
+  const first = (Array.isArray(json) ? json[0] : null) as { html_url?: unknown; number?: unknown; base?: { ref?: unknown } } | null | undefined;
+  return openPull(first?.html_url, first?.number, first?.base?.ref);
+}
+
+/** The open pull request of a branch of this repository, whatever it goes into. */
+export async function getGitHubPullOfBranch(input: { dir: string; head: string }): Promise<OpenPull | null> {
+  const repo = await repoForDir(input.dir);
+  return repo ? findOpenPull(repo, await githubToken(repo.remoteHost ?? null), input.head) : null;
 }
 
 export async function createGitHubPull(input: CreateGitHubPullInput): Promise<GitHubIssueResponse> {
@@ -1743,7 +1745,8 @@ export async function createGitHubPull(input: CreateGitHubPullInput): Promise<Gi
   const json = await res.json().catch(() => null);
   if (!res.ok) {
     if (res.status === 422 && validationMessages(json).some((m) => ALREADY_EXISTS_RE.test(m))) {
-      const existingUrl = await findOpenPullUrl(repo, token, head, base);
+      // One head may have open PRs into several bases, and the duplicate is the one this create targeted.
+      const existingUrl = (await findOpenPull(repo, token, head, base))?.htmlUrl;
       return {
         ok: false,
         error: createErrorMessage(json, res.status, res.statusText),

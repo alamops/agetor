@@ -259,6 +259,14 @@ export function toastSendFailed(
   );
 }
 
+/** Something happened on the pull request or the issue of a task, and its project only tells the user. The core sends the OS notification. */
+export function toastFollow(args: ToastArgs & { text: string }): void {
+  if (args.isSelected) return;
+  showTaskToast(args.taskId, "follow", args.onOpen, ({ release, openAction }) =>
+    toast.info(args.text, { description: describe(args), duration: 8000, action: openAction, onDismiss: release, onAutoClose: release }),
+  );
+}
+
 /**
  * Alert the user that the orchestrator's own `fx-auto-resume` engine fired a
  * resume for a paused fx task (see `TaskFxRecovery` / the `fx-auto-resume`

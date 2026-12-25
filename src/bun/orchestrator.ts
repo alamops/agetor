@@ -418,6 +418,7 @@ import {
   hostGoneWithin,
   noteSdkRunEvent,
   noteSdkRunEventUnsent,
+  noteSdkTaskColumnChanged,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -1361,6 +1362,19 @@ export async function announceColumn(taskId: string, column: ColumnId, prev: Col
 /** Tell the app that a v2 project changed in a way no event of a task shows. */
 export async function announceCrew(crewId: string): Promise<void> {
   await emitGlobal({ kind: "crew", crewId, ts: Date.now() });
+}
+
+/** Tell the user something about a task's pull request or issue that nobody works on (docs/architecture/crew-lead.md#following). */
+export async function announceFollow(taskId: string, text: string): Promise<void> {
+  await emitGlobal({ kind: "follow", taskId, text, ts: Date.now() });
+}
+
+/** Move the card of a task that rests, because its pull requests were merged or one was closed. */
+export async function moveRestingTask(taskId: string, column: "done" | "review"): Promise<void> {
+  if (!(await updateColumn(taskId, null, column))) return;
+  await cancelHarnessRetryForTask(taskId);
+  // As when the user moves it: a card in Done keeps no idle session.
+  if (column === "done") noteSdkTaskColumnChanged(taskId);
 }
 
 /**

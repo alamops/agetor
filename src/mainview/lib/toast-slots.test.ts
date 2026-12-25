@@ -12,6 +12,7 @@ const ALL_KINDS: TaskToastKind[] = [
   "files-sent",
   "pipeline-finished",
   "send-failed",
+  "follow",
   "fx-auto-resume-fired",
   "fx-auto-resume-exhausted",
 ];

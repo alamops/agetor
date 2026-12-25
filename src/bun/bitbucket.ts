@@ -26,6 +26,7 @@ import { GIT_HOST_TOKENS_SECTION } from "../shared/types.ts";
 import { summarizePullReviews } from "../shared/pr-reviews.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
+import { openPull, type OpenPull } from "./open-pull.ts";
 import { bitbucketCreds, type BitbucketCreds, resolveForgeApiHost } from "./git-provider.ts";
 
 /**
@@ -967,7 +968,7 @@ export async function createBitbucketPull(
   if (!res.ok) {
     const message = errorFrom(res, json, repo, !!creds);
     if (res.status === 400 && BITBUCKET_ALREADY_OPEN_RE.test(apiErrorMessage(json, res.status, res.statusText))) {
-      const existingUrl = await findOpenBitbucketPullUrl(repo, creds, head, base);
+      const existingUrl = (await findOpenBitbucketPull(repo, creds, head, base))?.htmlUrl;
       return { ok: false, error: message, code: "already-exists", ...(existingUrl ? { existingUrl } : {}) };
     }
     return { ok: false, error: message };
@@ -986,20 +987,20 @@ export async function createBitbucketPull(
 const BITBUCKET_ALREADY_OPEN_RE = /already (?:an )?open|only one pull request may be open|already exists/i;
 
 /**
- * The open pull request from this repository's `head` into `base`, by BBQL.
+ * The open pull request from this repository's `head`, into `base` when that is said, by BBQL.
  * Best effort. One head may have open PRs into several bases (or a fork's
- * same-named branch may), so the query pins all three.
+ * same-named branch may), so the query pins what is known.
  */
-async function findOpenBitbucketPullUrl(
+async function findOpenBitbucketPull(
   repo: ProviderRepoInfo,
   creds: BitbucketCreds | null,
   head: string,
-  base: string,
-): Promise<string | null> {
+  base?: string,
+): Promise<OpenPull | null> {
   const q = [
     `source.repository.full_name="${escapeBBQLString(`${repo.owner}/${repo.name}`)}"`,
     `source.branch.name="${escapeBBQLString(head)}"`,
-    `destination.branch.name="${escapeBBQLString(base)}"`,
+    ...(base === undefined ? [] : [`destination.branch.name="${escapeBBQLString(base)}"`]),
     `state="OPEN"`,
   ].join(" AND ");
   const res = await fetchBitbucket(
@@ -1009,14 +1010,13 @@ async function findOpenBitbucketPullUrl(
   );
   if (!("status" in res) || !res.ok) return null;
   const json = await res.json().catch(() => null);
-  const values = json && typeof json === "object" ? (json as { values?: unknown }).values : null;
-  const first = Array.isArray(values) ? values[0] : null;
-  const links = first && typeof first === "object" ? (first as { links?: unknown }).links : null;
-  const html = links && typeof links === "object" ? (links as { html?: unknown }).html : null;
-  const href = html && typeof html === "object" ? (html as { href?: unknown }).href : null;
-  // The URL is shown as a link: only an http(s) one is passed on.
-  return typeof href === "string" && /^https?:\/\//i.test(href) ? href : null;
+  const first = (json as { values?: { id?: unknown; links?: { html?: { href?: unknown } }; destination?: { branch?: { name?: unknown } } }[] } | null)?.values?.[0];
+  return openPull(first?.links?.html?.href, first?.id, first?.destination?.branch?.name);
 }
+
+/** The open pull request of a branch of this repository, whatever it goes into. */
+export const getBitbucketPullOfBranch = async (repo: ProviderRepoInfo, head: string): Promise<OpenPull | null> =>
+  findOpenBitbucketPull(repo, await bitbucketCreds(repo.remoteHost), head);
 
 /** Branch names a pull-target listing carries (10 pages of 100). */
 const BITBUCKET_BRANCH_LIST_MAX_PAGES = 10;

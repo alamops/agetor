@@ -247,6 +247,8 @@ history should clean up after itself). Model:
 
 `114_crew_lead_next.sql` adds `crews.lead_next`: the harness, model and effort that lead a project once the turn of its orchestrator that is under way has ended ([crew-lead.md](crew-lead.md#who-leads-it)), as JSON. Server-managed. Additive.
 
+`120_crew_follow.sql` adds what tasks follow on their Git hosts ([crew-lead.md](crew-lead.md#following)): `crews.follow`, `crews.max_rounds`, `tasks.crew_follow_off` and `tasks.crew_bot_rounds` (both server-managed, written only by the ops in `crew-follow-ops.ts`), and the tables `crew_follows` (one row for each pull request or issue of a task, with how it stood at the last look), `crew_heard` (what happened there, once for each key) and `crew_posted` (digests of what the agents posted). The rows go with their task or project. Additive.
+
 ## Agent host (migrations 100, 101, 102)
 
 The three migrations behind [agent-host.md](agent-host.md); all are additive, so an older Agetor still opens the database (it cannot see agent hosts, see the downgrade note in agent-host.md).

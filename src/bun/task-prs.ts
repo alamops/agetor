@@ -1,5 +1,5 @@
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
-import type { GitHubListItem, TaskPr } from "../shared/types.ts";
+import type { TaskPr } from "../shared/types.ts";
 import { tasks } from "./db-async.ts";
 
 /**
@@ -11,7 +11,7 @@ import { tasks } from "./db-async.ts";
  * stale or mistargeted id can't stamp an unrelated one. A task can have
  * several: one per branch, one per repository. The same URL is kept once.
  */
-export async function recordTaskPr(taskId: string, dir: string, item: Pick<GitHubListItem, "htmlUrl" | "number"> | undefined, head: string, base: string): Promise<void> {
+export async function recordTaskPr(taskId: string, dir: string, item: Pick<TaskPr, "number"> & { htmlUrl: string } | undefined, head: string, base: string): Promise<void> {
   try {
     const task = await tasks.get(taskId);
     if (!task || task.archivedAt != null || !item?.htmlUrl) return;

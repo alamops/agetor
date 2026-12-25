@@ -30,6 +30,7 @@ import { GIT_HOST_TOKENS_SECTION } from "../shared/types.ts";
 import { summarizePullReviews } from "../shared/pr-reviews.ts";
 import { contentTypeForPreviewPath, MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { MAX_DIFF_FILES, parseGitDiff } from "./git-diff.ts";
+import { openPull, type OpenPull } from "./open-pull.ts";
 import { gitlabToken, resolveForgeApiHost } from "./git-provider.ts";
 
 /**
@@ -708,6 +709,20 @@ export async function createGitLabPull(repo: ProviderRepoInfo, input: CreateGitL
   const item = normalizeItem("pulls", json);
   if (!item) return { ok: false, error: "GitLab returned an unexpected merge request response" };
   return { ok: true, item, message: "Merge request created." };
+}
+
+/** The open merge request of a branch of this repository, whatever it goes into. */
+export async function getGitLabPullOfBranch(repo: ProviderRepoInfo, head: string): Promise<OpenPull | null> {
+  const token = await gitlabToken(repo.remoteHost);
+  const res = await fetchGitLab(
+    `${await gitlabApiBase(repo)}/projects/${encodeProjectId(repo.owner, repo.name)}/merge_requests?state=opened&source_branch=${encodeURIComponent(head)}`,
+    token,
+  );
+  if (!("status" in res) || !res.ok) return null;
+  const json = (await res.json().catch(() => null)) as { web_url?: unknown; iid?: unknown; target_branch?: unknown; source_project_id?: unknown; target_project_id?: unknown }[] | null;
+  // A fork can have a branch of the same name.
+  const own = Array.isArray(json) ? json.find((m) => m.source_project_id === m.target_project_id) : null;
+  return openPull(own?.web_url, own?.iid, own?.target_branch);
 }
 
 /** Branch names a pull-target listing carries (10 pages of 100). */

@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { __clearApiHostCacheForTest } from "./git-provider.ts";
-import { __gitlabInternals, createGitLabPull, getGitLabIssueThread, listGitLabComments } from "./gitlab.ts";
+import { __gitlabInternals, createGitLabPull, getGitLabIssueThread, getGitLabPullOfBranch, listGitLabComments } from "./gitlab.ts";
 import { cleanupSshStubs, gitlabIssue, gitlabNote, mockGitLabFetch, sampleRepo, writeSshStub } from "./gitlab-test-util.ts";
 
 const {
@@ -820,6 +820,20 @@ test("createGitLabPull sends target_project_id equal to the numeric id from GET 
     const body = JSON.parse(mock.calls[1]!.body!);
     expect(body.target_project_id).toBe(4242);
     expect(body).toMatchObject({ source_branch: "fix-branch", target_branch: "main" });
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getGitLabPullOfBranch finds the merge request of the branch, and not one of a fork", async () => {
+  const mr = (iid: number, source: number) => ({ iid, web_url: `https://gitlab.com/me/app/-/merge_requests/${iid}`, target_branch: "main", source_project_id: source, target_project_id: 1 });
+  let found: unknown = [mr(8, 2), mr(9, 1)];
+  const mock = mockGitLabFetch([{ method: "GET", match: /merge_requests\?state=opened&source_branch=fix%2Fcart$/, get json() { return found; } }]);
+  try {
+    const repo = sampleRepo({ owner: "me", name: "app" });
+    expect(await getGitLabPullOfBranch(repo, "fix/cart")).toEqual({ htmlUrl: "https://gitlab.com/me/app/-/merge_requests/9", number: 9, base: "main" });
+    found = [mr(8, 2)];
+    expect(await getGitLabPullOfBranch(repo, "fix/cart")).toBeNull();
   } finally {
     mock.restore();
   }

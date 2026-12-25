@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Crew, CrewAction, CrewActionInput, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
 import { type GitAuthor, readGitPermissions } from "../../shared/crew-git.ts";
+import type { HeardEvent } from "./ops/crew-follow-ops.ts";
 import type { AskQuestion } from "../interactions.ts";
 
 /** Something that happened in a project, by kind (`crew/news.ts` writes and words them). */
@@ -13,6 +14,8 @@ export type CrewNewsEvent =
   | { kind: "answer"; payload: { questions: AskQuestion[]; answer: CrewAskAnswer } }
   /** An action it asked for came to nothing: the user said no, or `error`. For one in Git `done` says that it was done after all. */
   | { kind: "action"; payload: { action: CrewActionInput; error: string | null; done?: string } }
+  /** A task's pull request was merged or closed, somebody wrote on its issue, or it could not put its pull request right. */
+  | { kind: "follow"; payload: { what: "merged" | "closed" | "stuck" | "comment"; url: string; comment?: Extract<HeardEvent, { kind: "comment" }>["payload"]; wrong?: string[] } }
   | { kind: "no-tools"; payload: Record<string, never> }
   /** What its tools answered to the calls in its reply; null when those could not be read. */
   | { kind: "tool-answers"; payload: { answers: { tool: string; text: string; failed: boolean }[] | null } };
@@ -40,7 +43,7 @@ const toAsk = (r: AskRow): CrewAsk => ({
 
 export type ActionRow = { id: string; task_id: string; kind: CrewAction["kind"]; args: string; held: CrewAction["held"]; created_at: number; title: string; by_lead: number };
 export const ACTION_COLUMNS = `a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title, t.crew_lead_of IS NOT NULL AS by_lead`;
-type ActionArgs = Pick<CrewAction, "text" | "step" | "decision" | "next" | "seq"> & Partial<Pick<CrewAction, "git">>;
+type ActionArgs = Pick<CrewAction, "text" | "step" | "decision" | "next" | "seq"> & Partial<Pick<CrewAction, "git" | "comments">>;
 export const toAction = (r: ActionRow): CrewAction => ({
   id: r.id, taskId: r.task_id, kind: r.kind, title: r.title, git: null, ...(JSON.parse(r.args) as ActionArgs), byLead: r.by_lead === 1, held: r.held, createdAt: r.created_at,
 });
@@ -64,6 +67,8 @@ type CrewRow = {
   lead_starts: number;
   paused_at: number | null;
   git_permissions: string | null;
+  follow: Crew["follow"];
+  max_rounds: number | null;
   trusted_authors: string;
 };
 
@@ -115,6 +120,8 @@ export function makeCrews(conn: Database) {
       .all(r.id)
       .map(toAction),
     git: readGitPermissions(r.git_permissions === null ? {} : JSON.parse(r.git_permissions)),
+    follow: r.follow,
+    maxRounds: r.max_rounds,
     trustedAuthors: authorsOf(r.trusted_authors),
     createdAt: r.created_at,
     updatedAt: r.updated_at,

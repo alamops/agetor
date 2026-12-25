@@ -22,6 +22,7 @@ import { announceCrew, saveStatusLineQuietly } from "../orchestrator.ts";
 import { pullTargets } from "../pr-targets.ts";
 import { recordTaskPr } from "../task-prs.ts";
 import { gitDeleteRemoteBranch, gitPush, hasUncommittedChanges } from "../worktree.ts";
+import { lookSoon, notePosted } from "./follow.ts";
 import { isPublic } from "./git-authors.ts";
 import { repositoryOf } from "./git-read.ts";
 import { tellAction } from "./news.ts";
@@ -246,8 +247,10 @@ async function perform(call: GitCall): Promise<Done | Failed> {
 
 /** Do it, and write into the chat that it was done, with a link. */
 async function carryOut(crewId: string, call: GitCall, { who, speaker }: GitActor): Promise<Done | Failed> {
+  await notePosted(crewId, [call.text, ...(call.lines ?? []).map((l) => l.text)]);
   const done = await perform(call).catch((err: unknown) => failed(err instanceof Error ? err.message : String(err)));
   if ("error" in done) return done;
+  await lookSoon(call.taskId ?? who.id, call.about?.url ?? null);
   const line = gitNoticeStatus({ did: gitDid(call), url: done.url, by: isLead(who) ? null : who.title });
   const lead = isLead(who) ? null : await tasks.leadOf(crewId);
   for (const at of [speaker, ...(lead ? [lead] : [])]) {

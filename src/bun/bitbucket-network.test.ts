@@ -27,6 +27,7 @@ import {
   getBitbucketPullDetail,
   getBitbucketPullDiff,
   getBitbucketPullMergeability,
+  getBitbucketPullOfBranch,
   getBitbucketViewer,
   listBitbucketComments,
   listBitbucketItems,
@@ -346,6 +347,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDefaults reads base from mainb
   try {
     const res = await getBitbucketPullDefaults(REPO);
     expect(res).toEqual({ ok: true, repo: "acme/app", head: "", base: "develop" });
+  } finally {
+    mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullOfBranch asks for the open one of this repository's branch, whatever it goes into", async () => {
+  const mock = mockGitHubFetch([
+    { match: "/pullrequests?", json: { values: [{ id: 5, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/5" } }, destination: { branch: { name: "develop" } } }] } },
+  ]);
+  try {
+    expect(await getBitbucketPullOfBranch(REPO, "fix/cart")).toEqual({ htmlUrl: "https://bitbucket.org/acme/app/pull-requests/5", number: 5, base: "develop" });
+    expect(new URL(mock.calls[0]!.url).searchParams.get("q")).toBe('source.repository.full_name="acme/app" AND source.branch.name="fix/cart" AND state="OPEN"');
   } finally {
     mock.restore();
   }

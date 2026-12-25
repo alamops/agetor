@@ -156,6 +156,7 @@ import m116 from "./116_crew_run.sql" with { type: "text" };
 import m117 from "./117_crew_actions.sql" with { type: "text" };
 import m118 from "./118_crew_custom_pipelines.sql" with { type: "text" };
 import m119 from "./119_crew_git.sql" with { type: "text" };
+import m120 from "./120_crew_follow.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -296,4 +297,5 @@ export const migrations: Migration[] = [
   { id: "117_crew_actions", sql: m117 },
   { id: "118_crew_custom_pipelines", sql: m118 },
   { id: "119_crew_git", sql: m119 },
+  { id: "120_crew_follow", sql: m120 },
 ];
