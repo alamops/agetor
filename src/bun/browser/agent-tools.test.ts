@@ -245,7 +245,8 @@ withChrome("a flow becomes a video with its pointer, and a later one is shown be
   expect(existsSync(posterOf(file))).toBe(true);
   const { shots: [shot] } = await told("Ordering");
   expect(shot).toMatchObject({ path: file, width: 1280, height: 800 });
-  expect(shot!.seconds).toBeGreaterThan(3);
+  // At least the pointer's three ways, what is left of the wait (1.2 s) and the end (1.5 s). A page that draws by itself after a click, as one with a blinking caret, adds up to 1.5 s.
+  expect(shot!.seconds).toBeGreaterThanOrEqual(3);
   expect(shot!.seconds).toBeLessThan(9);
 
   // One that isn't stopped ends with its tab.
