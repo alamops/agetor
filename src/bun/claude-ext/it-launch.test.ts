@@ -143,6 +143,8 @@ async function say(id: string, text = "go on"): Promise<void> {
   const before = (await runs.listForTask(id)).length;
   expect(await orchestrator.sendInput((await tasks.get(id))!.runId!, text)).toMatchObject({ delivered: true });
   await until(async () => (await runs.listForTask(id)).length === before + 1, 20_000, "the run of the message");
+  // The run's row is there before the task leaves Review, so the column alone could still be the one of the turn before.
+  await until(async () => (await runs.listForTask(id)).every((r) => r.status !== "running"), 60_000, "the end of the message's turn");
   await waitColumn(id, "review", 60_000);
 }
 

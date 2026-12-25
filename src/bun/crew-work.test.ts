@@ -84,6 +84,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   server?.stop?.();
+  mod.db.run(`DELETE FROM crews`);
   mod.db.run(`DELETE FROM projects`);
   restoreHarnesses();
   for (const [k, v] of savedEnv) {

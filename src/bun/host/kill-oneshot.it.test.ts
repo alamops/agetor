@@ -56,12 +56,14 @@ async function startFleet(title: string, gate: string, after = 2): Promise<Fleet
 /** What names the fleet's prompt for `kind` in the stub's invocation log. */
 const promptOf = (fleet: Fleet, kind: Kind): string => `work-${kind} __kill1_gate_${fleet.gate}__`;
 
-/** The host of each task, waited for with its agent launched and the first lines of its output in the host's log. */
+/** The host of each task, waited for with its agent launched, its message delivered and the first lines of its output in the host's log. */
 async function untilLive(fleet: Fleet, lines: number): Promise<Record<Kind, { id: string; hostPid: number; agentPid: number }>> {
   const hosts = {} as Record<Kind, { id: string; hostPid: number; agentPid: number }>;
   for (const kind of KINDS) {
     hosts[kind] = await H.untilHostWithAgent(fleet.tasks[kind]);
     await H.until(() => H.hostRecords(hosts[kind].id).filter((r) => r.k === "out").length >= lines, 30_000, `${kind}: ${lines} output lines in the host's log`);
+    // The host writes its log before the core has heard of it, so the core may still have to note the message as delivered.
+    await H.until(() => H.messagesOf(fleet.tasks[kind]).every((m) => m.state === "delivered"), 30_000, `${kind}: the message noted as delivered`);
   }
   return hosts;
 }

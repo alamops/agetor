@@ -34,6 +34,7 @@ afterEach(() => {
 });
 afterAll(() => {
   for (const dir of [shop, admin, plain]) rmSync(dir, { recursive: true, force: true });
+  db.db.run(`DELETE FROM crews`);
   restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
