@@ -23,7 +23,7 @@ const hasOpen = ({ conn }: OpCtx, crewId: string): boolean =>
   conn.query(`SELECT 1 FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL LIMIT 1`).get(crewId) !== null;
 
 /** What keeps its orchestrator from beginning work by itself. */
-const holdOf = (crew: Crew, quotaLow: boolean): Exclude<CrewHold, "outside"> | null =>
+const holdOf = (crew: Crew, quotaLow: boolean): "starts" | "quota" | null =>
   crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "starts" : quotaLow ? "quota" : null;
 
 const countStart = ({ conn }: OpCtx, crewId: string): void => void conn.run(`UPDATE crews SET lead_starts = lead_starts + 1 WHERE id = ?`, [crewId]);
@@ -32,15 +32,21 @@ export const crewRunOps = {
   /**
    * Whether a task that nobody started may start now by itself. The answer is
    * kept on the task, and a start is counted. `quotaLow`: an account the task
-   * would use has only the reserve left.
+   * would use has only the reserve left. `agents`: how many it uses, and `own`:
+   * its steps were put together for it.
    */
   "crew.decideStart": defineOp({
     tx: true,
-    run: (ctx, crewId: string, taskId: string, quotaLow: boolean): StartVerdict => {
+    run: (ctx, crewId: string, taskId: string, { quotaLow, agents, own }: { quotaLow: boolean; agents: number; own: boolean }): StartVerdict => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
       if (!crew || crew.pausedAt !== null) return "paused";
-      const held: CrewHold | null = crew.outside.length > 0 ? "outside" : crew.autonomy === "propose" ? null : holdOf(crew, quotaLow);
+      const held: CrewHold | null =
+        crew.outside.length > 0 ? "outside"
+        : crew.autonomy === "propose" ? null
+        : own && crew.customPipelines !== "allowed" ? "custom"
+        : crew.maxAgents !== null && agents > crew.maxAgents ? "agents"
+        : holdOf(crew, quotaLow);
       conn.run(`UPDATE tasks SET crew_held = ? WHERE id = ? AND crew_held IS NOT ?`, [held, taskId, held]);
       if (held) return held;
       if (crew.autonomy === "propose") return "user";

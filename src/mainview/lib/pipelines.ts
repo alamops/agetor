@@ -466,14 +466,19 @@ export function toFlowEdges(graph: PipelineGraph): StepFlowEdge[] {
   }));
 }
 
+/** The steps a canvas marks as where a run starts. */
+export const startStepIdsOf = (graph: Pick<PipelineGraph, "startStepId" | "startWith">): string[] =>
+  graph.startStepId === null ? [] : [graph.startStepId, ...(graph.startWith ?? [])];
+
 /**
  * Inverse of {@link toFlowNodes}/{@link toFlowEdges} — rebuilds a
  * {@link PipelineGraph} from the editor's live React Flow node/edge arrays
  * (after drags, connects, deletes). Each node's `data.step` is spread and
  * its `position` overwritten from the node's live canvas position; each
- * edge's `label` is read back from `data.label` (defaulting to `""`).
+ * edge's `label` is read back from `data.label` (defaulting to `""`). Of
+ * `startWith` only what can still start beside `startStepId` is kept.
  */
-export function graphFromFlow(nodes: StepFlowNode[], edges: StepFlowEdge[], startStepId: string | null): PipelineGraph {
+export function graphFromFlow(nodes: StepFlowNode[], edges: StepFlowEdge[], startStepId: string | null, startWith: readonly string[] = []): PipelineGraph {
   const steps: PipelineStep[] = nodes.map((n) => ({
     ...n.data.step,
     position: { x: n.position.x, y: n.position.y },
@@ -484,7 +489,8 @@ export function graphFromFlow(nodes: StepFlowNode[], edges: StepFlowEdge[], star
     to: e.target,
     label: typeof e.data?.label === "string" ? e.data.label : "",
   }));
-  return { steps, edges: graphEdges, startStepId };
+  const beside = startStepId === null ? [] : startWith.filter((id) => id !== startStepId && steps.some((s) => s.id === id && s.type !== "human"));
+  return { steps, edges: graphEdges, startStepId, ...(beside.length > 0 ? { startWith: beside } : {}) };
 }
 
 // ---------------------------------------------------------------------------

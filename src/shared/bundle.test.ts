@@ -1150,6 +1150,17 @@ describe("human steps in bundles", () => {
     expect(back.bundle.pipelines[0]!.graph.steps.find((s) => s.id === "h")?.type).toBe("human");
   });
 
+  test("a pipeline that starts with several steps exports version 3, and an older file can't say so", () => {
+    const [a, b] = [step("a", "A"), step("b", "B")];
+    const p = pipeline("pl", "P", [a, b], { graph: { steps: [a, b], edges: [], startStepId: "a", startWith: ["b"] } });
+    const r = mustBuild({ pipelineIds: ["pl"] }, [worker], [p]);
+    expect(r.bundle.version).toBe(3);
+    const back = parseBundleText(r.text);
+    expect(back.ok && back.bundle.pipelines[0]!.graph.startWith).toEqual(["b"]);
+    const old = parseBundleText(r.text.replace('"version": 3', '"version": 2'));
+    expect(old.ok ? "" : old.error).toContain("bundle version 3");
+  });
+
   test("a version 1 file carrying a human step is refused", () => {
     expectError(
       bundleJson({
@@ -1661,7 +1672,7 @@ describe("parseBundleText", () => {
     expectError(bundleJson({ version: "1" }), "invalid", "version");
     expectError(bundleJson({ version: 1.5 }), "invalid", "version");
     expectError(bundleJson({ version: 0 }), "invalid", "version");
-    expectError(bundleJson({ version: 3 }), "unsupported-version", "update agetor to import this file");
+    expectError(bundleJson({ version: 4 }), "unsupported-version", "update agetor to import this file");
   });
 
   test("rejects empty files and over-count files", () => {

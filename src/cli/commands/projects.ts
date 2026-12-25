@@ -330,6 +330,12 @@ async function applyChange(client: AgetorClient, crew: Crew | null, { name, inst
   return patch;
 }
 
+const CUSTOM_LINE: Record<Crew["customPipelines"], string> = {
+  allowed: "its orchestrator can put them together",
+  ask: "its orchestrator can put them together, and you start the task",
+  off: "off",
+};
+
 async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
   const [pipelines, profiles] = await Promise.all([client.listPipelines(), client.listAgentProfiles()]);
   const attached = (name: string | undefined, id: string, own: string | undefined, here: string | null): string => {
@@ -354,9 +360,11 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     ...list("notes", crew.notes.map(noteLine)),
     `  ${c.dim("orchestrator:")} ${crew.leadOff ? "off, its tasks are on a board" : "on"}`,
     `  ${c.dim("tasks it makes:")} ${crew.autonomy === "run" ? "start by themselves" : "wait for you to start them"}`,
+    `  ${c.dim("custom pipelines:")} ${CUSTOM_LINE[crew.customPipelines]}`,
     `  ${c.dim("tasks at once:")} ${crew.maxParallel ?? "no limit"}`,
     `  ${c.dim("started since you wrote:")} ${crew.leadStarts}${crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}`,
     ...(crew.maxRetries === null ? [] : [`  ${c.dim("tries of one task:")} ${crew.maxRetries} without a message from you`]),
+    ...(crew.maxAgents === null ? [] : [`  ${c.dim("Agents in one task:")} ${crew.maxAgents}`]),
     ...(crew.quotaReserve === null ? [] : [`  ${c.dim("quota kept free:")} ${crew.quotaReserve}%`]),
     ...(crew.pausedAt === null ? [] : [c.yellow(`  stopped: its orchestrator waits for you to write to it`)]),
     ...(crew.outside.length === 0 ? [] : [

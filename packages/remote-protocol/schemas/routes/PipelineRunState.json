@@ -153,6 +153,12 @@
             "string",
             "null"
           ]
+        },
+        "startWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [

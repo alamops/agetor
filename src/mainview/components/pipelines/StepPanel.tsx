@@ -24,6 +24,8 @@ interface StepPanelProps {
   onEdgeLabel: (edgeId: string, label: string) => void;
   onRemoveEdge: (edgeId: string) => void;
   onSetStart: () => void;
+  /** Start this step together with the start step, or no longer. */
+  onStartWith: (on: boolean) => void;
   onDelete: () => void;
   onProfilesChanged: () => void;
   /**
@@ -51,6 +53,7 @@ export function StepPanel({
   onEdgeLabel,
   onRemoveEdge,
   onSetStart,
+  onStartWith,
   onDelete,
   onProfilesChanged,
   present = true,
@@ -69,6 +72,8 @@ export function StepPanel({
 
   const outgoing = outgoingSteps(graph, step.id);
   const isStart = graph.startStepId === step.id;
+  const startsBeside = graph.startWith?.includes(step.id) ?? false;
+  const startName = graph.steps.find((s) => s.id === graph.startStepId)?.name;
   const human = step.type === "human";
 
   const capUnlimited = step.subagents.cap == null;
@@ -319,6 +324,12 @@ export function StepPanel({
         >
           {isStart ? "Start step" : "Set as start"}
         </Button>
+        {!isStart && !human && startName !== undefined && (
+          <label className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 [overflow-wrap:anywhere]">Start side by side with “{startName}”</span>
+            <Switch checked={startsBeside} onCheckedChange={onStartWith} data-testid="pipeline-step-start-with" aria-label={`Start side by side with ${startName}`} />
+          </label>
+        )}
         <Button
           type="button"
           variant="destructive"

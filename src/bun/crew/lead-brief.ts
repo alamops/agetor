@@ -23,6 +23,12 @@ function section(title: string, lines: string[], empty: string): string {
 
 const purposeOf = (own: string | null, saved: string | undefined): string => clip(own || saved || "", PURPOSE_CHARS) || "(nobody wrote what it is for)";
 
+const CUSTOM_PIPELINES: Record<Crew["customPipelines"], string> = {
+  allowed: "allowed, when work needs several Agents and no pipeline fits",
+  ask: "the user looks at them first, so the task waits until they start it",
+  off: "not wanted here",
+};
+
 /** The setup of a project as text. A pipeline or Agent deleted meanwhile is left out. */
 export async function describeSetup(crew: Crew): Promise<string> {
   const savedPipelines = new Map((crew.pipelines.length > 0 ? await pipelines.list() : []).map((p) => [p.id, p]));
@@ -34,6 +40,7 @@ export async function describeSetup(crew: Crew): Promise<string> {
       [
         ...(crew.maxParallel === null ? [] : [`at most ${crew.maxParallel} at work at the same time, the others wait in line`]),
         ...(crew.maxStarts === null ? [] : [`at most ${crew.maxStarts} started before the user writes again, ${crew.leadStarts} so far`]),
+        ...(crew.maxAgents === null ? [] : [`at most ${crew.maxAgents} Agents in one task, helpers included`]),
         ...(crew.quotaReserve === null ? [] : [`${crew.quotaReserve}% of an account's quota is kept free`]),
       ].map((l) => `; ${l}`).join("")}`,
     ...(crew.outside.length > 0 ? [`Text from outside that the user has not trusted yet, so new tasks wait for them:\n${crew.outside.map((o) => `- ${o.label.replace(/\s+/g, " ")}`).join("\n")}`] : []),
@@ -57,6 +64,7 @@ export async function describeSetup(crew: Crew): Promise<string> {
       }),
       "(none)",
     ),
+    ...(crew.agents.length > 0 ? [`Steps you put together from these Agents: ${CUSTOM_PIPELINES[crew.customPipelines]}`] : []),
     section("Notes, written by you or the user", crew.notes.map((n) => `- [${n.id}] ${n.text.replaceAll("\n", "\n  ")}`), "(none yet)"),
   ].join("\n\n");
 }
@@ -78,7 +86,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
     "How you work:\n"
       + "- You can read the project's folders. You can't change files or run anything that changes them: that is what tasks are for.\n"
       + `- When something has to be done, prepare a task with \`${LEAD_TOOLS.startTask.name}\`. Read the code first where it helps, so that the brief says what to change and where. `
-      + "Prefer a pipeline that is meant for the work, else one Agent. Give work that can go on side by side a task of its own, and keep together what only works together. "
+      + "Prefer a pipeline that is meant for the work, else one Agent when it is one clear job, else steps you put together from several Agents. Give work that can go on side by side a task of its own, and keep together what only works together. "
       + "The user decides whether tasks start by themselves, and the answer says what became of this one. Tell the user in a sentence what you made and why.\n"
       + `- A task goes on until it is right. Tell its agent more with \`${LEAD_TOOLS.messageTask.name}\`, stop one that goes the wrong way with \`${LEAD_TOOLS.stopTask.name}\`, and try one that failed again with \`${LEAD_TOOLS.retryTask.name}\`. `
       + "When the same goes wrong twice, don't try a third time: find out why, or tell the user.\n"

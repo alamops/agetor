@@ -99,11 +99,14 @@ export const HELD_TEXT: Record<CrewHold, string> = {
   outside: "the orchestrator had read text from outside that you have not trusted",
   starts: "the orchestrator has started as many tasks as this project allows without a message from you",
   quota: "the account has only the quota left that this project keeps free",
+  custom: "the orchestrator put these steps together itself, and this project asks you first",
+  agents: "it needs more Agents than this project allows in one task",
 };
 
 /** The same for something it wants to do with a task (`CrewAction`). */
 export const ACTION_HELD_TEXT: Record<CrewActionHold, string> = {
-  ...HELD_TEXT,
+  starts: HELD_TEXT.starts,
+  quota: HELD_TEXT.quota,
   outside: "the orchestrator read text from outside that you have not trusted",
   user: "in this project you decide when an agent goes to work",
   retries: "the orchestrator tried this task again as often as this project allows without a message from you",

@@ -2,7 +2,7 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plans are [crew-stage-3-build.md](../plans/crew-stage-3-build.md) and [crew-stage-4-build.md](../plans/crew-stage-4-build.md).
 
-**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, and a change of its harness at any time.
+**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, pipelines it puts together for one task, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, and a change of its harness at any time.
 
 | File | What it holds |
 |---|---|
@@ -17,6 +17,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/crew/tool-block.ts`, `tool-contact.ts` | the tools without MCP |
 | `src/bun/acp-mcp.ts` | its server in the session of a harness that speaks ACP |
 | `src/bun/crew/start.ts` | `start_task` |
+| `src/shared/crew-steps.ts` | the steps it puts together for one task: the argument `steps`, and the graph they make |
 | `src/bun/crew/actions.ts` | `message_task`, `stop_task`, `retry_task`, `decide_review`, what of it waits for the user, and what goes on when a hold ends |
 | `src/bun/crew/autonomy.ts`, `src/bun/db-core/ops/crew-run-ops.ts` | whether a task starts by itself, the texts from outside, Stop all |
 | `src/bun/crew/asks.ts` | `ask_question`, `close_question`, and the answers |
@@ -30,6 +31,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/pipeline-mcp.ts`, `pipeline-mcp-registration.ts` | its token, and how a launch registers its server |
 | `src/mainview/components/projects/ProjectConversation.tsx` | the Conversation tab; the chat itself is `ProjectChat` in `RunPanel.tsx` |
 | `src/mainview/components/projects/ChatTaskCard.tsx` | the card of a prepared task in the chat |
+| `src/mainview/components/projects/OwnSteps.tsx` | the steps of such a task under its card, and Save as pipeline |
 | `src/mainview/components/projects/ProjectNotes.tsx` | the notes in the Setup tab |
 | `src/bun/migrations/111_crew_lead.sql` | `tasks.crew_lead_of`, with one lead per project |
 | `src/bun/migrations/112_crew_work.sql` | `tasks.crew_reason`, `tasks.crew_start_key`, `crew_events`, `crew_asks` |
@@ -38,6 +40,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/migrations/114_crew_lead_next.sql` | `crews.lead_next` |
 | `src/bun/migrations/116_crew_run.sql` | the limits, `crew_outside`, `tasks.crew_held`, `tasks.crew_outside` |
 | `src/bun/migrations/117_crew_actions.sql` | `crew_actions`, `crews.max_retries`, `crew_pipelines.lead_reviews`, `tasks.crew_retries` |
+| `src/bun/migrations/118_crew_custom_pipelines.sql` | `crews.custom_pipelines`, `crews.max_agents` |
 
 ## It is a hidden task
 
@@ -176,9 +179,9 @@ A harness can start and never load the tools: a policy of the user's company for
 - **`run`** starts it at once, unless something [holds it](#what-holds-a-task). A new project has this.
 - **`propose`** leaves it in Backlog, and the user starts it with Run on its card. A project made before there was a choice has this.
 
-- **What it takes:** `key`, `title`, `brief`, `reason`, `repositories` (`{path, base?}`, each a folder of the project, by its path or by the name `@` knows it by), `pipelineId` or `agentId`, `skills`, `issue`, `replaces`. A refusal says what would work.
+- **What it takes:** `key`, `title`, `brief`, `reason`, `repositories` (`{path, base?}`, each a folder of the project, by its path or by the name `@` knows it by), `pipelineId`, `agentId` or `steps`, `skills`, `issue`, `replaces`. A refusal says what would work.
 - **The same `key` never makes a second task** in a project. While nobody has started the task, the call answers with it and tries again to start it. After that it is refused. The unique index on `(crew_id, crew_start_key)` is the last word.
-- **What it runs on** is a pipeline or an Agent attached to the project. In a project with neither, it is the lead's own harness, model and effort. The task's harness, model and mode then come from there, as for any task.
+- **What it runs on** is a pipeline or an Agent attached to the project, or [steps of its own](#steps-of-its-own). In a project with neither, it is the lead's own harness, model and effort. The task's harness, model and mode then come from there, as for any task.
 - **Always a worktree**, over one repository or several. At least one folder has to be a Git repository. One without Git comes along as a reference to read.
 - **The base** is the branch the call names, else the folder's own setting, else the default branch, as the remote has it now (`freshBase` in `worktree.ts` fetches it). When the remote can't be reached, or there is none, it is the local branch, and the answer says so.
 - **The prompt** is the brief, then a line with the skills to use, then the project's instructions under "For all work in this project:" and its notes under "Notes on this project:" (`taskPrompt`). It is never marked as typed by the person.
@@ -188,6 +191,18 @@ A harness can start and never load the tools: a policy of the user's company for
 - **The answer** says what became of it: started, in line, or held and why. It waits 10 seconds for a start. One that takes longer, as a big checkout does, goes on, and if it fails, that is news. A failure in the answer is not told a second time (`alreadyKnown`).
 - **In the chat:** the core writes a `crew-task: {taskId, title}` status line on the lead's run. The app draws the live card of the task there (`ChatTaskCard`, the card of the Tasks panel), and `agetor logs` a line with the command that starts it. A task that is archived or deleted leaves its title.
 
+## Steps of its own
+
+When work needs several Agents and no pipeline fits, the lead puts steps together for that one task, from the Agents of the project (`steps` of `start_task`). `composeSteps` makes a pipeline graph of them, and the task runs it as any pipeline task does, with a `pipelineId` that begins with `custom:` and the name "Custom pipeline" (`createTask`'s `customPipeline`, [pipelines.md](pipelines.md#sending-a-finished-run-back-and-pipelines-that-were-never-saved)).
+
+- **A step** has a `name`, `instructions` and an `agentId`, or `review: true` for one where the user looks at the work. `after` names the steps it comes after, all of which have to be done. Left out, it is the step before it in the list, and an empty list starts the step at once. Steps that start together run side by side, in one checkout.
+- **`returnsTo`** gives the work back to an earlier step, for a step that checks. The step then needs exactly one step after it, and its agent chooses between the two by their labels.
+- **`helpers`** are Agents of the project that the step may give parts of its work to ([Delegation](pipelines.md#delegation)).
+- **What could never finish is refused** with what would work: two steps that wait for each other, a review with no Agent's step before it, or a return after which a step would wait for one that isn't done again.
+- **The user's setting** is `customPipelines`: `allowed`, `ask`, which holds such a task as `custom`, or `off`, which refuses the steps. `maxAgents` is the limit on Agents in one task. It counts the steps before the task starts, and steps and helpers together when a step asks for more helpers. The command line can only make both stricter.
+- **In the chat** the steps stand under the card of the task, each with its Agent and, opened, its instructions (`OwnSteps`). **Save as pipeline** makes a pipeline of them, and attaches it to the project unless the user says no. Until somebody changes that pipeline, "Saved as …" stands there instead (`sameSteps`). The task's pipeline screen has the same button.
+- **The third task with the same steps** (`stepsShape`: the same Agents in the same order) gives the lead a line in the answer, so that it tells the user about Save as pipeline.
+
 ## What holds a task
 
 `crew.decideStart` decides in one write, under `withStartLock`, so two calls can't both take the last start. The first of these that is true keeps the task in Backlog, with the reason in `crew_held`:
@@ -195,6 +210,8 @@ A harness can start and never load the tools: a policy of the user's company for
 | `crewHeld` | When | What lets it go |
 |---|---|---|
 | `outside` | the lead has read a [text from outside](#text-from-outside) that nobody trusted | the user trusts it |
+| `custom` | its [steps are its own](#steps-of-its-own), and the project asks first (`customPipelines`) | the setting `allowed` |
+| `agents` | it has more steps with an Agent than `maxAgents` | a higher limit |
 | `starts` | it has started `maxStarts` tasks since the user last wrote | a higher limit. A message from the user starts the count again, for what it makes next |
 | `quota` | an account the task would use has only `quotaReserve` percent left in one of its limits (`quotaWithinReserve`, from the last reading). An account without a meter holds nothing | another reserve |
 
@@ -309,4 +326,4 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 ## How to test it
 
-`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app, `e2e/project-run.spec.ts` the limits, Trust it and Stop all, and `e2e/project-manage.spec.ts` the cards above it.
+`crew-lead.test.ts` runs on the fake Claude driver. `__agetor_fake_claude_tool__[<tool>:<json>]` in a message makes the fake call that tool on the server its launch registered, and answer with what came back. `crew-work.test.ts` is about tasks, questions and news; `__resetCrewNewsForTest({togetherMs})` shortens the wait and forgets what the process knew, as a restart does. `__setSessionCharsForTest` makes a session full early. The fake never confirms a message, so its queue rows stay `sending`. `crew-lead.it.test.ts` runs the real launcher, a real host and the Claude stub, and checks the arguments Claude is started with. `crew-lead-acp.it.test.ts` does the same on the stubs of Cursor, Antigravity, fx and Rovo CLI, and `crew-lead-launch.test.ts` is about the settings files and the answers to permission requests. `__agetor_fake_claude_reply__` makes the fake answer with the text behind it, which is how a block is written in a test. `crew-steps.test.ts` is about the steps it puts together. `crew-git-read.test.ts` answers for the Git host with `mockGitHubFetch`. `e2e/project-chat.spec.ts` uses the chat in the app, `e2e/project-run.spec.ts` the limits, Trust it and Stop all, `e2e/project-manage.spec.ts` the cards above it, and `e2e/project-steps.spec.ts` steps of its own and Save as pipeline.

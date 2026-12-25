@@ -60,9 +60,9 @@ const VISUAL_CLASSES: Record<StepVisualState, string> = {
 
 function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
   const { step, visual = "idle", readOnly, reminded, attention, gatePending, onAppend } = data;
-  const { startStepId, resolveProfile, harnesses } = usePipelineCanvasContext();
+  const { startStepIds, resolveProfile, harnesses } = usePipelineCanvasContext();
   const { profile, profileDeleted } = resolveProfile(step.agentProfileId ?? null);
-  const isStart = startStepId === step.id;
+  const isStart = startStepIds.includes(step.id);
   const human = step.type === "human";
   const parallelWarning = step.transition === "all" && !human;
 

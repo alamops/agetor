@@ -144,7 +144,8 @@ test("stop at a gate: card moves to Ready, the gate section is gone, history kep
   await dialog.getByRole("button", { name: "Stop" }).click();
 
   const stopped = await waitForPipelineRest(backend, task.id, (t) => t.pipelineRun?.status === "cancelled");
-  expect(stopped.column).toBe("ready");
+  // The column is written right after the status.
+  await waitForPipelineRest(backend, task.id, (t) => t.column === "ready");
   const gates = (stopped.pipelineRun as unknown as { humanSteps?: unknown[] }).humanSteps ?? [];
   expect(gates).toHaveLength(0);
   expect(stopped.pipelineRun?.history.length).toBeGreaterThanOrEqual(2);

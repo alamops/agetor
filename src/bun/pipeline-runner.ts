@@ -94,8 +94,8 @@ import {
   handoffLookbackOrder,
   handoffScanIsCodeAware,
   handoffSourceStatusLine,
-  incomingSteps,
   isHumanStep,
+  joinSources,
   nextRunSeq,
   normalizeHandoff,
   outgoingSteps,
@@ -106,7 +106,7 @@ import {
   renderHandoffFile,
   resolveNextSteps,
   reachableStepIds,
-  resolveStartStep,
+  resolveStartSteps,
   stepNameById,
   validatePipelineGraph,
   composeReviewReturnMessage,
@@ -116,6 +116,7 @@ import {
 import type { PipelineMcpDeps } from "./pipeline-mcp.ts";
 import { releasePipelineMcp, sweepPipelineMcpFiles } from "./pipeline-mcp-registration.ts";
 import { promptByteOverage } from "../shared/prompt-limits.ts";
+import { agentSteps } from "../shared/crew-steps.ts";
 import { appendReferences } from "../shared/refs.ts";
 import { composeRunPrompt, type PromptRepositorySet } from "../shared/launch-prompt.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
@@ -268,6 +269,24 @@ function addJoinArrival(existing: PipelineJoinArrival[], entry: PipelineJoinArri
   return [...existing.filter((a) => a.fromStepId !== entry.fromStepId), entry];
 }
 
+/**
+ * Record that a source has come to a `join: "all"` step. Answers everything
+ * the step then starts with, or null while it still waits for others. Work
+ * sent back to a join that has run (`joinSources`) starts it at once.
+ */
+function arriveAtJoin(run: PipelineRunState, graph: PipelineGraph, stepId: string, entry: PipelineJoinArrival): PipelineJoinArrival[] | null {
+  const waited = joinSources(graph, stepId);
+  if (!waited.has(entry.fromStepId)) return [entry];
+  const arrivals = addJoinArrival(run.joins[stepId]?.arrivals ?? [], entry);
+  const arrivedIds = new Set(arrivals.map((a) => a.fromStepId));
+  if ([...waited].every((id) => arrivedIds.has(id))) {
+    delete run.joins[stepId];
+    return arrivals;
+  }
+  run.joins[stepId] = { arrivals };
+  return null;
+}
+
 /** After every settle/advance, decide whether any `join: "all"` step is
  *  stuck forever: no execution is left active, but a partial arrival set is
  *  still sitting in `run.joins`. Idempotent — never adds a second entry for
@@ -288,11 +307,8 @@ function checkJoinIncomplete(run: PipelineRunState): void {
     if (joinState.arrivals.every((a) => a.carried)) continue;
     if (run.blocked.some((b) => b.stepId === stepId && b.kind === "join-incomplete")) continue;
     const stepName = stepNameById(graph, stepId);
-    const incoming = incomingSteps(graph, stepId);
     const arrivedIds = new Set(joinState.arrivals.map((a) => a.fromStepId));
-    const missing = incoming
-      .filter((i) => !arrivedIds.has(i.step.id))
-      .map((i) => i.step.name);
+    const missing = [...joinSources(graph, stepId)].filter((id) => !arrivedIds.has(id)).map((id) => stepNameById(graph, id));
     run.blocked.push({
       taskId: null,
       stepId,
@@ -2054,12 +2070,12 @@ export async function startPipelineRun(
       return { error: "pipeline no longer exists, and this task has never run it" };
     }
 
-    const startStep = resolveStartStep(snapshot.graph);
-    if (!startStep) return { error: "pipeline has no resolvable start step" };
+    const startSteps = resolveStartSteps(snapshot.graph);
+    if (startSteps.length === 0) return { error: "pipeline has no resolvable start step" };
     // Defensive: the validator already forbids it, but a hand-edited stored
     // snapshot must never open a run on a gate (there would be no owner
     // decision to reach it, and no work to review).
-    if (isHumanStep(startStep)) return { error: "a human step can't be the pipeline's start step" };
+    if (startSteps.some(isHumanStep)) return { error: "a human step can't be the pipeline's start step" };
 
     // Materialize the shared worktree ONCE, here — every step task inserted
     // below copies `branch`/`worktreePath`/`baseRef` straight from the
@@ -2137,7 +2153,15 @@ export async function startPipelineRun(
     // rolled back for a pre-insert throw — instead of escaping this route
     // with the parent already flipped to `running` and no block to explain
     // it.
-    const result = await launchTarget(parentRow, run, startStep, [], { skipWorktreeRefresh: true });
+    let result: LaunchResult = { ok: false };
+    for (const step of startSteps) {
+      const launched = await launchTarget(parentRow, run, step, [], {
+        batchSiblingStepIds: startSteps.map((s) => s.id),
+        skipWorktreeRefresh: true,
+      });
+      // One that began is a start: what happened to the others is on the run.
+      if (!result.ok) result = launched;
+    }
     checkJoinIncomplete(run);
     await persist(parentRow.id, run);
     if (!result.ok) {
@@ -2352,12 +2376,8 @@ export async function advancePipeline(
       const targetStep = graph.steps.find((s) => s.id === nid);
       if (!targetStep) continue;
       if (targetStep.join === "all") {
-        const arrivals = addJoinArrival(run.joins[nid]?.arrivals ?? [], { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff });
-        const incoming = incomingSteps(graph, nid);
-        const arrivedIds = new Set(arrivals.map((a) => a.fromStepId));
-        const complete = incoming.every((i) => arrivedIds.has(i.step.id));
-        if (complete) {
-          delete run.joins[nid];
+        const arrivals = arriveAtJoin(run, graph, nid, { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff });
+        if (arrivals) {
           await launchTarget(
             parentRow,
             run,
@@ -2365,8 +2385,6 @@ export async function advancePipeline(
             arrivals.map(joinArrivalToPrevious),
             { batchSiblingStepIds: nextStepIds, skipWorktreeRefresh: true },
           );
-        } else {
-          run.joins[nid] = { arrivals };
         }
       } else {
         await launchTarget(
@@ -2398,7 +2416,7 @@ function carriedJoins(run: PipelineRunState, graph: PipelineGraph, fromStepId: s
   for (const step of graph.steps) {
     if (step.id === fromStepId || step.join !== "all" || !again.has(step.id)) continue;
     const arrivals: PipelineJoinArrival[] = [];
-    for (const source of new Set(incomingSteps(graph, step.id).map((i) => i.step.id))) {
+    for (const source of joinSources(graph, step.id)) {
       if (again.has(source)) continue;
       const last = run.history.findLast(
         (h) => h.stepId === source && (h.outcome === "succeeded" || h.outcome === "advanced-manually"),
@@ -2835,11 +2853,10 @@ export async function reviewHumanStep(
           const target = graph.steps.find((s) => s.id === nid);
           if (!target) continue;
           if (target.join === "all") {
-            let arrivals = run.joins[nid]?.arrivals ?? [];
             // The join is waiting for the GATE as an incoming source, so the
             // arrival must be keyed by the gate's own step id — the gate's
             // incoming arrival belongs to the source step it reviewed and
-            // would never satisfy `incoming.every(...)`. Carry the reviewed
+            // would never satisfy the join. Carry the reviewed
             // handoff forward on the gate's arrival so the join target still
             // sees what the owner just reviewed.
             const gateArrival: PipelineJoinArrival = {
@@ -2848,11 +2865,8 @@ export async function reviewHumanStep(
               handoff: gate.arrivals[gate.arrivals.length - 1]?.handoff ?? null,
               ...(comment ? { comment, ...(input.by ? { commentBy: input.by } : {}) } : {}),
             };
-            arrivals = addJoinArrival(arrivals, gateArrival);
-            const incoming = incomingSteps(graph, nid);
-            const arrivedIds = new Set(arrivals.map((a) => a.fromStepId));
-            if (incoming.every((i) => arrivedIds.has(i.step.id))) {
-              delete run.joins[nid];
+            const arrivals = arriveAtJoin(run, graph, nid, gateArrival);
+            if (arrivals) {
               await launchTarget(
                 batchParent,
                 run,
@@ -2860,8 +2874,6 @@ export async function reviewHumanStep(
                 arrivals.map(joinArrivalToPrevious),
                 { batchSiblingStepIds: targetIds, skipWorktreeRefresh: true },
               );
-            } else {
-              run.joins[nid] = { arrivals };
             }
           } else {
             await launchTarget(batchParent, run, target, previous, {
@@ -3815,19 +3827,8 @@ async function advanceOnHandoff(input: {
       const targetStep = graph.steps.find((s) => s.id === nid);
       if (!targetStep) continue;
       if (targetStep.join === "all") {
-        const arrivals = addJoinArrival(run.joins[nid]?.arrivals ?? [], {
-          fromStepId: activeEntry.stepId,
-          seq: activeEntry.seq,
-          handoff,
-        });
-        const incoming = incomingSteps(graph, nid);
-        const arrivedIds = new Set(arrivals.map((a) => a.fromStepId));
-        if (incoming.every((i) => arrivedIds.has(i.step.id))) {
-          delete run.joins[nid];
-          holdForStoppedRun(run, targetStep, arrivals.map(joinArrivalToPrevious));
-        } else {
-          run.joins[nid] = { arrivals };
-        }
+        const arrivals = arriveAtJoin(run, graph, nid, { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff });
+        if (arrivals) holdForStoppedRun(run, targetStep, arrivals.map(joinArrivalToPrevious));
       } else {
         holdForStoppedRun(run, targetStep, [{ stepId: activeEntry.stepId, seq: activeEntry.seq, handoff }]);
       }
@@ -3871,16 +3872,8 @@ async function advanceOnHandoff(input: {
     const targetStep = graph.steps.find((s) => s.id === nid);
     if (!targetStep) continue;
     if (targetStep.join === "all") {
-      const arrivals = addJoinArrival(run.joins[nid]?.arrivals ?? [], {
-        fromStepId: activeEntry.stepId,
-        seq: activeEntry.seq,
-        handoff,
-      });
-      const incoming = incomingSteps(graph, nid);
-      const arrivedIds = new Set(arrivals.map((a) => a.fromStepId));
-      const complete = incoming.every((i) => arrivedIds.has(i.step.id));
-      if (complete) {
-        delete run.joins[nid];
+      const arrivals = arriveAtJoin(run, graph, nid, { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff });
+      if (arrivals) {
         const previousArr = arrivals.map(joinArrivalToPrevious);
         if (parentArchived) {
           holdForArchivedParent(run, targetStep, previousArr);
@@ -3893,8 +3886,6 @@ async function advanceOnHandoff(input: {
             skipWorktreeRefresh: worktreeReady,
           });
         }
-      } else {
-        run.joins[nid] = { arrivals };
       }
     } else {
       const previousArr = [{ stepId: activeEntry.stepId, seq: activeEntry.seq, handoff }];
@@ -4820,6 +4811,9 @@ async function openDelegationRound(
   // Every helper ever launched for this execution counts, ended ones included.
   const launched = rounds.reduce((n, r) => n + r.helpers.length, 0);
   const cap = step.subagents.cap;
+  // The project's limit is the task's: its steps, and every helper of any of them.
+  const maxAgents = parent.crewId ? ((await crews.get(parent.crewId))?.maxAgents ?? null) : null;
+  const used = agentSteps(run.snapshot!.graph) + run.history.reduce((n, h) => n + (h.delegations ?? []).reduce((m, r) => m + r.helpers.length, 0), 0);
   const capReason = sinceRetry && rounds.some((r) => r.requestedAt < sinceRetry && r.helpers.length > 0)
     ? "cap reached (it counts helpers launched before the Retry)"
     : "cap reached";
@@ -4840,6 +4834,10 @@ async function openDelegationRound(
     }
     if (cap !== null && launched + accepted.length >= cap) {
       rejected.push({ persona: request.persona, reason: capReason });
+      continue;
+    }
+    if (maxAgents !== null && used + accepted.length >= maxAgents) {
+      rejected.push({ persona: request.persona, reason: `the project allows ${maxAgents} Agents in one task, and this one uses that many` });
       continue;
     }
     const prompt = composeHelperPrompt({

@@ -321,7 +321,7 @@ function release(crewId: string, holds: CrewHold[]): Promise<void> {
 }
 
 /** The user set other limits, or another way to start tasks. */
-export const limitsChanged = (crewId: string): Promise<void> => release(crewId, ["starts", "quota"]);
+export const limitsChanged = (crewId: string): Promise<void> => release(crewId, ["starts", "quota", "custom", "agents"]);
 
 /** The user trusts what was read. With nothing else waiting for that, what it held goes on. False: nothing with these ids. */
 export async function trustOutside(crewId: string, ids: string[]): Promise<boolean> {

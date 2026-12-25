@@ -229,7 +229,7 @@ test("what a task may not be is refused with what would work", async () => {
     [{}, "name the pipelineId or the agentId"],
     [{ pipelineId: "p" }, "no pipeline with that id is attached"],
     [{ agentId: "a" }, "no Agent with that id is attached"],
-    [{ agentId: profileId, pipelineId: "p" }, "not on both"],
+    [{ agentId: profileId, pipelineId: "p" }, "name one of them"],
     [{ agentId: profileId, skills: ["deploy"] }, '"deploy" is not a skill of this project. Its skills are: review'],
     [{ agentId: profileId, replaces: "nope" }, "replaces must be"],
   ] as const) {
@@ -426,6 +426,85 @@ test("the command line can make it ask first, not the other way round", async ()
   expect((await ok<Crew>(cli("PATCH", `/crews/${crew.id}`, { autonomy: "propose" }))).autonomy).toBe("propose");
   expect((await cli("PATCH", `/crews/${crew.id}`, { autonomy: "run" })).status).toBe(403);
   expect((await call("PATCH", `/crews/${crew.id}`, { autonomy: "always" })).status).toBe(400);
+});
+
+// ── steps of its own ────────────────────────────────────────────────────────
+
+const DONE = "__agetor_fake_claude_handoff__:done";
+const pair = (one: string, two: string, more: object = {}) => [
+  { name: "Look", agentId: one, instructions: DONE, after: [] },
+  { name: "Look too", agentId: one, instructions: DONE, after: [] },
+  { name: "Fix", agentId: two, instructions: DONE, after: ["Look", "Look too"], ...more },
+];
+
+test("start_task runs steps put together from the project's Agents, with no saved pipeline behind them", async () => {
+  const [one, two, other] = [profile("Investigator"), profile("Builder"), profile("Elsewhere")];
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId: one }, { profileId: two }] });
+  expect(await use(crew, "list_setup", {})).toContain("Steps you put together from these Agents: allowed");
+  for (const [args, said] of [
+    [{ steps: pair(one, other) }, `no Agent with the id "${other}" is attached to this project. Nothing was made`],
+    [{ steps: pair(one, two), agentId: one }, "name one of them"],
+    [{ steps: [] }, "at least one step"],
+  ] as const) expect(await use(crew, "start_task", { ...START, ...args })).toContain(said);
+  expect(await use(crew, "start_task", { ...START, steps: pair(one, two) })).toContain("The task has started.");
+  const task = await until("it is done", () => (taskOf("k1").pipelineRun?.status === "done" ? taskOf("k1") : null));
+  expect(task).toMatchObject({ column: "review", pipelineRun: { pipelineName: "Custom pipeline" } });
+  expect(task.pipelineId).toStartWith("custom:");
+  expect(task.pipelineRun!.history.map((h) => h.stepId).toSorted()).toEqual(["step-1", "step-2", "step-3"]);
+  expect(mod.pipelines.list()).toHaveLength(0);
+  expect(await use(crew, "read_task", { taskId: task.id })).toContain("done by: pipeline Custom pipeline");
+});
+
+test("after a review of such steps, everything that comes after it starts", async () => {
+  const id = profile();
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId: id }] });
+  const work = (name: string, more: object = {}) => ({ name, agentId: id, instructions: DONE, ...more });
+  await use(crew, "start_task", { ...START, steps: [work("Build"), { name: "Look at it", review: true, instructions: "Is it right?" }, work("Tell the team", { after: ["Look at it"] }), work("Write the notes", { after: ["Look at it"] })] });
+  const gate = await until("it waits", () => taskOf("k1").pipelineRun?.humanSteps?.[0]);
+  await ok(call("POST", `/tasks/${prepared("k1")}/pipeline/review`, { stepId: gate.stepId, seq: gate.seq, decision: "accept" }));
+  await until("both are done", () => taskOf("k1").pipelineRun?.status === "done");
+  expect(taskOf("k1").pipelineRun!.history.map((h) => h.stepId).toSorted()).toEqual(["step-1", "step-2", "step-3", "step-4"]);
+});
+
+test("the project says whether its orchestrator may put steps together, and only the app gives more", async () => {
+  const id = profile();
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId: id }], customPipelines: "off" });
+  expect(await use(crew, "start_task", { ...START, steps: pair(id, id) })).toContain("the user does not want pipelines of your own in this project");
+  expect(prepared("k1")).toBeUndefined();
+  for (const customPipelines of ["ask", "allowed"]) expect((await cli("PATCH", `/crews/${crew.id}`, { customPipelines })).status).toBe(403);
+  await ok(call("PATCH", `/crews/${crew.id}`, { customPipelines: "ask" }));
+  expect(await use(crew, "start_task", { ...START, steps: pair(id, id) })).toContain("it did not start: the user looks at steps you put together before they run");
+  expect(taskOf("k1")).toMatchObject({ column: "backlog", crewHeld: "custom" });
+  expect((await cli("POST", `/tasks/${prepared("k1")}/start`)).status).toBe(403);
+  // An Agent alone is none of that.
+  expect(await use(crew, "start_task", { ...START, key: "k2", agentId: id })).toContain("The task has started.");
+  await ok(call("PATCH", `/crews/${crew.id}`, { customPipelines: "allowed" }));
+  await until("the held one runs", () => taskOf("k1").pipelineRun?.status === "done");
+  expect((await cli("PATCH", `/crews/${crew.id}`, { customPipelines: "ask" })).status).toBe(200);
+});
+
+test("a limit on the Agents of one task holds a start, and counts the helpers of its steps", async () => {
+  const [one, two] = [profile("Investigator"), profile("Builder")];
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId: one }, { profileId: two }], maxAgents: 2 });
+  expect((await cli("PATCH", `/crews/${crew.id}`, { maxAgents: null })).status).toBe(403);
+  expect(await use(crew, "start_task", { ...START, steps: pair(one, two) })).toContain("it needs more Agents than this project allows in one task");
+  expect(taskOf("k1").crewHeld).toBe("agents");
+  const delegate = ["one", "two"].map((what) => `__agetor_fake_claude_delegate__[Investigator:look at ${what} ${DONE}]`).join(" ");
+  await use(crew, "start_task", { ...START, key: "k2", steps: [{ name: "Fix", agentId: two, instructions: delegate, helpers: [one] }] });
+  const task = await until("its step has its helpers' results", () => (taskOf("k2").pipelineRun?.status === "done" ? taskOf("k2") : null));
+  const [round] = task.pipelineRun!.history[0]!.delegations!;
+  expect(round!.helpers).toHaveLength(1);
+  expect(round!.rejected).toEqual([{ persona: "Investigator", reason: "the project allows 2 Agents in one task, and this one uses that many" }]);
+  await ok(call("PATCH", `/crews/${crew.id}`, { maxAgents: 3 }));
+  await until("the held one runs", () => taskOf("k1").pipelineRun?.status === "done");
+});
+
+test("steps with the same shape for the third time are worth keeping, and it is told so", async () => {
+  const id = profile();
+  const crew = await makeCrew({ agents: [{ profileId: id }] });
+  const said = [];
+  for (const key of ["k1", "k2", "k3"]) said.push(await use(crew, "start_task", { ...START, key, steps: pair(id, id).map((s) => ({ ...s, instructions: key })) }));
+  expect(said.map((s) => s.includes("Save as pipeline"))).toEqual([false, false, true]);
 });
 
 // ── managing tasks ──────────────────────────────────────────────────────────

@@ -217,4 +217,35 @@ suite("a pipeline that was never saved", () => {
     expect(await make([A, B], [])).toHaveProperty("error");
     expect(await make([A, { ...B, agentProfileId: "gone" }], [edge(A, B)])).toHaveProperty("error");
   });
+
+  test("steps start side by side, and work sent back to a step that waited for them runs it at once", async () => {
+    const { pipelines } = await import("./db.ts");
+    const { createTask, startTask } = await import("./orchestrator.ts");
+    const { X, Y, Fix, Review, Ship } = await steps((await profile()).id, {
+      X: {}, Y: {}, Fix: { join: "all" }, Review: { ends: "Fix" }, Ship: {},
+    }) as Record<"X" | "Y" | "Fix" | "Review" | "Ship", PipelineStep>;
+    const graph = {
+      steps: [X, Y, Fix, Review, Ship],
+      edges: [edge(X, Fix), edge(Y, Fix), edge(Fix, Review), edge(Review, Fix), edge(Review, Ship)],
+      startStepId: X.id,
+      startWith: [Y.id],
+    };
+    expect(pipelines.get(pipelines.insert({ name: `send-back-${randomUUID()}`, graph }).id)!.graph.startWith).toEqual([Y.id]);
+    const input = { title: "t", prompt: "p", workdir: mkdtempSync(path.join(tmpdir(), "agetor-send-back-wd-")), isolation: "none" as const };
+    // The review always returns, so the step cap ends it.
+    const made = await createTask(input, { customPipeline: { name: "x", graph, maxSteps: 6 } });
+    if ("error" in made) throw new Error(made.error);
+    parents.push(made.task.id);
+    const started = await startTask(made.task.id);
+    if ("error" in started) throw new Error(started.error);
+    const task = await until(made.task.id, (run) => run.status === "blocked");
+    expect(ran(task).toSorted().slice(-2)).toEqual(["X", "Y"]);
+    expect(ran(task).slice(2)).toEqual(["Fix", "Review", "Fix", "Review"]);
+    expect(task.pipelineRun!.blocked.map((b) => b.kind)).toEqual(["step-cap"]);
+    const { tasks } = await import("./db.ts");
+    const prompts = tasks.list().filter((t) => t.pipelineParentId === task.id).map((t) => [t.pipelineStepId, t.prompt] as const);
+    expect(prompts.find(([id]) => id === X.id)![1]).toContain("running concurrently with you, in this same shared worktree: Y");
+    const fixes = prompts.filter(([id]) => id === Fix.id).map(([, p]) => ["X", "Y", "Review"].filter((n) => p.includes(`### From "${n}"`)));
+    expect(fixes.toSorted((a, b) => b.length - a.length)).toEqual([["X", "Y"], ["Review"]]);
+  });
 });

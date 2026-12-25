@@ -784,6 +784,12 @@
             "string",
             "null"
           ]
+        },
+        "startWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -1519,7 +1525,9 @@
       "enum": [
         "outside",
         "starts",
-        "quota"
+        "quota",
+        "custom",
+        "agents"
       ]
     },
     "TaskHarnessState": {
