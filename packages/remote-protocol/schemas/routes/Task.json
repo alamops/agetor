@@ -1092,7 +1092,8 @@
           "type": "string",
           "enum": [
             "user",
-            "orchestrator"
+            "orchestrator",
+            "news"
           ]
         }
       },

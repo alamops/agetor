@@ -33,25 +33,44 @@ const NOBODY: GitAuthor = { key: "", name: "an unknown account" };
 export interface Outsiders {
   isOne(user: GitHubUser | null): boolean;
   all: GitAuthor[];
+  /** The account the user connected. */
+  isMe(user: GitHubUser | null): boolean;
+  /** Null: the host names nobody. */
+  authorOf(user: GitHubUser | null): GitAuthor | null;
+}
+
+const viewerOf = (dir: string) => remember(`viewer ${dir}`, () => viewer({ dir }));
+
+/** Why nobody's account works for the repository in `dir`; null when one does. */
+export async function accountProblem(dir: string): Promise<string | null> {
+  const me = await viewerOf(dir);
+  if (!me.ok) return me.error;
+  return me.login ? null : "No account is connected for this repository";
 }
 
 /** Which of these accounts are outsiders for the repository in `dir`. */
 export async function outsidersAmong(crew: Pick<Crew, "trustedAuthors">, dir: string, users: (GitHubUser | null)[]): Promise<Outsiders> {
   const info = await providerInfoForDir(dir);
-  const me = await remember(`viewer ${dir}`, () => viewer({ dir }));
+  const me = await viewerOf(dir);
   /** Bitbucket's names are not unique, so its accounts go by their id. */
   const idOf = (user: Pick<GitHubUser, "id" | "login">): string => user.id ?? user.login;
   const authorOf = (user: GitHubUser): GitAuthor => ({ key: `${info.ok ? info.webHost : "unknown"}/${idOf(user)}`, name: user.login });
+  const isMe = (user: GitHubUser): boolean => me.ok && me.login !== "" && idOf(me) === idOf(user);
   const trusted = async (user: GitHubUser): Promise<boolean> =>
     crew.trustedAuthors.some((a) => a.key === authorOf(user).key)
-    || (me.ok && idOf(me) === idOf(user))
+    || isMe(user)
     || remember(`write ${dir} ${idOf(user)}`, () => userMayWrite({ dir, user }));
   const found = new Map<string, GitAuthor>();
   await Promise.all([...new Map(users.map((u) => [u ? idOf(u) : null, u])).values()].map(async (user) => {
     if (!user) found.set("", NOBODY);
     else if (!(await trusted(user))) found.set(idOf(user), authorOf(user));
   }));
-  return { isOne: (user) => found.has(user ? idOf(user) : ""), all: [...found.values()] };
+  return {
+    isOne: (user) => found.has(user ? idOf(user) : ""),
+    all: [...found.values()],
+    isMe: (user) => user !== null && isMe(user),
+    authorOf: (user) => user && authorOf(user),
+  };
 }
 
 export const __testing = { forget: () => kept.clear() };

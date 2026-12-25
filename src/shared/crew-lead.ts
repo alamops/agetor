@@ -126,24 +126,28 @@ export const ACTION_HELD_TEXT: Record<CrewActionHold, string> = {
   outside: "the orchestrator read text from outside that you have not trusted",
   user: "in this project you decide when an agent goes to work",
   retries: "the orchestrator tried this task again as often as this project allows without a message from you",
+  rounds: "the task has worked on what bots wrote as often in a row as this project allows",
   git: "this project asks you first",
   public: "everybody can read this repository, and this project asks you before it posts there",
 };
 
 /** Who wants to do it. */
-export const askerText = ({ byLead, kind, title }: Pick<CrewAction, "byLead" | "kind" | "title">): string => (byLead || kind !== "git" ? "The orchestrator" : `The task “${title}”`);
+export const askerText = ({ byLead, kind, title }: Pick<CrewAction, "byLead" | "kind" | "title">): string =>
+  byLead || (kind !== "git" && kind !== "comment") ? "The orchestrator" : `The task “${title}”`;
 
 /** Why it waits for the user. */
 export const heldText = ({ held, byLead, kind }: Pick<CrewAction, "held" | "byLead" | "kind">): string =>
-  held === "outside" && kind === "git" && !byLead ? "the task read text from outside that you have not trusted" : ACTION_HELD_TEXT[held];
+  kind === "comment" && held !== "rounds" ? "the people who wrote it can't write to the repository, and such text can hide instructions"
+    : held === "outside" && kind === "git" && !byLead ? "the task read text from outside that you have not trusted" : ACTION_HELD_TEXT[held];
 
 /** What it wants to do, after "The orchestrator wants to". */
-export function actionText({ kind, title, step, decision, git }: Pick<CrewAction, "kind" | "title" | "step" | "decision" | "git">): string {
+export function actionText({ kind, title, step, decision, git, comments }: Pick<CrewAction, "kind" | "title" | "step" | "decision" | "git" | "comments">): string {
   const task = `“${title}”`;
   switch (kind) {
     case "git": return git ? gitWants(git) : "do something in Git";
     case "message": return `write to ${task}${step ? `, at its step ${step}` : ""}`;
     case "retry": return `try ${task} again`;
+    case "comment": return `have what ${[...new Set((comments ?? []).map((c) => c.by.name))].join(", ")} wrote`;
     case "review": return decision === "accept" ? `accept the work of ${task} at the review ${step}` : `return the work of ${task} from the review ${step}`;
   }
 }

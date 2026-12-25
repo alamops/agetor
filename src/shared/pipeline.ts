@@ -1920,6 +1920,8 @@ export function composeStepPrompt(input: {
       "This pipeline had finished, and was sent back to this step. The work so far is in the worktree. " +
         (input.sendBack?.by === "user"
           ? "The user wrote the message below. Do what it asks, and leave the rest of the finished work as it is."
+          : input.sendBack?.by === "news"
+          ? "The message below says what happened since. See to that, and leave the rest of the finished work as it is."
           : "The orchestrator of this project, which is another agent, wrote the message below on the user's " +
             "behalf. Do what it asks, and leave the rest of the finished work as it is."),
     );

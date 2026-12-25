@@ -57,6 +57,7 @@ import { resumeIncompleteOpencodeImports } from "./opencode-session-import.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { applyHarnessAutoEnable } from "./harness-auto-enable.ts";
 import { showOpenAsks } from "./crew/asks.ts";
+import { initCrewFollow } from "./crew/follow.ts";
 import { initCrewNews } from "./crew/news.ts";
 import { initCrewQueue } from "./crew/queue.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
@@ -659,6 +660,8 @@ markBootReady();
 void initCrewQueue().catch((err) => console.warn("[agetor] could not pick up the project queues:", err));
 // Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).
 void showOpenAsks().then(initCrewNews).catch((err) => console.warn("[agetor] could not pick up the project orchestrators:", err));
+// Their tasks follow their pull requests from now on (crew/follow.ts).
+initCrewFollow();
 // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
 releaseBootLimitSettlements();
 

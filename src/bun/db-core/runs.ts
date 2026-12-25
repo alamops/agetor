@@ -382,6 +382,13 @@ export function makeRuns(conn: Database) {
        ORDER BY id ASC`,
       ).all(runId);
     },
+    /** What a run did from `from` to `to`, by the clock: its tool calls and their results, without what was said. */
+    workBetween(runId: string, from: number, to: number): string[] {
+      return conn.query<{ data: string }, [string, number, number]>(
+        `SELECT data FROM run_events INDEXED BY idx_run_events_run
+         WHERE run_id = ? AND ts BETWEEN ? AND ? AND stream NOT IN ('user', 'assistant')`,
+      ).all(runId, from, to).map((e) => e.data);
+    },
     /**
      * The messages of a project's chat (docs/architecture/crew-lead.md#old-messages)
      * that hold every one of `words`, newest first, at most `limit`. Upper and

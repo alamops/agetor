@@ -354,9 +354,11 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
+import { followsMore } from "../shared/crew-follow.ts";
 import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
+import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
 import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
@@ -6328,14 +6330,17 @@ export function startApiServer(
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
           const before = await crews.get(req.params.id);
           const opens = before !== null && opensGit(patch.value, before);
+          const follows = before !== null && followsMore(patch.value.follow, before.follow);
           const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
-          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
           if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens)) await limitsChanged(req.params.id);
+          if (result.ok && (patch.value.follow !== undefined || patch.value.git?.read !== undefined)) void lookNow();
+          if (result.ok && patch.value.maxRounds !== undefined) await judgeComments(req.params.id);
           if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),
@@ -7613,6 +7618,22 @@ export function startApiServer(
         POST: authed(async (req) => {
           if (!(await tasks.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           return json({ removed: await leaveQueue(req.params.id) }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // The pull requests and issue a task of a project follows, and whether it does (docs/architecture/crew-lead.md#following).
+      "/tasks/:id/follow": {
+        GET: authed(async (req) => {
+          const follow = await op("follow.of", [req.params.id]);
+          return follow ? json(follow, { headers: corsHeaders(req) }) : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+        PUT: authed(async (req) => {
+          const { on } = ((await req.json().catch(() => null)) ?? {}) as { on?: unknown };
+          if (typeof on !== "boolean") return json({ error: "on must be true or false" }, { status: 400, headers: corsHeaders(req) });
+          if (!(await op("follow.set", [req.params.id, on]))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          await op("follow.sync", []);
+          void lookNow();
+          return json(await op("follow.of", [req.params.id]), { headers: corsHeaders(req) });
         }),
       },
 
@@ -9954,12 +9975,15 @@ export function startApiServer(
           const typed = typedByPerson(req, body.typed) ? { typed: true } : {};
           // An orchestrator whose first run never got a session starts over with its brief.
           const run = await runs.get(req.params.id);
-          const crewId = run ? (await tasks.get(run.taskId))?.crewLeadOf : null;
+          const task = run && (await tasks.get(run.taskId));
+          const crewId = task?.crewLeadOf;
           if (crewId) {
             const sent = await messageLead(crewId, { text: line, ...typed, inApp: callerOf(req) !== "cli" });
             return json(sent.ok ? { delivered: true, runId: sent.runId, ...(sent.pending ? { pending: true } : {}), ...(sent.unresolvedRefs ? { unresolvedRefs: sent.unresolvedRefs } : {}) } : { delivered: false, reason: sent.error }, { headers: corsHeaders(req) });
           }
-          return json(await sendInput(req.params.id, line, { bounded: true, ...typed }), { headers: corsHeaders(req) });
+          const sent = await sendInput(req.params.id, line, { bounded: true, ...typed });
+          if (task && sent.delivered && callerOf(req) !== "cli") await personWrote(task);
+          return json(sent, { headers: corsHeaders(req) });
         }),
       },
 

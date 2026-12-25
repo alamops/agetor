@@ -508,7 +508,7 @@ export const sanitizeSendBack = (raw: unknown): PipelineSendBack | null => {
   const { message, by } = raw;
   if (typeof message !== "string" || !message) return null;
   // An unknown author must never read as the user.
-  return { message: message.slice(0, PIPELINE_LIMITS.handoffField), by: by === "user" ? "user" : "orchestrator" };
+  return { message: message.slice(0, PIPELINE_LIMITS.handoffField), by: by === "user" || by === "news" ? by : "orchestrator" };
 };
 
 export const sanitizeJoinArrival = (raw: unknown): PipelineJoinArrival | null => {

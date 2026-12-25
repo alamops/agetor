@@ -32,6 +32,8 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `maxAgents` | How many Agents one of the orchestrator's tasks may put to work, helpers included. Null, the default, is no limit. Only the app may set it |
 | `quotaReserve` | Percent of an account's quota the orchestrator leaves alone, 1 to 99. Null, the default, is none. Only the app may set it |
 | `git` | What its agents may do on a Git host, one level for each of six kinds ([crew-lead.md](crew-lead.md#acting-in-git)). The command line can only make it stricter |
+| `follow` | What happens when something happens on a pull request of its tasks: `act`, `tell` or `off` ([crew-lead.md](crew-lead.md#following)). The command line can only turn it down |
+| `maxRounds` | How often in a row a task may work on what only bots wrote. 5 at the start, null is no limit. Only the app may set it |
 | `trustedAuthors` | People whose words never count as text from outside in this project ([crew-lead.md](crew-lead.md#whose-words-count)). A `PATCH` can only take some away |
 | `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
@@ -120,7 +122,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, and `POST /crews/:id/trust` and `POST /crews/:id/actions/:actionId` for the app only. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId` and `PUT /tasks/:id/follow` for the app only. No phone may call them.
 
 | Answer | When |
 |---|---|

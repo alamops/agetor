@@ -30,6 +30,18 @@ const holdOf = (crew: Crew, quotaLow: boolean): "starts" | "quota" | null =>
 
 const countStart = ({ conn }: OpCtx, crewId: string): void => void conn.run(`UPDATE crews SET lead_starts = lead_starts + 1 WHERE id = ?`, [crewId]);
 
+/** Keep an action until the user decides. A newer one of its kind for the same task takes its place; in Git only the same one does. */
+export function holdAction({ conn }: OpCtx, crewId: string, a: CrewActionInput, held: CrewActionHold): void {
+  const now = Date.now();
+  const args = JSON.stringify({
+    text: a.text, step: a.step, decision: a.decision, next: a.next, seq: a.seq, ...(a.git ? { git: a.git } : {}), ...(a.comments ? { comments: a.comments } : {}),
+  });
+  conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = ? AND closed_at IS NULL AND (kind <> 'git' OR args = ?)`, [now, a.taskId, a.kind, args]);
+  conn.run(`INSERT INTO crew_actions (id, crew_id, task_id, kind, args, held, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+    randomUUID(), crewId, a.taskId, a.kind, args, held, now,
+  ]);
+}
+
 export const crewRunOps = {
   /**
    * Whether a task that nobody started may start now by itself. The answer is
@@ -64,7 +76,7 @@ export const crewRunOps = {
    */
   "crew.decideAction": defineOp({
     tx: true,
-    run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | Exclude<CrewActionHold, "git" | "public"> => {
+    run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | Exclude<CrewActionHold, "rounds" | "git" | "public"> => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
       if (!crew || crew.pausedAt !== null) return "paused";
@@ -81,18 +93,8 @@ export const crewRunOps = {
     },
   }),
 
-  /** Keep an action until the user decides. A newer one of its kind for the same task takes its place; in Git only the same one does. */
-  "crew.holdAction": defineOp({
-    tx: true,
-    run: ({ conn }, crewId: string, a: CrewActionInput, held: CrewActionHold): void => {
-      const now = Date.now();
-      const args = JSON.stringify({ text: a.text, step: a.step, decision: a.decision, next: a.next, seq: a.seq, ...(a.git ? { git: a.git } : {}) });
-      conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = ? AND closed_at IS NULL AND (kind <> 'git' OR args = ?)`, [now, a.taskId, a.kind, args]);
-      conn.run(`INSERT INTO crew_actions (id, crew_id, task_id, kind, args, held, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
-        randomUUID(), crewId, a.taskId, a.kind, args, held, now,
-      ]);
-    },
-  }),
+  /** Keep an action until the user decides. */
+  "crew.holdAction": defineOp({ tx: true, run: holdAction }),
 
   /** Take an action out of the waiting ones. Null when somebody did before, so it is never done twice. */
   "crew.closeAction": defineOp({
@@ -169,7 +171,8 @@ export const crewRunOps = {
     run: ({ conn, modules }, crewId: string, keys: string[]): string[] => {
       const crew = modules.crews.get(crewId);
       if (!crew) return [];
-      const waiting = new Map(crew.outside.flatMap((o) => o.authors.map((a) => [a.key, a] as const)));
+      const seen = [...crew.outside.flatMap((o) => o.authors), ...crew.actions.flatMap((a) => a.comments?.map((c) => c.by) ?? [])];
+      const waiting = new Map(seen.flatMap((a) => (a.key ? [[a.key, a] as const] : [])));
       const trusted = new Map([...crew.trustedAuthors.map((a) => [a.key, a] as const), ...keys.flatMap((k) => (waiting.has(k) ? [[k, waiting.get(k)!] as const] : []))]);
       conn.run(`UPDATE crews SET trusted_authors = ? WHERE id = ?`, [JSON.stringify([...trusted.values()]), crewId]);
       return crew.outside.filter((o) => o.authors.length > 0 && o.authors.every((a) => trusted.has(a.key))).map((o) => o.id);

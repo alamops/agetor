@@ -252,6 +252,7 @@ import type { Crew } from "../../../shared/crew.ts";
 import { type GitNotice, gitNoticeText, parseGitNotice } from "../../../shared/crew-git.ts";
 import { CREW_LEAD_LOOSE, CREW_TASK_STATUS_PREFIX, crewFileScopes, HELD_TEXT, heldFor, isCrewStatus, parseCrewTaskNotice, parseToolBlock, projectNewsBody } from "../../../shared/crew-lead.ts";
 import { ChatTaskCard } from "@/components/projects/ChatTaskCard";
+import { TaskFollowing } from "@/components/projects/TaskFollowing";
 import { escapeCapped } from "../../../shared/terminal-text.ts";
 import { importedSessionOf } from "../../../shared/imported-session.ts";
 
@@ -10772,6 +10773,7 @@ function TaskDetails({
                 <dd className="[overflow-wrap:anywhere]" data-testid="task-details-reason">{task.crewReason}</dd>
               </>
             )}
+            {task.crewId && !task.pipelineParentId && <TaskFollowing key={`follow-${task.id}`} task={task} />}
             <dt className="text-muted-foreground">Repository or folder</dt>
             <dd className="min-w-0 truncate font-mono" title={task.workdir}>
               {abbreviateHome(task.workdir, homeDir)}

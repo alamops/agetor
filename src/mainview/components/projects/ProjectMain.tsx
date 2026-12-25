@@ -249,6 +249,16 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
         </>
       )}
       <ProjectGit crew={crew} onChange={onChange} />
+      {crew.follow === "act" && crew.git.read !== "off" && (
+        <LimitField
+          id="project-max-rounds"
+          label="Rounds with a bot"
+          says="How often in a row a task may work on what only bots wrote on its pull request, such as a review bot. After that it asks you."
+          max={CREW_LIMITS.maxStarts}
+          value={crew.maxRounds}
+          onSave={(maxRounds) => onChange({ maxRounds })}
+        />
+      )}
       {failed && <Notice tone="danger">{failed}</Notice>}
       <div className="space-y-3 border-t border-border/60 pt-4">
         {crew.archivedAt === null ? (

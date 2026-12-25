@@ -133,6 +133,7 @@ import type {
   BundleSelection,
 } from "../../shared/bundle.ts";
 import type { Crew, CrewInput, CrewNote, CrewPatch, QueuedStart } from "../../shared/crew.ts";
+import type { TaskFollow } from "../../shared/crew-follow.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
 import {
   ACCEPT_REPLACE_PARAM,
@@ -2235,6 +2236,9 @@ export const api = {
   // finished; the run row already exists (task-details-blank-while-session-restores.md §3.1).
   // `queued`: no run yet, the task waits for a free place in its project (docs/architecture/crews.md).
   startTask: (id: string) => j<{ runId: string; pending?: true; queued?: undefined } | QueuedStart>(`/tasks/${id}/start`, { method: "POST" }),
+  /** The pull requests and issue a task of a project follows. */
+  getTaskFollow: (id: string) => j<TaskFollow>(`/tasks/${encodeURIComponent(id)}/follow`),
+  setTaskFollow: (id: string, on: boolean) => j<TaskFollow>(`/tasks/${encodeURIComponent(id)}/follow`, { method: "PUT", body: JSON.stringify({ on }) }),
   /** Takes a waiting task out of its project's line. */
   unqueueTask: (id: string) => j<{ removed: boolean }>(`/tasks/${encodeURIComponent(id)}/unqueue`, { method: "POST" }),
   /** `force: true` bypasses the done-column gate (still rejects an active

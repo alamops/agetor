@@ -1270,6 +1270,16 @@ async function pushRemote(root: string, branch: string, gitOpts: GitOptions = {}
   return list.includes("origin") ? "origin" : (list[0] ?? null);
 }
 
+/** Whether the repository holds a commit, whoever made it. */
+export const hasCommit = async (dir: string, sha: string): Promise<boolean> =>
+  /^[0-9a-f]{7,64}$/i.test(sha) && (await git(["cat-file", "-e", `${sha}^{commit}`], dir)).ok;
+
+/** Whether a branch was ever pushed from here or fetched, as far as this repository knows. */
+export async function isOnRemote(dir: string, branch: string): Promise<boolean> {
+  const res = await git(["for-each-ref", "--count=1", "--format=%(refname)", `refs/remotes/*/${branch}`], dir);
+  return res.ok && res.stdout.trim() !== "";
+}
+
 /** Delete a branch on the remote `gitPush` would push it to. The local one stays. */
 export async function gitDeleteRemoteBranch(dir: string, branch: string): Promise<{ ok: true } | { ok: false; error: string }> {
   if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };

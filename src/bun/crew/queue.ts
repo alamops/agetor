@@ -8,7 +8,8 @@
  * can free a place, and every few seconds while something waits, in case an
  * event was missed. Looking is cheap and changes nothing when nothing is free.
  */
-import type { QueuedStart } from "../../shared/crew.ts";
+import type { Crew, QueuedStart } from "../../shared/crew.ts";
+import type { Task } from "../../shared/types.ts";
 import { crews, op, tasks } from "../db-async.ts";
 import { keyedLock } from "./keyed-lock.ts";
 import {
@@ -116,6 +117,13 @@ export async function startOrQueue(taskId: string): Promise<StartResult | Queued
     return { queued: true, position: waiting.indexOf(taskId) + 1 };
   });
   return "start" in answer ? answer.start : answer;
+}
+
+/** Whether the project already runs as many tasks as it may. A new start gets in line; work in a session that exists can't. */
+export async function isFull(crew: Crew, task: Task): Promise<boolean> {
+  if (crew.maxParallel === null) return false;
+  const { busy } = await op("crew.queueState", [crew.id, startingTasks()]);
+  return busy.length >= crew.maxParallel && !busy.includes(task.id);
 }
 
 /** Take a task out of the line. False when it wasn't in it. */

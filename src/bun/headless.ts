@@ -21,6 +21,7 @@ import {
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { showOpenAsks } from "./crew/asks.ts";
+import { initCrewFollow } from "./crew/follow.ts";
 import { initCrewNews } from "./crew/news.ts";
 import { initCrewQueue } from "./crew/queue.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
@@ -623,6 +624,8 @@ export async function runDaemon(): Promise<void> {
   void initCrewQueue().catch((err) => daemonLog(`could not pick up the project queues: ${err instanceof Error ? err.message : String(err)}`));
   // Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).
   void showOpenAsks().then(initCrewNews).catch((err) => daemonLog(`could not pick up the project orchestrators: ${err instanceof Error ? err.message : String(err)}`));
+  // Their tasks follow their pull requests from now on (crew/follow.ts).
+  initCrewFollow();
   // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
   releaseBootLimitSettlements();
 

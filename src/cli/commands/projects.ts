@@ -337,6 +337,12 @@ const CUSTOM_LINE: Record<Crew["customPipelines"], string> = {
   off: "off",
 };
 
+const FOLLOW_LINE: Record<Crew["follow"], string> = {
+  act: "its tasks go on when something happens there",
+  tell: "you are told when something happens there",
+  off: "nobody looks at them",
+};
+
 async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
   const [pipelines, profiles] = await Promise.all([client.listPipelines(), client.listAgentProfiles()]);
   const attached = (name: string | undefined, id: string, own: string | undefined, here: string | null): string => {
@@ -368,6 +374,8 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     ...(crew.maxAgents === null ? [] : [`  ${c.dim("Agents in one task:")} ${crew.maxAgents}`]),
     ...(crew.quotaReserve === null ? [] : [`  ${c.dim("quota kept free:")} ${crew.quotaReserve}%`]),
     `  ${c.dim("Git:")} ${GIT_GRANTS.map((g) => `${GIT_GRANT_TEXT[g].label.toLowerCase()} ${c.dim(GIT_LEVEL_LABEL[crew.git[g]].toLowerCase())}`).join(", ")}`,
+    `  ${c.dim("pull requests:")} ${crew.git.read === "off" ? "nobody looks at them, reading is off" : FOLLOW_LINE[crew.follow]}`,
+    ...(crew.follow !== "act" || crew.maxRounds === null ? [] : [`  ${c.dim("rounds with a bot:")} ${crew.maxRounds} without a word from a person`]),
     ...(crew.trustedAuthors.length === 0 ? [] : [`  ${c.dim("people you always trust:")} ${crew.trustedAuthors.map((a) => safe(a.name)).join(", ")}`]),
     ...(crew.pausedAt === null ? [] : [c.yellow(`  stopped: its orchestrator waits for you to write to it`)]),
     ...(crew.outside.length === 0 ? [] : [

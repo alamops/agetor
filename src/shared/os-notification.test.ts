@@ -21,6 +21,7 @@ describe("notificationUrgency (D4)", () => {
     "files-sent": "quiet",
     "pipeline-finished": "quiet",
     "harness-swap": "quiet",
+    "pull-news": "quiet",
   };
 
   for (const kind of NOTIFICATION_KINDS) {

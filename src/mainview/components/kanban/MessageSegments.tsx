@@ -271,10 +271,10 @@ export function AgentInstructionsBlock({ body, brief = false }: { body: string; 
   );
 }
 
-/** What an orchestrator was told by itself: a line for each thing that happened,
+/** What an orchestrator or a task was told by itself: a line for each thing that happened,
  *  and the message as it was sent behind a fold. */
 export function ProjectNewsBlock({ body }: { body: string }) {
-  return <FoldedLines testId="project-news-block" title="What the orchestrator was sent" lines={newsHeadlines(body)} body={body} />;
+  return <FoldedLines testId="project-news-block" title="Sent when something happened" lines={newsHeadlines(body)} body={body} />;
 }
 
 /** The end of a reply in which an orchestrator asks for its tools

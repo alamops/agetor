@@ -202,6 +202,7 @@ describe("route coverage (server.ts ↔ ROUTE_POLICY)", () => {
 const DESKTOP_ONLY = [
   "POST /crews/:id/trust",
   "POST /crews/:id/actions/:actionId",
+  "PUT /tasks/:id/follow",
   "DELETE /dictation/models/:id",
   "DELETE /dictation/models/:id/download",
   "DELETE /dictation/transcribe/:requestId",

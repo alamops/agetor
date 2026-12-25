@@ -7,6 +7,7 @@ import { UNBLOCKED_REMOVAL_KINDS, type NotificationKind } from "../../shared/os-
 export type TaskToastKind =
   | NotificationKind
   | "send-failed"
+  | "follow"
   | "fx-auto-resume-fired"
   | "fx-auto-resume-exhausted";
 

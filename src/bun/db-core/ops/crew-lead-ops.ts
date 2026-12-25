@@ -13,7 +13,7 @@ import { defineOp, type OpCtx } from "./define.ts";
 const placeholders = (ids: readonly unknown[]): string => ids.map(() => "?").join(", ");
 
 /** Save an event once. False when it was there already, or its project is gone. */
-function saveNews({ conn }: OpCtx, news: CrewNewsInput, delivered = false): boolean {
+export function saveNews({ conn }: OpCtx, news: CrewNewsInput, delivered = false): boolean {
   const now = Date.now();
   return conn.run(
     `INSERT OR IGNORE INTO crew_events (crew_id, key, kind, task_id, payload, created_at, delivered_at)
