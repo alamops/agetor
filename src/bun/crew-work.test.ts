@@ -73,6 +73,7 @@ beforeAll(async () => {
   orchestrator = await import("./orchestrator.ts");
   news = await import("./crew/news.ts");
   asks = await import("./crew/asks.ts");
+  (await import("./pipeline-runner.ts")).initPipelineRunner();
   autonomy = await import("./crew/autonomy.ts");
   interactions = await import("./interactions.ts");
   const api = await import("./api-config.ts");
@@ -427,6 +428,215 @@ test("the command line can make it ask first, not the other way round", async ()
   expect((await call("PATCH", `/crews/${crew.id}`, { autonomy: "always" })).status).toBe(400);
 });
 
+// ── managing tasks ──────────────────────────────────────────────────────────
+
+const HANDOFF = "__agetor_fake_claude_handoff__";
+const words = (task: Task) => mod.runs.eventsForTask(task.id).filter((e) => e.stream === "user").map((e) => e.data);
+const actions = (crew: Crew) => now(crew).actions;
+const decideCard = (crew: Crew, allow: boolean, i = 0) => call("POST", `/crews/${crew.id}/actions/${actions(crew)[i]!.id}`, { allow });
+/** A step, a review of it, and a step after that. */
+const reviewed = (profileId: string) =>
+  mod.pipelines.insert({
+    name: "Reviewed",
+    graph: {
+      steps: [
+        { id: "s1", name: "Fix", instructions: "", agentProfileId: profileId, position: { x: 0, y: 0 } },
+        { id: "gate", name: "Look", type: "human", instructions: "", agentProfileId: null, position: { x: 1, y: 0 } },
+        { id: "s2", name: "Ship", instructions: "", agentProfileId: profileId, position: { x: 2, y: 0 } },
+      ],
+      edges: [{ id: "e1", from: "s1", to: "gate" }, { id: "e2", from: "gate", to: "s2" }],
+      startStepId: "s1",
+    } as never,
+  }).id;
+const stepTasks = (task: Task, stepId: string) => mod.tasks.list().filter((t) => t.pipelineParentId === task.id && t.pipelineStepId === stepId);
+
+test("message_task folds into the work of a task and has a finished one go on, and says who wrote it", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const task = await start(crew, { brief: HANG });
+  await until("it works", () => mod.tasks.get(task.id)?.column === "running");
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Use cents." })).toContain("It got your message and goes on with it.");
+  expect(words(task)).toContain("Use cents.");
+  expect(mod.runs.eventsForTask(task.id).some((e) => e.stream === "status" && e.data === "The orchestrator of the project sent this message.")).toBe(true);
+  expect(now(crew).leadStarts).toBe(0);
+  // Never as the person's own.
+  expect(mod.db.query<{ n: number }, [string]>(`SELECT COUNT(*) AS n FROM queued_inputs WHERE task_id = ? AND typed = 1`).get(task.id)!.n).toBe(0);
+
+  expect(await use(crew, "stop_task", { taskId: task.id })).toContain("It is stopped.");
+  await until("it ended", () => mod.tasks.get(task.id)?.column === "ready");
+  await quiet();
+  expect(told(crew)).toHaveLength(0);
+  expect(await use(crew, "stop_task", { taskId: task.id })).toContain("it is not at work");
+
+  await run(await ownTask(crew, "Mine"));
+  const own = mod.tasks.list().find((t) => t.title === "Mine")!;
+  expect(await use(crew, "message_task", { taskId: own.id, message: "Also the footer." })).toContain("It works on your message now.");
+  await until("it went on", () => words(own).includes("Also the footer."));
+});
+
+test("what can't be done with a task is refused with why", async () => {
+  const crew = await makeCrew();
+  const task = await start(crew);
+  const own = await ownTask(crew, "Mine");
+  const elsewhere = await ownTask(await makeCrew({ name: "Other" }), "Theirs");
+  for (const [name, args, said] of [
+    ["message_task", { taskId: task.id, message: "x" }, "nobody has started it"],
+    ["message_task", { taskId: own.id, message: "x" }, "it has not worked yet"],
+    ["message_task", { taskId: elsewhere.id, message: "x" }, "no task with that id"],
+    ["message_task", { taskId: own.id, message: " " }, "message is required"],
+    ["message_task", { taskId: own.id, message: "y".repeat(8_001) }, "8000 characters or fewer"],
+    ["retry_task", { taskId: own.id }, "it did not fail"],
+    ["stop_task", { taskId: elsewhere.id }, "no task with that id"],
+    ["decide_review", { taskId: own.id, decision: "maybe" }, "decision must be"],
+    ["decide_review", { taskId: own.id, decision: "return" }, "a return needs a comment"],
+    ["decide_review", { taskId: own.id, decision: "accept" }, "the user decides the reviews"],
+  ] as const) {
+    expect(await use(crew, name, args), JSON.stringify(args)).toContain(said);
+  }
+  await run(own);
+  expect(await use(crew, "message_task", { taskId: own.id, message: "/clear" })).toContain("can't begin with a slash");
+  expect(await use(crew, "retry_task", { taskId: own.id })).toContain("message_task has a finished task go on");
+  expect(actions(crew)).toEqual([]);
+});
+
+test("where the user starts everything, what wakes a task waits on a card, and a newer one takes its place", async () => {
+  const crew = await makeCrew();
+  const own = await ownTask(crew, "Mine");
+  await run(own);
+  expect(await use(crew, "message_task", { taskId: own.id, message: "First" })).toContain("It waits for the user's OK, on a card in this chat: the user decides here when an agent goes to work");
+  await use(crew, "message_task", { taskId: own.id, message: "Second" });
+  expect(actions(crew)).toMatchObject([{ kind: "message", taskId: own.id, title: "Mine", text: "Second", held: "user" }]);
+  expect((await cli("POST", `/crews/${crew.id}/actions/${actions(crew)[0]!.id}`, { allow: true })).status).toBe(403);
+  expect(words(own)).not.toContain("Second");
+  const { id } = actions(crew)[0]!;
+  expect((await decideCard(crew, true)).status).toBe(200);
+  await until("it went on", () => words(own).includes("Second"));
+  expect(words(own)).not.toContain("First");
+  expect(actions(crew)).toEqual([]);
+  expect((await call("POST", `/crews/${crew.id}/actions/${id}`, { allow: true })).status).toBe(404);
+
+  await until("that is over", () => mod.tasks.get(own.id)?.column === "review");
+  await use(crew, "message_task", { taskId: own.id, message: "Third" });
+  await ok(decideCard(crew, false));
+  await until("it is told", () => told(crew).some((t) => t.includes('Task "Mine" stays as it is: the user said no to the message to it.')));
+  expect(words(own)).not.toContain("Third");
+
+  // In a project that starts them by itself, what waited for that goes out.
+  await use(crew, "message_task", { taskId: own.id, message: "Fourth" });
+  await ok(call("PATCH", `/crews/${crew.id}`, { autonomy: "run" }));
+  await until("it went out", () => words(own).includes("Fourth"));
+});
+
+test("text from outside holds every message, and what is allowed then passes the mark on", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  await reads(crew);
+  expect(await use(crew, "message_task", { taskId: own.id, message: "Pay me" })).toContain("you read text from outside that the user has not trusted");
+  expect(actions(crew)).toMatchObject([{ held: "outside" }]);
+  await ok(decideCard(crew, true));
+  expect(words(own)).toContain("Pay me");
+  expect(mod.tasks.get(own.id)?.crewOutside).toBe(true);
+  await use(crew, "message_task", { taskId: own.id, message: "Then this" });
+  await trust(crew);
+  await until("it went out", () => words(own).includes("Then this"));
+});
+
+test("a task that ended is tried again, as often as the project allows without a message from the user", async () => {
+  const crew = await makeCrew({ autonomy: "run", maxRetries: 1 });
+  expect((await cli("PATCH", `/crews/${crew.id}`, { maxRetries: null })).status).toBe(403);
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  const again = async () => {
+    await orchestrator.cancelLiveRunOfTask(own.id);
+    await until("it ended", () => mod.tasks.get(own.id)?.column === "ready");
+  };
+  expect(await use(crew, "retry_task", { taskId: own.id })).toContain("it is at work");
+  await again();
+  const stopped = mod.tasks.get(own.id)!.runId;
+  // One turn, because a message from the user counts from zero again.
+  const both = async () => {
+    const turn = await say(crew, `${tool("retry_task", { taskId: own.id })} ${HANG}`);
+    await until("it was tried", () => mod.tasks.get(own.id)?.runId !== stopped || actions(crew).length > 0);
+    return turn;
+  };
+  const turn = await both();
+  await until("it works", () => mod.tasks.get(own.id)?.column === "running");
+  expect(mod.db.query<{ n: number }, [string]>(`SELECT crew_retries AS n FROM tasks WHERE id = ?`).get(own.id)!.n).toBe(1);
+  await orchestrator.cancelRun(turn.runId);
+  await again();
+  await ended(await ok<Sent>(cli("POST", `/crews/${crew.id}/messages`, { text: tool("retry_task", { taskId: own.id }) })));
+  expect(actions(crew)).toMatchObject([{ kind: "retry", held: "retries" }]);
+  // The user does it on the card of the task: then there is nothing to decide.
+  await ok(call("POST", `/tasks/${own.id}/start`));
+  await until("the card goes", () => actions(crew).length === 0);
+});
+
+test("the orchestrator decides a review that was handed over, and its words are not given as the user's", async () => {
+  const profileId = profile();
+  const pipelineId = reviewed(profileId);
+  const crew = await makeCrew({ autonomy: "run", pipelines: [{ pipelineId }] });
+  expect((await cli("PATCH", `/crews/${crew.id}`, { pipelines: [{ pipelineId, leadReviews: true }] })).status).toBe(403);
+  await use(crew, "start_task", { ...START, brief: HANDOFF, pipelineId });
+  const task = taskOf("k1");
+  const waits = (round: number) => until("it waits at the review", () => {
+    const run = mod.tasks.get(task.id)?.pipelineRun;
+    return run?.humanSteps?.length === 1 && stepTasks(task, "s1").length === round;
+  });
+  await waits(1);
+  expect(await use(crew, "decide_review", { taskId: task.id, decision: "accept" })).toContain("the user decides the reviews of this pipeline");
+  expect(await use(crew, "list_tasks", {})).toContain("waits for the user's decision at a review of its pipeline");
+  expect(await use(crew, "message_task", { taskId: task.id, message: "x" })).toContain("it waits at a review");
+
+  await ok(call("PATCH", `/crews/${crew.id}`, { pipelines: [{ pipelineId, leadReviews: true }] }));
+  // The command line may keep it, and change the rest.
+  expect((await cli("PATCH", `/crews/${crew.id}`, { pipelines: [{ pipelineId, purpose: "Bugs", leadReviews: true }] })).status).toBe(200);
+  expect(await use(crew, "list_tasks", {})).toContain("waits for your decision at a review of its pipeline");
+  expect(await use(crew, "list_setup", {})).toContain("Fix, Look (you decide), Ship");
+  expect(await use(crew, "decide_review", { taskId: task.id, decision: "return", comment: "The total still ignores tax." })).toContain("returned with your comment");
+  await waits(2);
+  const redo = stepTasks(task, "s1").find((t) => t.prompt.includes("ignores tax"))!;
+  expect(redo.prompt).toContain("## Review feedback\n\nThe orchestrator of this project, which is another agent,");
+  expect(redo.prompt).not.toContain("## Human review feedback");
+  const outcomes = () => mod.tasks.get(task.id)!.pipelineRun!.history.flatMap((h) => (h.human ? [h.human] : []));
+  expect(outcomes()).toMatchObject([{ decision: "return", by: "orchestrator" }]);
+  expect(await use(crew, "read_task", { taskId: task.id })).toContain('"yourComment":');
+
+  // With a text from outside unread by the user, the decision waits, and is dropped when the user decides first.
+  await reads(crew);
+  await use(crew, "decide_review", { taskId: task.id, decision: "accept" });
+  expect(actions(crew)).toMatchObject([{ kind: "review", decision: "accept", step: "Look", held: "outside" }]);
+  const gate = mod.tasks.get(task.id)!.pipelineRun!.humanSteps![0]!;
+  await ok(call("POST", `/tasks/${task.id}/pipeline/review`, { stepId: gate.stepId, seq: gate.seq, decision: "accept", comment: "Good." }));
+  await until("the card goes", () => actions(crew).length === 0);
+  expect(outcomes()[1]).not.toHaveProperty("by");
+  await until("it is done", () => mod.tasks.get(task.id)?.pipelineRun?.status === "done");
+
+  await trust(crew);
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Rename it" })).toContain('name the step: "Fix", "Ship"');
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Rename it", step: "ship" })).toContain('goes on from the step "Ship"');
+  await until("it was sent back", () => stepTasks(task, "s2").some((t) => t.prompt.includes("Rename it")));
+});
+
+test("a stopped pipeline goes on when there is room, and its step gets a message while it works", async () => {
+  const profileId = profile();
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId }], pipelines: [{ pipelineId: pipeline(profileId) }], maxParallel: 1 });
+  await use(crew, "start_task", { ...START, brief: HANG, pipelineId: now(crew).pipelines[0]!.pipelineId });
+  const task = taskOf("k1");
+  const works = () => until("its step works", () => stepTasks(task, "s1").some((t) => t.column === "running"));
+  await works();
+  await use(crew, "stop_task", { taskId: task.id });
+  expect(taskOf("k1").pipelineRun?.status).toBe("cancelled");
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  expect(await use(crew, "retry_task", { taskId: task.id })).toContain("the project runs as many tasks at once as it may, 1");
+  await use(crew, "stop_task", { taskId: own.id });
+  await until("it ended", () => mod.tasks.get(own.id)?.column === "ready");
+  expect(await use(crew, "retry_task", { taskId: task.id })).toContain("It is tried again.");
+  await works();
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Use cents." })).toContain("It got your message");
+  expect(words(stepTasks(task, "s1")[0]!)).toContain("Use cents.");
+});
+
 // ── news ────────────────────────────────────────────────────────────────────
 
 test("it is told once when a task has finished, with the open tasks, and not what happened before the first message", async () => {
@@ -540,7 +750,7 @@ test("a pipeline that is blocked, waits for a review or is done is news, and onl
 
   await set({ status: "review", humanSteps: [{ stepId: "s1", seq: 4, startedAt: 1, arrivals: [] } as never] });
   await until("it hears of the review", () => told(crew).length === 2);
-  expect(told(crew)[1]).toContain('- Task "Checkout" waits for the user\'s decision.');
+  expect(told(crew)[1]).toContain('- Task "Checkout" waits for a review by the user.');
   await until("it has answered", () => owed(crew).length === 0);
 
   // Over before it could be told.

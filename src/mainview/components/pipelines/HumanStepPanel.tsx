@@ -226,6 +226,7 @@ export function HumanStepPanel({
                     <span className={h.human?.decision === "return" ? "text-info" : "text-success"}>
                       {h.human?.decision}
                     </span>
+                    {h.human?.by && <span className="text-muted-foreground"> by the orchestrator</span>}
                     {h.human?.comment ? <span className="text-muted-foreground"> — {h.human.comment}</span> : null}
                   </li>
                 ))}

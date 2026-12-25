@@ -46,7 +46,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentProfiles, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
+import { agentProfiles, crews, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
 import {
   appendRunStatusLine,
   archiveTask,
@@ -368,6 +368,7 @@ async function persist(parentId: string, run: PipelineRunState, opts?: { preserv
     stepCount: run.stepCount,
     humanStepSeqs: (run.humanSteps ?? []).map((g) => g.seq),
     runStartedAt: run.startedAt,
+    ...(run.humanSteps?.length && (await crews.leadReviews(parentId)) ? { leadReviews: true as const } : {}),
     ts: Date.now(),
   } satisfies GlobalEvent);
 }
@@ -1185,7 +1186,7 @@ type LaunchResult = { ok: true; runId: string | null; pending?: true } | { ok: f
 /** One arrival handed to a step launch: the source execution's identity, its
  *  handoff, and the owner's comment when the arrival came from a human gate's
  *  Accept (trusted feedback rendered by `composeStepPrompt`). */
-type PreviousArrival = { stepId: string; seq: number; handoff: Handoff | null; comment?: string | null };
+type PreviousArrival = { stepId: string; seq: number; handoff: Handoff | null; comment?: string | null; commentBy?: "orchestrator" };
 
 /** Options that shape ONE launch beyond its arrivals: fan-out sibling
  *  bookkeeping, a caller-already-refreshed worktree, and a human Return's
@@ -1197,6 +1198,7 @@ type LaunchOptions = {
   returnToStepId?: string;
   returned?: boolean;
   humanFeedback?: string | null;
+  feedbackBy?: "orchestrator";
   sendBack?: PipelineSendBack;
 };
 
@@ -1208,7 +1210,7 @@ function previousToJoinArrival(p: PreviousArrival): PipelineJoinArrival {
     fromStepId: p.stepId,
     seq: p.seq,
     handoff: p.handoff,
-    ...(p.comment ? { comment: p.comment } : {}),
+    ...(p.comment ? { comment: p.comment, ...(p.commentBy ? { commentBy: p.commentBy } : {}) } : {}),
   };
 }
 
@@ -1218,7 +1220,7 @@ function joinArrivalToPrevious(a: PipelineJoinArrival): PreviousArrival {
     stepId: a.fromStepId,
     seq: a.seq,
     handoff: a.handoff,
-    ...(a.comment ? { comment: a.comment } : {}),
+    ...(a.comment ? { comment: a.comment, ...(a.commentBy ? { commentBy: a.commentBy } : {}) } : {}),
   };
 }
 
@@ -1231,7 +1233,7 @@ function pendingLaunch(stepId: string, previous: PreviousArrival[], opts?: Launc
     arrivals: previous.map(previousToJoinArrival),
     ...(opts?.returnToStepId ? { returnToStepId: opts.returnToStepId } : {}),
     ...(opts?.returned ? { returned: true } : {}),
-    ...(opts?.humanFeedback ? { humanFeedback: opts.humanFeedback } : {}),
+    ...(opts?.humanFeedback ? { humanFeedback: opts.humanFeedback, ...(opts.feedbackBy ? { feedbackBy: opts.feedbackBy } : {}) } : {}),
     ...(opts?.sendBack ? { sendBack: opts.sendBack } : {}),
   };
 }
@@ -1435,6 +1437,7 @@ async function launchStep(
   mkdirSync(runDir, { recursive: true });
   const previousWithFiles: { stepName: string; handoff: Handoff | null; filePath: string | null }[] = [];
   const feedback: string[] = [];
+  const leadFeedback: string[] = [];
   const handoffRefs: TaskReference[] = [];
   // M-R8: handoff files are namespaced by run GENERATION (`run.startedAt`,
   // base36 — set once per fresh run/restart, never per retry) so a restart's
@@ -1457,7 +1460,7 @@ async function launchStep(
       }
       previousWithFiles.push({ stepName, handoff: p.handoff, filePath });
       const comment = p.comment?.trim() ?? "";
-      if (comment.length > 0) feedback.push(comment);
+      if (comment.length > 0) (p.commentBy ? leadFeedback : feedback).push(comment);
     }
   } catch (err) {
     // L-R3: a write that fails partway is a PRE-insert throw — `launchTarget`
@@ -1474,6 +1477,9 @@ async function launchStep(
     }
     throw err;
   }
+
+  const returnedWith = opts?.humanFeedback?.trim() ?? "";
+  if (returnedWith.length > 0) (opts?.feedbackBy ? leadFeedback : feedback).push(returnedWith);
 
   const outgoing = outgoingSteps(snapshot.graph, step.id).map((o) => ({ name: o.step.name, label: o.edge.label }));
   const siblingNames = new Set<string>();
@@ -1501,7 +1507,8 @@ async function launchStep(
     subagentCap: step.subagents.cap,
     delegationChannel: delegationChannelFor(profile.harnessKind),
     parallelSiblings,
-    humanFeedback: [feedback.join("\n\n"), opts?.humanFeedback?.trim() ?? ""].filter((s) => s.length > 0).join("\n\n") || null,
+    humanFeedback: feedback.join("\n\n") || null,
+    leadFeedback: leadFeedback.join("\n\n") || null,
     returned: opts?.returned === true || opts?.returnToStepId != null,
     sendBack: opts?.sendBack ?? null,
   };
@@ -1849,6 +1856,7 @@ async function retryPendingBlocks(
     if (pending.returnToStepId) launchOpts.returnToStepId = pending.returnToStepId;
     if (pending.returned) launchOpts.returned = true;
     if (pending.humanFeedback) launchOpts.humanFeedback = pending.humanFeedback;
+    if (pending.feedbackBy) launchOpts.feedbackBy = pending.feedbackBy;
     if (pending.sendBack) launchOpts.sendBack = pending.sendBack;
     // Minor 15: `parent` here was already freshly refreshed once by this
     // call's sole caller, `performPipelineRetry` — skip `launchStep`'s own
@@ -2700,8 +2708,11 @@ export async function reviewHumanStep(
     comment?: string | null;
     nextStepIds?: string[];
     mode?: "fresh" | "resume";
+    /** The orchestrator of the project decides, and not the user. */
+    by?: "orchestrator";
   },
 ): Promise<{ task: Task } | { error: string; status: 400 | 404 | 409 }> {
+  const by = input.by ? { by: input.by } : {};
   const outcome = await runExclusive(parentId, async (): Promise<ReviewHumanStepResult> => {
     if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON, status: 409 as const };
     const parent = await tasks.get(parentId);
@@ -2810,7 +2821,7 @@ export async function reviewHumanStep(
         humanRecord.endedAt = decidedAt;
         humanRecord.outcome = "succeeded";
         humanRecord.nextStepIds = targetIds;
-        humanRecord.human = { decision: "accept", comment };
+        humanRecord.human = { decision: "accept", comment, ...by };
       }
       if (targetIds.length > 0) {
         const refreshed = await refreshParentWorktree(parentRow, run);
@@ -2818,7 +2829,7 @@ export async function reviewHumanStep(
         const batchParent = refreshed.parent;
         const previous: PreviousArrival[] = gate.arrivals.map((a) => ({
           ...joinArrivalToPrevious(a),
-          ...(comment ? { comment } : {}),
+          ...(comment ? { comment, ...(input.by ? { commentBy: input.by } : {}) } : {}),
         }));
         for (const nid of targetIds) {
           const target = graph.steps.find((s) => s.id === nid);
@@ -2835,7 +2846,7 @@ export async function reviewHumanStep(
               fromStepId: step.id,
               seq: gate.seq,
               handoff: gate.arrivals[gate.arrivals.length - 1]?.handoff ?? null,
-              ...(comment ? { comment } : {}),
+              ...(comment ? { comment, ...(input.by ? { commentBy: input.by } : {}) } : {}),
             };
             arrivals = addJoinArrival(arrivals, gateArrival);
             const incoming = incomingSteps(graph, nid);
@@ -2876,7 +2887,7 @@ export async function reviewHumanStep(
       humanRecord.endedAt = decidedAt;
       humanRecord.outcome = "returned";
       humanRecord.nextStepIds = [];
-      humanRecord.human = { decision: "return", comment: returnComment, mode, returnToStepId: returnTarget.id };
+      humanRecord.human = { decision: "return", comment: returnComment, mode, returnToStepId: returnTarget.id, ...by };
     }
 
     if (mode === "fresh") {
@@ -2884,6 +2895,7 @@ export async function reviewHumanStep(
         returnToStepId: step.id,
         returned: true,
         humanFeedback: returnComment,
+        ...(input.by ? { feedbackBy: input.by } : {}),
       });
       checkJoinIncomplete(run);
       await persist(parentId, run);

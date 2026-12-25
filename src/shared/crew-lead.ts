@@ -3,7 +3,7 @@
  * in code: the agent the user talks to in the project's chat. What the core,
  * the webview and the CLI share about it. Pure.
  */
-import type { CrewFolder } from "./crew.ts";
+import type { CrewAction, CrewActionHold, CrewFolder } from "./crew.ts";
 import { uniqueRepoSlugs } from "./multi-repo.ts";
 import type { AgentKind, CrewHold, Task } from "./types.ts";
 
@@ -29,6 +29,28 @@ export const LEAD_TOOLS = {
       "Prepare a task for a piece of work: an agent, or a pipeline of agents, in a checkout of its own. "
       + "The answer says whether it has started or waits for the user, and you are told when it has finished or needs something. "
       + "Name what it runs on: one of the project's pipelines, or one of its Agents.",
+  },
+  messageTask: {
+    name: "message_task",
+    description:
+      "Say something to the agent of a task: more facts or a correction while it works, or a follow-up when it has finished, which it goes on "
+      + "with in the same checkout. In a pipeline name the step, and a finished one starts again there. For work of its own prepare another task.",
+  },
+  stopTask: {
+    name: "stop_task",
+    description: "Stop a task that is at work or in line, because it goes the wrong way or is not needed any more. What it changed stays.",
+  },
+  retryTask: {
+    name: "retry_task",
+    description:
+      "Try a task again that failed, was interrupted, was stopped or could not be started, or the blocked step of its pipeline. "
+      + "Read first why it ended: when the same would happen again, change something or tell the user. One the user stopped is theirs to start.",
+  },
+  decideReview: {
+    name: "decide_review",
+    description:
+      "Decide a review of a pipeline that the user handed over to you: accept the work, or return it with a comment that says what to change. "
+      + "Read the task and look at its changes first. Leave it to the user when you are not sure, and say so.",
   },
   askUser: {
     name: "ask_question",
@@ -78,6 +100,24 @@ export const HELD_TEXT: Record<CrewHold, string> = {
   starts: "the orchestrator has started as many tasks as this project allows without a message from you",
   quota: "the account has only the quota left that this project keeps free",
 };
+
+/** The same for something it wants to do with a task (`CrewAction`). */
+export const ACTION_HELD_TEXT: Record<CrewActionHold, string> = {
+  ...HELD_TEXT,
+  outside: "the orchestrator read text from outside that you have not trusted",
+  user: "in this project you decide when an agent goes to work",
+  retries: "the orchestrator tried this task again as often as this project allows without a message from you",
+};
+
+/** What it wants to do, after "The orchestrator wants to". */
+export function actionText({ kind, title, step, decision }: Pick<CrewAction, "kind" | "title" | "step" | "decision">): string {
+  const task = `“${title}”`;
+  switch (kind) {
+    case "message": return `write to ${task}${step ? `, at its step ${step}` : ""}`;
+    case "retry": return `try ${task} again`;
+    case "review": return decision === "accept" ? `accept the work of ${task} at the review ${step}` : `return the work of ${task} from the review ${step}`;
+  }
+}
 
 /** Whether what a task writes counts as text from outside: it worked on some, or on an issue the user chose. */
 export const worksOnOutside = (task: Task): boolean => task.crewOutside ?? (task.issueUrl != null && task.crewReason == null);
@@ -211,9 +251,12 @@ export const CREW_LEAD_STATUS = {
   renewed: "This conversation has grown long. It goes on in a new session, which gets the messages until now.",
 } as const;
 
+/** What it writes into a task the orchestrator wrote to. */
+export const CREW_SENT_STATUS = "The orchestrator of the project sent this message.";
+
 /** Whether a `status` line is one of these: it is written for the user, so it is shown as it stands. */
 export const isCrewStatus = (data: string): boolean =>
-  [...Object.values(CREW_NOTE_STATUS), ...Object.values(CREW_LEAD_STATUS)].some((start) => data.startsWith(start));
+  [...Object.values(CREW_NOTE_STATUS), ...Object.values(CREW_LEAD_STATUS), CREW_SENT_STATUS].some((start) => data.startsWith(start));
 
 /** The `status` line the core writes into the chat where the orchestrator made a task. */
 export const CREW_TASK_STATUS_PREFIX = "crew-task: ";

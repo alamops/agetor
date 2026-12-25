@@ -201,6 +201,14 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
             onSave={(maxStarts) => onChange({ maxStarts })}
           />
           <LimitField
+            id="project-max-retries"
+            label="Tries of one task without a message from you"
+            says="How often the orchestrator may try a task that failed again before you write to it. After that it asks you."
+            max={CREW_LIMITS.maxStarts}
+            value={crew.maxRetries}
+            onSave={(maxRetries) => onChange({ maxRetries })}
+          />
+          <LimitField
             id="project-quota-reserve"
             label="Quota to keep free"
             unit="%"

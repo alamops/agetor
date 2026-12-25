@@ -1850,7 +1850,8 @@ function AppInner() {
           // the first (R-S2).
           const previous = pipelineGateRef.current.get(ev.taskId) ?? null;
           const fresh = newHumanGateSeqs(previous, ev.runStartedAt ?? null, ev.humanStepSeqs ?? []);
-          if (fresh.length > 0) {
+          // The orchestrator of the project decides these, and is told.
+          if (fresh.length > 0 && !ev.leadReviews) {
             const sameGeneration = previous !== null && previous.runStartedAt === (ev.runStartedAt ?? null);
             pipelineGateRef.current.set(ev.taskId, {
               runStartedAt: ev.runStartedAt ?? null,

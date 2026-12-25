@@ -3,7 +3,9 @@
 // texts from outside it read, and Stop all.
 
 import { randomUUID } from "node:crypto";
+import type { Crew, CrewAction, CrewActionHold, CrewActionInput } from "../../../shared/crew.ts";
 import type { CrewHold } from "../../../shared/types.ts";
+import { type ActionRow, toAction } from "../crews.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 /** What becomes of a task the orchestrator made. `user`: the project is set so that the user starts its tasks. */
@@ -20,6 +22,12 @@ export interface OutsideText {
 const hasOpen = ({ conn }: OpCtx, crewId: string): boolean =>
   conn.query(`SELECT 1 FROM crew_outside WHERE crew_id = ? AND trusted_at IS NULL LIMIT 1`).get(crewId) !== null;
 
+/** What keeps its orchestrator from beginning work by itself. */
+const holdOf = (crew: Crew, quotaLow: boolean): Exclude<CrewHold, "outside"> | null =>
+  crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "starts" : quotaLow ? "quota" : null;
+
+const countStart = ({ conn }: OpCtx, crewId: string): void => void conn.run(`UPDATE crews SET lead_starts = lead_starts + 1 WHERE id = ?`, [crewId]);
+
 export const crewRunOps = {
   /**
    * Whether a task that nobody started may start now by itself. The answer is
@@ -32,17 +40,70 @@ export const crewRunOps = {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
       if (!crew || crew.pausedAt !== null) return "paused";
-      const held: CrewHold | null = crew.outside.length > 0 ? "outside"
-        : crew.autonomy === "propose" ? null
-        : crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "starts"
-        : quotaLow ? "quota"
-        : null;
+      const held: CrewHold | null = crew.outside.length > 0 ? "outside" : crew.autonomy === "propose" ? null : holdOf(crew, quotaLow);
       conn.run(`UPDATE tasks SET crew_held = ? WHERE id = ? AND crew_held IS NOT ?`, [held, taskId, held]);
       if (held) return held;
       if (crew.autonomy === "propose") return "user";
-      conn.run(`UPDATE crews SET lead_starts = lead_starts + 1 WHERE id = ?`, [crewId]);
+      countStart(ctx, crewId);
       return "start";
     },
+  }),
+
+  /**
+   * Whether the orchestrator may do something with a task now. `wakes`: it
+   * begins work that is not under way, so it counts as a start. `retries`: it
+   * tries what failed or was stopped again.
+   */
+  "crew.decideAction": defineOp({
+    tx: true,
+    run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | CrewActionHold => {
+      const { conn, modules } = ctx;
+      const crew = modules.crews.get(crewId);
+      if (!crew || crew.pausedAt !== null) return "paused";
+      if (crew.outside.length > 0) return "outside";
+      if (!wakes) return "go";
+      if (crew.autonomy === "propose") return "user";
+      const tried = conn.query<{ n: number }, [string]>(`SELECT crew_retries AS n FROM tasks WHERE id = ?`).get(taskId)?.n ?? 0;
+      if (retries && crew.maxRetries !== null && tried >= crew.maxRetries) return "retries";
+      const held = holdOf(crew, quotaLow);
+      if (held) return held;
+      countStart(ctx, crewId);
+      if (retries) conn.run(`UPDATE tasks SET crew_retries = crew_retries + 1 WHERE id = ?`, [taskId]);
+      return "go";
+    },
+  }),
+
+  /** Keep an action until the user decides. A newer one of its kind for the same task takes its place. */
+  "crew.holdAction": defineOp({
+    tx: true,
+    run: ({ conn }, crewId: string, a: CrewActionInput, held: CrewActionHold): void => {
+      const now = Date.now();
+      conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = ? AND closed_at IS NULL`, [now, a.taskId, a.kind]);
+      conn.run(`INSERT INTO crew_actions (id, crew_id, task_id, kind, args, held, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, [
+        randomUUID(), crewId, a.taskId, a.kind, JSON.stringify({ text: a.text, step: a.step, decision: a.decision, next: a.next, seq: a.seq }), held, now,
+      ]);
+    },
+  }),
+
+  /** Take an action out of the waiting ones. Null when somebody did before, so it is never done twice. */
+  "crew.closeAction": defineOp({
+    tx: true,
+    run: ({ conn }, crewId: string, id: string): CrewAction | null => {
+      const row = conn
+        .query<ActionRow, [string, string]>(
+          `SELECT a.id, a.task_id, a.kind, a.args, a.held, a.created_at, t.title FROM crew_actions a JOIN tasks t ON t.id = a.task_id
+            WHERE a.id = ? AND a.crew_id = ? AND a.closed_at IS NULL`,
+        )
+        .get(id, crewId);
+      if (row) conn.run(`UPDATE crew_actions SET closed_at = ? WHERE id = ?`, [Date.now(), id]);
+      return row ? toAction(row) : null;
+    },
+  }),
+
+  /** What a task writes from now on counts as text from outside: it was sent words that came out of some. */
+  "crew.workedOnOutside": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string): void => void conn.run(`UPDATE tasks SET crew_outside = 1 WHERE id = ? AND crew_outside IS NOT 1`, [taskId]),
   }),
 
   /** Tasks the orchestrator made that nobody started and that one of `holds` keeps, oldest first. */
@@ -107,12 +168,14 @@ export const crewRunOps = {
    *  an agent could have written it. Answers whether something changed. */
   "crew.userWrote": defineOp({
     tx: true,
-    run: ({ conn }, crewId: string, inApp: boolean): boolean =>
-      conn.run(
+    run: ({ conn }, crewId: string, inApp: boolean): boolean => {
+      if (inApp) conn.run(`UPDATE tasks SET crew_retries = 0 WHERE crew_id = ? AND crew_retries > 0`, [crewId]);
+      return conn.run(
         `UPDATE crews SET paused_at = NULL, lead_starts = CASE WHEN ? THEN 0 ELSE lead_starts END
           WHERE id = ? AND (paused_at IS NOT NULL OR (? AND lead_starts > 0))`,
         [inApp ? 1 : 0, crewId, inApp ? 1 : 0],
-      ).changes > 0,
+      ).changes > 0;
+    },
   }),
 
   /** Stop all: nothing starts by itself until the user writes. An orchestrator that is off has nothing to pause. */

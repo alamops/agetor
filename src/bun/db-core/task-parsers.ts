@@ -527,7 +527,8 @@ export const sanitizeJoinArrival = (raw: unknown): PipelineJoinArrival | null =>
     fromStepId,
     seq,
     handoff: sanitizeStoredHandoff((raw as Record<string, unknown>).handoff),
-    ...(comment !== null ? { comment } : {}),
+    // Anything but the user: only their own words count as theirs.
+    ...(comment !== null ? { comment, ...(raw.commentBy ? { commentBy: "orchestrator" as const } : {}) } : {}),
     ...(raw.carried === true ? { carried: true as const } : {}),
   };
 };
@@ -572,7 +573,7 @@ export const sanitizeBlockPending = (raw: unknown): PipelinePendingLaunch | null
     arrivals,
     ...(returnToStepId !== undefined ? { returnToStepId } : {}),
     ...(rec.returned === true ? { returned: true } : {}),
-    ...(humanFeedback !== undefined ? { humanFeedback } : {}),
+    ...(humanFeedback !== undefined ? { humanFeedback, ...(rec.feedbackBy ? { feedbackBy: "orchestrator" as const } : {}) } : {}),
     ...(sendBack ? { sendBack } : {}),
   };
 };
@@ -614,7 +615,7 @@ export const sanitizeHumanDecision = (raw: unknown): PipelineStepRecord["human"]
     : null;
   const mode = rec.mode === "fresh" || rec.mode === "resume" ? rec.mode : undefined;
   const returnToStepId = typeof rec.returnToStepId === "string" && rec.returnToStepId.length > 0 ? rec.returnToStepId : null;
-  return { decision, comment, ...(mode ? { mode } : {}), returnToStepId };
+  return { decision, comment, ...(rec.by ? { by: "orchestrator" as const } : {}), ...(mode ? { mode } : {}), returnToStepId };
 };
 
 /** {@link PipelineStepRecord.responseKind}'s value set — see {@link

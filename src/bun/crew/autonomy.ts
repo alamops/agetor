@@ -1,12 +1,13 @@
 /**
  * How far the orchestrator of a project goes by itself
  * (docs/architecture/crew-lead.md#starting-tasks): whether what it made starts
- * now, the texts from outside it read, and Stop all.
+ * now, the texts from outside it read, and Stop all. What it does with a task
+ * that exists is in `actions.ts`.
  */
 import { createHash } from "node:crypto";
 import type { Crew } from "../../shared/crew.ts";
 import { quotaWithinReserve } from "../../shared/harness-limits.ts";
-import type { CrewHold, Task } from "../../shared/types.ts";
+import type { Task } from "../../shared/types.ts";
 import { agentProfiles, crews, harnessUsage, op, pipelines, tasks } from "../db-async.ts";
 import type { OutsideText, StartVerdict } from "../db-core/ops/crew-run-ops.ts";
 import { announceCrew, cancelLiveRunOfTask } from "../orchestrator.ts";
@@ -25,7 +26,8 @@ async function harnessesOf(task: Task): Promise<string[]> {
   return [...new Set(profiles.flatMap((p) => p?.harness ?? []))];
 }
 
-async function quotaLow(crew: Crew, task: Task): Promise<boolean> {
+/** Whether an account this task runs on has only the quota left that the project keeps free. */
+export async function quotaLow(crew: Crew, task: Task): Promise<boolean> {
   if (crew.quotaReserve === null) return false;
   const quotas = await Promise.all((await harnessesOf(task)).map((id) => harnessUsage.get(id)));
   return quotas.some((q) => quotaWithinReserve(q, crew.quotaReserve!, Date.now()));
@@ -39,25 +41,9 @@ export async function startByItself(crew: Crew, task: Task): Promise<{ verdict: 
   return verdict === "start" ? { started: startOrQueue(task.id) } : { verdict };
 }
 
-/** Something changed that held tasks back: start the ones it no longer holds. */
-function release(crewId: string, holds: CrewHold[]): Promise<void> {
-  return withStartLock(crewId, async () => {
-    for (const id of await op("crew.heldTasks", [crewId, holds])) {
-      const [crew, task] = [await crews.get(crewId), await tasks.get(id)];
-      if (!crew || !task) continue;
-      const result = await startByItself(crew, task);
-      // The row keeps the error, and the orchestrator is told.
-      if ("started" in result) result.started.catch((err) => console.warn(`[agetor] starting task ${id} failed:`, err));
-    }
-  });
-}
-
-/** The user set other limits, or another way to start tasks. */
-export const limitsChanged = (crewId: string): Promise<void> => release(crewId, ["starts", "quota"]);
-
 /** Said to the orchestrator with a text the user has not trusted. */
 export const OUTSIDE_WAITS =
-  "This counts as text from outside. Until the user trusts it, with the button in this chat, every task you start waits for their OK and you can't write notes. "
+  "This counts as text from outside. Until the user trusts it, with the button in this chat, every task you start waits for their OK, as does what you send to a task, and you can't write notes. "
   + "Prepare what is needed anyway, and say what waits.";
 
 /** What a task writes, as a text from outside. The user is asked about it once, not for every answer. */
@@ -69,14 +55,6 @@ export async function noteOutside(crewId: string, texts: (Omit<OutsideText, "dig
   const open = await op("crew.readOutside", [crewId, texts.map(({ text, ...t }) => ({ ...t, digest: createHash("sha256").update(text).digest("hex").slice(0, 32) }))]);
   if (open) void announceCrew(crewId);
   return open;
-}
-
-/** The user trusts what was read. With nothing else waiting for that, what it held starts. False: nothing with these ids. */
-export async function trustOutside(crewId: string, ids: string[]): Promise<boolean> {
-  const { trusted, open } = await op("crew.trust", [crewId, ids]);
-  if (trusted > 0) await announceCrew(crewId);
-  if (trusted > 0 && !open) await release(crewId, ["outside"]);
-  return trusted > 0;
 }
 
 /**

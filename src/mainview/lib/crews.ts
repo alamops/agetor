@@ -59,6 +59,7 @@ export const createCrew = async (input: CrewInput): Promise<Crew> => put(await a
 export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => put(await api.updateCrew(id, patch));
 
 export const trustOutside = async (id: string, ids: string[]): Promise<Crew> => put(await api.trustCrewOutside(id, ids));
+export const decideAction = async (id: string, actionId: string, allow: boolean): Promise<Crew> => put(await api.decideCrewAction(id, actionId, allow));
 
 export async function deleteCrew(id: string): Promise<void> {
   await api.deleteCrew(id);

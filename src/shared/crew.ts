@@ -6,6 +6,7 @@
  * all import it.
  */
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "./agent-profile.ts";
+import type { CrewHold } from "./types.ts";
 
 export const CREW_LIMITS = {
   name: 80,
@@ -39,6 +40,8 @@ export interface CrewPipeline {
   pipelineId: string;
   /** What it's for in this project; null: the pipeline's own text. */
   purpose: string | null;
+  /** Its orchestrator may accept and return the human steps. Only the app may hand that over. */
+  leadReviews: boolean;
 }
 
 export interface CrewAgent {
@@ -71,6 +74,34 @@ export interface CrewOutside {
   /** The task that wrote it; null for a text on a Git host. */
   taskId: string | null;
 }
+
+/** Why an action of its orchestrator waits: as a start does, or the user starts everything here, or it tried this task often enough. */
+export type CrewActionHold = CrewHold | "user" | "retries";
+
+export const CREW_ACTION_KINDS = ["message", "retry", "review"] as const;
+export type CrewActionKind = (typeof CREW_ACTION_KINDS)[number];
+
+/** Something its orchestrator wants to do with a task, and may not without the user (crew-lead.md, "Managing tasks"). */
+export interface CrewAction {
+  id: string;
+  taskId: string;
+  kind: CrewActionKind;
+  /** The task's title. */
+  title: string;
+  /** What it would send: the message, or the comment of its decision. */
+  text: string;
+  /** The step of a pipeline it is for. */
+  step: string | null;
+  /** Only for `review`: the decision, the steps an accepted one goes on with, and which round of the step it is about. */
+  decision: "accept" | "return" | null;
+  next: string[];
+  seq: number | null;
+  held: CrewActionHold;
+  createdAt: number;
+}
+
+/** What it asked for, before anything is known about whether it may. */
+export type CrewActionInput = Pick<CrewAction, "taskId" | "kind" | "text" | "step" | "decision" | "next" | "seq">;
 
 /** Which harness leads a project, with which model and effort. */
 export interface CrewLeadPick {
@@ -106,6 +137,10 @@ export interface Crew {
   pausedAt: number | null;
   /** While there is one, what its orchestrator starts waits for the user. Oldest first. */
   outside: CrewOutside[];
+  /** How often its orchestrator may try one task again before the user writes; null: no limit. */
+  maxRetries: number | null;
+  /** What waits for the user's OK. Oldest first. */
+  actions: CrewAction[];
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -117,7 +152,7 @@ export interface CrewInput {
   instructions?: string;
   folders?: { path: string; base?: string | null }[];
   skills?: string[];
-  pipelines?: { pipelineId: string; purpose?: string | null }[];
+  pipelines?: { pipelineId: string; purpose?: string | null; leadReviews?: boolean }[];
   agents?: { profileId: string; purpose?: string | null }[];
   /** Only the app may set it. */
   maxParallel?: number | null;
@@ -125,8 +160,9 @@ export interface CrewInput {
   leadOff?: boolean;
   /** Left out for a new project: `run`. Only the app may go from `propose` to `run`. */
   autonomy?: CrewAutonomy;
-  /** Only the app may set these two. */
+  /** Only the app may set these three. */
   maxStarts?: number | null;
+  maxRetries?: number | null;
   quotaReserve?: number | null;
 }
 
@@ -147,6 +183,7 @@ export interface ParsedCrewPatch {
   leadOff?: boolean;
   autonomy?: CrewAutonomy;
   maxStarts?: number | null;
+  maxRetries?: number | null;
   quotaReserve?: number | null;
   archived?: boolean;
 }
@@ -156,7 +193,11 @@ export const NEW_PROJECT_LEAD_PREF = "newProjectOrchestrator";
 
 /** Whether a body sets a limit, which only the app may. */
 export const setsCrewLimit = (patch: ParsedCrewPatch): boolean =>
-  patch.maxParallel !== undefined || patch.maxStarts !== undefined || patch.quotaReserve !== undefined;
+  patch.maxParallel !== undefined || patch.maxStarts !== undefined || patch.maxRetries !== undefined || patch.quotaReserve !== undefined;
+
+/** Whether a body hands the reviews of a pipeline to the orchestrator, which only the app may. */
+export const handsOverReviews = (patch: ParsedCrewPatch, before: Pick<Crew, "pipelines"> | null): boolean =>
+  (patch.pipelines ?? []).some((p) => p.leadReviews && !before?.pipelines.some((b) => b.pipelineId === p.pipelineId && b.leadReviews));
 
 /** Nobody can talk to its orchestrator now, and it is told nothing. What was said, asked and owed is kept. */
 export const leadRests = (crew: Pick<Crew, "archivedAt" | "leadOff">): boolean => crew.archivedAt !== null || crew.leadOff;
@@ -260,7 +301,8 @@ function parsePipeline(raw: unknown): Parsed<CrewPipeline> {
   if (!entry || typeof entry.pipelineId !== "string" || !entry.pipelineId) return { error: "each pipeline must be an object with a pipelineId" };
   const purpose = parsePurpose(entry.purpose, "pipeline purpose");
   if ("error" in purpose) return purpose;
-  return { value: { pipelineId: entry.pipelineId, purpose: purpose.value } };
+  if (entry.leadReviews !== undefined && typeof entry.leadReviews !== "boolean") return { error: "leadReviews must be true or false" };
+  return { value: { pipelineId: entry.pipelineId, purpose: purpose.value, leadReviews: entry.leadReviews === true } };
 }
 
 function parseAgent(raw: unknown): Parsed<CrewAgent> {
@@ -319,6 +361,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("leadOff", parseFlag("leadOff")) ??
     take("autonomy", parseAutonomy) ??
     take("maxStarts", parseLimit("maxStarts", CREW_LIMITS.maxStarts)) ??
+    take("maxRetries", parseLimit("maxRetries", CREW_LIMITS.maxStarts)) ??
     take("quotaReserve", parseLimit("quotaReserve", 99)) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };

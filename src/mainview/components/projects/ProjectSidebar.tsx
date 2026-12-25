@@ -32,7 +32,7 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
   const archived = crews.filter((c) => c.archivedAt !== null);
   const [showArchived, setShowArchived] = useState(false);
   const row = (c: Crew) => (
-    <ProjectRow key={c.id} name={c.name} icon={FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} onClick={() => onSelect(c.id)} />
+    <ProjectRow key={c.id} name={c.name} icon={FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} waits={c.actions.length > 0} onClick={() => onSelect(c.id)} />
   );
   const toggle = () => {
     writeCollapsed(PROJECTS_PANEL_COLLAPSED_KEY, !collapsed);
@@ -85,11 +85,13 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
 const ROW =
   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-function ProjectRow({ name, icon: Icon, selected, activity, onClick }: {
+function ProjectRow({ name, icon: Icon, selected, activity, waits = false, onClick }: {
   name: string;
   icon: typeof FolderKanban;
   selected: boolean;
   activity: CrewActivity | undefined;
+  /** Its orchestrator asks for an OK. */
+  waits?: boolean;
   onClick: () => void;
 }) {
   return (
@@ -97,7 +99,7 @@ function ProjectRow({ name, icon: Icon, selected, activity, onClick }: {
       <button type="button" data-testid="project-row" aria-current={selected ? "page" : undefined} title={name} onClick={onClick} className={cn(ROW, selected && "bg-accent font-medium")}>
         <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 flex-1 truncate">{name}</span>
-        {activity?.attention ? (
+        {waits || activity?.attention ? (
           <span role="img" aria-label="Waits for you" title="Something in it waits for you" className="size-2 shrink-0 rounded-full bg-warning" />
         ) : activity?.reply && (
           <span role="img" aria-label="New reply" title="The orchestrator wrote to you" className="size-2 shrink-0 rounded-full bg-info" />

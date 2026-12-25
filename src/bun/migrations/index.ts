@@ -153,6 +153,7 @@ import m113 from "./113_crew_notes.sql" with { type: "text" };
 import m114 from "./114_crew_lead_next.sql" with { type: "text" };
 import m115 from "./115_crew_lead_off.sql" with { type: "text" };
 import m116 from "./116_crew_run.sql" with { type: "text" };
+import m117 from "./117_crew_actions.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -290,4 +291,5 @@ export const migrations: Migration[] = [
   { id: "114_crew_lead_next", sql: m114 },
   { id: "115_crew_lead_off", sql: m115 },
   { id: "116_crew_run", sql: m116 },
+  { id: "117_crew_actions", sql: m117 },
 ];

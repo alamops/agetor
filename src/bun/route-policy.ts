@@ -458,6 +458,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/crews/:id/stop": { POST: CLI },
   // An OK for text from outside is given in the app alone: an agent can run the command line.
   "/crews/:id/trust": { POST: APP },
+  "/crews/:id/actions/:actionId": { POST: APP },
   "/crews/:id/messages": { POST: CLI },
   "/bundle/export": { POST: CLI },
   "/bundle/export/save": { POST: APP },

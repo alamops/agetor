@@ -27,10 +27,11 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `maxParallel` | How many of its tasks may run at once. Null, the default, is no limit. Only the app may set it |
 | `autonomy` | `run` or `propose`: whether the tasks its orchestrator makes start by themselves ([crew-lead.md](crew-lead.md#starting-tasks)). `run` for a new project |
 | `maxStarts` | How many tasks the orchestrator may start before the user writes again. Null, the default, is no limit. Only the app may set it |
+| `maxRetries` | How often the orchestrator may try one task again before the user writes. Null, the default, is no limit. Only the app may set it |
 | `quotaReserve` | Percent of an account's quota the orchestrator leaves alone, 1 to 99. Null, the default, is none. Only the app may set it |
-| `leadStarts`, `pausedAt`, `outside` | Read only: how many it has started, since when it rests after Stop all, and the texts from outside that wait for the user's trust |
+| `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
-| `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null |
+| `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null. A pipeline also has `leadReviews`: the orchestrator decides its human steps in this project ([crew-lead.md](crew-lead.md#reviews)). Only the app may turn it on |
 
 Each list holds at most 50 entries, in the user's order. An entry that is there twice is refused, because the two could carry different texts.
 
@@ -98,7 +99,7 @@ The board of 1.x (`ProjectBoard`) is the middle of the screen in two cases: a pr
 ### The parts
 
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
-- **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out.
+- **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out. A pipeline with human steps has a switch that hands them to the orchestrator.
 - **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none. The form closes when the task is sent, and keeps what was in it when it is closed before that.
 - **A task from a Git dialog** (an issue, a pull request) goes to a project that has its folders, the open one first, else to Earlier tasks (`crewForFolders`). An imported session goes to Earlier tasks.
 - **A waiting task** shows its place in line, and **Stop waiting** in the place of Run, on the card, in its menu and in the task panel. A queued start that failed says so on the card and in the panel.
@@ -115,7 +116,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, and `POST /crews/:id/trust` for the app only. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, and `POST /crews/:id/trust` and `POST /crews/:id/actions/:actionId` for the app only. No phone may call them.
 
 | Answer | When |
 |---|---|

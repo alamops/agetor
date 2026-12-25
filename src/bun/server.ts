@@ -355,12 +355,13 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit } from "../shared/crew.ts";
+import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
-import { limitsChanged, stopEverything, trustOutside } from "./crew/autonomy.ts";
+import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
+import { stopEverything } from "./crew/autonomy.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
@@ -6344,7 +6345,7 @@ export function startApiServer(
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
           // Only the app sets a limit: an agent could otherwise lift it for itself.
-          if (setsCrewLimit(input.value) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(input.value) || handsOverReviews(input.value, null)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const leadOff = input.value.leadOff ?? (await preferences.get(NEW_PROJECT_LEAD_PREF)) === "off";
           const result = await op("crew.create", [{ ...input.value, leadOff }]);
           if (result.ok) void announceCrew(result.crew.id);
@@ -6364,7 +6365,7 @@ export function startApiServer(
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
           const before = await crews.get(req.params.id);
           const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
-          if ((setsCrewLimit(patch.value) || letsRun) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(patch.value) || letsRun || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
@@ -6424,6 +6425,18 @@ export function startApiServer(
             return json({ error: "ids must be a list of ids" }, { status: 400, headers: corsHeaders(req) });
           }
           if (!(await trustOutside(req.params.id, ids))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
+        }),
+      },
+
+      // The user's answer to something its orchestrator wants to do with a task (docs/architecture/crew-lead.md). Only in the app.
+      "/crews/:id/actions/:actionId": {
+        POST: authed(async (req) => {
+          const allow = ((await req.json().catch(() => null)) as { allow?: unknown } | null)?.allow;
+          if (typeof allow !== "boolean") return json({ error: "allow must be true or false" }, { status: 400, headers: corsHeaders(req) });
+          server.timeout(req, 0);
+          const done = await decideAction(req.params.id, req.params.actionId, allow);
+          if ("error" in done) return json({ error: done.error }, { status: done.status, headers: corsHeaders(req) });
           return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
         }),
       },

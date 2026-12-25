@@ -1225,6 +1225,8 @@ export interface PipelineJoinArrival {
    *  folded into {@link handoff} (which is agent output and fenced as
    *  untrusted). Absent/null when the human accepted without a comment. */
   comment?: string | null;
+  /** Set when `comment` is from the orchestrator of the project: another agent, whose words are not the user's. */
+  commentBy?: "orchestrator";
   /** Copied from the finished round when the run was sent back to a step (see
    *  {@link PipelineSendBack}): this source will not run again. A join that
    *  holds nothing else was never reached, so it is not incomplete. */
@@ -1269,6 +1271,8 @@ export interface PipelinePendingLaunch {
   /** Return only: the owner's comment, rendered as trusted
    *  `## Human review feedback`. */
   humanFeedback?: string | null;
+  /** Set when `humanFeedback` is from the orchestrator of the project. */
+  feedbackBy?: "orchestrator";
   /** Set when a finished run was sent back to this step. */
   sendBack?: PipelineSendBack;
 }
@@ -1393,6 +1397,8 @@ export interface PipelineStepReminder {
 export interface PipelineHumanDecision {
   decision: "accept" | "return";
   comment: string | null;
+  /** Set when the orchestrator of the project decided, and not the user. */
+  by?: "orchestrator";
   /** `return` only. */
   mode?: "fresh" | "resume";
   /** `return` only: the step re-run (the gate's sole incoming source, or
@@ -7230,6 +7236,8 @@ export type GlobalEvent =
        *  additive (absent on an event from an older core, and on a run with
        *  no human steps). */
       humanStepSeqs?: number[];
+      /** The orchestrator of the project decides these gates, so the user isn't alerted. */
+      leadReviews?: true;
       /** The run's `startedAt` (null before the first run) — a Restart
        *  starts a new generation, so its gates notify afresh. Optional/
        *  additive. */

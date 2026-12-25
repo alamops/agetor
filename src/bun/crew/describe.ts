@@ -2,12 +2,14 @@
  * How a project's tasks are put into words for its orchestrator: for the
  * answers of its tools (`lead-tools.ts`) and the news it is sent (`news.ts`).
  */
+import type { Crew } from "../../shared/crew.ts";
 import { isPrepared } from "../../shared/crew-lead.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { inlineText } from "../../shared/pipeline.ts";
 import { COLUMNS, type Task } from "../../shared/types.ts";
 import { runs, tasks } from "../db-async.ts";
 import { type AnyRequest, listPendingForTask } from "../interactions.ts";
+import { isTaskRunLive } from "../orchestrator.ts";
 import { getTaskDiff } from "../worktree.ts";
 
 /** Caps on what one `read_task` quotes, in characters and entries. */
@@ -36,12 +38,27 @@ export function describeRequest(req: AnyRequest): string {
   }
 }
 
+/** Whether the orchestrator decides the reviews of this task: the user handed over those of its pipeline. */
+export const decidesReviews = (crew: Pick<Crew, "pipelines">, task: Task): boolean =>
+  crew.pipelines.some((p) => p.pipelineId === task.pipelineId && p.leadReviews);
+
+/** Whether there is something to try again: a run or a start that went wrong or was stopped, or a pipeline that is blocked or was stopped. */
+export async function canTryAgain(task: Task): Promise<boolean> {
+  if (task.archivedAt != null || isPrepared(task) || task.crewQueuedAt != null) return false;
+  const pipeline = task.pipelineRun;
+  if (pipeline?.startedAt) return pipeline.status === "blocked" || pipeline.status === "cancelled";
+  if (await isTaskRunLive(task.id)) return false;
+  if (task.crewStartError) return true;
+  const last = await runs.latestForTask(task.id);
+  return last !== null && last.status !== "running" && last.status !== "succeeded";
+}
+
 /** Why a task doesn't move, in one line; null when nothing holds it. */
-export function waitsFor(task: Task): string | null {
+export function waitsFor(task: Task, crew: Pick<Crew, "pipelines">): string | null {
   if (task.archivedAt != null) return null;
   if (isPrepared(task)) return "the user to start it";
   if (askers(task).some((id) => listPendingForTask(id).length > 0)) return "an answer from the user";
-  if ((task.pipelineRun?.humanSteps ?? []).length > 0) return "the user's decision at a step of its pipeline";
+  if ((task.pipelineRun?.humanSteps ?? []).length > 0) return `${decidesReviews(crew, task) ? "your" : "the user's"} decision at a review of its pipeline`;
   if ((task.pipelineRun?.blocked ?? []).length > 0) return "its pipeline, which is blocked";
   if (task.crewQueuedAt != null) return "a free place, the project limits how many tasks run at once";
   if (task.crewStartError) return "a new start, the last one failed";
@@ -59,8 +76,8 @@ function branchLines(task: Task, nonce: string): string[] {
 }
 
 /** What stands above the fence for one task, in the list and in full. */
-export function headLines(task: Task, nonce: string): string[] {
-  const waiting = waitsFor(task);
+export function headLines(task: Task, crew: Pick<Crew, "pipelines">, nonce: string): string[] {
+  const waiting = waitsFor(task, crew);
   return [
     `### ${inlineText(task.title, nonce)}`,
     `id: ${task.id}`,
@@ -103,10 +120,10 @@ export function pipelineSteps(task: Task): Record<string, unknown> | null {
             ...(h.handoff.openQuestions.length > 0 ? { openQuestions: h.handoff.openQuestions } : {}),
           }
         : {}),
-      ...(h.human?.comment ? { commentOfTheUser: clip(h.human.comment, STEP_CHARS) } : {}),
+      ...(h.human?.comment ? { [h.human.by ? "yourComment" : "commentOfTheUser"]: clip(h.human.comment, STEP_CHARS) } : {}),
     })),
     workingOn: run.active.map((a) => name(a.stepId)),
-    waitsForTheUserAt: (run.humanSteps ?? []).map((h) => name(h.stepId)),
+    waitsForReviewAt: (run.humanSteps ?? []).map((h) => name(h.stepId)),
     blocked: run.blocked.map((b) => ({ ...(b.stepId ? { step: name(b.stepId) } : {}), message: clip(b.message, STEP_CHARS) })),
   };
 }

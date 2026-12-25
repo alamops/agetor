@@ -5,6 +5,7 @@ import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, Dial
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { Notice } from "@/components/ui/notice";
 import { Picker, type PickerItem } from "@/components/ui/picker";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { agentStops, pipelineStops } from "@/lib/crews";
 import { CREW_LIMITS } from "../../../shared/crew.ts";
@@ -26,18 +27,20 @@ interface Props {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   onClose: () => void;
-  onSave: (id: string, purpose: string | null) => void;
+  /** The project's orchestrator decides the human steps of this pipeline. */
+  leadReviews: boolean;
+  onSave: (id: string, purpose: string | null, leadReviews: boolean) => void;
 }
 
 const names = (list: string[]): string => list.join(", ");
 
 /** What would make a task stop until a person acts. */
-function Stops({ item, profiles, harnesses, agentStatuses }: { item: Pipeline | AgentProfile } & Pick<Props, "profiles" | "harnesses" | "agentStatuses">) {
+function Stops({ item, leadReviews, profiles, harnesses, agentStatuses }: { item: Pipeline | AgentProfile; leadReviews: boolean } & Pick<Props, "profiles" | "harnesses" | "agentStatuses">) {
   const signedOut = new Set(agentStatuses.filter((s) => s.loggedIn === false).map((s) => s.harnessId));
   const lines: string[] = [];
   if ("graph" in item) {
     const stops = pipelineStops(item, profiles, harnesses, signedOut);
-    if (stops.human.length > 0) lines.push(`You review: ${names(stops.human)}`);
+    if (stops.human.length > 0 && !leadReviews) lines.push(`You review: ${names(stops.human)}`);
     if (stops.asks.length > 0) lines.push(`Asks before each action: ${names(stops.asks)}`);
     if (stops.cannotRun.length > 0) lines.push(`Can't run until you fix its Agent or account: ${names(stops.cannotRun)}`);
   } else {
@@ -59,14 +62,16 @@ function Stops({ item, profiles, harnesses, agentStatuses }: { item: Pipeline | 
  * The text starts as its own. Left as it is, the project keeps following it;
  * changed, this project has its own.
  */
-export function AttachDialog({ kind, id, purpose, pipelines, profiles, selectable, harnesses, agentStatuses, onClose, onSave }: Props) {
+export function AttachDialog({ kind, id, purpose, pipelines, profiles, selectable, harnesses, agentStatuses, leadReviews: reviewsBefore, onClose, onSave }: Props) {
   const uid = useId();
   const [chosen, setChosen] = useState(id);
   const [text, setText] = useState<string | null>(purpose);
+  const [leadReviews, setLeadReviews] = useState(reviewsBefore);
   const noun = kind === "pipeline" ? "pipeline" : "Agent";
   const all: readonly (Pipeline | AgentProfile)[] = kind === "pipeline" ? pipelines : profiles;
   const item = all.find((x) => x.id === chosen) ?? null;
   const own = item?.purpose ?? "";
+  const reviews = item && "graph" in item ? item.graph.steps.filter((s) => s.type === "human").map((s) => s.name) : [];
   const choices: PickerItem[] = (kind === "pipeline" ? pipelines : selectable).map((x) => ({
     value: x.id,
     label: x.name,
@@ -76,7 +81,7 @@ export function AttachDialog({ kind, id, purpose, pipelines, profiles, selectabl
   const save = () => {
     if (!item) return;
     const trimmed = (text ?? own).trim();
-    onSave(item.id, trimmed === "" || trimmed === own.trim() ? null : trimmed);
+    onSave(item.id, trimmed === "" || trimmed === own.trim() ? null : trimmed, leadReviews && reviews.length > 0);
   };
   return (
     <Dialog open onClose={onClose} labelledBy={`${uid}-title`} closeOnBackdrop={false} className="flex max-h-[calc(100vh-2rem)] w-[36rem] max-w-[92vw] flex-col p-0">
@@ -105,6 +110,7 @@ export function AttachDialog({ kind, id, purpose, pipelines, profiles, selectabl
               onChange={(next) => {
                 setChosen(next);
                 setText(null);
+                setLeadReviews(false);
               }}
             />
           </Field>
@@ -132,7 +138,24 @@ export function AttachDialog({ kind, id, purpose, pipelines, profiles, selectabl
               />
               <FieldDescription>Say when to use it and when not to. A change here is for this project only.</FieldDescription>
             </Field>
-            <Stops item={item} profiles={profiles} harnesses={harnesses} agentStatuses={agentStatuses} />
+            {reviews.length > 0 && (
+              <div className="flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p id={`${uid}-reviews`} className="text-sm">The orchestrator decides the reviews</p>
+                  <p id={`${uid}-reviews-says`} className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+                    It accepts or returns the work at {names(reviews)} instead of you, in tasks of this project. You can still decide first.
+                  </p>
+                </div>
+                <Switch
+                  checked={leadReviews}
+                  onCheckedChange={setLeadReviews}
+                  aria-labelledby={`${uid}-reviews`}
+                  aria-describedby={`${uid}-reviews-says`}
+                  data-testid="attach-lead-reviews"
+                />
+              </div>
+            )}
+            <Stops item={item} leadReviews={leadReviews} profiles={profiles} harnesses={harnesses} agentStatuses={agentStatuses} />
           </>
         )}
       </DialogBody>
