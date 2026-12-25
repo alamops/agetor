@@ -25,6 +25,7 @@ describe("isImeKey (R7-S4)", () => {
 const NOT_A_TEXT_FIELD: Record<string, string> = {
   "components/kanban/TaskCard.tsx": "a task card's Enter opens it; a card is not a text target",
   "lib/board-keyboard.ts": "a board card's Enter opens it; a card is not a text target",
+  "lib/browser-input.ts": "a key on its way to a page; PageView, which reads the field, asks isImeKey first",
   "lib/submit-shortcut.ts": "the Cmd/Ctrl+Enter chord of a launch form, never typed by an input method",
   "components/pipelines/PipelineEditor.tsx": "a canvas node",
   "components/pipelines/PipelineRunView.tsx": "a canvas node",

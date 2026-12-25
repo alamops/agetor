@@ -5,10 +5,16 @@ import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/compo
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ResizeHandle } from "@/components/ui/resize-handle";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
+import { BrowserButton } from "@/components/browser/BrowserButton";
+import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
 import { deleteCrew, useCrewEditor } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
+import { CHAT_BESIDE_BROWSER, readChatWidth, writeChatWidth } from "@/lib/panel-width";
 import { cn } from "@/lib/utils";
+import type { BrowserOwner } from "../../../shared/browser.ts";
 import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
@@ -52,15 +58,25 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   }, [shownLead, onChatShown]);
   const asks = (lead?.pendingInteractionCount ?? 0) > 0;
   const { value, change, saving, error } = useCrewEditor(crew);
-  return (
-    <section aria-label={crew.name} className="flex min-h-0 min-w-0 flex-1 flex-col">
+  const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
+  const browserOpen = useBrowserOpen(browserOwner);
+  const [chatWidth, setChatWidth] = useState(readChatWidth);
+  const main = (
+    <section
+      aria-label={crew.name}
+      style={browserOpen ? { flexBasis: chatWidth } : undefined}
+      className={cn("relative flex min-h-0 flex-col", browserOpen ? "min-w-80 shrink grow-0 border-r border-border/60" : "min-w-0 flex-1")}
+    >
       <header className="shrink-0 border-b border-border/60 px-5 pt-4">
         <div className="flex items-baseline justify-between gap-3">
           <h1 className="min-w-0 truncate text-base font-semibold" title={crew.name}>
             {crew.name}
             {crew.archivedAt !== null && <span className="ml-2 text-xs font-normal text-muted-foreground">Archived</span>}
           </h1>
-          <span role="status" className="shrink-0 text-xs text-muted-foreground">{saving ? "Saving…" : ""}</span>
+          <span className="flex shrink-0 items-center gap-2">
+            <span role="status" className="text-xs text-muted-foreground">{saving ? "Saving…" : ""}</span>
+            <BrowserButton owner={browserOwner} className="size-7" />
+          </span>
         </div>
         <Tabs<Tab>
           id={tabsId}
@@ -100,7 +116,32 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
         </div>
       </TabPanel>
       )}
+      {browserOpen && (
+        <ResizeHandle
+          label="Resize the conversation"
+          testId="project-browser-resize"
+          value={chatWidth}
+          min={CHAT_BESIDE_BROWSER.min}
+          max={CHAT_BESIDE_BROWSER.max}
+          onChange={setChatWidth}
+          onCommit={writeChatWidth}
+          onReset={() => {
+            setChatWidth(CHAT_BESIDE_BROWSER.fallback);
+            writeChatWidth(CHAT_BESIDE_BROWSER.fallback);
+          }}
+        />
+      )}
     </section>
+  );
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1">
+      {main}
+      {browserOpen && (
+        <div className="flex min-w-80 flex-1">
+          <BrowserPanel owner={browserOwner} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
+        </div>
+      )}
+    </div>
   );
 }
 

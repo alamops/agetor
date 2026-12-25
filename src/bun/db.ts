@@ -88,6 +88,7 @@ export const savedPrompts = modules.savedPrompts;
 export const agentProfiles = modules.agentProfiles;
 export const pipelines = modules.pipelines;
 export const crews = modules.crews;
+export const browser = modules.browser;
 export const runs = modules.runs;
 export const subagents = modules.subagents;
 export const opencodeStoppedChildren = modules.opencodeStoppedChildren;

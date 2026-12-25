@@ -361,6 +361,7 @@ import {
   type ClaudeTrustGrant,
 } from "./claude-trust.ts";
 import { killTerminalsForTask } from "./terminals.ts";
+import { closeBrowserOf } from "./browser/tabs.ts";
 import type {
   AgentProfile,
   AgentProfileSnapshot,
@@ -14616,6 +14617,7 @@ function enqueueArchiveTeardown(
     // next paragraph documents, and both must still land before the
     // worktree is detached/removed.
     await killTerminalsForTask(cur.id);
+    await closeBrowserOf({ kind: "task", id: cur.id }, { forget: false });
     // Same contract as deleteTask: dropSession is non-throwing (it
     // best-efforts its teardown internally). Don't wrap — a silent catch
     // would hide a regression in the session teardown from the next reviewer. Awaited
@@ -15540,6 +15542,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the worktree. A live shell still sitting in the worktree dir would
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
+    await closeBrowserOf({ kind: "task", id: taskId }, { forget: true });
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
     if (task.pipelineStepId || task.crewLeadOf || task.crewId) await releasePipelineMcp(taskId);

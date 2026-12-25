@@ -33,6 +33,7 @@ import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
+import { stopBrowser } from "./browser/tabs.ts";
 import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
@@ -302,6 +303,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // Voice dictation: model downloads stop (their `.partial` files stay), then the helper closes. Awaited with the agents' choice
   // above, inside the same bound, before the process exits.
   const closingDictation = closeDictation().catch(() => undefined);
+  const closingBrowser = stopBrowser();
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -315,7 +317,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, endingTasks, closingDictation]),
+    Promise.all([freezing, endingTasks, closingDictation, closingBrowser]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => extSettled)

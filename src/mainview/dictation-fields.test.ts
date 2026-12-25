@@ -171,6 +171,9 @@ interface Exclusion {
   reason: string;
 }
 const EXCLUSIONS: readonly Exclusion[] = [
+  { file: "browser/BrowserPanel.tsx", tag: "Input", hint: 'data-testid="browser-address"', count: 1, reason: "the address of a page: exact syntax" },
+  { file: "browser/PageAsk.tsx", tag: "Input", hint: 'aria-label="Answer"', count: 1, reason: "what a page asks for, which can be a secret" },
+  { file: "browser/PageView.tsx", tag: "textarea", hint: 'data-testid="browser-keys"', count: 1, reason: "nobody sees it: it hands the keyboard to the page" },
   { file: "settings/SavedPromptsSection.tsx", tag: "Input", hint: 'placeholder="Bug repro checklist"', count: 1, reason: "a saved prompt's name: a label, not prose" },
   { file: "settings/RemoteAccessSection.tsx", tag: "Input", hint: 'id="remote-mac-name"', count: 1, reason: "this Mac's display name: a name" },
   { file: "settings/StackEditor.tsx", tag: "Input", hint: 'id="stack-label"', count: 1, reason: "a harness stack's label: a name" },

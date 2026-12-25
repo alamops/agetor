@@ -134,32 +134,40 @@ export function clampTasksPanelWidth(width: number, viewportWidth: number): numb
   });
 }
 
-/** Read the persisted Tasks panel width, clamped for the viewport. */
-export function readTasksPanelWidth(
-  viewportWidth: number,
-  storage: PanelStorage | null = defaultStorage(),
-): number {
-  let raw: string | null = null;
-  if (storage) {
-    try {
-      raw = storage.getItem(TASKS_PANEL_WIDTH_KEY);
-    } catch {
-      raw = null;
-    }
+/** What a key holds as a number, NaN when it holds none. */
+function readNumber(key: string, storage: PanelStorage | null): number {
+  try {
+    return Number.parseInt(storage?.getItem(key) ?? "", 10);
+  } catch {
+    return NaN;
   }
-  const parsed = raw === null ? NaN : Number.parseInt(raw, 10);
-  return clampTasksPanelWidth(Number.isNaN(parsed) ? TASKS_PANEL_DEFAULT_WIDTH : parsed, viewportWidth);
+}
+
+/** Best-effort: a full or closed storage only means that the width is not remembered. */
+function writeNumber(key: string, value: number, storage: PanelStorage | null): void {
+  try {
+    storage?.setItem(key, String(Math.round(value)));
+  } catch {
+    /* quota / disabled storage */
+  }
+}
+
+/** Read the persisted Tasks panel width, clamped for the viewport. */
+export function readTasksPanelWidth(viewportWidth: number, storage: PanelStorage | null = defaultStorage()): number {
+  return clampTasksPanelWidth(readNumber(TASKS_PANEL_WIDTH_KEY, storage), viewportWidth);
 }
 
 /** Persist the Tasks panel width. Best-effort. */
-export function writeTasksPanelWidth(
-  width: number,
-  storage: PanelStorage | null = defaultStorage(),
-): void {
-  if (!storage) return;
-  try {
-    storage.setItem(TASKS_PANEL_WIDTH_KEY, String(Math.round(width)));
-  } catch {
-    /* quota / disabled storage — width simply doesn't persist */
-  }
+export function writeTasksPanelWidth(width: number, storage: PanelStorage | null = defaultStorage()): void {
+  writeNumber(TASKS_PANEL_WIDTH_KEY, width, storage);
 }
+
+// ---------------------------------------------------------------------------
+// A project's conversation beside its browser. The browser takes the rest.
+// ---------------------------------------------------------------------------
+
+export const CHAT_BESIDE_BROWSER = { min: 320, max: 1200, fallback: 440 } as const;
+const CHAT_WIDTH_KEY = "agetor:projectChatWidth";
+
+export const readChatWidth = (storage: PanelStorage | null = defaultStorage()): number => clampWidth(readNumber(CHAT_WIDTH_KEY, storage), CHAT_BESIDE_BROWSER);
+export const writeChatWidth = (width: number, storage: PanelStorage | null = defaultStorage()): void => writeNumber(CHAT_WIDTH_KEY, width, storage);

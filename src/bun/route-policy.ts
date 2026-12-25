@@ -684,6 +684,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/terminals/:id": { DELETE: APP },
   "/terminals/:id/ws-ticket": { POST: APP },
+  "/browser/ticket": { POST: APP },
   "/tasks/:id/events/page": { GET: remote("observe", "none", "heavy") },
   "/tasks/:id/events/:eventId": { GET: remote("observe", "none", "heavy") },
   "/tasks/:id/messages/history": { GET: remote("observe") },

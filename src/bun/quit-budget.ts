@@ -7,7 +7,7 @@
 //   extensions    an edit of the Claude extensions manager under way ends (no new one starts);    QUIT_CLAUDE_EXT_MS
 //                 started with the freeze, beside it, the gateway and dictation, so it adds nothing to their sum
 //   gateway       the Companion's sessions end and the relay link closes                            QUIT_GATEWAY_STOP_MS
-//   dictation     model downloads stop and the dictation helper closes                              QUIT_DICTATION_MS
+//   dictation     model downloads stop and the dictation helper closes; beside it, Agetor's browser   QUIT_DICTATION_MS
 //   tasks         `applyQuitTasks`: a keeping pass, and the "Stop all" that may follow it            QUIT_KEEP_PASS_MAX_MS
 //                 (Stop all with its own bound, then the old build's sessions)                       + QUIT_TASKS_MAX_MS
 //   drain         flush core.log, close the database worker                                         QUIT_DRAIN_MAX_MS

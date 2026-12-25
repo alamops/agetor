@@ -1,0 +1,315 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowRight, ExternalLink, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Tooltip } from "@/components/ui/tooltip";
+import { api } from "@/lib/api";
+import { type BrowserLine, lastTab, openBrowserLine } from "@/lib/browser";
+import { problemText } from "@/lib/browser-input";
+import { isImeKey } from "@/lib/ime-key";
+import { isMacPlatform } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import {
+  addressFrom, type BrowserAsk, type BrowserClientMessage, browserOwnerKey, type BrowserOwner, type BrowserServerMessage, type BrowserTab, shownAddress, tabLabel, unpackBrowserFrame,
+} from "../../../shared/browser.ts";
+import { nextOption, PageChoice, PageDialog } from "./PageAsk";
+import { type PageHandle, type PageSize, PageView } from "./PageView";
+
+interface Props {
+  owner: BrowserOwner;
+  /** Nobody sees it while something covers it: its page is then not filmed. */
+  active: boolean;
+  onClose: () => void;
+}
+
+const COMMAND = isMacPlatform() ? "⌘" : "Ctrl+";
+const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message : String(e));
+
+/**
+ * Agetor's own browser (docs/architecture/browser.md#the-panel): tabs, an
+ * address and the page, which a Chrome without a window draws in the core.
+ * Mount it under a key of its owner.
+ */
+export function BrowserPanel({ owner, active, onClose }: Props) {
+  const key = browserOwnerKey(owner);
+  // The same one for as long as the panel lives, whatever its parent hands down on each of its renders.
+  const [theOwner] = useState(owner);
+  const pageId = useId();
+  const line = useRef<BrowserLine | null>(null);
+  const page = useRef<PageHandle | null>(null);
+  const address = useRef<HTMLInputElement>(null);
+  const [ready, setReady] = useState(false);
+  /** Null until the core has said which there are. */
+  const [tabs, setTabs] = useState<BrowserTab[] | null>(null);
+  /** Null is the page of a new tab, which the core has no tab for until it has an address. */
+  const [shown, setShown] = useState<string | null>(null);
+  const [size, setSize] = useState<PageSize | null>(null);
+  const [cursor, setCursor] = useState("default");
+  const [ask, setAsk] = useState<BrowserAsk | null>(null);
+  const [option, setOption] = useState(0);
+  const [drawn, setDrawn] = useState<string | null>(null);
+  const [typed, setTyped] = useState<string | null>(null);
+  const [inAddress, setInAddress] = useState(false);
+
+  const send = useCallback((m: BrowserClientMessage) => line.current?.send(m), []);
+  const show = useCallback((id: string | null) => {
+    lastTab.set(key, id);
+    setShown(id);
+    setTyped(null);
+    setCursor("default");
+  }, [key]);
+  const tab = tabs?.find((t) => t.id === shown) ?? null;
+
+  const onMessage = useRef<(m: BrowserServerMessage) => void>(() => {});
+  onMessage.current = (m) => {
+    switch (m.t) {
+      case "tabs": {
+        setTabs(m.tabs);
+        const last = lastTab.get(key);
+        if (tabs === null) show(m.tabs.some((t) => t.id === last) ? last! : m.tabs.at(-1)?.id ?? null);
+        return;
+      }
+      case "shown":
+        return show(m.tab);
+      case "cursor":
+        return setCursor(m.cursor);
+      case "copied":
+        return void navigator.clipboard.writeText(m.text).catch(failed);
+      case "ask":
+        setAsk(m.ask);
+        if (m.ask?.kind === "choose") setOption(Math.max(0, m.ask.options.findIndex((o) => o.selected)));
+        if (m.ask?.kind === "files") {
+          const { id, multiple } = m.ask;
+          api.pickRefs("files").then(
+            (refs) => send({ t: "answer", ask: id, paths: refs.map((r) => r.path).slice(0, multiple ? undefined : 1) }),
+            (e) => {
+              send({ t: "answer", ask: id });
+              failed(e);
+            },
+          );
+        }
+        return;
+      case "notice": {
+        const { url } = m;
+        toast(m.text, url ? { action: { label: "Open in your browser", onClick: () => void api.openExternal(url).catch(failed) } } : undefined);
+      }
+    }
+  };
+  const shownNow = useRef(shown);
+  shownNow.current = shown;
+  useEffect(() => {
+    const opened = openBrowserLine(theOwner, {
+      onReady: setReady,
+      onMessage: (m) => onMessage.current(m),
+      onFrame: (data) => {
+        const frame = unpackBrowserFrame(data);
+        const done = () => opened.send({ t: "drawn" });
+        if (frame.tab !== shownNow.current) return done();
+        void page.current?.draw(frame).then(() => setDrawn(frame.tab)).catch(() => {}).then(done);
+      },
+    });
+    line.current = opened;
+    return () => opened.close();
+  }, [theOwner]);
+
+  // Which page, and how large it is here. An empty answer to `shown` also stops the one before.
+  useEffect(() => {
+    if (ready && size) send({ t: "show", tab: active ? shown : null, ...size });
+  }, [ready, active, shown, size, send]);
+  useEffect(() => {
+    page.current?.clear();
+    setDrawn(null);
+  }, [shown]);
+  const empty = tabs !== null && shown === null;
+  useEffect(() => {
+    if (empty && active) address.current?.focus();
+  }, [empty, active]);
+
+  // Before the next key, which would otherwise be selected with the rest.
+  useLayoutEffect(() => {
+    if (inAddress) address.current?.select();
+  }, [inAddress]);
+
+  const go = (text: string) => {
+    const url = addressFrom(text);
+    if (!url) {
+      if (text.trim()) toast.error("Only pages on the web, http or https, open here.");
+      return;
+    }
+    send(tab ? { t: "go", tab: tab.id, url } : { t: "open", url });
+    setTyped(null);
+    page.current?.focus();
+  };
+  const move = (to: "back" | "forward" | "reload" | "stop") => tab && send({ t: "history", tab: tab.id, to });
+  const pick = (index: number) => {
+    if (ask?.kind !== "choose") return;
+    send({ t: "answer", ask: ask.id, choice: [index] });
+    page.current?.focus();
+  };
+  const onKeyFirst = (e: KeyboardEvent): boolean => {
+    if (ask?.kind !== "choose" || isImeKey(e)) return false;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") setOption((at) => nextOption(ask.options, at, e.key === "ArrowDown" ? 1 : -1));
+    else if (e.key === "Enter" || e.key === " ") pick(option);
+    else if (e.key === "Escape" || e.key === "Tab") send({ t: "answer", ask: ask.id });
+    return true;
+  };
+
+  const problem = tab?.problem ? problemText(tab.problem, tab.url) : null;
+  const site = tab && URL.canParse(tab.url) ? new URL(tab.url).host : "This page";
+  const waiting = tab !== null && tab.url !== "" && !problem && drawn !== tab.id;
+
+  return (
+    <section aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-1.5">
+        <div role="tablist" aria-label="Pages" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+          {tabs?.map((t) => (
+            <TabButton key={t.id} tab={t} on={t.id === shown} controls={pageId} onShow={() => show(t.id)} onClose={() => send({ t: "close", tab: t.id })} />
+          ))}
+          {empty && tabs.length > 0 && <span className="flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2 text-xs">New tab</span>}
+        </div>
+        <Tooltip label="New tab">
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New tab" data-testid="browser-new-tab" onClick={() => { show(null); address.current?.focus(); }}>
+            <Plus className="size-3.5" />
+          </Button>
+        </Tooltip>
+        <span className="flex-1" />
+        <Tooltip align="end" label="Close the browser. Its tabs stay.">
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Close the browser" data-testid="browser-close" onClick={onClose}>
+            <X className="size-3.5" />
+          </Button>
+        </Tooltip>
+      </div>
+      <div className="relative flex shrink-0 items-center gap-1 border-b border-border/60 px-1.5 py-1.5">
+        <Tooltip label="Back">
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Back" blocked={!tab?.canGoBack} onClick={() => move("back")}><ArrowLeft className="size-4" /></Button>
+        </Tooltip>
+        <Tooltip label="Forward">
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Forward" blocked={!tab?.canGoForward} onClick={() => move("forward")}><ArrowRight className="size-4" /></Button>
+        </Tooltip>
+        <Tooltip label={tab?.loading ? "Stop loading" : `Reload (${COMMAND}R)`}>
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={tab?.loading ? "Stop loading" : "Reload"} blocked={!tab?.url} onClick={() => move(tab?.loading ? "stop" : "reload")}>
+            {tab?.loading ? <X className="size-4" /> : <RotateCw className="size-3.5" />}
+          </Button>
+        </Tooltip>
+        <Input
+          ref={address}
+          aria-label="Address"
+          data-testid="browser-address"
+          className="mx-1 h-7 min-w-0 flex-1 px-2 text-xs"
+          placeholder="Type an address or search"
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          value={typed ?? (tab ? shownAddress(tab.url) : "")}
+          onChange={(e) => setTyped(e.target.value)}
+          onFocus={() => {
+            // The whole address, so that it can be copied and pasted elsewhere.
+            if (tab && typed === null) setTyped(tab.url);
+            setInAddress(true);
+          }}
+          onBlur={() => {
+            setInAddress(false);
+            if (tab && typed === tab.url) setTyped(null);
+          }}
+          onMouseDown={(e) => {
+            // The first click takes all of it. The next one puts the caret.
+            if (inAddress) return;
+            e.preventDefault();
+            e.currentTarget.focus();
+          }}
+          onKeyDown={(e) => {
+            if (isImeKey(e)) return;
+            if (e.key === "Enter") go(e.currentTarget.value);
+            else if (e.key === "Escape" && tab) {
+              setTyped(null);
+              page.current?.focus();
+            } else return;
+            e.preventDefault();
+          }}
+        />
+        <Tooltip align="end" label="Open in your browser">
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
+            <ExternalLink className="size-3.5" />
+          </Button>
+        </Tooltip>
+        {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
+      </div>
+      <div id={pageId} role="tabpanel" aria-label={tab ? tabLabel(tab) : "New tab"} className="relative min-h-0 flex-1 overflow-hidden">
+        <PageView
+          handle={page}
+          label={tab ? tabLabel(tab) : "New tab"}
+          cursor={cursor}
+          hidden={!tab || problem !== null || drawn !== tab.id}
+          send={send}
+          onSize={setSize}
+          onKeyFirst={onKeyFirst}
+          onShortcut={(s) => (s === "address" ? address.current?.focus() : move(s))}
+        />
+        {empty && (
+          <Middle>
+            <Globe className="size-6 text-muted-foreground" aria-hidden />
+            <p className="text-sm font-medium">Look at a page here</p>
+            <p className="max-w-xs text-xs text-muted-foreground">Type an address above, like localhost:5173 for an app that runs on this computer.</p>
+          </Middle>
+        )}
+        {(tabs === null || waiting) && (
+          <Middle>
+            <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden />
+            <p role="status" className="text-xs text-muted-foreground">{tabs === null || !ready ? "Opening the browser…" : "Loading…"}</p>
+          </Middle>
+        )}
+        {tab && problem && (
+          <Middle testId="browser-problem">
+            <p className="text-sm font-medium">{problem.title}</p>
+            <p className="max-w-sm break-words text-xs text-muted-foreground">{problem.text}</p>
+            <div className="mt-2 flex gap-2">
+              <Button size="sm" variant="outline" onClick={() => move("reload")}>Try again</Button>
+              {tab.problem?.kind === "certificate" && <Button size="sm" variant="outline" onClick={() => send({ t: "trust", tab: tab.id })}>Open it anyway</Button>}
+            </div>
+            {problem.code && <p className="mt-1 font-mono text-3xs text-muted-foreground">{problem.code}</p>}
+          </Middle>
+        )}
+        {ask?.kind === "choose" && <PageChoice key={ask.id} ask={ask} at={option} onAt={setOption} onPick={pick} />}
+        {ask?.kind === "dialog" && (
+          <PageDialog
+            key={ask.id}
+            ask={ask}
+            site={site}
+            onAnswer={(accept, text) => {
+              send({ t: "answer", ask: ask.id, accept, text });
+              page.current?.focus();
+            }}
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
+function Middle({ testId, children }: { testId?: string; children: React.ReactNode }) {
+  return <div data-testid={testId} className="absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-card p-6 text-center">{children}</div>;
+}
+
+function TabButton({ tab, on, controls, onShow, onClose }: { tab: BrowserTab; on: boolean; controls: string; onShow: () => void; onClose: () => void }) {
+  const label = tabLabel(tab);
+  return (
+    <div
+      className={cn("group flex h-7 w-40 min-w-16 shrink items-center rounded-md border text-xs", on ? "border-border bg-background" : "border-transparent text-muted-foreground hover:bg-accent")}
+      onAuxClick={(e) => e.button === 1 && onClose()}
+    >
+      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        {tab.loading && <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />}
+        <span className="truncate">{label}</span>
+      </button>
+      <button
+        type="button"
+        aria-label={`Close ${label}`}
+        onClick={onClose}
+        className={cn("mr-1 flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring", !on && "opacity-0 group-hover:opacity-100")}
+      >
+        <X className="size-3" aria-hidden />
+      </button>
+    </div>
+  );
+}

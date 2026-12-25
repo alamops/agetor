@@ -449,6 +449,22 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("terminal WS: only the master can mint a ticket
   expect(((await viaCli.json()) as { code: string }).code).toBe("desktop-only");
 });
 
+test("browser line: a ticket of its own opens it, once, and only for the master", async () => {
+  const mint = (token: string, body: unknown) =>
+    fetch(`${APP}/browser/ticket`, { method: "POST", headers: { ...bearer(token), "content-type": "application/json" }, body: JSON.stringify(body) });
+  expect((await mint(cli, { kind: "crew", id: null })).status).toBe(403);
+  expect((await mint(master, { kind: "task", id: "no-such-id" })).status).toBe(404);
+  expect((await mint(master, { kind: "other", id: null })).status).toBe(404);
+  const { ticket } = (await (await mint(master, { kind: "crew", id: null })).json()) as { ticket: string };
+  expect(await connect(`/browser/ws?token=${master}`)).toBe("refused");
+  // At another address it opens nothing, and is used up.
+  expect(await connect(`/terminals/any/ws?ticket=${ticket}`)).toBe("refused");
+  expect(await connect(`/browser/ws?ticket=${ticket}`)).toBe("refused");
+  const again = (await (await mint(master, { kind: "crew", id: null })).json()) as { ticket: string };
+  expect(await connect(`/browser/ws?ticket=${again.ticket}`)).not.toBe("refused");
+  expect(await connect(`/browser/ws?ticket=${again.ticket}`)).toBe("refused");
+});
+
 // ── disclaimSpawnedAgents value rule ────────────────────────────────────────
 
 const putPref = (base: string, token: string, value: string) =>

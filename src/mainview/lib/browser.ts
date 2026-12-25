@@ -1,0 +1,86 @@
+// Agetor's own browser as the app sees it (docs/architecture/browser.md#the-panel):
+// whose is open, which tab was last looked at, and the line to the core.
+
+import { useCallback, useSyncExternalStore } from "react";
+import { api } from "@/lib/api";
+import { browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserServerMessage } from "../../shared/browser.ts";
+
+// ── what is open ────────────────────────────────────────────────────────────
+
+const open = new Set<string>();
+const listeners = new Set<() => void>();
+const subscribe = (listener: () => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+
+export function setBrowserOpen(owner: BrowserOwner, on: boolean): void {
+  const key = browserOwnerKey(owner);
+  if (open.has(key) === on) return;
+  if (on) open.add(key);
+  else open.delete(key);
+  for (const listener of listeners) listener();
+}
+
+export function useBrowserOpen(owner: BrowserOwner | null): boolean {
+  const key = owner && browserOwnerKey(owner);
+  return useSyncExternalStore(subscribe, useCallback(() => key !== null && open.has(key), [key]));
+}
+
+/** The tab each owner's panel showed last, so that it comes back to it. */
+export const lastTab = new Map<string, string | null>();
+
+// ── the line ────────────────────────────────────────────────────────────────
+
+const AGAIN_MS = [300, 1000, 3000, 10_000];
+
+export interface BrowserLineEvents {
+  onMessage: (message: BrowserServerMessage) => void;
+  onFrame: (data: ArrayBuffer) => void;
+  /** True once it stands, false while it is being set up again. */
+  onReady: (ready: boolean) => void;
+}
+
+export interface BrowserLine {
+  send(message: BrowserClientMessage): void;
+  close(): void;
+}
+
+/** It stays up until it is closed. What is sent while it is down is lost: it is all about a page nobody saw then. */
+export function openBrowserLine(owner: BrowserOwner, { onMessage, onFrame, onReady }: BrowserLineEvents): BrowserLine {
+  let socket: WebSocket | null = null;
+  let closed = false;
+  let tries = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const again = () => {
+    if (!closed) timer = setTimeout(() => void connect(), AGAIN_MS[Math.min(tries++, AGAIN_MS.length - 1)]);
+  };
+  const connect = async () => {
+    const url = await api.browserSocketUrl(owner).catch(() => null);
+    if (closed) return;
+    if (!url) return again();
+    const ws = (socket = new WebSocket(url));
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      tries = 0;
+      onReady(true);
+    };
+    ws.onmessage = ({ data }) => (typeof data === "string" ? onMessage(JSON.parse(data) as BrowserServerMessage) : onFrame(data as ArrayBuffer));
+    ws.onclose = () => {
+      if (closed) return;
+      onReady(false);
+      again();
+    };
+  };
+  void connect();
+  return {
+    send(message) {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+    },
+    close() {
+      closed = true;
+      clearTimeout(timer);
+      socket?.close();
+    },
+  };
+}
