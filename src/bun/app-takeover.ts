@@ -27,8 +27,9 @@ import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
  */
 
 export interface AcquireApiPortDeps<S> {
-  /** Bind the API server; throws when the port is held. */
-  start: () => S;
+  /** Bind the API server; throws (or rejects) when the port is held. On Windows it goes through `startOnFreePort`, because
+   *  the bind itself can succeed there on a port another process holds. */
+  start: () => S | Promise<S>;
   /** The creds file of whichever core currently owns the port, or null. */
   readCreds: () => CoreCreds | null;
   /** True when `creds` names a live, authenticated core (`probeLiveCore`). */
@@ -43,15 +44,6 @@ export interface AcquireApiPortDeps<S> {
   /** Does anything accept a loopback TCP connect on `port`
    *  (`portAcceptsConnections`)? Omitted = never extend the wait. */
   portListening?: (port: number) => Promise<boolean>;
-  /** On Windows, a second `Bun.serve` on 127.0.0.1:<port> can succeed alongside
-   *  an existing listener instead of throwing EADDRINUSE, splitting traffic
-   *  between mismatched per-launch tokens. When true, check `readCreds()` +
-   *  `probe()` before binding so a live CLI daemon hands off and a live app
-   *  fails loudly instead of dual-binding. */
-  precheckExistingOwner?: boolean;
-  /** PID of the current process (defaults to `process.pid`), used to ignore
-   *  self-owned creds when `precheckExistingOwner` is enabled. */
-  currentPid?: number;
   log?: (msg: string) => void;
 }
 
@@ -72,30 +64,50 @@ export const TAKEOVER_PORT_FREE_TIMEOUT_MS = HANDOFF_LAUNCH_SETTLE_MS + 10_000;
  *  parks or exits, so a normal answer never takes this long. */
 const HANDOFF_REQUEST_TIMEOUT_MS = 5_000;
 
-export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S> {
-  if (deps.precheckExistingOwner) {
-    const existing = deps.readCreds();
-    const selfPid = deps.currentPid ?? process.pid;
-    if (existing && existing.pid !== selfPid) {
-      let live = false;
-      try {
-        live = await deps.probe(existing);
-      } catch {
-        live = false;
-      }
-      if (live) {
-        const heldErr = new Error(
-          `port ${existing.port} is already owned by a live ${existing.kind} core (pid ${existing.pid})`,
-        );
-        if (existing.kind !== "cli-daemon") throw heldErr;
-        return await handOff(deps, existing, heldErr);
-      }
-    }
+export class PortInUseError extends Error {
+  constructor(readonly port: number) {
+    super(`port ${port} is already in use`);
+    this.name = "PortInUseError";
   }
+}
 
+/** Bound on the connect below. A loopback listener accepts within a few ms, its kernel does it even while its process is
+ *  busy, and Windows can take about two seconds to report a refused connect. */
+const PORT_CHECK_TIMEOUT_MS = 300;
+
+/**
+ * Run `start` (a `Bun.serve`) only when nothing accepts connections on 127.0.0.1:`port`. On Windows a second listener can bind
+ * a port that is already held, and requests then reach whichever process the system picks, with the other one's token (401).
+ * macOS and Linux refuse the second bind themselves and need no check.
+ */
+export async function startOnFreePort<S>(port: number, start: () => S): Promise<S> {
+  if (await portIsOpen(port, PORT_CHECK_TIMEOUT_MS)) throw new PortInUseError(port);
+  return start();
+}
+
+/** Unlike `portAcceptsConnections`, a connect that is still pending at the timeout counts as closed: see above. */
+async function portIsOpen(port: number, timeoutMs: number): Promise<boolean> {
+  const attempt = Bun.connect({
+    hostname: "127.0.0.1",
+    port,
+    socket: {
+      open(socket) {
+        socket.end();
+      },
+      data() {},
+      error() {},
+    },
+  }).then(
+    () => true,
+    () => false,
+  );
+  return Promise.race([attempt, Bun.sleep(timeoutMs).then(() => false)]);
+}
+
+export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S> {
   let firstError: unknown;
   try {
-    return deps.start();
+    return await deps.start();
   } catch (e) {
     firstError = e;
   }
@@ -133,7 +145,7 @@ export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S>
     // The holder may have been a daemon between its bind and its creds write,
     // or a core that has just exited: bind again before re-reading the creds.
     try {
-      return deps.start();
+      return await deps.start();
     } catch {
       /* still held — loop and look at the creds again */
     }
@@ -176,7 +188,7 @@ async function handOff<S>(
     throw firstError;
   }
   try {
-    return deps.start();
+    return await deps.start();
   } catch {
     // Released the port but something else took it first: report the bind
     // problem the user would otherwise have hit.

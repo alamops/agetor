@@ -115,6 +115,7 @@ import {
   buildHarnessTerminalCommand,
   harnessEnv,
   isValidEnvKey,
+  harnessBinDir,
   resolveBin,
   toTerminalAppleScript,
 } from "./agents.ts";
@@ -6526,9 +6527,9 @@ export function startApiServer(
           return json(
             {
               env: harnessEnv(harness),
-              // Only an absolute bin override needs to join PATH (mirrors
-              // buildHarnessTerminalCommand); the default agent is on PATH.
-              binDir: harness.bin && path.isAbsolute(harness.bin) ? path.dirname(harness.bin) : null,
+              // An absolute bin override, or a CLI found off PATH, needs to
+              // join PATH; the default agent is already there.
+              binDir: harnessBinDir(harness),
               launch: path.basename(resolveBin(harness)),
               kind: harness.kind,
             },
@@ -6561,9 +6562,8 @@ export function startApiServer(
               ...childEnv(),
               ...harnessEnv(harness),
             };
-            if (harness.bin && path.isAbsolute(harness.bin)) {
-              env.PATH = `${path.dirname(harness.bin)};${process.env.PATH ?? ""}`;
-            }
+            const binDir = harnessBinDir(harness);
+            if (binDir) env.PATH = `${binDir};${process.env.PATH ?? ""}`;
             proc = spawnWindowsTerminal(
               [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
               { env },

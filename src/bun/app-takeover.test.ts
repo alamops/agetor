@@ -4,7 +4,9 @@ import {
   TAKEOVER_PORT_FREE_TIMEOUT_MS,
   TAKEOVER_RETRY_INTERVAL_MS,
   TAKEOVER_RETRY_WINDOW_MS,
+  PortInUseError,
   acquireApiPort,
+  startOnFreePort,
   type AcquireApiPortDeps,
 } from "./app-takeover.ts";
 import type { CoreCreds } from "./core-creds.ts";
@@ -298,28 +300,37 @@ describe("acquireApiPort", () => {
     expect(h.calls.fetches).toHaveLength(0);
   });
 
-  test("precheckExistingOwner refuses to dual-bind when a live app already owns the port", async () => {
-    const h = harness({
-      startSucceedsOnAttempt: 1,
-      readCreds: () => creds({ kind: "app", pid: 9999 }),
-      probe: () => true,
-    });
-    h.deps.precheckExistingOwner = true;
-    h.deps.currentPid = 1234;
-    await expect(acquireApiPort(h.deps)).rejects.toThrow("already owned by a live app core");
-    expect(h.calls.starts).toBe(0);
+  test("a start that rejects (the Windows port check) counts as a held port", async () => {
+    const h = harness({ readCreds: () => creds() });
+    let attempts = 0;
+    h.deps.start = async () => {
+      attempts++;
+      if (attempts === 1) throw new PortInUseError(PORT);
+      return "server";
+    };
+    expect(await acquireApiPort(h.deps)).toBe("server");
+    expect(h.calls.fetches).toHaveLength(1);
   });
 
-  test("precheckExistingOwner hands off a live cli-daemon before binding", async () => {
-    const h = harness({
-      startSucceedsOnAttempt: 1,
-      readCreds: () => creds({ kind: "cli-daemon", pid: 9999 }),
-      probe: () => true,
-    });
-    h.deps.precheckExistingOwner = true;
-    h.deps.currentPid = 1234;
-    expect(await acquireApiPort(h.deps)).toBe("server-1");
-    expect(h.calls.fetches).toHaveLength(1);
-    expect(h.calls.starts).toBe(1);
+  test("a live app behind a rejecting start is never handed off or bound over", async () => {
+    const h = harness({ readCreds: () => creds({ kind: "app" }) });
+    h.deps.start = async () => {
+      throw new PortInUseError(PORT);
+    };
+    await expect(acquireApiPort(h.deps)).rejects.toThrow(`port ${PORT} is already in use`);
+    expect(h.calls.fetches).toHaveLength(0);
+  });
+});
+
+describe("startOnFreePort", () => {
+  test("binds only when nothing listens on the port", async () => {
+    const held = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = held.port;
+    let starts = 0;
+    const start = () => ++starts;
+    await expect(startOnFreePort(port, start)).rejects.toBeInstanceOf(PortInUseError);
+    expect(starts).toBe(0);
+    held.stop(true);
+    expect(await startOnFreePort(port, start)).toBe(1);
   });
 });
