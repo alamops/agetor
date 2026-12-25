@@ -1,7 +1,7 @@
 // Agetor's own browser over a real Chrome, on whichever system this runs.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserPicked, type BrowserProfile, type BrowserSpot, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
@@ -63,32 +63,6 @@ CdpConnection.prototype.send = function <T>(this: CdpConnection, method: string,
   return answer;
 };
 
-let bytesIn = 0;
-const realReceive = CdpConnection.prototype.receive;
-CdpConnection.prototype.receive = function (this: CdpConnection, text: string): void {
-  bytesIn += text.length;
-  conns.add(this);
-  return realReceive.call(this, text);
-};
-const conns = new Set<CdpConnection>();
-async function diag(): Promise<void> {
-  const say = (s: string) => console.log(`DIAG ${s}`);
-  const run = (cmd: string) => Bun.spawnSync(["sh", "-c", cmd]).stdout.toString();
-  for (const c of conns) {
-    const before = bytesIn;
-    const got = await Promise.race([realSend.call(c, "Browser.getVersion").then(() => "answered", (e: Error) => e.message), Bun.sleep(2000).then(() => "SILENT")]);
-    say(`conn ${got} bytes ${bytesIn - before}`);
-  }
-  const procs = run("ps -axo pid,ppid,stat,etime,command | grep -- --user-data-dir | grep -v grep | grep -v -- --type=");
-  say(procs.replace(/(--[a-z-]+(=\S+)? )+/g, " "));
-  for (const l of procs.trim().split("\n")) {
-    const pid = l.trim().split(/\s+/)[0];
-    say(run(`sample ${pid} 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -150 | cut -c1-200`));
-    say(run(`lsof -p ${pid} 2>/dev/null | awk '$4 ~ /^[0-9]+/ && ($5=="PIPE"||$5=="unix")' | head -12`));
-  }
-  say(run(`lsof -p ${process.pid} 2>/dev/null | awk '$5=="PIPE"||$5=="unix"' | head -30`));
-}
-
 class Screen {
   tabs: BrowserTab[] = [];
   shown: string | null = null;
@@ -144,7 +118,6 @@ class Screen {
   }
   async until(what: string, check: () => unknown): Promise<void> {
     for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
-      if (Date.now() > end && process.env.BROWSER_DIAG) await diag();
       if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ pointed: this.pointed, tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
@@ -463,3 +436,22 @@ withChrome("something on a page is found, described and pictured", async () => {
   expect(area.spot.lines[1]).toBe('Shows: button "Pay $54.00", button "Later", field "Card number"');
   s.panel.close();
 }, 30_000);
+
+withChrome("a Chrome that ended closes nothing that was opened since", async () => {
+  const { startChrome } = await import("./chrome.ts");
+  // In a function of its own, so that nothing here holds on to it.
+  const use = async (dir: string) => {
+    const chrome = await startChrome(path.join(DATA_DIR, dir), { onPage: async () => {}, onPageGone: () => {}, onEvent: () => {} });
+    chrome.close();
+    await chrome.ended;
+  };
+  await use("short-1");
+  await Bun.sleep(50);
+  const opened = Array.from({ length: 12 }, () => openSync(import.meta.path, "r"));
+  for (let i = 0; i < 10; i++) {
+    Bun.gc(true);
+    await Bun.sleep(10);
+  }
+  for (const fd of opened) expect(fstatSync(fd).isFile()).toBe(true);
+  for (const fd of opened) closeSync(fd);
+}, 40_000);
