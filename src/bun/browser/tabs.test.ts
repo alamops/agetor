@@ -63,6 +63,32 @@ CdpConnection.prototype.send = function <T>(this: CdpConnection, method: string,
   return answer;
 };
 
+let bytesIn = 0;
+const realReceive = CdpConnection.prototype.receive;
+CdpConnection.prototype.receive = function (this: CdpConnection, text: string): void {
+  bytesIn += text.length;
+  conns.add(this);
+  return realReceive.call(this, text);
+};
+const conns = new Set<CdpConnection>();
+async function diag(): Promise<void> {
+  const say = (s: string) => console.log(`DIAG ${s}`);
+  const run = (cmd: string) => Bun.spawnSync(["sh", "-c", cmd]).stdout.toString();
+  for (const c of conns) {
+    const before = bytesIn;
+    const got = await Promise.race([realSend.call(c, "Browser.getVersion").then(() => "answered", (e: Error) => e.message), Bun.sleep(2000).then(() => "SILENT")]);
+    say(`conn ${got} bytes ${bytesIn - before}`);
+  }
+  const procs = run("ps -axo pid,ppid,stat,etime,command | grep -- --user-data-dir | grep -v grep | grep -v -- --type=");
+  say(procs.replace(/(--[a-z-]+(=\S+)? )+/g, " "));
+  for (const l of procs.trim().split("\n")) {
+    const pid = l.trim().split(/\s+/)[0];
+    say(run(`sample ${pid} 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -150 | cut -c1-200`));
+    say(run(`lsof -p ${pid} 2>/dev/null | awk '$4 ~ /^[0-9]+/ && ($5=="PIPE"||$5=="unix")' | head -12`));
+  }
+  say(run(`lsof -p ${process.pid} 2>/dev/null | awk '$5=="PIPE"||$5=="unix"' | head -30`));
+}
+
 class Screen {
   tabs: BrowserTab[] = [];
   shown: string | null = null;
@@ -118,6 +144,7 @@ class Screen {
   }
   async until(what: string, check: () => unknown): Promise<void> {
     for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
+      if (Date.now() > end && process.env.BROWSER_DIAG) await diag();
       if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ pointed: this.pointed, tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
