@@ -10,7 +10,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-launch-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { writeLeadConfig } = await import("./crew/lead-config.ts");
-const { judgeLeadRequest, leadPermissionPolicy } = await import("./crew/lead-permission.ts");
+const { judgeLeadRequest, leadPermissionPolicy, ownToolsPolicy } = await import("./crew/lead-permission.ts");
 const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
 afterAll(() => rmTestDataDir(DATA_DIR));
 
@@ -118,4 +118,17 @@ test("an answer is for one time, and a refusal stands even where it can't be pic
   expect(policy(read_, options("allow_always"))).toBeNull();
   expect(policy(edit, options("allow_once", "reject_always", "reject_once"))).toEqual({ optionId: "o-reject_once" });
   expect(policy(edit, options("allow_once"))).toEqual({ cancelled: true });
+});
+
+test("a task is only spared the question for the tools Agetor gave it", () => {
+  const policy = ownToolsPolicy({ name: "project_tools", tools: ["browser_open", "browser_act"], tokenEnv: "X" });
+  const options = [{ optionId: "ever", name: "Always", kind: "allow_always" }, { optionId: "yes", name: "Yes", kind: "allow_once" }];
+  const ask = (kind: string | undefined, title: string) => policy({ toolCallId: "1", kind, title }, options);
+  expect(ask("other", "browser_open (project_tools MCP Server)")).toEqual({ optionId: "yes" });
+  expect(ask(undefined, "mcp__project_tools__browser_act")).toEqual({ optionId: "yes" });
+  expect(ask("execute", "project_tools browser_open")).toBeNull();
+  expect(ask("fetch", "project_tools browser_open")).toBeNull();
+  expect(ask("other", "project_tools git_push")).toBeNull();
+  expect(ask("other", "Write a file")).toBeNull();
+  expect(policy({ toolCallId: "1", title: "project_tools: browser_open" }, [options[0]!])).toBeNull();
 });

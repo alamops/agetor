@@ -46,7 +46,7 @@ async function read(crew: Crew, args: Record<string, unknown>, routes: MockRoute
   // Nobody who wrote these texts can write to the repository.
   mock = mockGitHubFetch([...routes, { match: /api\.github\.com\/user$/, json: { login: "me" } }, { match: "/collaborators/", json: { permission: "read" } }]);
   const got = await readGit(args, crew);
-  return (got.isError ? "refused: " : "") + got.content.map((c) => c.text).join("");
+  return (got.isError ? "refused: " : "") + got.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 }
 
 const item = (more: object = {}) => ({

@@ -102,6 +102,7 @@ import type { SettingsSectionId } from "@/lib/settings-dialog-view";
 import { reconcileById } from "@/lib/reconcile";
 import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-client";
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
+import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, openLink } from "@/lib/open-link";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
@@ -719,6 +720,7 @@ function AppInner() {
       setStickyUserMessages(parseStickyUserMessagesPreference(prefs[STICKY_USER_MESSAGES_PREF]));
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
       linksOpenIn.seed(prefs);
+      agentBrowser.seed(prefs);
       quoteDefault.seed(prefs);
       pageCommentDefault.seed(prefs);
       setPrefsLoaded(true);

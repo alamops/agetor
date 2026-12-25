@@ -507,13 +507,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("peer exit while a live ask is pending retarget
   expect(listOpenCursorAsks().some((row) => row.taskId === taskId && row.toolCallId === "call-1")).toBe(false);
 });
 
-// cursor delegates with the block (`delegationChannelFor`) and its driver has
-// no way to hand ACP an MCP server: a launch given a step's server, through
-// `spawnAgent` and the real driver, sends none and never the step token.
-test.skipIf(AGETOR_WINDOWS_SKIP)("a cursor launch handed a pipeline server sends mcpServers [] on session/new and session/load, and never the token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a cursor launch hands on the server with the tools of its task, on session/new and session/load", async () => {
   const { spawnAgent } = await import("./agents.ts");
-  const { delegationChannelFor } = await import("../shared/pipeline.ts");
-  expect(delegationChannelFor("cursor")).toBe("block");
   const token = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
   const wrapper = path.join(scratch, "cursor-agent-wrapper.sh");
   writeFileSync(wrapper, `#!/bin/sh\nexec '${process.execPath}' '${fakeScript}' "$@"\n`);
@@ -543,7 +538,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a cursor launch handed a pipeline server sends
           mode: "auto",
           model: "composer-1",
           resumeSessionId,
-          pipelineMcp: { url: "http://127.0.0.1:4317/mcp/pipeline/step-1", token, stepTaskId: "step-1" },
+          pipelineMcp: { url: "http://127.0.0.1:4317/mcp/pipeline/t-1", token, stepTaskId: "t-1", server: { name: "project_tools", tools: [], tokenEnv: "X" } },
         },
       });
       expect(await agent.done).toBe(0);
@@ -551,8 +546,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a cursor launch handed a pipeline server sends
         .filter((r) => r.label === "in")
         .map((r) => r.msg as { method?: string; params?: { mcpServers?: unknown } });
       const method = resumeSessionId ? "session/load" : "session/new";
-      expect(sent.find((m) => m.method === method)?.params?.mcpServers, method).toEqual([]);
-      expect(JSON.stringify(sent)).not.toContain(token);
+      expect(sent.find((m) => m.method === method)?.params?.mcpServers, method).toEqual([
+        { type: "http", name: "project_tools", url: "http://127.0.0.1:4317/mcp/pipeline/t-1", headers: [{ name: "Authorization", value: `Bearer ${token}` }] },
+      ]);
     }
   } finally {
     if (prevDriver !== undefined) process.env.AGETOR_CURSOR_DRIVER = prevDriver;

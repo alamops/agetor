@@ -7,15 +7,21 @@ import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, Dial
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
+import { SegmentedControl, type SegmentedItem } from "@/components/ui/segmented-control";
 import { api } from "@/lib/api";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { isImeKey } from "@/lib/ime-key";
 import { cn } from "@/lib/utils";
-import { BROWSER_COLORS, BROWSER_LIMITS, type BrowserColor, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
+import { BROWSER_COLORS, BROWSER_LIMITS, type BrowserAgentUse, type BrowserColor, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
 import { ProfileAvatar } from "./Profiles";
 
 const COLORS = Object.keys(BROWSER_COLORS) as BrowserColor[];
 const NEW = "new";
+const AGENT_USES: (SegmentedItem & { value: BrowserAgentUse })[] = [
+  { value: "ask", label: "Ask per task", title: "You are asked once for each task" },
+  { value: "always", label: "Always" },
+  { value: "never", label: "Never" },
+];
 
 interface Props {
   profiles: BrowserProfile[];
@@ -132,9 +138,10 @@ function ProfileForm({ profile, color: free, busy, onSave, onCancel }: { profile
   const colors = useRef<HTMLDivElement>(null);
   const [name, setName] = useState(profile?.name ?? "");
   const [color, setColor] = useState(profile?.color ?? free);
+  const [agents, setAgents] = useState(profile?.agents ?? "ask");
   const submitScope = useSubmitScope();
   const save = (): Promise<void> => submitScope.track(async () => {
-    if (name.trim() && !busy) await onSave({ name: name.trim(), color });
+    if (name.trim() && !busy) await onSave({ name: name.trim(), color, agents });
   });
   return (
     <div ref={submitScope.ref} className="space-y-3">
@@ -156,6 +163,10 @@ function ProfileForm({ profile, color: free, busy, onSave, onCancel }: { profile
           dictate="title"
         />
       </Field>
+      <div className="space-y-1.5">
+        <FieldLabel id={`${uid}-agents`}>Agents may use its accounts</FieldLabel>
+        <SegmentedControl aria-labelledby={`${uid}-agents`} testId="browser-profile-agents" size="sm" items={AGENT_USES} value={agents} onChange={(v) => setAgents(v as BrowserAgentUse)} />
+      </div>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div
           ref={colors}

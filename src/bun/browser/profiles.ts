@@ -8,10 +8,10 @@ import { emptyProfile } from "./browsers.ts";
 import { profilesChanged } from "./tabs.ts";
 
 /** Without a color it gets one no other profile has, while there is one. */
-export async function addProfile({ name, color }: { name: string; color?: BrowserColor }): Promise<BrowserProfileResult> {
+export async function addProfile({ name, color, agents = "ask" }: BrowserProfilePatch & { name: string }): Promise<BrowserProfileResult> {
   const used = new Set((await saved.profiles()).map((p) => p.color));
   const colors = Object.keys(BROWSER_COLORS) as BrowserColor[];
-  const result = await op("browser.addProfile", [name, color ?? colors.find((c) => !used.has(c)) ?? colors[0]!]);
+  const result = await op("browser.addProfile", [name, color ?? colors.find((c) => !used.has(c)) ?? colors[0]!, agents]);
   if (result.ok) await profilesChanged();
   return result;
 }

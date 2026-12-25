@@ -20,7 +20,11 @@ export function makeBrowser(conn: Database) {
     },
     /** Main first, then by age. */
     profiles(): BrowserProfile[] {
-      return conn.query<BrowserProfile, []>(`SELECT id, name, color FROM browser_profiles ORDER BY created_at, rowid`).all();
+      return conn.query<BrowserProfile, []>(`SELECT id, name, color, agents FROM browser_profiles ORDER BY created_at, rowid`).all();
+    },
+    /** Whether the user let the agents of a task work with a profile. */
+    isGranted(taskId: string, profile: string): boolean {
+      return conn.query(`SELECT 1 FROM browser_grants WHERE task_id = ? AND profile_id = ?`).get(taskId, profile) !== null;
     },
     /** What a new tab of this owner starts with: a task follows its project. */
     standardOf(owner: BrowserOwner): string {

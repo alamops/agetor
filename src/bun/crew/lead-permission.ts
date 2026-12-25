@@ -5,10 +5,9 @@
  * refused, and the user is asked about the rest.
  */
 import { isAbsolute, relative, resolve } from "node:path";
-import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS } from "../../shared/crew-lead.ts";
-import type { FxPermissionToolCall, PermissionPolicy } from "../interactions.ts";
+import type { FxPermissionOption, FxPermissionToolCall, PermissionPolicy } from "../interactions.ts";
+import { type AgentMcpServer, LEAD_MCP_SERVER } from "../pipeline-mcp-registration.ts";
 
-const OWN_TOOLS = Object.values(LEAD_TOOLS).map((t) => t.name);
 const CHANGES = ["execute", "edit", "delete", "move"];
 const READS = ["read", "search"];
 
@@ -26,10 +25,22 @@ const nameOf = (tool: FxPermissionToolCall): string => {
 };
 
 /** A name and nothing else: a longer one can hold what the agent wrote, such as the words of a search. */
-function isOwnTool(name: string): boolean {
-  return name.includes(LEAD_MCP_SERVER_NAME) && OWN_TOOLS.some((own) => name.includes(own))
+function isToolOf(server: AgentMcpServer, name: string): boolean {
+  return name.includes(server.name) && server.tools.some((own) => name.includes(own))
     && !/[?&=]|\.\w+\//.test(name) && name.split(/[^\w]+/).filter(Boolean).length <= 8;
 }
+
+const isOwnTool = (name: string): boolean => isToolOf(LEAD_MCP_SERVER, name);
+
+// Never "always": a harness keeps that in the user's own settings.
+const once = (options: readonly FxPermissionOption[], kind: "allow_once" | "reject_once") => {
+  const option = options.find((o) => o.kind === kind);
+  return option ? { optionId: option.optionId } : null;
+};
+
+/** For the agent of a task: only the tools Agetor gave it are allowed without asking. */
+export const ownToolsPolicy = (server: AgentMcpServer): PermissionPolicy => (tool, options) =>
+  !CHANGES.includes(tool.kind ?? "") && tool.kind !== "fetch" && isToolOf(server, nameOf(tool)) ? once(options, "allow_once") : null;
 
 /** Searching the internet is a "search" to some harnesses, as searching files is. */
 const isOnline = (name: string, args: string[]): boolean =>
@@ -56,9 +67,6 @@ export function leadPermissionPolicy(folders: readonly string[], cwd: string): P
   return (tool, options) => {
     const verdict = judgeLeadRequest(tool, folders, cwd);
     if (verdict === "ask") return null;
-    // Never "always": a harness keeps that in the user's own settings.
-    const option = options.find((o) => o.kind === (verdict === "allow" ? "allow_once" : "reject_once"));
-    if (option) return { optionId: option.optionId };
-    return verdict === "refuse" ? { cancelled: true } : null;
+    return once(options, verdict === "allow" ? "allow_once" : "reject_once") ?? (verdict === "refuse" ? { cancelled: true } : null);
   };
 }

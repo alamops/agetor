@@ -111,7 +111,7 @@ function host(...routes: MockRoute[]): FetchMock {
 const sent = (method: string): string[] => mock!.calls.filter((c) => c.method === method).map((c) => `${c.url.replace("https://api.github.com/repos/acme/shop", "")} ${c.body ?? ""}`);
 const now = (): Crew => db.crews.get(crew.id)!;
 const allow = async (patch: CrewPatch): Promise<void> => void (await (await import("./db-async.ts")).op("crew.update", [crew.id, patch as never]));
-const text = (got: { content: { text: string }[]; isError: boolean }): string => (got.isError ? "refused: " : "") + got.content.map((c) => c.text).join("");
+const text = (got: import("./agent-mcp.ts").ToolAnswer): string => (got.isError ? "refused: " : "") + got.content.map((c) => (c.type === "text" ? c.text : "")).join("");
 const does = async (args: Record<string, unknown>, who = lead): Promise<string> => text(await act.gitAct(args, now(), { who: db.tasks.get(who.id)!, speaker: db.tasks.get(who.id)! }));
 const reads = async (args: Record<string, unknown>, who: Task | null = null): Promise<string> => text(await read.readGit(args, now(), who));
 /** What the orchestrator is owed, and has not been told: it had no turn yet. */

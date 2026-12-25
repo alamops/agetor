@@ -22,7 +22,12 @@ export interface BrowserProfile {
   id: string;
   name: string;
   color: BrowserColor;
+  agents: BrowserAgentUse;
 }
+
+/** Whether an agent may work with a profile: after asking the user once for each task, always, or never. */
+export const BROWSER_AGENT_USES = ["ask", "always", "never"] as const;
+export type BrowserAgentUse = (typeof BROWSER_AGENT_USES)[number];
 
 /** The one that is always there. */
 export const MAIN_PROFILE = "main";
@@ -38,11 +43,12 @@ export type BrowserColor = keyof typeof BROWSER_COLORS;
 export interface BrowserProfilePatch {
   name?: string;
   color?: BrowserColor;
+  agents?: BrowserAgentUse;
 }
 
 /** Check a `PATCH /browser/profiles/:id` body. */
 export function parseProfilePatch(raw: unknown): BrowserProfilePatch | { error: string } {
-  const { name, color } = (raw ?? {}) as { name?: unknown; color?: unknown };
+  const { name, color, agents } = (raw ?? {}) as { name?: unknown; color?: unknown; agents?: unknown };
   const out: BrowserProfilePatch = {};
   if (name !== undefined) {
     if (typeof name !== "string" || !name.trim()) return { error: "name required" };
@@ -53,6 +59,10 @@ export function parseProfilePatch(raw: unknown): BrowserProfilePatch | { error: 
   if (color !== undefined) {
     if (typeof color !== "string" || !Object.hasOwn(BROWSER_COLORS, color)) return { error: "unknown color" };
     out.color = color as BrowserColor;
+  }
+  if (agents !== undefined) {
+    if (!BROWSER_AGENT_USES.includes(agents as BrowserAgentUse)) return { error: `agents must be one of ${BROWSER_AGENT_USES.join(", ")}` };
+    out.agents = agents as BrowserAgentUse;
   }
   return out;
 }
@@ -82,6 +92,10 @@ export interface BrowserTab {
   title: string;
   /** A profile's id, or `INCOGNITO`. */
   profile: string;
+  /** An agent opened it. */
+  agents: boolean;
+  /** The size an agent gave the page, null for that of the panel. */
+  size: { width: number; height: number } | null;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -142,6 +156,8 @@ export type BrowserClientMessage =
   | { t: "close"; tab: string }
   | { t: "go"; tab: string; url: string }
   | { t: "history"; tab: string; to: "back" | "forward" | "reload" | "stop" }
+  /** As large as the panel again. */
+  | { t: "fit"; tab: string }
   /** Open the page although its certificate isn't trusted. */
   | { t: "trust"; tab: string }
   | { t: "mouse"; type: "down" | "up" | "move"; x: number; y: number; button: BrowserMouseButton; buttons: number; clicks: number; modifiers: number }

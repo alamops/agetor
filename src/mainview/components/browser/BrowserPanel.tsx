@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ExternalLink, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, ExternalLink, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -19,7 +19,7 @@ import {
 import { BrowserOffer, OldBrowser } from "./BrowserOffer";
 import { nextOption, PageChoice, PageDialog } from "./PageAsk";
 import { CommentButton, type CommentHandle, PageComment } from "./PageComment";
-import { type PageHandle, type PageSize, PageView } from "./PageView";
+import { fitPage, fitStyle, type PageHandle, type PageSize, PageView } from "./PageView";
 import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
 import { ProfilesDialog } from "./ProfilesDialog";
 
@@ -196,7 +196,8 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const problem = tab?.problem ? problemText(tab.problem, tab.url) : null;
   const site = tab && URL.canParse(tab.url) ? new URL(tab.url).host : "This page";
   const waiting = tab !== null && tab.url !== "" && !problem && drawn !== tab.id;
-  const uncommentable = !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
+  const fit = tab?.size && size ? fitPage(tab.size, size) : null;
+  const uncommentable = tab?.size ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
   const comments = commenting && uncommentable === null && size !== null;
   const stopCommenting = () => {
     setCommenting(false);
@@ -306,11 +307,19 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
       </div>
       {download?.offer === "old" && <OldBrowser download={download} onDownload={() => send({ t: "download" })} />}
+      {tab?.size && !problem && (
+        <div data-testid="browser-size" className="flex h-7 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-2.5 text-2xs text-muted-foreground">
+          <Bot className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">An agent keeps this page at {tab.size.width} × {tab.size.height}</span>
+          <Button size="sm" variant="ghost" className="ml-auto h-5 px-1.5 text-2xs" onClick={() => send({ t: "fit", tab: tab.id })}>Fit to panel</Button>
+        </div>
+      )}
       <div id={pageId} role="tabpanel" aria-label={tab ? tabLabel(tab) : "New tab"} className="relative min-h-0 flex-1 overflow-hidden">
         <PageView
           handle={page}
           label={tab ? tabLabel(tab) : "New tab"}
           cursor={cursor}
+          fit={fit}
           hidden={!tab || problem !== null || drawn !== tab.id}
           send={send}
           onSize={setSize}
@@ -349,7 +358,11 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             {problem.code && <p className="mt-1 font-mono text-3xs text-muted-foreground">{problem.code}</p>}
           </Middle>
         )}
-        {ask?.kind === "choose" && <PageChoice key={ask.id} ask={ask} at={option} onAt={setOption} onPick={pick} />}
+        {ask?.kind === "choose" && (
+          <div style={fitStyle(fit) && { ...fitStyle(fit), ...tab?.size }}>
+            <PageChoice key={ask.id} ask={ask} at={option} onAt={setOption} onPick={pick} />
+          </div>
+        )}
         {ask?.kind === "dialog" && (
           <PageDialog
             key={ask.id}
@@ -396,6 +409,7 @@ function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: Brow
       <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\nProfile: ${profileName(profiles, tab.profile)}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
         {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
         <span className="truncate">{label}</span>
+        {tab.agents && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Opened by an agent" />}
       </button>
       <button
         type="button"

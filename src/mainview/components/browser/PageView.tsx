@@ -11,10 +11,27 @@ export interface PageSize {
   scale: number;
 }
 
+/** A page with a size of its own, as small as it has to be to be seen whole. */
+export interface PageFit {
+  left: number;
+  top: number;
+  scale: number;
+}
+
+export function fitPage(page: { width: number; height: number }, panel: { width: number; height: number }): PageFit {
+  const scale = Math.min(1, panel.width / page.width, panel.height / page.height);
+  return { left: Math.floor((panel.width - page.width * scale) / 2), top: 0, scale };
+}
+
+export const fitStyle = (fit: PageFit | null): React.CSSProperties | undefined =>
+  fit ? { position: "absolute", left: fit.left, top: fit.top, transform: `scale(${fit.scale})`, transformOrigin: "0 0" } : undefined;
+
 interface Props {
   label: string;
   cursor: string;
   hidden: boolean;
+  /** Where the page is drawn when it has a size of its own; null: it fills the panel. */
+  fit: PageFit | null;
   send: (message: BrowserClientMessage) => void;
   onSize: (size: PageSize) => void;
   /** Return true for a key that was for something in front of the page. */
@@ -35,12 +52,13 @@ const MAC = isMacPlatform();
 const RESIZE_MS = 80;
 
 /** The picture of a page, and everything the user does on it. */
-export function PageView({ label, cursor, hidden, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
+export function PageView({ label, cursor, hidden, fit, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
-  const now = useRef({ send, onSize, onKeyFirst, onShortcut });
-  now.current = { send, onSize, onKeyFirst, onShortcut };
+  const scale = fit?.scale ?? 1;
+  const now = useRef({ send, onSize, onKeyFirst, onShortcut, scale });
+  now.current = { send, onSize, onKeyFirst, onShortcut, scale };
 
   useLayoutEffect(() => {
     handle.current = {
@@ -84,7 +102,7 @@ export function PageView({ label, cursor, hidden, send, onSize, onKeyFirst, onSh
     const el = canvas.current!;
     const at = (e: MouseEvent) => {
       const r = el.getBoundingClientRect();
-      return { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) };
+      return { x: Math.round((e.clientX - r.left) / now.current.scale), y: Math.round((e.clientY - r.top) / now.current.scale) };
     };
     let moved: BrowserClientMessage | null = null;
     let turned: Extract<BrowserClientMessage, { t: "wheel" }> | null = null;
@@ -105,8 +123,8 @@ export function PageView({ label, cursor, hidden, send, onSize, onKeyFirst, onSh
       e.preventDefault();
       if (e.button > 2) return;
       // Where an input method opens its window.
-      const { x, y } = at(e);
-      Object.assign(keys.current!.style, { left: `${x}px`, top: `${y}px` });
+      const around = box.current!.getBoundingClientRect();
+      Object.assign(keys.current!.style, { left: `${e.clientX - around.left}px`, top: `${e.clientY - around.top}px` });
       keys.current!.focus({ preventScroll: true });
       flush();
       pressed = true;
@@ -227,8 +245,8 @@ export function PageView({ label, cursor, hidden, send, onSize, onKeyFirst, onSh
   }, []);
 
   return (
-    <div ref={box} className="group absolute inset-0 overflow-hidden">
-      <canvas ref={canvas} data-testid="browser-page" className={cn("block bg-white", hidden && "invisible")} style={{ cursor }} />
+    <div ref={box} className={cn("group absolute inset-0 overflow-hidden", fit && "bg-muted")}>
+      <canvas ref={canvas} data-testid="browser-page" className={cn("block bg-white", hidden && "invisible")} style={{ ...fitStyle(fit), cursor }} />
       <textarea
         ref={keys}
         aria-label={`${label}. Keys go to this page. Press ${MAC ? "Cmd" : "Ctrl"}+L to leave it.`}

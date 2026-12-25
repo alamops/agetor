@@ -17,7 +17,7 @@ import {
 } from "../shared/opencode.ts";
 import { compactionStatusLine } from "../shared/compaction.ts";
 import { fxRecoverySummaryLine } from "../shared/fx-recovery.ts";
-import { delegationChannelFor, DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
+import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
 import { LEAD_AGENT, LEAD_MCP_SERVER_NAME, stripProjectBrief } from "../shared/crew-lead.ts";
 import { CREW_LEAD_CLAUDE_TOOLS } from "./claude-sdk-options.ts";
 import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
@@ -4439,16 +4439,16 @@ export function buildFxLaunchOptions(args: SpawnAgentArgs, built: AgentCommand):
     speed: opts.speed ?? null,
     profileMcpServers: harness.profileMcpServers !== false,
     model: opts.model ?? undefined,
-    ...acpServersOf(harness.kind, opts),
+    ...acpServersOf(opts),
     onChunk,
     onSessionId,
     onSteerDropped,
   };
 }
 
-/** The `mcpServers` of a launch of a harness that speaks ACP. A step of a pipeline gets them only where it delegates with a tool. */
-function acpServersOf(kind: AgentKind, { lead, pipelineMcp }: AgentRunOptions): { mcpServers?: AcpMcpServerHttp[] } {
-  return pipelineMcp && (lead || delegationChannelFor(kind) === "mcp") ? { mcpServers: [acpMcpServer(pipelineMcp.url, pipelineMcp.token, (pipelineMcp.server ?? PIPELINE_MCP_SERVER).name)] } : {};
+/** The `mcpServers` of a launch of a harness that speaks ACP. */
+function acpServersOf({ pipelineMcp }: AgentRunOptions): { mcpServers?: AcpMcpServerHttp[] } {
+  return pipelineMcp ? { mcpServers: [acpMcpServer(pipelineMcp.url, pipelineMcp.token, (pipelineMcp.server ?? PIPELINE_MCP_SERVER).name)] } : {};
 }
 
 /** The Ask/Auto/Plan mode the server driver understands; an unknown id reads as Ask (a card per request, never a silent allow). */
@@ -4898,7 +4898,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       firstMsg: m.messageId,
       promptText: prompt,
       resumeSessionId: opts.resumeSessionId ?? null,
-      ...acpServersOf(harness.kind, opts),
+      ...acpServersOf(opts),
       onChunk,
       onSessionId,
     }));
@@ -4954,8 +4954,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId,
       // The card's id is a function of the run and the request (`cursorCardId`): a replay makes the same card.
       registerAsk: (a) => registerCursorAskQuestions(a),
-      ...acpServersOf(harness.kind, opts),
-      ...(opts.permissionPolicy ? { decidePermission: opts.permissionPolicy } : {}),
+      ...acpServersOf(opts),
+      // A task runs with every request allowed by its host; only an orchestrator's are looked at one by one.
+      ...(opts.lead && opts.permissionPolicy ? { decidePermission: opts.permissionPolicy } : {}),
     }));
   }
 
@@ -5027,7 +5028,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId,
       // The card's id is a function of the run and the request (`antigravityCardId`): a replay makes the same card.
       registerPermission: (a) => registerFxPermission(a),
-      ...acpServersOf(harness.kind, opts),
+      ...acpServersOf(opts),
       ...args.antigravityHooks,
     }));
   }

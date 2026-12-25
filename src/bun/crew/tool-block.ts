@@ -54,7 +54,7 @@ export function readReply(lead: Task): Promise<boolean> {
         });
         answers.push({
           tool: call.tool,
-          text: answer?.content.map((c) => c.text).join("\n") ?? (tool ? "the request could not be completed; try again" : "there is no such tool"),
+          text: answer?.content.map((c) => (c.type === "text" ? c.text : "(a picture)")).join("\n") ?? (tool ? "the request could not be completed; try again" : "there is no such tool"),
           failed: answer?.isError ?? true,
         });
       }

@@ -3,7 +3,8 @@ import { Box, Text, useApp, useInput } from "ink";
 import type { AgetorClient, CoreInfo } from "../api-client.ts";
 import type { Task, RunEvent, HarnessLimitState, HarnessStack } from "../../shared/types.ts";
 import { CREW_TASK_STATUS_PREFIX, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
-import { crewTaskNoticeText, gitNoticeLine } from "../chat-notices.ts";
+import { crewTaskNoticeText, browserShotsLine, gitNoticeLine } from "../chat-notices.ts";
+import { parseBrowserShots } from "../../shared/browser-tools.ts";
 import { parseGitNotice } from "../../shared/crew-git.ts";
 import { FX_RECOVERY_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, commitPushPrompt, isInternalStatusSentinel } from "../../shared/types.ts";
 import { formatHarnessSwapNotice, parseHarnessSwapNotice, stackPositionText } from "../../shared/harness-stack.ts";
@@ -1255,6 +1256,8 @@ const EventLine = memo(function EventLine({
       }
       const git = parseGitNotice(e.data);
       if (git) return <Text color="cyan" wrap="truncate-end">{gitNoticeLine(git)}</Text>;
+      const shots = parseBrowserShots(e.data);
+      if (shots) return <Text color="cyan" wrap="truncate-end">{browserShotsLine(shots)}</Text>;
       if (isInternalStatusSentinel(e.data)) return null;
       return (
         <Text dimColor wrap="truncate-end">

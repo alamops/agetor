@@ -1,7 +1,7 @@
 // Agetor's own browser: its open tabs and its profiles (docs/architecture/browser.md).
 
 import { randomUUID } from "node:crypto";
-import { BROWSER_LIMITS, type BrowserColor, type BrowserOwner, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
+import { BROWSER_LIMITS, type BrowserAgentUse, type BrowserColor, type BrowserOwner, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
 import { ownerColumns, type SavedBrowserTab } from "../browser.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
@@ -31,12 +31,12 @@ export const browserOps = {
 
   "browser.addProfile": defineOp({
     tx: true,
-    run: (ctx, name: string, color: BrowserColor): BrowserProfileResult => {
+    run: (ctx, name: string, color: BrowserColor, agents: BrowserAgentUse = "ask"): BrowserProfileResult => {
       const refused = taken(ctx, name, null);
       if (refused) return refused;
       if (ctx.modules.browser.profiles().length >= BROWSER_LIMITS.profiles) return { ok: false, code: "full", error: `there can be ${BROWSER_LIMITS.profiles} profiles` };
-      const profile = { id: randomUUID(), name, color };
-      ctx.conn.run(`INSERT INTO browser_profiles (id, name, name_key, color, created_at) VALUES (?, ?, ?, ?, ?)`, [profile.id, name, name.toLowerCase(), color, Date.now()]);
+      const profile: BrowserProfile = { id: randomUUID(), name, color, agents };
+      ctx.conn.run(`INSERT INTO browser_profiles (id, name, name_key, color, agents, created_at) VALUES (?, ?, ?, ?, ?, ?)`, [profile.id, name, name.toLowerCase(), color, agents, Date.now()]);
       return { ok: true, profile };
     },
   }),
@@ -49,9 +49,16 @@ export const browserOps = {
       const profile = { ...current, ...patch };
       const refused = taken(ctx, profile.name, id);
       if (refused) return refused;
-      ctx.conn.run(`UPDATE browser_profiles SET name = ?, name_key = ?, color = ? WHERE id = ?`, [profile.name, profile.name.toLowerCase(), profile.color, id]);
+      ctx.conn.run(`UPDATE browser_profiles SET name = ?, name_key = ?, color = ?, agents = ? WHERE id = ?`, [profile.name, profile.name.toLowerCase(), profile.color, profile.agents, id]);
       return { ok: true, profile };
     },
+  }),
+
+  /** The agents of this task may work with a profile from now on. */
+  "browser.grant": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string, profile: string): void =>
+      void conn.run(`INSERT OR IGNORE INTO browser_grants (task_id, profile_id) SELECT t.id, p.id FROM tasks t, browser_profiles p WHERE t.id = ? AND p.id = ?`, [taskId, profile]),
   }),
 
   /** Its tabs and the projects it was the default of go on with Main. Gives those projects, or null when there is no such profile. */
