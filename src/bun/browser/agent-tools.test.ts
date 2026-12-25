@@ -8,7 +8,7 @@ import { MAIN_PROFILE } from "../../shared/browser.ts";
 import { BROWSER_TOOL_NAMES, parseBrowserShots } from "../../shared/browser-tools.ts";
 import type { Task } from "../../shared/types.ts";
 import type { ToolAnswer } from "../agent-mcp.ts";
-import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "../test-data-dir.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_BROWSER_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_SKIP_CLI_VERSION_FLOOR"]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agent-browser-"));
@@ -42,6 +42,7 @@ let core: typeof import("../orchestrator.ts");
 let cards: typeof import("../interactions.ts");
 let tools: typeof import("./agent-tools.ts");
 let restoreHarnesses: () => void;
+let dropTasks: () => void;
 let task: Task;
 
 // The systems CI runs on have a Chrome or an Edge.
@@ -69,6 +70,7 @@ beforeAll(async () => {
   at = (page) => `http://localhost:${site.port}${page}`;
   db = await import("../db.ts");
   restoreHarnesses = (await import("../test-harness-state.ts")).snapshotHarnessState();
+  dropTasks = snapshotTestTasks(db.db);
   db.harnesses.setEnabled("claude-code", true);
   core = await import("../orchestrator.ts");
   cards = await import("../interactions.ts");
@@ -82,7 +84,7 @@ afterAll(async () => {
   await (await import("./browsers.ts")).stopBrowser();
   void site.stop(true);
   restoreHarnesses();
-  db.db.run(`DELETE FROM tasks`);
+  dropTasks();
   db.db.run(`DELETE FROM browser_profiles WHERE name = 'Mine'`);
   restoreEnv();
   rmTestDataDir(DATA_DIR);
