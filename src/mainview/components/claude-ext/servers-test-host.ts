@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 // @ts-expect-error react-reconciler ships no types here (@types/react-reconciler is not installed)
 import createReconciler from "react-reconciler";
 // @ts-expect-error see above
-import { DefaultEventPriority, NoEventPriority } from "react-reconciler/constants.js";
+import { DiscreteEventPriority, NoEventPriority } from "react-reconciler/constants.js";
 import { toast } from "sonner";
 import * as realConfirm from "@/components/ui/confirm";
 import type { ConfirmOptions } from "@/components/ui/confirm";
@@ -64,7 +64,9 @@ const reconciler = createReconciler({
   getPublicInstance: (i: HostNode) => Object.assign(asElement(i), { scrollIntoView: nothing }),
   setCurrentUpdatePriority: (p: unknown) => void (priority = p),
   getCurrentUpdatePriority: () => priority,
-  resolveUpdatePriority: () => (priority !== NoEventPriority ? priority : DefaultEventPriority),
+  // Every update is one `flushSyncWork` draws, with its effects and what those change, as after a click or a key. At the default
+  // priority they wait for the scheduler, which on a busy computer can come after the few turns a test waits.
+  resolveUpdatePriority: () => DiscreteEventPriority,
   maySuspendCommit: () => false,
   shouldAttemptEagerTransition: () => false,
   trackSchedulerEvent: nothing,
