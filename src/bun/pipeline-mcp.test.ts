@@ -217,6 +217,7 @@ function fakeDeps(over: Partial<PipelineMcpDeps> = {}) {
       calls.push({ name: "helperStatus", args: [stepTaskId, helperIds] });
       return over.helperStatus?.(stepTaskId, helperIds) ?? [];
     },
+    toolsOf: async (taskId) => over.toolsOf?.(taskId) ?? { delegates: true, tools: [] },
   };
   return { deps, calls };
 }

@@ -4189,6 +4189,29 @@ export async function getGitHubRepoPermissions(input: { dir: string }): Promise<
   };
 }
 
+/** Whether anybody can read the repository; null when GitHub doesn't say. */
+export async function isGitHubRepoPublic(input: { dir: string }): Promise<boolean | null> {
+  const repo = await repoForDir(input.dir);
+  if (!repo) return null;
+  const res = await fetchGitHub(`${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}`, await githubToken(repo.remoteHost ?? null), "application/vnd.github+json");
+  if (!("status" in res) || !res.ok) return null;
+  const json = (await res.json().catch(() => null)) as { private?: unknown } | null;
+  return typeof json?.private === "boolean" ? !json.private : null;
+}
+
+/** Whether an account can write to the repository. False when GitHub doesn't say, as it does to a token without push access. */
+export async function canGitHubUserWrite(input: { dir: string; login: string }): Promise<boolean> {
+  const repo = await repoForDir(input.dir);
+  const token = repo && (await githubToken(repo.remoteHost ?? null));
+  if (!repo || !token) return false;
+  const url = `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/collaborators/${encodeURIComponent(input.login)}/permission`;
+  const res = await fetchGitHub(url, token, "application/vnd.github+json");
+  if (!("status" in res) || !res.ok) return false;
+  // `maintain` is answered as `write`, `triage` as `read`.
+  const json = (await res.json().catch(() => null)) as { permission?: unknown } | null;
+  return json?.permission === "admin" || json?.permission === "write";
+}
+
 /** `/issues/comments/:id` for a conversation comment, `/pulls/comments/:id` for
  *  an inline review comment. GitHub only permits the author (or a maintainer). */
 function commentUrl(repo: GitHubRepo, kind: GitHubCommentKind, commentId: number): string {
@@ -4219,6 +4242,16 @@ export async function updateGitHubComment(input: UpdateGitHubCommentInput): Prom
   const comment = normalizeComment(json);
   if (!comment) return { ok: false, error: "GitHub returned an unexpected comment response" };
   return { ok: true, comment };
+}
+
+export async function readGitHubComment(input: DeleteGitHubCommentInput): Promise<{ ok: true; text: string; url: string } | GitHubListError> {
+  const repo = await repoForDir(input.dir);
+  if (!repo) return { ok: false, error: "project does not have a GitHub remote" };
+  const res = await fetchGitHub(commentUrl(repo, input.kind, input.commentId), await githubToken(repo.remoteHost ?? null), "application/vnd.github+json");
+  if (!("status" in res)) return res;
+  const json = (await res.json().catch(() => null)) as { body?: unknown; html_url?: unknown } | null;
+  if (!res.ok) return { ok: false, error: apiError(json, res.status, res.statusText) };
+  return { ok: true, text: String(json?.body ?? ""), url: String(json?.html_url ?? "") };
 }
 
 export async function deleteGitHubComment(input: DeleteGitHubCommentInput): Promise<GitHubActionResponse> {

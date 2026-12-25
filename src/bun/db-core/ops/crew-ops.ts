@@ -100,10 +100,10 @@ export const crewOps = {
       if (refused) return refused;
       const id = randomUUID();
       const now = Date.now();
-      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, git_permissions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, input.leadOff ? 1 : 0,
         input.autonomy ?? "run", input.maxStarts ?? null, input.maxRetries ?? null, input.quotaReserve ?? null,
-        input.customPipelines ?? "allowed", input.maxAgents ?? null, now, now,
+        input.customPipelines ?? "allowed", input.maxAgents ?? null, input.git ? JSON.stringify(input.git) : null, now, now,
       ]);
       writeLists(ctx, id, input);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
@@ -126,13 +126,14 @@ export const crewOps = {
       const now = Date.now();
       // Archiving again keeps the first date.
       const archivedAt = patch.archived === undefined ? current.archivedAt : patch.archived ? (current.archivedAt ?? now) : null;
-      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, max_retries = ?, quota_reserve = ?, custom_pipelines = ?, max_agents = ?, updated_at = ? WHERE id = ?`, [
+      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, max_retries = ?, quota_reserve = ?, custom_pipelines = ?, max_agents = ?, git_permissions = ?, trusted_authors = ?, updated_at = ? WHERE id = ?`, [
         name, crewNameKey(name), patch.instructions ?? current.instructions, archivedAt,
         patch.maxParallel === undefined ? current.maxParallel : patch.maxParallel, (patch.leadOff ?? current.leadOff) ? 1 : 0,
         patch.autonomy ?? current.autonomy, patch.maxStarts === undefined ? current.maxStarts : patch.maxStarts,
         patch.maxRetries === undefined ? current.maxRetries : patch.maxRetries,
         patch.quotaReserve === undefined ? current.quotaReserve : patch.quotaReserve,
-        patch.customPipelines ?? current.customPipelines, patch.maxAgents === undefined ? current.maxAgents : patch.maxAgents, now, id,
+        patch.customPipelines ?? current.customPipelines, patch.maxAgents === undefined ? current.maxAgents : patch.maxAgents,
+        JSON.stringify({ ...current.git, ...patch.git }), JSON.stringify(current.trustedAuthors.filter((a) => patch.trustedAuthors?.includes(a.key) ?? true)), now, id,
       ]);
       writeLists(ctx, id, patch);
       return { ok: true, crew: ctx.modules.crews.get(id)! };

@@ -286,7 +286,6 @@ import {
 } from "../shared/types.ts";
 import type {
   AgentKind,
-  TaskPr,
   AgentProfile,
   AppEvent,
   BranchNamingConfig,
@@ -355,12 +354,14 @@ import {
 import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
-import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom } from "../shared/crew.ts";
+import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
 import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
+import { taskTools } from "./crew/task-tools.ts";
+import { recordTaskPr } from "./task-prs.ts";
 import { stopEverything } from "./crew/autonomy.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
 import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
@@ -1212,7 +1213,7 @@ async function withPipelineTaskCounts(list: Pipeline[]): Promise<Pipeline[]> {
   return list.map((p) => ({ ...p, taskCount: counts.get(p.id) ?? 0 }));
 }
 
-const pipelineMcpDeps: PipelineMcpDeps = { requestDelegation, helperStatus };
+const pipelineMcpDeps: PipelineMcpDeps = { requestDelegation, helperStatus, toolsOf: taskTools };
 
 /** `GET` and `DELETE` on the MCP route: it offers no server stream and keeps no
  *  session to end (docs/architecture/security.md). */
@@ -3944,45 +3945,7 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
-          // Best-effort: append the created PR to the task's `prs` so the run
-          // panel can show a durable "View PR" link across restarts. A
-          // missing/invalid taskId or an item with no htmlUrl must never fail
-          // an otherwise-successful creation — this is pure bookkeeping layered
-          // on top of a request that already succeeded.
-          if (typeof body.taskId === "string" && body.taskId) {
-            try {
-              const task = await tasks.get(body.taskId);
-              // Guards: archived tasks are frozen (same contract as PATCH /
-              // backlog), and the task must actually belong to the project the
-              // PR was created from — a stale/mistargeted taskId must not stamp
-              // an unrelated task. Stamps only ever append (a task can open
-              // several PRs: one per branch, one per repository), deduped by URL.
-              if (task && task.archivedAt == null && result.item?.htmlUrl) {
-                const entry: TaskPr = {
-                  url: result.item.htmlUrl,
-                  // The names the forge was sent (`create*Pull` trims them).
-                  head: body.head.trim(),
-                  base: body.base.trim(),
-                  number: typeof result.item.number === "number" ? result.item.number : null,
-                  createdAt: Date.now(),
-                };
-                if (isMultiRepoTask(task)) {
-                  // Multi-repository (issue #291): stamp only the entry whose
-                  // worktree/selected path is the PR's `dir`, matched by
-                  // worktree path before name. `task.prs` stays empty (there
-                  // is no single PR).
-                  const repo = (task.repositories ?? []).find(
-                    (r) => r.worktreePath === dir || r.path === dir,
-                  );
-                  if (repo) await tasks.appendRepositoryPr(task.id, repo.name, entry);
-                } else if (task.workdir === dir || task.worktreePath === dir) {
-                  await tasks.appendPr(task.id, entry);
-                }
-              }
-            } catch (err) {
-              console.warn(`[agetor] failed to record the pull request for task ${body.taskId}:`, err);
-            }
-          }
+          if (typeof body.taskId === "string" && body.taskId) await recordTaskPr(body.taskId, dir, result.item, body.head, body.base);
           return json(result, { headers: corsHeaders(req) });
         }),
       },
@@ -6364,14 +6327,15 @@ export function startApiServer(
           const patch = parseCrewPatch(await req.json().catch(() => null));
           if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
           const before = await crews.get(req.params.id);
+          const opens = before !== null && opensGit(patch.value, before);
           const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
-          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (before && result.ok) await followCrewChange(before, result.crew);
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
-          if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom)) await limitsChanged(req.params.id);
+          if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens)) await limitsChanged(req.params.id);
           if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),
@@ -6421,11 +6385,12 @@ export function startApiServer(
       // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app.
       "/crews/:id/trust": {
         POST: authed(async (req) => {
-          const ids = ((await req.json().catch(() => null)) as { ids?: unknown } | null)?.ids;
-          if (!Array.isArray(ids) || ids.length === 0 || ids.some((id) => typeof id !== "string")) {
-            return json({ error: "ids must be a list of ids" }, { status: 400, headers: corsHeaders(req) });
+          const { ids = [], authors = [] } = ((await req.json().catch(() => null)) ?? {}) as { ids?: unknown; authors?: unknown };
+          const isList = (list: unknown): list is string[] => Array.isArray(list) && list.every((s) => typeof s === "string");
+          if (!isList(ids) || !isList(authors) || ids.length + authors.length === 0) {
+            return json({ error: "ids or authors must be a list of the ones to trust" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (!(await trustOutside(req.params.id, ids))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          if (!(await trustOutside(req.params.id, ids, authors))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
         }),
       },
@@ -6433,10 +6398,10 @@ export function startApiServer(
       // The user's answer to something its orchestrator wants to do with a task (docs/architecture/crew-lead.md). Only in the app.
       "/crews/:id/actions/:actionId": {
         POST: authed(async (req) => {
-          const allow = ((await req.json().catch(() => null)) as { allow?: unknown } | null)?.allow;
+          const { allow, text, always } = ((await req.json().catch(() => null)) ?? {}) as { allow?: unknown; text?: unknown; always?: unknown };
           if (typeof allow !== "boolean") return json({ error: "allow must be true or false" }, { status: 400, headers: corsHeaders(req) });
           server.timeout(req, 0);
-          const done = await decideAction(req.params.id, req.params.actionId, allow);
+          const done = await decideAction(req.params.id, req.params.actionId, allow, { text, always: always === true });
           if ("error" in done) return json({ error: done.error }, { status: done.status, headers: corsHeaders(req) });
           return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
         }),

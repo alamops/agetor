@@ -50,16 +50,18 @@ export async function startByItself(crew: Crew, task: Task): Promise<{ verdict: 
 
 /** Said to the orchestrator with a text the user has not trusted. */
 export const OUTSIDE_WAITS =
-  "This counts as text from outside. Until the user trusts it, with the button in this chat, every task you start waits for their OK, as does what you send to a task, and you can't write notes. "
+  "This counts as text from outside. Until the user trusts it, with the button in this chat, every task you start waits for their OK, as does what you send to a task or do in Git, and you can't write notes. "
   + "Prepare what is needed anyway, and say what waits.";
 
 /** What a task writes, as a text from outside. The user is asked about it once, not for every answer. */
 export const reportOf = (task: Task) => ({ label: `What the task "${task.title}" writes`, url: null, taskId: task.id, text: `task:${task.id}` });
 
+export const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
+
 /** Note a text before the orchestrator gets it. True when the user has not trusted it. */
 export async function noteOutside(crewId: string, texts: (Omit<OutsideText, "digest"> & { text: string })[]): Promise<boolean> {
   if (texts.length === 0) return false;
-  const open = await op("crew.readOutside", [crewId, texts.map(({ text, ...t }) => ({ ...t, digest: createHash("sha256").update(text).digest("hex").slice(0, 32) }))]);
+  const open = await op("crew.readOutside", [crewId, texts.map(({ text, ...t }) => ({ ...t, digest: digestOf(text) }))]);
   if (open) void announceCrew(crewId);
   return open;
 }

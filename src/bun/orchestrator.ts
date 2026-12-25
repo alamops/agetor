@@ -106,8 +106,8 @@ import {
   LEAD_MCP_SERVER,
   leadMcpUrl,
   PIPELINE_MCP_MIN_CLI_VERSION,
-  PIPELINE_MCP_SERVER,
   PIPELINE_MCP_SETUP_FAILED_STATUS,
+  PROJECT_TOOLS_SETUP_FAILED_STATUS,
   pipelineMcpRegistration,
   pipelineMcpUrl,
   releasePipelineMcp,
@@ -339,6 +339,7 @@ import { composeBrief } from "./crew/lead-brief.ts";
 import { writeLeadConfig } from "./crew/lead-config.ts";
 import { leadPermissionPolicy } from "./crew/lead-permission.ts";
 import { resolveCrewFolders } from "./crew/task-folders.ts";
+import { taskServerOf } from "./crew/task-server.ts";
 import { leadLaunched } from "./crew/tool-contact.ts";
 import {
   resolveRepositorySet,
@@ -2327,37 +2328,39 @@ async function agentMcpBlocker(args: SpawnAgentArgs, server: AgentMcpServer): Pr
   return null;
 }
 
+/** The user's own arguments set `--mcp-config`, which a launch can carry once. */
+const claudeArgsSetMcp = (): boolean => (process.env.AGETOR_CLAUDE_ARGS ?? "").includes("--mcp-config");
+
 /**
- * The `pipeline` MCP registration of one spawn, or undefined when it gets none.
- * Only a pipeline step's own task gets one — never a helper, which can't
- * delegate — and only when its frozen step lists a persona and the harness
- * being spawned delegates over MCP (`delegationChannelFor`, the function the
- * step prompt is composed from). The step token is minted and its file written
+ * The MCP registration of one spawn, or undefined when it gets none: a pipeline
+ * step that delegates and the tasks of a project get one (`taskServerOf`), on a
+ * harness that takes it at launch (`delegationChannelFor`, the function the
+ * step prompt is composed from). The token is minted and its file written
  * here, on every launch.
  *
  * A registration that fails, or that {@link agentMcpBlocker} refuses, leaves
- * the launch without the tool and says so in the transcript: the step prompt
+ * the launch without the tools and says so in the transcript: a step's prompt
  * also names the `<delegate>` block.
  */
 async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pipelineMcp"]> {
   const kind = args.harness.kind;
-  const task = await tasks.get(args.taskId);
   if (delegationChannelFor(kind) !== "mcp") return undefined;
-  if (!task?.pipelineParentId || !task.pipelineStepId || task.helperOfTaskId) return undefined;
-  const snapshot = (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot;
-  const step = snapshot?.graph.steps.find((s) => s.id === task.pipelineStepId);
-  if (!step?.subagents.profileIds.some((id) => snapshot?.profiles[id])) return undefined;
-  const blocker = await agentMcpBlocker(args, PIPELINE_MCP_SERVER);
+  const task = await tasks.get(args.taskId);
+  const has = await taskServerOf(task);
+  if (!task || !has) return undefined;
+  const { server, delegates } = has;
+  if (!delegates && kind === "claude-code" && claudeArgsSetMcp()) return undefined;
+  const blocker = await agentMcpBlocker(args, server);
   if (blocker) {
-    args.onChunk("status", `${blocker}; delegate with a block instead`);
+    args.onChunk("status", delegates ? `${blocker}; delegate with a block instead` : blocker);
     return undefined;
   }
   try {
     const mcp = { url: pipelineMcpUrl(task.id), token: stepTokenFor(task.id), stepTaskId: task.id };
-    return { ...mcp, ...pipelineMcpRegistration(kind, mcp) };
+    return { ...mcp, server, ...pipelineMcpRegistration(kind, mcp, server) };
   } catch (err) {
-    console.warn(`[agetor] could not register the pipeline server for step task ${task.id}:`, err);
-    args.onChunk("status", PIPELINE_MCP_SETUP_FAILED_STATUS);
+    console.warn(`[agetor] could not register the tools for task ${task.id}:`, err);
+    args.onChunk("status", delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);
     return undefined;
   }
 }
@@ -14609,7 +14612,7 @@ function enqueueArchiveTeardown(
     // synchronous call returned".
     await endHostsOfTask(cur.id, kind, "the task was archived", { teardown: promise });
     // After the session is gone: nothing is left to read the step's token files.
-    if (cur.pipelineStepId || cur.crewLeadOf) await releasePipelineMcp(cur.id);
+    if (cur.pipelineStepId || cur.crewLeadOf || cur.crewId) await releasePipelineMcp(cur.id);
     // S64: ending a host is not proof its agent stopped. While one is not verified gone the worktree stays: archiving
     // again, or the next boot's sweep, removes it once it is.
     if (!cur.pipelineParentId && await agentMayStillWork(cur.id)) {
@@ -15525,7 +15528,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     await killTerminalsForTask(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     await endHostsOfTask(taskId, deleteKind, "the task was deleted", { teardown: teardown.promise, withTask: true });
-    if (task.pipelineStepId || task.crewLeadOf) await releasePipelineMcp(taskId);
+    if (task.pipelineStepId || task.crewLeadOf || task.crewId) await releasePipelineMcp(taskId);
     setPermissionPolicy(taskId, null);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step

@@ -10,6 +10,7 @@
  */
 import { createHash, randomUUID } from "node:crypto";
 import { type Crew, type CrewActionInput, leadRests } from "../../shared/crew.ts";
+import { gitDid, gitWants } from "../../shared/crew-git.ts";
 import { projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { GlobalEvent, Task } from "../../shared/types.ts";
@@ -135,9 +136,10 @@ export async function alreadyKnown(taskId: string, stopped?: string | null): Pro
   if (task) await op("crew.saveNews", [[...(await newsOf(task)), ...(stopped ? [runEnded(task, stopped)] : [])], true]);
 }
 
-/** Tell it what became of an action the user was asked about, or that failed after its answer had gone out. */
-export async function tellAction(crewId: string, action: CrewActionInput, error: string | null): Promise<void> {
-  await op("crew.saveNews", [[{ crewId, taskId: action.taskId, key: `action:${randomUUID()}`, kind: "action", payload: { action, error } }]]);
+/** Tell it what became of an action the user was asked about, or that failed after its answer had gone out. `done`: it was
+ *  done, and what there is to know about that. Only one in Git needs saying so: of the others the task tells. */
+export async function tellAction(crewId: string, action: CrewActionInput, error: string | null, done?: string): Promise<void> {
+  await op("crew.saveNews", [[{ crewId, taskId: action.taskId, key: `action:${randomUUID()}`, kind: "action", payload: { action, error, ...(done ? { done } : {}) } }]]);
   tellSoon(crewId);
 }
 
@@ -178,6 +180,17 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     };
   }
   const task = news.taskId ? await tasks.get(news.taskId) : null;
+  if (news.kind === "action" && news.payload.action.git) {
+    const { error, done, action: { git } } = news.payload;
+    const by = task?.crewId ? `The task "${inlineText(task.title, nonce)}"` : "The orchestrator";
+    const what = inlineText(done ? gitDid(git!) : gitWants(git!), nonce);
+    return {
+      headline: done ? `${by} ${what}.` : error === null ? `The user said no: ${by.replace("The", "the")} wanted to ${what}.` : `${by} could not ${what}.`,
+      details: `${by} ${done ? what : `wanted to ${what}, and ${error === null ? "the user said no" : "that failed"}`}:\n${
+        fenceUntrusted("act", nonce, { ...(git!.about ? { about: git!.about } : {}), ...(done ? { result: done } : {}), ...(error ? { error: clip(error, STEP_CHARS) } : {}), ...(git!.text ? { text: clip(git!.text, STEP_CHARS) } : {}) })}`,
+      ...(task?.crewId && worksOnOutside(task) ? { outside: task } : {}),
+    };
+  }
   if (!task || task.crewId !== news.crewId) return null;
   const say = (what: string, facts: object) => ({
     headline: `Task "${inlineText(task.title, nonce)}" ${what}.`,
@@ -208,7 +221,7 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     }
     case "action": {
       const { action, error } = news.payload;
-      const what = { message: "the message to it", retry: "trying it again", review: "the decision at its review" }[action.kind];
+      const what = { message: "the message to it", retry: "trying it again", review: "the decision at its review", git: "what it wanted to do in Git" }[action.kind];
       const facts = { ...(action.step ? { step: action.step } : {}), ...(action.decision ? { decision: action.decision } : {}), ...(action.text ? { text: clip(action.text, STEP_CHARS) } : {}) };
       return error === null
         ? say(`stays as it is: the user said no to ${what}`, facts)

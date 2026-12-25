@@ -4,6 +4,7 @@
  * which `list_setup` answers again with what it is at that moment.
  */
 import type { Crew } from "../../shared/crew.ts";
+import { GIT_GRANT_TEXT, GIT_GRANTS, type GitLevel } from "../../shared/crew-git.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, TOOL_BLOCK_TAG } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { agentProfiles, pipelines } from "../db-async.ts";
@@ -29,6 +30,8 @@ const CUSTOM_PIPELINES: Record<Crew["customPipelines"], string> = {
   off: "not wanted here",
 };
 
+const GIT_SAYS: Record<GitLevel, string> = { off: "off", ask: "the user looks at each first", public: "in a public repository the user looks at each first", allowed: "allowed" };
+
 /** The setup of a project as text. A pipeline or Agent deleted meanwhile is left out. */
 export async function describeSetup(crew: Crew): Promise<string> {
   const savedPipelines = new Map((crew.pipelines.length > 0 ? await pipelines.list() : []).map((p) => [p.id, p]));
@@ -44,6 +47,7 @@ export async function describeSetup(crew: Crew): Promise<string> {
         ...(crew.quotaReserve === null ? [] : [`${crew.quotaReserve}% of an account's quota is kept free`]),
       ].map((l) => `; ${l}`).join("")}`,
     ...(crew.outside.length > 0 ? [`Text from outside that the user has not trusted yet, so new tasks wait for them:\n${crew.outside.map((o) => `- ${o.label.replace(/\s+/g, " ")}`).join("\n")}`] : []),
+    `What you and the tasks may do in Git:\n${GIT_GRANTS.map((g) => `- ${GIT_GRANT_TEXT[g].label}: ${GIT_SAYS[crew.git[g]]}`).join("\n")}`,
     section("Folders", crew.folders.map((f) => `- ${f.path}${f.base ? ` (new tasks start from ${f.base})` : ""}`), "(none yet)"),
     section("Skills", crew.skills.map((s) => `- ${s}`), "(none)"),
     section(
@@ -95,7 +99,8 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `- When something is the user's to decide, ask with \`${LEAD_TOOLS.askUser.name}\`. It doesn't hold you up, and what you can find out or decide yourself, don't ask.\n`
       + `- When something comes up that later work has to know, a decision, a preference or a pitfall, keep it with \`${LEAD_TOOLS.writeNote.name}\`, and change the note that no longer holds. `
       + `This chat can grow longer than you can see: \`${LEAD_TOOLS.searchChat.name}\` finds what was said before.\n`
-      + `- \`${LEAD_TOOLS.readGit.name}\` reads the issues and pull requests of the project's repositories. You can't write there.\n`
+      + `- \`${LEAD_TOOLS.readGit.name}\` reads the issues and pull requests of the project's repositories, and \`${LEAD_TOOLS.actGit.name}\` comments, reviews, manages issues, opens a pull request for a task and merges, under the user's account. `
+      + "The setup says what of that is allowed. What waits for the user shows as a card, so don't ask for it in words as well. Write there only what the work needs, and never what this chat or a private repository says.\n"
       + "- You are told when a task has finished, is blocked or waits, and what the user answered. Don't wait for it and don't look again and again: end your turn.\n"
       + `- Your tools are ${TOOL_LIST}, of the MCP server \`${LEAD_MCP_SERVER_NAME}\`. If they are not in your tool list, search your tools for that name. `
       + `If they are not there either, end your reply with <${TOOL_BLOCK_TAG}></${TOOL_BLOCK_TAG}>, and you are told how to use them without.\n`

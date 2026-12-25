@@ -1,13 +1,16 @@
-import { useState, type ReactNode } from "react";
-import { CirclePause, MessageCircleQuestion, ShieldAlert, UserCheck } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
+import { CirclePause, GitPullRequest, MessageCircleQuestion, ShieldAlert, UserCheck } from "lucide-react";
 import { ExternalLink } from "@/components/kanban/md-components";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
+import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { crewTasks, decideAction, trustOutside } from "@/lib/crews";
+import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
-import { ACTION_HELD_TEXT, actionText } from "../../../shared/crew-lead.ts";
+import { type GitAct, type GitCall, gitDetails } from "../../../shared/crew-git.ts";
+import { actionText, askerText, heldText } from "../../../shared/crew-lead.ts";
 import type { PipelineHumanStep, Task } from "../../../shared/types.ts";
 
 /** Texts listed by name; the others are counted. */
@@ -20,6 +23,16 @@ interface Props {
   onReview: (task: Task) => void;
 }
 
+const byKind = (crewId: string) => (a: CrewAction) => (a.git ? <GitAction key={a.id} crewId={crewId} action={a} git={a.git} /> : <Action key={a.id} crewId={crewId} action={a} />);
+
+/** Above the board of a project whose orchestrator is off: what its tasks want to do in Git, and may not without the person. */
+export function TaskHolds({ crew }: { crew: Crew }) {
+  const actions = crew.actions.filter((a) => a.git && !a.byLead);
+  return actions.length === 0 ? null : <div className={HOLDS} data-testid="task-holds">{actions.map(byKind(crew.id))}</div>;
+}
+
+const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto px-5 pt-3";
+
 /** Above the chat: what waits for the person, and why the orchestrator starts nothing by itself now. */
 export function LeadHolds({ crew, tasks, onReview }: Props) {
   // A review handed over waits for the person only while the orchestrator can't decide.
@@ -31,14 +44,14 @@ export function LeadHolds({ crew, tasks, onReview }: Props) {
   });
   if (crew.pausedAt === null && crew.outside.length === 0 && crew.actions.length === 0 && reviews.length === 0) return null;
   return (
-    <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto px-5 pt-3" data-testid="lead-holds">
+    <div className={HOLDS} data-testid="lead-holds">
       {crew.pausedAt !== null && (
         <Notice tone="muted" role="status" icon={<CirclePause className="size-3.5" />} data-testid="lead-paused">
           You stopped everything. The orchestrator does nothing until you write to it.
         </Notice>
       )}
       {crew.outside.length > 0 && <Outside crew={crew} />}
-      {crew.actions.map((a) => <Action key={a.id} crewId={crew.id} action={a} />)}
+      {crew.actions.map(byKind(crew.id))}
       {reviews.map(({ task, gate }) => <Review key={`${task.id}:${gate.seq}`} task={task} gate={gate} onOpen={() => onReview(task)} />)}
     </div>
   );
@@ -57,9 +70,11 @@ function useSaving(): { saving: boolean; failed: ReactNode; save: (run: () => Pr
 }
 
 const BTN = "h-7 text-xs";
+const LINK = "rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]";
 
 function Outside({ crew: { id, outside } }: { crew: Crew }) {
   const { saving, failed, save } = useSaving();
+  const authors = [...new Map(outside.flatMap((o) => o.authors).filter((a) => a.key).map((a) => [a.key, a])).values()];
   return (
     <Notice
       tone="warning"
@@ -67,29 +82,38 @@ function Outside({ crew: { id, outside } }: { crew: Crew }) {
       icon={<ShieldAlert className="size-3.5" />}
       data-testid="lead-outside"
       // Exactly what is on the screen: a text that is read meanwhile is asked about by itself.
-      action={<Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(id, outside.map((o) => o.id)))} data-testid="lead-outside-trust">Trust {outside.length === 1 ? "it" : "them"}</Button>}
+      action={<Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(id, { ids: outside.map((o) => o.id) }))} data-testid="lead-outside-trust">Trust {outside.length === 1 ? "it" : "them"}</Button>}
     >
       <p>
-        The orchestrator read text that others wrote, and such text can hide instructions. Until you trust it, new tasks and what it sends to a
-        task wait for your OK, and the project's notes stay as they are.
+        The orchestrator read text by people who can't write to the repository, and such text can hide instructions. Until you trust it, new
+        tasks, what it sends to a task and what it does in Git wait for your OK, and the project's notes stay as they are.
       </p>
       <ul className="list-disc space-y-0.5 pl-4">
         {outside.slice(0, LISTED).map((o) => (
-          <li key={o.id} className="[overflow-wrap:anywhere]">{o.url ? <ExternalLink href={o.url}>{o.label}</ExternalLink> : o.label}</li>
+          <li key={o.id} className="[overflow-wrap:anywhere]">{o.url ? <ExternalLink href={o.url}>{o.label}</ExternalLink> : o.label}{o.authors.length > 0 && `, by ${o.authors.map((a) => a.name).join(", ")}`}</li>
         ))}
         {outside.length > LISTED && <li>{outside.length - LISTED} more</li>}
       </ul>
+      {authors.length > 0 && (
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          {authors.slice(0, LISTED).map((a) => (
+            <button key={a.key} type="button" disabled={saving} className={LINK} onClick={() => save(() => trustOutside(id, { authors: [a.key] }))} data-testid="lead-outside-author">
+              Always trust {a.name}
+            </button>
+          ))}
+        </p>
+      )}
       {failed}
     </Notice>
   );
 }
 
-const YES: Record<CrewAction["kind"], string> = { message: "Send", retry: "Try again", review: "Allow" };
+const YES: Record<Exclude<CrewAction["kind"], "git">, string> = { message: "Send", retry: "Try again", review: "Allow" };
 
 /** Something the orchestrator wants to do with a task, word for word. */
 function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
   const { saving, failed, save } = useSaving();
-  const decide = (allow: boolean) => save(() => decideAction(crewId, action.id, allow));
+  const decide = (allow: boolean) => save(() => decideAction(crewId, action.id, { allow }));
   return (
     <Notice
       tone="warning"
@@ -99,7 +123,7 @@ function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
       action={
         <div className="flex gap-1.5">
           <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => decide(false)} data-testid="lead-action-no">Don't</Button>
-          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{YES[action.kind]}</Button>
+          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{action.kind !== "git" && YES[action.kind]}</Button>
         </div>
       }
     >
@@ -107,8 +131,53 @@ function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
       {action.text && (
         <p className="max-h-40 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 [overflow-wrap:anywhere]" tabIndex={0} data-testid="lead-action-text">{action.text}</p>
       )}
-      <p className="text-muted-foreground">It asks because {ACTION_HELD_TEXT[action.held]}.</p>
+      <p className="text-muted-foreground">It asks because {heldText(action)}.</p>
       {failed}
+    </Notice>
+  );
+}
+
+const GIT_YES: Partial<Record<GitAct, string>> = {
+  resolve_thread: "Resolve", request_review: "Ask", edit_pull: "Save", edit_issue: "Save", create_issue: "Create", open_pull: "Open", push: "Push",
+  merge: "Merge", close_pull: "Close it", release: "Publish", delete_branch: "Delete", delete_comment: "Delete",
+};
+
+/** Something an agent wants to do on a Git host, word for word. The person can change its text first. */
+function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction; git: GitCall }) {
+  const { saving, failed, save } = useSaving();
+  /** The person's own version; null while it stands as the agent wrote it. */
+  const [text, setText] = useState<string | null>(null);
+  const submitScope = useSubmitScope();
+  const textRef = useRef(text);
+  textRef.current = text;
+  const yes = GIT_YES[git.act] ?? "Post";
+  const decide = (allow: boolean, always = false): Promise<void> => submitScope.track(async () => {
+    const own = textRef.current;
+    save(() => decideAction(crewId, action.id, { allow, ...(allow && own !== null ? { text: own } : {}), ...(always ? { always } : {}) }));
+  });
+  const empty = text !== null && text.trim() === "";
+  return (
+    <Notice tone="warning" role="status" icon={<GitPullRequest className="size-3.5" />} data-testid="git-action">
+      <div ref={submitScope.ref} className="space-y-1.5">
+        <p className="font-medium [overflow-wrap:anywhere]">{askerText(action)} wants to {actionText(action)}</p>
+        {git.about && <p className="line-clamp-3 [overflow-wrap:anywhere]">{git.about.url ? <ExternalLink href={git.about.url}>{git.about.title}</ExternalLink> : git.about.title}</p>}
+        {gitDetails(git).map((line, i) => <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</p>)}
+        {text !== null ? (
+          <Textarea aria-label="What is posted" autoFocus rows={6} className="bg-background text-sm" value={text} onChange={(e) => setText(e.target.value)} dictate="prose" data-testid="git-action-edit" />
+        ) : git.text && (
+          <p className="max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 [overflow-wrap:anywhere]" tabIndex={0} data-testid="git-action-text">{git.text}</p>
+        )}
+        <p className="text-muted-foreground">It asks because {heldText(action)}. It is done under your account.</p>
+        {failed}
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {git.text !== undefined && text === null && <Button size="sm" variant="ghost" className={BTN} onClick={() => setText(git.text!)} data-testid="git-action-change">Edit</Button>}
+          <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => void decide(false)} data-testid="git-action-no">Don't</Button>
+          {action.held !== "outside" && (
+            <Button size="sm" variant="ghost" className={BTN} blocked={saving || empty} onClick={() => void decide(true, true)} data-testid="git-action-always">{yes} and don't ask again</Button>
+          )}
+          <Button size="sm" variant="outline" className={BTN} blocked={saving || empty} onClick={() => void decide(true)} data-testid="git-action-yes">{yes}</Button>
+        </div>
+      </div>
     </Notice>
   );
 }

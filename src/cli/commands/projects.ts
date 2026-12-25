@@ -14,7 +14,8 @@ import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } fr
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { CREW_AUTONOMY, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
-import { actionText } from "../../shared/crew-lead.ts";
+import { actionText, askerText } from "../../shared/crew-lead.ts";
+import { GIT_GRANT_TEXT, GIT_GRANTS, GIT_LEVEL_LABEL } from "../../shared/crew-git.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { appendReferences } from "../../shared/refs.ts";
@@ -366,14 +367,16 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     ...(crew.maxRetries === null ? [] : [`  ${c.dim("tries of one task:")} ${crew.maxRetries} without a message from you`]),
     ...(crew.maxAgents === null ? [] : [`  ${c.dim("Agents in one task:")} ${crew.maxAgents}`]),
     ...(crew.quotaReserve === null ? [] : [`  ${c.dim("quota kept free:")} ${crew.quotaReserve}%`]),
+    `  ${c.dim("Git:")} ${GIT_GRANTS.map((g) => `${GIT_GRANT_TEXT[g].label.toLowerCase()} ${c.dim(GIT_LEVEL_LABEL[crew.git[g]].toLowerCase())}`).join(", ")}`,
+    ...(crew.trustedAuthors.length === 0 ? [] : [`  ${c.dim("people you always trust:")} ${crew.trustedAuthors.map((a) => safe(a.name)).join(", ")}`]),
     ...(crew.pausedAt === null ? [] : [c.yellow(`  stopped: its orchestrator waits for you to write to it`)]),
     ...(crew.outside.length === 0 ? [] : [
       c.yellow("  read from outside, and not trusted yet (only the app can do that):"),
       ...crew.outside.map((o) => `    ${safe(o.label)}${o.url ? c.dim(` ${safe(o.url)}`) : ""}`),
     ]),
     ...(crew.actions.length === 0 ? [] : [
-      c.yellow("  its orchestrator wants to do this, and waits for your OK (only the app can give it):"),
-      ...crew.actions.map((a) => `    ${safe(actionText(a))}`),
+      c.yellow("  this waits for your OK (only the app can give it):"),
+      ...crew.actions.map((a) => `    ${safe(`${askerText(a)} wants to ${actionText(a)}`)}`),
     ]),
   ];
 }

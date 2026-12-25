@@ -58,8 +58,10 @@ function put(crew: Crew): Crew {
 export const createCrew = async (input: CrewInput): Promise<Crew> => put(await api.createCrew(input));
 export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => put(await api.updateCrew(id, patch));
 
-export const trustOutside = async (id: string, ids: string[]): Promise<Crew> => put(await api.trustCrewOutside(id, ids));
-export const decideAction = async (id: string, actionId: string, allow: boolean): Promise<Crew> => put(await api.decideCrewAction(id, actionId, allow));
+export const trustOutside = async (id: string, what: { ids?: string[]; authors?: string[] }): Promise<Crew> => put(await api.trustCrewOutside(id, what));
+/** For something in Git `text` is the user's own version, and `always` allows its kind from now on. */
+export const decideAction = async (id: string, actionId: string, decision: { allow: boolean; text?: string; always?: boolean }): Promise<Crew> =>
+  put(await api.decideCrewAction(id, actionId, decision));
 
 export async function deleteCrew(id: string): Promise<void> {
   await api.deleteCrew(id);

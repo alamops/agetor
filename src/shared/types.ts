@@ -6064,6 +6064,8 @@ export interface GitHubLabelsResult {
 
 export interface GitHubUser {
   login: string;
+  /** Only from Bitbucket, where two accounts can have the same `login`: the account's uuid. */
+  id?: string;
   avatarUrl: string | null;
   htmlUrl: string | null;
 }

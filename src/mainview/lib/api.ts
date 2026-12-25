@@ -1038,11 +1038,11 @@ export const api = {
   /** Stop all: end every task of a project; its orchestrator rests until the user writes to it. */
   stopCrew: (id: string) => j<{ stopped: number }>(`/crews/${encodeURIComponent(id)}/stop`, { method: "POST" }, { retry: false }),
   /** Trust texts from outside that the project's orchestrator read (`Crew.outside`). */
-  trustCrewOutside: (id: string, ids: string[]) =>
-    j<Crew>(`/crews/${encodeURIComponent(id)}/trust`, { method: "POST", body: JSON.stringify({ ids }) }, { retry: false }),
+  trustCrewOutside: (id: string, what: { ids?: string[]; authors?: string[] }) =>
+    j<Crew>(`/crews/${encodeURIComponent(id)}/trust`, { method: "POST", body: JSON.stringify(what) }, { retry: false }),
   /** Say yes or no to something its orchestrator wants to do with a task (`Crew.actions`). */
-  decideCrewAction: (id: string, actionId: string, allow: boolean) =>
-    j<Crew>(`/crews/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, { method: "POST", body: JSON.stringify({ allow }) }, { retry: false }),
+  decideCrewAction: (id: string, actionId: string, decision: { allow: boolean; text?: string; always?: boolean }) =>
+    j<Crew>(`/crews/${encodeURIComponent(id)}/actions/${encodeURIComponent(actionId)}`, { method: "POST", body: JSON.stringify(decision) }, { retry: false }),
   /** A message to the project's orchestrator. Never retried: a replay would send it twice. */
   sendCrewMessage: (id: string, text: string, opts: { typed?: boolean } = {}) =>
     j<{ ok: true; taskId: string; runId: string; pending?: true; unresolvedRefs?: string[] }>(

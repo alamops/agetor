@@ -1250,18 +1250,8 @@ export async function gitPush(
   const root = await repoRoot(dir, { gitHelper: opts.caller === "app" });
   if (!root) return { ok: false, error: "not a git repository" };
 
-  // Prefer the branch's existing upstream remote; fall back to `origin`, then the
-  // first configured remote. No remotes → nothing to push to.
-  let remote: string;
-  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
-  if (up.ok && up.stdout.includes("/")) {
-    remote = up.stdout.slice(0, up.stdout.indexOf("/"));
-  } else {
-    const remotes = await git(["remote"], root, 5_000, gitOpts);
-    const list = remotes.ok ? remotes.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
-    if (list.length === 0) return { ok: false, error: "no git remote configured to push to" };
-    remote = list.includes("origin") ? "origin" : list[0]!;
-  }
+  const remote = await pushRemote(root, branch, gitOpts);
+  if (!remote) return { ok: false, error: "no git remote configured to push to" };
 
   // `--set-upstream` so subsequent PR creation and the behind indicator have a
   // tracking ref to work against. The leading-dash guard above is what keeps the
@@ -1269,6 +1259,25 @@ export async function gitPush(
   const res = await git(["push", "--set-upstream", remote, branch], root, 120_000, gitOpts);
   if (!res.ok) return { ok: false, error: res.stderr || res.stdout || `git push failed (exit ${res.exitCode})` };
   return { ok: true, remote };
+}
+
+/** The branch's existing upstream remote, else `origin`, else the first configured one. Null: there is none. */
+async function pushRemote(root: string, branch: string, gitOpts: GitOptions = {}): Promise<string | null> {
+  const up = await git(["rev-parse", "--abbrev-ref", `${branch}@{upstream}`], root, 5_000, gitOpts);
+  if (up.ok && up.stdout.includes("/")) return up.stdout.slice(0, up.stdout.indexOf("/"));
+  const remotes = await git(["remote"], root, 5_000, gitOpts);
+  const list = remotes.ok ? remotes.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : [];
+  return list.includes("origin") ? "origin" : (list[0] ?? null);
+}
+
+/** Delete a branch on the remote `gitPush` would push it to. The local one stays. */
+export async function gitDeleteRemoteBranch(dir: string, branch: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (branch.startsWith("-")) return { ok: false, error: `invalid branch name: ${branch}` };
+  const root = await repoRoot(dir);
+  const remote = root && (await pushRemote(root, branch));
+  if (!root || !remote) return { ok: false, error: "no git remote configured to delete it from" };
+  const res = await git(["push", remote, "--delete", `refs/heads/${branch}`], root, 120_000);
+  return res.ok ? { ok: true } : { ok: false, error: res.stderr || res.stdout || `git push failed (exit ${res.exitCode})` };
 }
 
 function slugify(s: string): string {

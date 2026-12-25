@@ -4017,7 +4017,10 @@ async function defaultMcpServers(stepTaskId: string): Promise<AcpMcpServerHttp[]
   // Loaded here: both modules reach the data directory and the API port.
   const { stepTokenFor } = await import("./pipeline-mcp.ts");
   const { pipelineMcpUrl } = await import("./pipeline-mcp-registration.ts");
-  return [acpMcpServer(pipelineMcpUrl(stepTaskId), stepTokenFor(stepTaskId), PIPELINE_MCP_SERVER_NAME)];
+  const { taskServerOf } = await import("./crew/task-server.ts");
+  const { tasks } = await import("./db-async.ts");
+  const name = (await taskServerOf(await tasks.get(stepTaskId)))?.server.name ?? PIPELINE_MCP_SERVER_NAME;
+  return [acpMcpServer(pipelineMcpUrl(stepTaskId), stepTokenFor(stepTaskId), name)];
 }
 
 /**

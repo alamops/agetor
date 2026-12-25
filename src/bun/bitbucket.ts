@@ -172,7 +172,7 @@ type BitbucketIssueThreadResponse = ({ ok: true } & GitHubIssueThreadResult) | B
 type BitbucketActionResponse =
   | ({ ok: true; message?: string; item?: GitHubListItem; commentPosted?: boolean })
   | BitbucketError;
-type BitbucketViewerResponse = ({ ok: true; login: string }) | BitbucketError;
+type BitbucketViewerResponse = ({ ok: true; login: string; id?: string }) | BitbucketError;
 
 /** `/2.0/repositories/{workspace}/{repo_slug}` for a resolved repo. Segments
  *  are URL-encoded defensively even though workspace/repo slugs are normally
@@ -472,6 +472,7 @@ function normalizeBitbucketUser(raw: unknown): GitHubUser | null {
     login,
     avatarUrl: typeof avatar === "string" ? avatar : null,
     htmlUrl: typeof html === "string" ? html : null,
+    ...(typeof obj.uuid === "string" ? { id: obj.uuid } : {}),
   };
 }
 
@@ -2256,7 +2257,28 @@ export async function getBitbucketViewer(repo: ProviderRepoInfo): Promise<Bitbuc
     : typeof obj.username === "string"
       ? obj.username
       : "";
-  return { ok: true, login };
+  return { ok: true, login, ...(typeof obj.uuid === "string" ? { id: obj.uuid } : {}) };
+}
+
+/** Whether anybody can read the repository; null when Bitbucket doesn't say. */
+export async function isBitbucketRepoPublic(repo: ProviderRepoInfo): Promise<boolean | null> {
+  if (await bitbucketServerError(repo)) return null;
+  const res = await fetchBitbucket(repoBasePath(repo), await bitbucketCreds(repo.remoteHost), "application/json");
+  if (!("status" in res) || !res.ok) return null;
+  const json = (await res.json().catch(() => null)) as { is_private?: unknown } | null;
+  return typeof json?.is_private === "boolean" ? !json.is_private : null;
+}
+
+/** Whether the account with this `uuid` can write to the repository: names are not unique here. Bitbucket tells only an
+ *  admin of the repository, so for everybody else this is false. */
+export async function canBitbucketUserWrite(repo: ProviderRepoInfo, uuid: string): Promise<boolean> {
+  const creds = (await bitbucketServerError(repo)) ? null : await bitbucketCreds(repo.remoteHost);
+  if (!creds || !/^\{[0-9a-f-]+\}$/i.test(uuid)) return false;
+  const path = `/2.0/workspaces/${encodeURIComponent(repo.owner)}/permissions/repositories/${encodeURIComponent(repo.name)}?q=${encodeURIComponent(`user.uuid="${uuid}"`)}`;
+  const res = await fetchBitbucket(path, creds, "application/json");
+  if (!("status" in res) || !res.ok) return false;
+  const json = (await res.json().catch(() => null)) as { values?: unknown } | null;
+  return Array.isArray(json?.values) && json.values.some((v) => v?.user?.uuid === uuid && (v.permission === "admin" || v.permission === "write"));
 }
 
 // Internal helpers exposed for unit tests only (TT3) — no other consumers.

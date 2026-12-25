@@ -165,6 +165,9 @@ const start = async (crew: Crew, args: object = {}): Promise<Task> => {
   return mod.tasks.get(id)!;
 };
 
+/** Said to every task it prepares while the permissions are the ones a project begins with. */
+const GIT_RULES = "In Git: work on the branch of your checkout and commit there. Push only that branch, and open a pull request only when you were asked for one. Don't merge or close a pull request, or comment, review or change an issue on the Git host from your shell. If you have the tool `git_act`, use it for all of this: it asks the user where it has to.";
+
 const leadOf = (crew: Crew) => mod.tasks.leadOf(crew.id)!;
 /** The news messages an orchestrator was sent, oldest first. */
 const told = (crew: Crew): string[] =>
@@ -198,7 +201,7 @@ test("start_task prepares a task that waits for the user, from the branch as the
     title: "Fix the cart", crewId: crew.id, crewReason: "One clear bug.", column: "backlog", runId: null, isolation: "worktree", workdir: SHOP,
     baseRef: remoteTip, baseBranch: "main", agent: "claude-code", model: leadOf(crew).model,
   });
-  expect(task.prompt).toBe("The total is wrong.\n\nSkills to use for this task (invoke each with its skill tool before starting): /review\n\nFor all work in this project:\nWrite tests.");
+  expect(task.prompt).toBe(`The total is wrong.\n\nSkills to use for this task (invoke each with its skill tool before starting): /review\n\nFor all work in this project:\nWrite tests.\n\n${GIT_RULES}`);
   const line = mod.runs.eventsForTask(leadOf(crew).id).find((e) => e.stream === "status" && e.data.startsWith("crew-task: "));
   expect(JSON.parse(line!.data.slice("crew-task: ".length))).toEqual({ taskId: task.id, title: "Fix the cart" });
   expect(await use(crew, "list_tasks", {})).toContain("status: Backlog, waits for the user to start it");
@@ -722,7 +725,7 @@ test("it is told once when a task has finished, with the open tasks, and not wha
   const crew = await makeCrew();
   await run(await ownTask(crew, "Old work"));
   await ended(await say(crew, "hi"));
-  const task = await ownTask(crew, "New work", tool("nothing"));
+  const task = await ownTask(crew, "New work", "__agetor_fake_claude_tool__[broken:{]");
   await run(task, "ready");
   const [message] = await until("it is told", () => told(crew).length > 0 && told(crew));
   expect(message).toMatch(/^<project_news id="[^"]+">\n- Task "New work" failed\.\n\n/);
@@ -731,7 +734,7 @@ test("it is told once when a task has finished, with the open tasks, and not wha
   expect(message).toContain("### Old work");
   expect(message).not.toContain('"Old work"');
   // What the agent wrote is fenced.
-  expect(message!.indexOf("this launch registered no server")).toBeGreaterThan(message!.indexOf("--- BEGIN untrusted task"));
+  expect(message!.indexOf("fake tool call failed")).toBeGreaterThan(message!.indexOf("--- BEGIN untrusted task"));
   await until("nothing is owed", () => owed(crew).length === 0);
   await restart();
   await quiet();
@@ -960,7 +963,7 @@ test("notes are written by the orchestrator and the user, and every task it prep
   expect(notes(crew)).toEqual([["Prices are in cents.", true], ["Never on a Friday.", false]]);
   expect(await use(crew, "list_setup", {})).toContain("- [mine] Never on a Friday.");
   expect((await start(crew)).prompt).toBe(
-    "The total is wrong.\n\nFor all work in this project:\nWrite tests.\n\nNotes on this project:\n- Prices are in cents.\n- Never on a Friday.",
+    `The total is wrong.\n\nFor all work in this project:\nWrite tests.\n\n${GIT_RULES}\n\nNotes on this project:\n- Prices are in cents.\n- Never on a Friday.`,
   );
 
   // Changing one leaves the others, and says who wrote it last.

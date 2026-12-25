@@ -31,6 +31,8 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `customPipelines` | `allowed`, `ask` or `off`: whether the orchestrator may put [steps of its own](crew-lead.md#steps-of-its-own) together for a task. `allowed` for a new project. The command line can only make it stricter |
 | `maxAgents` | How many Agents one of the orchestrator's tasks may put to work, helpers included. Null, the default, is no limit. Only the app may set it |
 | `quotaReserve` | Percent of an account's quota the orchestrator leaves alone, 1 to 99. Null, the default, is none. Only the app may set it |
+| `git` | What its agents may do on a Git host, one level for each of six kinds ([crew-lead.md](crew-lead.md#acting-in-git)). The command line can only make it stricter |
+| `trustedAuthors` | People whose words never count as text from outside in this project ([crew-lead.md](crew-lead.md#whose-words-count)). A `PATCH` can only take some away |
 | `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
 | `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null. A pipeline also has `leadReviews`: the orchestrator decides its human steps in this project ([crew-lead.md](crew-lead.md#reviews)). Only the app may turn it on |
@@ -85,7 +87,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
-| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, archive, delete |
+| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board
