@@ -15,6 +15,7 @@ import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { revealPath } from "./reveal-path.ts";
+import { stopBrowser } from "./browser/tabs.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
@@ -823,7 +824,8 @@ const quitSequencer = createQuitSequencer({
         await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(QUIT_GATEWAY_STOP_MS)]).catch(() => undefined);
         // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
-        await Promise.race([closeDictation(), Bun.sleep(QUIT_DICTATION_MS)]).catch(() => undefined);
+        // Beside it Agetor's own browser, which writes down what its pages kept; it ends with this process in any case.
+        await Promise.race([Promise.allSettled([closeDictation(), stopBrowser()]), Bun.sleep(QUIT_DICTATION_MS)]);
         await extSettled;
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request

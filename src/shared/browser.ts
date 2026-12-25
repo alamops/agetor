@@ -1,0 +1,176 @@
+// Agetor's own browser (docs/architecture/browser.md): what the app and the
+// core say to each other about it. Free of imports from either side.
+
+/** Whose browser it is. A project's id is null for the tasks without a project. */
+export type BrowserOwner = { kind: "task"; id: string } | { kind: "crew"; id: string | null };
+
+export const browserOwnerKey = (o: BrowserOwner): string => `${o.kind}:${o.id ?? ""}`;
+
+export function parseBrowserOwner(v: unknown): BrowserOwner | null {
+  const o = v as { kind?: unknown; id?: unknown } | null;
+  if (typeof o !== "object" || o === null) return null;
+  const named = typeof o.id === "string" && o.id.length > 0 && o.id.length <= 100;
+  if (o.kind === "task" && named) return { kind: "task", id: o.id as string };
+  if (o.kind === "crew" && (named || o.id === null)) return { kind: "crew", id: o.id as string | null };
+  return null;
+}
+
+/** Why a page isn't there. `code` is the browser's own name for it, like `ERR_CONNECTION_REFUSED`. */
+export type BrowserProblem =
+  | { kind: "load"; code: string }
+  /** The site's certificate isn't trusted. The user can go on. */
+  | { kind: "certificate"; code: string }
+  | { kind: "crashed" }
+  /** The browser itself did not start. */
+  | { kind: "no-browser"; text: string };
+
+export interface BrowserTab {
+  id: string;
+  /** Empty for a new tab. */
+  url: string;
+  title: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  problem: BrowserProblem | null;
+}
+
+/** Something the page waits for that a page without a window can't show itself. */
+export type BrowserAsk =
+  | { kind: "choose"; id: string; rect: BrowserRect; options: BrowserOption[] }
+  | { kind: "dialog"; id: string; type: "alert" | "confirm" | "prompt" | "beforeunload"; message: string; value: string }
+  | { kind: "files"; id: string; multiple: boolean };
+
+export interface BrowserOption {
+  label: string;
+  group: string | null;
+  selected: boolean;
+  disabled: boolean;
+}
+
+/** In the page's own pixels, from the top left of what is shown. */
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Shift, Ctrl, Alt and Cmd, as the browser counts them. */
+export const BROWSER_MODIFIER = { alt: 1, ctrl: 2, meta: 4, shift: 8 } as const;
+
+export type BrowserMouseButton = "none" | "left" | "middle" | "right" | "back" | "forward";
+
+/** From the panel to the core. */
+export type BrowserClientMessage =
+  /** Which tab is on the screen and how large, in the panel's pixels. */
+  | { t: "show"; tab: string | null; width: number; height: number; scale: number }
+  /** The last picture is drawn: send the next one. */
+  | { t: "drawn" }
+  | { t: "open"; url: string }
+  | { t: "close"; tab: string }
+  | { t: "go"; tab: string; url: string }
+  | { t: "history"; tab: string; to: "back" | "forward" | "reload" | "stop" }
+  /** Open the page although its certificate isn't trusted. */
+  | { t: "trust"; tab: string }
+  | { t: "mouse"; type: "down" | "up" | "move"; x: number; y: number; button: BrowserMouseButton; buttons: number; clicks: number; modifiers: number }
+  | { t: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
+  | { t: "key"; down: boolean; key: string; code: string; keyCode: number; text: string; modifiers: number; location: number; repeat: boolean }
+  /** What an input method shows before it is done. */
+  | { t: "compose"; text: string; start: number; end: number }
+  | { t: "text"; text: string }
+  | { t: "copy"; cut: boolean }
+  | { t: "answer"; ask: string; choice?: number[]; accept?: boolean; text?: string; paths?: string[] };
+
+/** From the core to the panel. A picture comes as a binary message (`packBrowserFrame`). */
+export type BrowserServerMessage =
+  | { t: "tabs"; tabs: BrowserTab[] }
+  /** Bring this tab to the screen: the user or a page opened it. */
+  | { t: "shown"; tab: string | null }
+  | { t: "cursor"; cursor: string }
+  | { t: "copied"; text: string }
+  /** What the shown page waits for, null when it no longer does. */
+  | { t: "ask"; ask: BrowserAsk | null }
+  /** Something the browser did not do, to say once. */
+  | { t: "notice"; text: string; url: string | null };
+
+export interface BrowserFrame {
+  tab: string;
+  /** The page's size in its own pixels. */
+  width: number;
+  height: number;
+  image: Uint8Array;
+}
+
+/** `[tab id's length][tab id][width][height][the picture]` */
+export function packBrowserFrame({ tab, width, height, image }: BrowserFrame): Uint8Array<ArrayBuffer> {
+  const id = new TextEncoder().encode(tab);
+  const out = new Uint8Array(1 + id.length + 4 + image.length);
+  const view = new DataView(out.buffer);
+  out[0] = id.length;
+  out.set(id, 1);
+  view.setUint16(1 + id.length, width);
+  view.setUint16(3 + id.length, height);
+  out.set(image, 5 + id.length);
+  return out;
+}
+
+export function unpackBrowserFrame(data: ArrayBuffer): BrowserFrame {
+  const bytes = new Uint8Array(data);
+  const view = new DataView(data);
+  const n = bytes[0]!;
+  return {
+    tab: new TextDecoder().decode(bytes.subarray(1, 1 + n)),
+    width: view.getUint16(1 + n),
+    height: view.getUint16(3 + n),
+    image: bytes.subarray(5 + n),
+  };
+}
+
+export const BROWSER_LIMITS = { tabs: 20, url: 4000, text: 1_000_000 } as const;
+
+const SEARCH = "https://www.google.com/search?q=";
+
+/** This computer's own names. */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0.0.0.0" || /^127\.\d+\.\d+\.\d+$/.test(h);
+}
+
+const isPrivateHost = (host: string): boolean =>
+  isLocalHost(host) || !/[.:]/.test(host) || host.endsWith(".local") || /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d/.test(host);
+
+/** The page an address leads to, or null when this browser doesn't open it. */
+export function browserUrl(address: string): string | null {
+  if (address.length > BROWSER_LIMITS.url || !URL.canParse(address)) return null;
+  const url = new URL(address);
+  return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+}
+
+/**
+ * What was typed into the address field, as an address: a page, a host with or
+ * without a port, or words to search for. Null for nothing, and for an address
+ * this browser doesn't open, like `file:`.
+ */
+export function addressFrom(typed: string): string | null {
+  const text = typed.trim();
+  if (!text) return null;
+  if (/^https?:\/\//i.test(text)) return browserUrl(text);
+  const host = /^(\[[0-9a-f:]+\]|[^\s/?#:]+)(:\d{1,5})?([/?#]\S*)?$/i.exec(text);
+  if (host) {
+    const [, name, port] = host;
+    const named = isLocalHost(name!) || name!.startsWith("[") || port !== undefined || /^[^.]+(\.[^.]+)*\.([a-z]{2,}|\d+)$/i.test(name!);
+    if (named) return browserUrl(`${isPrivateHost(name!) ? "http" : "https"}://${text}`);
+  } else if (/^[a-z][a-z0-9+.-]*:\S/i.test(text)) return null;
+  return browserUrl(SEARCH + encodeURIComponent(text));
+}
+
+/** An address the way the address field shows it: without `http://` and a lone slash at the end. */
+export function shownAddress(url: string): string {
+  if (!URL.canParse(url)) return url;
+  const bare = url.replace(/^https?:\/\//, "");
+  return bare.indexOf("/") === bare.length - 1 ? bare.slice(0, -1) : bare;
+}
+
+/** What a tab is called. */
+export const tabLabel = (tab: Pick<BrowserTab, "title" | "url">): string => tab.title.trim() || (tab.url ? shownAddress(tab.url) : "New tab");

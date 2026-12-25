@@ -90,6 +90,10 @@ import {
   parseFxRecoveryPayload,
 } from "../../../shared/fx-recovery.ts";
 import { reconcileById } from "@/lib/reconcile";
+import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
+import { BrowserButton } from "@/components/browser/BrowserButton";
+import { BrowserPanel } from "@/components/browser/BrowserPanel";
+import type { BrowserOwner } from "../../../shared/browser.ts";
 import { RUN_PANEL_DEFAULT_WIDTH, RUN_PANEL_MIN_WIDTH, clampPanelWidth, readPanelWidth, writePanelWidth } from "@/lib/panel-width";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
 import { ReplyCards } from "./ReplyCards";
@@ -258,6 +262,12 @@ import { importedSessionOf } from "../../../shared/imported-session.ts";
 
 /** Layers that own an Escape before the panel or its search bar do: a modal
  *  dialog, an open popover, the floating quote pill. */
+/** Narrower than this a page is no use beside the panel. */
+const BROWSER_MIN_WIDTH = 360;
+
+/** A step works in the browser of its pipeline's task. */
+const browserOwnerOf = (task: Task): BrowserOwner => ({ kind: "task", id: task.pipelineParentId ?? task.id });
+
 const ESCAPE_HIGHER_LAYERS = '[role="dialog"][aria-modal="true"], [data-popover-open], [data-quote-open]';
 
 /**
@@ -851,16 +861,20 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
     writePanelWidth(w);
   }, []);
 
+  // The browser stands left of the panel, which makes room for it.
+  const browserOpen = useBrowserOpen(mountedTask && browserOwnerOf(mountedTask));
+  const shownWidth = browserOpen ? Math.max(RUN_PANEL_MIN_WIDTH, Math.min(width, window.innerWidth - BROWSER_MIN_WIDTH)) : width;
+
   // Single owner for every non-React consumer of the width: publish it as a
   // CSS custom property on the document root. The Toaster's offset reads
   // `var(--run-panel-width)` instead of threading the value through App —
   // no mirror state, and any future consumer is a zero-prop CSS read.
   useEffect(() => {
-    document.documentElement.style.setProperty("--run-panel-width", `${width}px`);
+    document.documentElement.style.setProperty("--run-panel-width", `${shownWidth}px`);
     return () => {
       document.documentElement.style.removeProperty("--run-panel-width");
     };
-  }, [width]);
+  }, [shownWidth]);
 
   // Re-clamp when the window resizes, so state can never disagree with the
   // rendered width (the CSS `max-w-[90vw]` on the `<aside>` would otherwise
@@ -991,7 +1005,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
         )}
       />
       <aside
-        style={{ width }}
+        style={{ width: shownWidth }}
         // Only while open: the aside stays mounted for the exit slide. Dictation reads it to tell that the panel is the layer
         // above a field that is not inside it (an Escape then closes the panel, not the recording: lib/dictation/escape-layer.ts).
         data-run-panel-open={open ? "" : undefined}
@@ -1025,6 +1039,12 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
             resizing && "bg-primary/50",
           )}
         />
+        {browserOpen && (
+          // Over all the room there is left of the panel, below the app bar.
+          <div className="absolute bottom-0 right-full top-[40px] flex border-r border-border/60 shadow-2xl" style={{ width: `calc(100vw - ${shownWidth}px)` }}>
+            <BrowserPanel key={mountedTask.pipelineParentId ?? mountedTask.id} owner={browserOwnerOf(mountedTask)} active={open} onClose={() => setBrowserOpen(browserOwnerOf(mountedTask), false)} />
+          </div>
+        )}
         <RunPanelBody
           task={mountedTask}
           stickyUserMessages={stickyUserMessages}
@@ -5784,6 +5804,7 @@ function RunPanelBody({
               </Button>
             </Tooltip>
           )}
+          <BrowserButton owner={browserOwnerOf(task)} />
           <Tooltip align="end" label="Search messages">
             <Button
               size="icon"

@@ -1,0 +1,245 @@
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { buttonOf, keyMessage, modifiersOf, shortcutOf, wheelBy, type BrowserShortcut } from "@/lib/browser-input";
+import { isImeKey } from "@/lib/ime-key";
+import { isMacPlatform } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import { type BrowserClientMessage, type BrowserFrame } from "../../../shared/browser.ts";
+
+export interface PageSize {
+  width: number;
+  height: number;
+  scale: number;
+}
+
+interface Props {
+  label: string;
+  cursor: string;
+  hidden: boolean;
+  send: (message: BrowserClientMessage) => void;
+  onSize: (size: PageSize) => void;
+  /** Return true for a key that was for something in front of the page. */
+  onKeyFirst: (e: KeyboardEvent) => boolean;
+  onShortcut: (shortcut: Exclude<BrowserShortcut, "app" | "copy" | "cut" | "paste">) => void;
+  /** Given what draws a picture and what puts the keyboard on the page. */
+  handle: React.RefObject<PageHandle | null>;
+}
+
+export interface PageHandle {
+  draw(frame: BrowserFrame): Promise<void>;
+  clear(): void;
+  focus(): void;
+}
+
+const MAC = isMacPlatform();
+/** While the edge of the panel is dragged, the page follows this far behind. */
+const RESIZE_MS = 80;
+
+/** The picture of a page, and everything the user does on it. */
+export function PageView({ label, cursor, hidden, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
+  const box = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const keys = useRef<HTMLTextAreaElement>(null);
+  const now = useRef({ send, onSize, onKeyFirst, onShortcut });
+  now.current = { send, onSize, onKeyFirst, onShortcut };
+
+  useLayoutEffect(() => {
+    handle.current = {
+      async draw({ image, width, height }) {
+        const picture = await createImageBitmap(new Blob([image as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+        const c = canvas.current;
+        if (c) {
+          if (c.width !== picture.width || c.height !== picture.height) Object.assign(c, { width: picture.width, height: picture.height });
+          Object.assign(c.style, { width: `${width}px`, height: `${height}px` });
+          c.getContext("2d")!.drawImage(picture, 0, 0);
+        }
+        picture.close();
+      },
+      clear() {
+        const c = canvas.current;
+        c?.getContext("2d")?.clearRect(0, 0, c.width, c.height);
+      },
+      focus: () => keys.current?.focus({ preventScroll: true }),
+    };
+  }, [handle]);
+
+  useEffect(() => {
+    const el = box.current!;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const measure = () => {
+      timer = undefined;
+      const { width, height } = el.getBoundingClientRect();
+      if (width >= 1 && height >= 1) now.current.onSize({ width: Math.floor(width), height: Math.floor(height), scale: window.devicePixelRatio > 1 ? 2 : 1 });
+    };
+    measure();
+    const watch = new ResizeObserver(() => (timer ??= setTimeout(measure, RESIZE_MS)));
+    watch.observe(el);
+    return () => {
+      watch.disconnect();
+      clearTimeout(timer);
+    };
+  }, []);
+
+  // The mouse. What only says where it is goes out once per frame.
+  useEffect(() => {
+    const el = canvas.current!;
+    const at = (e: MouseEvent) => {
+      const r = el.getBoundingClientRect();
+      return { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) };
+    };
+    let moved: BrowserClientMessage | null = null;
+    let turned: Extract<BrowserClientMessage, { t: "wheel" }> | null = null;
+    let frame = 0;
+    const flush = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (moved) now.current.send(moved);
+      if (turned) now.current.send(turned);
+      moved = turned = null;
+    };
+    const soon = () => void (frame ||= requestAnimationFrame(flush));
+    let pressed = false;
+    const mouse = (type: "down" | "up" | "move", e: MouseEvent): BrowserClientMessage => ({
+      t: "mouse", type, ...at(e), button: type === "move" ? (e.buttons & 1 ? "left" : "none") : buttonOf(e.button), buttons: e.buttons, clicks: type === "move" ? 0 : Math.max(1, e.detail), modifiers: modifiersOf(e),
+    });
+    const onDown = (e: MouseEvent) => {
+      e.preventDefault();
+      if (e.button > 2) return;
+      // Where an input method opens its window.
+      const { x, y } = at(e);
+      Object.assign(keys.current!.style, { left: `${x}px`, top: `${y}px` });
+      keys.current!.focus({ preventScroll: true });
+      flush();
+      pressed = true;
+      now.current.send(mouse("down", e));
+    };
+    const onMove = (e: MouseEvent) => {
+      if (!pressed && e.target !== el) return;
+      moved = mouse("move", e);
+      soon();
+    };
+    const onUp = (e: MouseEvent) => {
+      if (e.button > 2) {
+        if (e.target === el) now.current.onShortcut(e.button === 3 ? "back" : "forward");
+        return;
+      }
+      if (!pressed) return;
+      pressed = e.buttons !== 0;
+      flush();
+      now.current.send(mouse("up", e));
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      // Two fingers that pinch.
+      if (e.ctrlKey) return;
+      const { dx, dy } = wheelBy(e, el.clientHeight);
+      turned = { t: "wheel", ...at(e), dx: (turned?.dx ?? 0) + dx, dy: (turned?.dy ?? 0) + dy, modifiers: modifiersOf(e) };
+      soon();
+    };
+    const onMenu = (e: MouseEvent) => e.preventDefault();
+    el.addEventListener("mousedown", onDown);
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("contextmenu", onMenu);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    return () => {
+      cancelAnimationFrame(frame);
+      el.removeEventListener("mousedown", onDown);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("contextmenu", onMenu);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+  }, []);
+
+  // The keyboard. A field nobody sees takes it, because an input method and the clipboard need one.
+  useEffect(() => {
+    const el = keys.current!;
+    const taken = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const down = new Set<string>();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeKey(e)) return e.stopPropagation();
+      if (now.current.onKeyFirst(e)) return taken(e);
+      const shortcut = shortcutOf(e, MAC);
+      if (shortcut === "app") return;
+      if (shortcut === "paste" || e.key === "Dead" || e.key === "Process") return e.stopPropagation();
+      taken(e);
+      if (shortcut === "copy" || shortcut === "cut") return now.current.send({ t: "copy", cut: shortcut === "cut" });
+      if (shortcut) return now.current.onShortcut(shortcut);
+      down.add(e.code);
+      now.current.send(keyMessage(e, true, MAC));
+      // A Mac doesn't say when a key is let go while Cmd is held.
+      if (MAC && e.metaKey && down.delete(e.code)) now.current.send(keyMessage(e, false, MAC));
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!down.delete(e.code)) return;
+      taken(e);
+      now.current.send(keyMessage(e, false, MAC));
+    };
+    const type = (text: string) => {
+      el.value = "";
+      if (text) now.current.send({ t: "text", text });
+    };
+    let composing = false;
+    const onCompose = (e: CompositionEvent) => {
+      composing = true;
+      now.current.send({ t: "compose", text: e.data, start: e.data.length, end: e.data.length });
+    };
+    const onComposed = (e: CompositionEvent) => {
+      composing = false;
+      if (e.data) type(e.data);
+      else now.current.send({ t: "compose", text: "", start: 0, end: 0 });
+      el.value = "";
+    };
+    // What came without a key: the emoji picker, the system's dictation.
+    const onInput = (e: Event) => {
+      if (!composing && !(e as InputEvent).isComposing) type((e as InputEvent).inputType === "insertFromComposition" ? "" : el.value);
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      taken(e);
+      type(e.clipboardData?.getData("text/plain") ?? "");
+    };
+    // From the Edit menu.
+    const onCopy = (e: ClipboardEvent) => {
+      taken(e);
+      now.current.send({ t: "copy", cut: e.type === "cut" });
+    };
+    el.addEventListener("keydown", onKeyDown);
+    el.addEventListener("keyup", onKeyUp);
+    el.addEventListener("compositionupdate", onCompose);
+    el.addEventListener("compositionend", onComposed);
+    el.addEventListener("input", onInput);
+    el.addEventListener("paste", onPaste);
+    el.addEventListener("copy", onCopy);
+    el.addEventListener("cut", onCopy);
+    return () => {
+      el.removeEventListener("keydown", onKeyDown);
+      el.removeEventListener("keyup", onKeyUp);
+      el.removeEventListener("compositionupdate", onCompose);
+      el.removeEventListener("compositionend", onComposed);
+      el.removeEventListener("input", onInput);
+      el.removeEventListener("paste", onPaste);
+      el.removeEventListener("copy", onCopy);
+      el.removeEventListener("cut", onCopy);
+    };
+  }, []);
+
+  return (
+    <div ref={box} className="group absolute inset-0 overflow-hidden">
+      <canvas ref={canvas} data-testid="browser-page" className={cn("block bg-white", hidden && "invisible")} style={{ cursor }} />
+      <textarea
+        ref={keys}
+        aria-label={`${label}. Keys go to this page. Press ${MAC ? "Cmd" : "Ctrl"}+L to leave it.`}
+        data-testid="browser-keys"
+        autoCapitalize="off"
+        autoComplete="off"
+        autoCorrect="off"
+        spellCheck={false}
+        className="pointer-events-none absolute left-0 top-0 h-4 w-px resize-none overflow-hidden border-0 bg-transparent p-0 text-transparent caret-transparent opacity-0 outline-none"
+      />
+      <div aria-hidden className="pointer-events-none absolute inset-0 ring-inset ring-ring/30 group-has-[:focus-visible]:ring-1" />
+    </div>
+  );
+}

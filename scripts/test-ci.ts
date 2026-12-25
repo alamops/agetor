@@ -187,6 +187,8 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
  *  so OS scheduling jitter cannot cause false-positive latency failures. */
 export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/subagent-watcher-tick.test.ts",
+  // A real Chrome.
+  "src/bun/browser/tabs.test.ts",
   "src/bun/orchestrator-send-budget.test.ts",
   "src/bun/event-loop-lag.test.ts",
   "src/bun/subagent-watcher-drift.test.ts",

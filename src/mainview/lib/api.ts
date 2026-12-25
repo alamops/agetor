@@ -115,6 +115,7 @@ import type {
   WorktreeInfo,
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
+import type { BrowserOwner } from "../../shared/browser.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
 import type {
   DictationErrorCode,
@@ -2325,6 +2326,11 @@ export const api = {
       { retry: false },
     );
     return `ws://127.0.0.1:${API_PORT}/terminals/${encodeURIComponent(id)}/ws?ticket=${encodeURIComponent(ticket)}`;
+  },
+  /** Where a panel of Agetor's own browser speaks to the core, opened with a ticket of its own like a terminal's stream. */
+  browserSocketUrl: async (owner: BrowserOwner): Promise<string> => {
+    const { ticket } = await j<{ ticket: string }>("/browser/ticket", { method: "POST", body: JSON.stringify(owner) }, { retry: false });
+    return `ws://127.0.0.1:${API_PORT}/browser/ws?ticket=${encodeURIComponent(ticket)}`;
   },
   listRuns: (taskId: string) => j<Run[]>(`/tasks/${taskId}/runs`),
   /** Backward page of a task's persisted events, older than `beforeId`

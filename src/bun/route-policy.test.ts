@@ -239,6 +239,7 @@ const DESKTOP_ONLY = [
   "POST /screenshots",
   "POST /tasks/:id/terminals",
   "POST /terminals/:id/ws-ticket",
+  "POST /browser/ticket",
   "POST /test/block-event-loop",
   "POST /test/drop-task-streams",
   "POST /updates/apply",

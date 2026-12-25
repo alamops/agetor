@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
-import type { WebSocketHandler } from "bun";
+import type { ServerWebSocket, WebSocketHandler } from "bun";
 import pkg from "../../package.json" with { type: "json" };
 import { API_TOKEN, DEFAULT_API_HOST, formatHostForUrl, getApiPort, nonLoopbackBindWarning } from "./api-config.ts";
 import { removeCoreCreds } from "./core-creds.ts";
@@ -325,6 +325,9 @@ import type {
 import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
+import { type BrowserSocketData, browserOwner, closeBrowserSocket, onBrowserMessage, openBrowserSocket } from "./browser/socket.ts";
+import { closeBrowserOf } from "./browser/tabs.ts";
+import { parseBrowserOwner } from "../shared/browser.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
 import { draftLength, sanitizeReplies } from "./db-core/task-parsers.ts";
@@ -742,7 +745,8 @@ function authed<F extends (req: any) => Response | Promise<Response>>(fn: F): F 
   }) as F;
 }
 
-// Terminal WebSocket tickets (P7). A WebSocket can't carry an Authorization
+// WebSocket tickets (P7), for a terminal's bytes and for a browser panel
+// (`POST /browser/ticket`, `GET /browser/ws?ticket=…`). A WebSocket can't carry an Authorization
 // header and the master token must never appear in a URL (D13), so the webview
 // first POSTs `/terminals/:id/ws-ticket` (desktop-only, header-authenticated)
 // and opens `GET /terminals/:id/ws?ticket=…`. A ticket is 32 random bytes (hex),
@@ -757,7 +761,8 @@ function authed<F extends (req: any) => Response | Promise<Response>>(fn: F): F 
 const cardAnswersInFlight = new Set<string>();
 
 const WS_TICKET_TTL_MS = 30_000;
-const wsTickets = new Map<string, { terminalId: string; expiresAt: number }>();
+type SocketData = TerminalSocketData | BrowserSocketData;
+const wsTickets = new Map<string, { data: SocketData; expiresAt: number }>();
 
 function pruneWsTickets(now: number): void {
   for (const [ticket, entry] of wsTickets) {
@@ -765,23 +770,21 @@ function pruneWsTickets(now: number): void {
   }
 }
 
-function mintWsTicket(terminalId: string): { ticket: string; expiresAt: number } {
+function mintWsTicket(data: SocketData): { ticket: string; expiresAt: number } {
   const now = Date.now();
   pruneWsTickets(now);
   const ticket = randomBytes(32).toString("hex");
   const expiresAt = now + WS_TICKET_TTL_MS;
-  wsTickets.set(ticket, { terminalId, expiresAt });
+  wsTickets.set(ticket, { data, expiresAt });
   return { ticket, expiresAt };
 }
 
-/** Consume `ticket` for `terminalId`: true only for a live, unused ticket minted for that same terminal. */
-function consumeWsTicket(ticket: string | null, terminalId: string): boolean {
-  if (!ticket) return false;
-  const entry = wsTickets.get(ticket);
-  if (!entry) return false;
-  // Single use even on a mismatch: a ticket presented for the wrong terminal is dead too.
-  wsTickets.delete(ticket);
-  return entry.expiresAt > Date.now() && entry.terminalId === terminalId;
+/** What a live, unused ticket opens. Single use: also one presented at the wrong address is dead after this. */
+function takeWsTicket(ticket: string | null): SocketData | null {
+  const entry = ticket ? wsTickets.get(ticket) : undefined;
+  if (!entry) return null;
+  wsTickets.delete(ticket!);
+  return entry.expiresAt > Date.now() ? entry.data : null;
 }
 
 /** `GET /github/pull-targets` takes at most this many `head` parameters. */
@@ -2226,13 +2229,13 @@ export function startApiServer(
   // `server.upgrade(req, { data })` and `ws.data.terminalId` type-check.
   // Text frames are JSON control messages (resize); binary frames are raw
   // keystrokes fed straight to the PTY's stdin.
-  const terminalWebSocket: WebSocketHandler<TerminalSocketData> = {
-    open(ws) {
+  const terminalWebSocket = {
+    open(ws: ServerWebSocket<TerminalSocketData>) {
       // Replay recent output, then stream live. If the terminal is already
       // gone (closed/exited between upgrade and open), drop the socket.
       if (!attachSocket(ws.data.terminalId, ws)) ws.close();
     },
-    message(ws, message) {
+    message(ws: ServerWebSocket<TerminalSocketData>, message: string | Uint8Array) {
       if (typeof message === "string") {
         try {
           const msg = JSON.parse(message) as { t?: string; cols?: number; rows?: number };
@@ -2244,8 +2247,26 @@ export function startApiServer(
       }
       writeTerminal(ws.data.terminalId, message as Uint8Array);
     },
-    close(ws) {
+    close(ws: ServerWebSocket<TerminalSocketData>) {
       detachSocket(ws.data.terminalId, ws);
+    },
+  };
+
+  const browserOf = (ws: ServerWebSocket<SocketData>) => ("browser" in ws.data ? (ws as ServerWebSocket<BrowserSocketData>) : null);
+  const terminalOf = (ws: ServerWebSocket<SocketData>) => ws as ServerWebSocket<TerminalSocketData>;
+  const webSocket: WebSocketHandler<SocketData> = {
+    open(ws) {
+      const browser = browserOf(ws);
+      return browser ? openBrowserSocket(browser) : terminalWebSocket.open(terminalOf(ws));
+    },
+    message(ws, message) {
+      const browser = browserOf(ws);
+      if (!browser) return terminalWebSocket.message(terminalOf(ws), message);
+      if (typeof message === "string") onBrowserMessage(browser, message);
+    },
+    close(ws) {
+      const browser = browserOf(ws);
+      return browser ? closeBrowserSocket(browser) : terminalWebSocket.close(terminalOf(ws));
     },
   };
 
@@ -6349,6 +6370,7 @@ export function startApiServer(
           server.timeout(req, 0);
           await deleteLead(req.params.id);
           const removed = await op("crew.delete", [req.params.id]);
+          if (removed) await closeBrowserOf({ kind: "crew", id: req.params.id }, { forget: true });
           if (removed) void announceCrew(req.params.id);
           return removed
             ? json({ ok: true }, { headers: corsHeaders(req) })
@@ -10699,7 +10721,17 @@ export function startApiServer(
           if (!getTerminal(req.params.id)) {
             return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           }
-          return json(mintWsTicket(req.params.id), { status: 201, headers: corsHeaders(req) });
+          return json(mintWsTicket({ terminalId: req.params.id }), { status: 201, headers: corsHeaders(req) });
+        }),
+      },
+
+      // The line of a browser panel: what its tabs show, and what the user does in them.
+      "/browser/ticket": {
+        POST: authed(async (req) => {
+          const asked = parseBrowserOwner(await req.json().catch(() => null));
+          const owner = asked && (await browserOwner(asked));
+          if (!owner) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json(mintWsTicket({ browser: owner, panel: null }), { status: 201, headers: corsHeaders(req) });
         }),
       },
 
@@ -10966,7 +10998,7 @@ export function startApiServer(
     // Bun refuses a larger Content-Length body itself (413) and keeps the
     // keep-alive socket usable; see REFUSED_BODY_DRAIN_MAX_BYTES.
     maxRequestBodySize: REFUSED_BODY_DRAIN_MAX_BYTES,
-    websocket: terminalWebSocket,
+    websocket: webSocket,
     routes: servedRoutesObject as never,
     fetch(req, server) {
       if (req.method === "OPTIONS") return new Response(null, { headers: corsHeaders(req) });
@@ -10981,15 +11013,23 @@ export function startApiServer(
       if (wsMatch) {
         if (req.method !== "GET") return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         const terminalId = decodeURIComponent(wsMatch[1]!);
-        if (!consumeWsTicket(url.searchParams.get("ticket"), terminalId)) return unauthorized(req);
+        const opens = takeWsTicket(url.searchParams.get("ticket"));
+        if (!opens || !("terminalId" in opens) || opens.terminalId !== terminalId) return unauthorized(req);
         // Reject unknown ids before upgrading, rather than upgrading then
         // immediately closing the socket in the `open` handler.
         if (!getTerminal(terminalId)) {
           return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }
-        const upgraded = server.upgrade(req, { data: { terminalId } });
+        const upgraded = server.upgrade(req, { data: opens });
         // `upgrade` returns true and assumes responsibility for the response.
         if (upgraded) return undefined;
+        return json({ error: "websocket upgrade failed" }, { status: 426, headers: corsHeaders(req) });
+      }
+      // A browser panel's line, under the same rules: only a ticket opens it.
+      if (url.pathname === "/browser/ws" && req.method === "GET") {
+        const opens = takeWsTicket(url.searchParams.get("ticket"));
+        if (!opens || !("browser" in opens)) return unauthorized(req);
+        if (server.upgrade(req, { data: opens })) return undefined;
         return json({ error: "websocket upgrade failed" }, { status: 426, headers: corsHeaders(req) });
       }
       return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });

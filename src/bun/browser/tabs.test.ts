@@ -1,0 +1,285 @@
+// Agetor's own browser over a real Chrome, on whichever system this runs.
+
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { type BrowserAsk, type BrowserClientMessage, type BrowserFrame, type BrowserOwner, type BrowserTab, unpackBrowserFrame } from "../../shared/browser.ts";
+import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
+import { findBrowser } from "./find.ts";
+
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_BROWSER_BIN"]);
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-browser-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+
+const PAGES: Record<string, string> = {
+  "/": `<title>Shop</title><h1>Shop</h1><a id="next" href="/cart" style="position:absolute;left:20px;top:100px;width:100px;height:30px">Cart</a>
+    <a href="/cart" target="_blank" style="position:absolute;left:20px;top:200px;width:100px;height:30px">New</a>`,
+  "/cart": `<title>Cart</title><body style="margin:0"><input id="i" style="position:absolute;left:20px;top:20px;width:200px;height:30px">
+    <select id="s" style="position:absolute;left:20px;top:100px;width:100px;height:30px"><optgroup label="Small"><option>S<option disabled>M</optgroup><option>L</select>
+    <input type="file" id="f" style="position:absolute;left:20px;top:200px;width:200px;height:30px">
+    <button id="b" onclick="document.title = confirm('Sure?') ? 'yes' : 'no'" style="position:absolute;left:20px;top:300px;width:100px;height:30px">Ask</button>
+    <script>
+      s.onchange = () => { document.title = "size " + s.value };
+      f.onchange = () => { document.title = "file " + f.files[0].name };
+      i.oninput = () => { document.title = "typed " + i.value };
+    </script>`,
+};
+
+let site: ReturnType<typeof Bun.serve>;
+let at: (page: string) => string;
+let mod: typeof import("./tabs.ts");
+let db: typeof import("../db.ts");
+const OWNER: BrowserOwner = { kind: "crew", id: null };
+
+class Screen {
+  tabs: BrowserTab[] = [];
+  shown: string | null = null;
+  ask: BrowserAsk | null = null;
+  cursor = "";
+  copied = "";
+  notices: string[] = [];
+  frames: BrowserFrame[] = [];
+  panel!: import("./tabs.ts").Panel;
+
+  static async open(owner: BrowserOwner = OWNER): Promise<Screen> {
+    const s = new Screen();
+    s.panel = await mod.openPanel(owner, {
+      send: (m) => {
+        if (m.t === "tabs") s.tabs = m.tabs;
+        else if (m.t === "shown") {
+          s.shown = m.tab;
+          s.show(m.tab);
+        } else if (m.t === "ask") s.ask = m.ask;
+        else if (m.t === "cursor") s.cursor = m.cursor;
+        else if (m.t === "copied") s.copied = m.text;
+        else s.notices.push(m.text);
+      },
+      sendFrame: (bytes) => {
+        s.frames.push(unpackBrowserFrame(bytes.buffer));
+        queueMicrotask(() => s.say({ t: "drawn" }));
+      },
+    });
+    return s;
+  }
+  say(m: BrowserClientMessage): void {
+    this.panel.receive(m);
+  }
+  show(tab: string | null, width = 800, height = 600, scale = 1): void {
+    this.say({ t: "show", tab, width, height, scale });
+  }
+  get tab(): BrowserTab | undefined {
+    return this.tabs.find((t) => t.id === this.shown);
+  }
+  click(x: number, y: number): void {
+    this.say({ t: "mouse", type: "move", x, y, button: "none", buttons: 0, clicks: 0, modifiers: 0 });
+    this.say({ t: "mouse", type: "down", x, y, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
+    this.say({ t: "mouse", type: "up", x, y, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
+  }
+  async until(what: string, check: () => unknown): Promise<void> {
+    for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices })}`);
+    }
+  }
+  async visit(url: string, title: string): Promise<void> {
+    this.say({ t: "open", url });
+    await this.until(title, () => this.tab?.title === title && !this.tab.loading);
+  }
+}
+
+// The systems CI runs on have a Chrome or an Edge: there, a browser that isn't found is a failure.
+const withChrome = test.skipIf(findBrowser() === null && !process.env.CI);
+
+beforeAll(async () => {
+  site = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/file.zip") return new Response("zip", { headers: { "content-disposition": "attachment; filename=file.zip" } });
+      const html = PAGES[pathname];
+      return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } }) : new Response("nothing", { status: 404 });
+    },
+  });
+  at = (page) => `http://localhost:${site.port}${page}`;
+  db = await import("../db.ts");
+  mod = await import("./tabs.ts");
+});
+beforeEach(async () => {
+  await mod.closeBrowserOf(OWNER, { forget: true });
+  db.db.run(`DELETE FROM browser_tabs`);
+});
+afterAll(async () => {
+  await mod.stopBrowser();
+  db.db.run(`DELETE FROM browser_tabs`);
+  void site.stop(true);
+  restoreEnv();
+  rmTestDataDir(DATA_DIR);
+});
+
+withChrome("a page is shown, followed through its links, and gone back from", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  await s.until("a picture", () => s.frames.length > 0);
+  expect(s.frames.at(-1)).toMatchObject({ tab: s.shown!, width: 800, height: 600 });
+  expect([...s.frames.at(-1)!.image.subarray(0, 2)]).toEqual([0xff, 0xd8]);
+  s.click(40, 110);
+  await s.until("the link", () => s.tab?.url === at("/cart") && s.tab.canGoBack);
+  expect(s.tab?.canGoForward).toBe(false);
+  s.say({ t: "history", tab: s.shown!, to: "back" });
+  await s.until("the page before", () => s.tab?.title === "Shop" && s.tab.canGoForward && !s.tab.canGoBack);
+  s.panel.close();
+}, 40_000);
+
+withChrome("the picture is as sharp and as large as the panel asks", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  s.show(s.shown, 500, 400, 2);
+  const size = (jpeg: Uint8Array) => {
+    // The frame header of a JPEG (FFC0 to FFC2) holds height and width.
+    for (let i = 2; i < jpeg.length; ) {
+      if (jpeg[i + 1]! >= 0xc0 && jpeg[i + 1]! <= 0xc2) return [(jpeg[i + 7]! << 8) | jpeg[i + 8]!, (jpeg[i + 5]! << 8) | jpeg[i + 6]!];
+      i += 2 + ((jpeg[i + 2]! << 8) | jpeg[i + 3]!);
+    }
+    return null;
+  };
+  await s.until("a sharp picture", () => s.frames.at(-1)?.width === 500 && String(size(s.frames.at(-1)!.image)) === "1000,800");
+  s.panel.close();
+}, 40_000);
+
+withChrome("typing, other languages, and copying what is selected", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/cart"), "Cart");
+  s.click(60, 35);
+  const key = (k: string) => {
+    s.say({ t: "key", down: true, key: k, code: `Key${k.toUpperCase()}`, keyCode: k.toUpperCase().charCodeAt(0), text: k, modifiers: 0, location: 0, repeat: false });
+    s.say({ t: "key", down: false, key: k, code: `Key${k.toUpperCase()}`, keyCode: k.toUpperCase().charCodeAt(0), text: "", modifiers: 0, location: 0, repeat: false });
+  };
+  for (const k of "hey") key(k);
+  await s.until("the letters", () => s.tab?.title === "typed hey");
+  s.say({ t: "compose", text: "に", start: 1, end: 1 });
+  s.say({ t: "text", text: "日本 é 😀" });
+  await s.until("Japanese", () => s.tab?.title === "typed hey日本 é 😀");
+  s.say({ t: "mouse", type: "down", x: 60, y: 35, button: "left", buttons: 1, clicks: 3, modifiers: 0 });
+  s.say({ t: "mouse", type: "up", x: 60, y: 35, button: "left", buttons: 0, clicks: 3, modifiers: 0 });
+  await s.until("the copied text", () => {
+    s.say({ t: "copy", cut: false });
+    return s.copied === "hey日本 é 😀";
+  });
+  s.say({ t: "copy", cut: true });
+  await s.until("the field to be empty", () => s.tab?.title === "typed");
+  s.panel.close();
+}, 40_000);
+
+withChrome("what a page can't show by itself is asked in the panel: a list, a question, a file", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/cart"), "Cart");
+  s.click(40, 110);
+  await s.until("the list", () => s.ask?.kind === "choose");
+  expect(s.ask).toMatchObject({
+    rect: { x: 20, y: 100, width: 100, height: 30 },
+    options: [{ label: "S", group: "Small", selected: true, disabled: false }, { label: "M", group: "Small", disabled: true }, { label: "L", group: null, selected: false }],
+  });
+  s.say({ t: "answer", ask: "an old one", choice: [1] });
+  s.say({ t: "answer", ask: s.ask!.id, choice: [2] });
+  await s.until("the choice", () => s.tab?.title === "size L" && s.ask === null);
+
+  s.click(40, 310);
+  await s.until("the question", () => s.ask?.kind === "dialog");
+  expect(s.ask).toMatchObject({ type: "confirm", message: "Sure?" });
+  s.say({ t: "answer", ask: s.ask!.id, accept: true });
+  await s.until("the answer", () => s.tab?.title === "yes" && s.ask === null);
+
+  const file = path.join(DATA_DIR, "photo.txt");
+  await Bun.write(file, "x");
+  s.click(40, 210);
+  await s.until("the file field", () => s.ask?.kind === "files");
+  s.say({ t: "answer", ask: s.ask!.id, paths: [file] });
+  await s.until("the file", () => s.tab?.title === "file photo.txt" && s.ask === null);
+  s.panel.close();
+}, 40_000);
+
+withChrome("the pointer changes with what is under it", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  const over = (x: number, y: number) => s.say({ t: "mouse", type: "move", x, y, button: "none", buttons: 0, clicks: 0, modifiers: 0 });
+  over(500, 500);
+  over(40, 110);
+  await s.until("a hand", () => s.cursor === "pointer");
+  over(500, 500);
+  await s.until("an arrow", () => s.cursor === "default");
+  s.panel.close();
+}, 40_000);
+
+withChrome("a page that opens another one gets a tab beside it, and one that closes takes its tab along", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  const first = s.shown!;
+  s.click(40, 210);
+  await s.until("the new tab", () => s.tabs.length === 2 && s.shown !== first && s.tab?.title === "Cart");
+  expect(s.tabs.map((t) => t.id)).toEqual([first, s.shown!]);
+  s.say({ t: "close", tab: s.shown! });
+  await s.until("the first one", () => s.tabs.length === 1 && s.shown === first);
+  s.say({ t: "close", tab: first });
+  await s.until("no tab", () => s.tabs.length === 0 && s.shown === null);
+  s.panel.close();
+}, 40_000);
+
+withChrome("a page that isn't there says why, and loads once it is", async () => {
+  const s = await Screen.open();
+  const later = Bun.serve({ port: 0, fetch: () => new Response("x") });
+  const { port } = later;
+  await later.stop(true);
+  s.say({ t: "open", url: `http://localhost:${port}/` });
+  await s.until("the reason", () => s.tab?.problem !== null && s.tab !== undefined && !s.tab.loading);
+  expect(s.tab).toMatchObject({ url: `http://localhost:${port}/`, problem: { kind: "load", code: "ERR_CONNECTION_REFUSED" } });
+  const up = Bun.serve({ port, fetch: () => new Response("<title>Up</title>", { headers: { "content-type": "text/html" } }) });
+  s.say({ t: "history", tab: s.shown!, to: "reload" });
+  await s.until("the page", () => s.tab?.title === "Up" && s.tab.problem === null);
+  await up.stop(true);
+  s.panel.close();
+}, 40_000);
+
+withChrome("a download is refused and said, and only web addresses open", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  s.say({ t: "go", tab: s.shown!, url: "file:///etc/passwd" });
+  s.say({ t: "go", tab: s.shown!, url: at("/file.zip") });
+  await s.until("the notice", () => s.notices.length > 0);
+  expect(s.notices[0]).toBe("file.zip can't be downloaded here.");
+  await s.until("the page to rest", () => !s.tab?.loading);
+  expect(s.tab?.problem).toBeNull();
+  s.panel.close();
+}, 40_000);
+
+withChrome("tabs come back with their address, and wake when they are looked at", async () => {
+  const s = await Screen.open();
+  await s.visit(at("/"), "Shop");
+  await s.visit(at("/cart"), "Cart");
+  s.panel.close();
+  await s.until("the tabs to be saved", () => db.browser.tabsOf(OWNER).map((t) => t.title).join() === "Shop,Cart");
+  await mod.closeBrowserOf(OWNER, { forget: false });
+  const again = await Screen.open();
+  await again.until("the tabs", () => again.tabs.length === 2);
+  expect(again.tabs.map((t) => [t.url, t.title, t.loading])).toEqual([[at("/"), "Shop", false], [at("/cart"), "Cart", false]]);
+  again.shown = again.tabs[1]!.id;
+  again.show(again.shown);
+  await again.until("a picture", () => again.frames.length > 0 && again.tab?.title === "Cart");
+  again.panel.close();
+}, 40_000);
+
+test("without a browser the tab says so, and works when there is one", async () => {
+  await mod.stopBrowser();
+  const was = process.env.AGETOR_BROWSER_BIN;
+  process.env.AGETOR_BROWSER_BIN = path.join(DATA_DIR, "nowhere");
+  const s = await Screen.open();
+  s.show(null);
+  s.say({ t: "open", url: at("/") });
+  await s.until("the reason", () => s.tab?.problem?.kind === "no-browser");
+  if (was === undefined) delete process.env.AGETOR_BROWSER_BIN;
+  else process.env.AGETOR_BROWSER_BIN = was;
+  if (findBrowser() !== null) {
+    s.say({ t: "history", tab: s.shown!, to: "reload" });
+    await s.until("the page", () => s.tab?.title === "Shop");
+  }
+  s.panel.close();
+}, 40_000);

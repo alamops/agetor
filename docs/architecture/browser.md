@@ -1,0 +1,75 @@
+# The browser in the app
+
+Agetor has a browser of its own beside a task's or a project's conversation, so that the user sees the page an agent works on without leaving the app. The page itself runs in a **Chrome without a window** that the core starts. The app gets a moving picture of it and sends back what the user does. It isn't an iframe or a second system webview, because those can't show every site, can't be read or driven by an agent, and look different on each system.
+
+| Part | Code |
+|---|---|
+| What the app and the core say to each other, addresses | `src/shared/browser.ts` |
+| Which Chrome, and running it | `src/bun/browser/find.ts`, `chrome.ts`, `cdp.ts` |
+| One page | `src/bun/browser/page.ts`, `page-script.ts` |
+| Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
+| The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
+| Tabs on disk | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migration 121 |
+| The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
+
+## The Chrome behind it
+
+`findBrowser` takes the first of Google Chrome, Microsoft Edge, Chromium and Brave that is installed. On Linux a browser from a snap is left out: it can't write to a folder that starts with a dot, which Agetor's is. `AGETOR_BROWSER_BIN` names another one; set to a file that isn't there, it means none (a test's way to have no browser).
+
+- **No port.** Chrome's debugging protocol runs over two pipes (`--remote-debugging-pipe`, file descriptors 3 and 4) that only the core and that Chrome hold. A port, even on the loopback, would let every program of the user drive the pages they are signed in to. Never add `--remote-debugging-port`.
+- **It ends with the core.** When the pipe closes, however the core ended, Chrome exits by itself. No process id is written down or signalled later. `stopBrowser` asks it to close first on a quit (inside the dictation step's bound, `quit-budget.ts`), so that cookies are on disk.
+- **One Chrome for all owners**, started when a tab first needs a page, and closed when no tab has one any more. Its profile is `<dataDir>/browser/profiles/main` (0700), never the user's own Chrome profile. A Chrome that ended a moment ago can still hold that folder: the start is tried again a few times (`BrowserStartError.busy`).
+- It goes through `coreSpawn`, so on macOS it does not run under Agetor's own permissions.
+- The flags keep it quiet: no sync, no metrics, no background updates, no sound. It tells sites it is the Chrome it is, without the word "Headless", which many sites turn away.
+- `--force-device-scale-factor=2` is what makes a picture sharp on a Retina screen; each page then sets its own scale.
+
+## Tabs
+
+An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for the tasks without a project). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
+
+A tab is an address with or without a live page. It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
+
+Archiving a task closes its pages and keeps its tabs. Deleting the task or project takes both. Both happen before the worktree goes (`closeBrowserOf`, beside `killTerminalsForTask`).
+
+## A page
+
+`LivePage` turns Chrome's events into a `BrowserTab` (address, title, loading, back and forward, a problem) and carries out what comes from the panel. `setUpPage` sends all of a page's set-up at once, before it lets the page run. Some of it is answered only then, so nothing may wait for an answer first.
+
+A page without a window can't show some things. A small script runs beside every page, in a world of its own (`PAGE_WORLD`) that the page can neither see nor call, and reports them (`PageReport`):
+
+| On the page | In the panel |
+|---|---|
+| a `<select>` | the list of its options (`PageChoice`), chosen with the mouse or the keyboard |
+| `alert`, `confirm`, `prompt`, leaving a page with changes | a question over the page (`PageDialog`) |
+| a file field | the system's file window; the chosen paths go to Chrome |
+| the mouse pointer | the pointer over the picture |
+| a title a script changed | the tab's title |
+
+What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. A certificate that isn't trusted shows as a problem with "Open it anyway", which counts for that tab only, for as long as its page lives.
+
+On a Mac the system turns keys like Cmd+Left into editing commands, and there is no system between the panel and this page, so `editingCommands` names the command itself.
+
+## The line
+
+One WebSocket per panel, never an event stream (WKWebView's connection budget). The app asks `POST /browser/ticket` (desktop-only) and opens `/browser/ws?ticket=…`, under the rules of a terminal's ([security.md](security.md)). Text messages are `BrowserClientMessage` and `BrowserServerMessage`; a binary message is one picture (`packBrowserFrame`: the tab, the page's size, a JPEG).
+
+Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`).
+
+When the line drops, the app sets it up again with growing pauses. The tabs live in the core, so nothing is lost but the picture.
+
+## The panel
+
+`BrowserPanel` is mounted under a key of its owner. For a task it stands left of the task panel over all the room there is, below the app bar, and the task panel makes room down to `BROWSER_MIN_WIDTH`. For a project it stands right of the conversation, which is resizable (`agetor:projectChatWidth`). The globe button in either header opens and closes it. Which are open is kept in memory (`lib/browser.ts`); the tabs are in the database.
+
+A new tab is an empty address field. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`).
+
+The picture is a canvas in the page's own pixels, and a field nobody sees (`PageView`) takes the keyboard, because input methods and the clipboard need one. The rules about keys are pure functions in `lib/browser-input.ts`:
+
+- A key on the page belongs to the page, Escape included: it does not reach the app's own shortcuts.
+- Except the app's: text size, dictation, settings and the window's (`OF_THE_APP`).
+- Cmd/Ctrl+L goes to the address (the way out of the page for the keyboard), Cmd/Ctrl+R loads again, Cmd+[ and Cmd+] (Alt+arrows elsewhere) go back and forward. Cmd/Ctrl+C and X ask the page for its selection, never from a password field; Cmd/Ctrl+V types what is on the clipboard.
+- Input-method text shows in the page while it is composed.
+
+## Tests
+
+`src/bun/browser/tabs.test.ts` runs a real Chrome on whichever system it is on (macOS, Linux and Windows in CI) and is in `EXCLUSIVE_FILES`; it is skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app. Neither opens a page outside this computer.
