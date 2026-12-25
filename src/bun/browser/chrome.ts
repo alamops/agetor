@@ -26,7 +26,10 @@ export interface Chrome {
   version: string;
   send: CdpConnection["send"];
   /** Make a page. It is attached and set up by `onPage` before it loads anything. */
-  open(): Promise<ChromePage>;
+  open(context?: string): Promise<ChromePage>;
+  /** A place of its own for accounts and site data, kept in memory only. */
+  makeContext(): Promise<string>;
+  dropContext(context: string): void;
   close(): void;
   /** Resolves when Chrome has ended, however it did. */
   ended: Promise<void>;
@@ -53,6 +56,10 @@ const FLAGS = [
   "--no-pings",
   "--disable-background-networking",
   "--disable-component-update",
+  // Its own key for the cookies it keeps, not one of the Mac's or the desktop's key store: that one can ask for a password, in a
+  // window nobody expects, and every page waits for the answer.
+  "--use-mock-keychain",
+  "--password-store=basic",
   // A page an agent tests is seldom the one on the screen.
   "--disable-background-timer-throttling",
   "--disable-backgrounding-occluded-windows",
@@ -65,6 +72,8 @@ const asRoot = () => process.platform === "linux" && process.getuid?.() === 0;
 
 /** The address of an empty page made here, which tells it from one a page opened. */
 const OURS = "about:blank#ours";
+
+const NO_DOWNLOADS = { behavior: "deny", eventsEnabled: true };
 
 const START_MS = 20_000;
 
@@ -151,7 +160,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
     const got = await Promise.race([send<{ product: string }>("Browser.getVersion"), failed, late.promise]);
     version = got.product.split("/")[1] ?? "";
     await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    await send("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
+    await send("Browser.setDownloadBehavior", NO_DOWNLOADS);
   } catch (e) {
     proc.kill();
     throw e instanceof BrowserStartError ? e : new BrowserStartError(`${found.name} did not start: ${(e as Error).message}`);
@@ -163,8 +172,16 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
     version,
     send,
     ended,
-    async open() {
-      const { targetId } = await send<{ targetId: string }>("Target.createTarget", { url: OURS });
+    async makeContext() {
+      const { browserContextId } = await send<{ browserContextId: string }>("Target.createBrowserContext", { disposeOnDetach: true });
+      await send("Browser.setDownloadBehavior", { ...NO_DOWNLOADS, browserContextId });
+      return browserContextId;
+    },
+    dropContext(browserContextId) {
+      void send("Target.disposeBrowserContext", { browserContextId }).catch(() => {});
+    },
+    async open(browserContextId) {
+      const { targetId } = await send<{ targetId: string }>("Target.createTarget", { url: OURS, browserContextId });
       if (!pages.has(targetId)) await new Promise<void>((resolve) => attached.set(targetId, resolve));
       attached.delete(targetId);
       const { page, ready } = pages.get(targetId)!;

@@ -20,6 +20,7 @@ import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { TaskHolds } from "./LeadHolds";
 import { ProjectFields } from "./ProjectFields";
+import { ProjectBrowser } from "./ProjectBrowser";
 import { ProjectGit } from "./ProjectGit";
 import { ProjectNotes } from "./ProjectNotes";
 
@@ -138,7 +139,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
       {main}
       {browserOpen && (
         <div className="flex min-w-80 flex-1">
-          <BrowserPanel owner={browserOwner} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
+          <BrowserPanel owner={browserOwner} crewId={browserOwner.id} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
         </div>
       )}
     </div>
@@ -289,6 +290,7 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
           />
         </>
       )}
+      <ProjectBrowser crew={crew} onChange={onChange} />
       <ProjectGit crew={crew} onChange={onChange} />
       {crew.follow === "act" && crew.git.read !== "off" && (
         <LimitField

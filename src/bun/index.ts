@@ -15,7 +15,7 @@ import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { revealPath } from "./reveal-path.ts";
-import { stopBrowser } from "./browser/tabs.ts";
+import { stopBrowser } from "./browser/browsers.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";

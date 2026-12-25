@@ -1,8 +1,18 @@
-// The open tabs of Agetor's own browser (docs/architecture/browser.md#tabs).
+// Agetor's own browser: its open tabs and its profiles (docs/architecture/browser.md).
 
-import type { BrowserOwner } from "../../../shared/browser.ts";
+import { randomUUID } from "node:crypto";
+import { BROWSER_LIMITS, type BrowserColor, type BrowserOwner, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
 import { ownerColumns, type SavedBrowserTab } from "../browser.ts";
-import { defineOp } from "./define.ts";
+import { defineOp, type OpCtx } from "./define.ts";
+
+export type BrowserProfileResult = { ok: true; profile: BrowserProfile } | { ok: false; code: "not-found" | "name-taken" | "full"; error: string };
+
+const NOT_FOUND: BrowserProfileResult = { ok: false, code: "not-found", error: "not found" };
+
+function taken({ conn }: OpCtx, name: string, id: string | null): BrowserProfileResult | null {
+  const holder = conn.query<{ id: string }, [string]>(`SELECT id FROM browser_profiles WHERE name_key = ?`).get(name.toLowerCase());
+  return holder && holder.id !== id ? { ok: false, code: "name-taken", error: `there is a profile called "${name}" already` } : null;
+}
 
 export const browserOps = {
   /** Keep exactly these tabs of an owner, in this order. False when the owner is gone. */
@@ -13,9 +23,44 @@ export const browserOps = {
       if (owner.id !== null && !conn.query(`SELECT 1 FROM ${owner.kind === "task" ? "tasks" : "crews"} WHERE id = ?`).get(owner.id)) return false;
       conn.run(`DELETE FROM browser_tabs WHERE task_id IS ? AND crew_id IS ?`, [taskId, crewId]);
       for (const [pos, tab] of tabs.entries()) {
-        conn.run(`INSERT INTO browser_tabs (id, task_id, crew_id, url, title, pos) VALUES (?, ?, ?, ?, ?, ?)`, [tab.id, taskId, crewId, tab.url, tab.title.slice(0, 500), pos]);
+        conn.run(`INSERT INTO browser_tabs (id, task_id, crew_id, url, title, profile_id, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`, [tab.id, taskId, crewId, tab.url, tab.title.slice(0, 500), tab.profile, pos]);
       }
       return true;
+    },
+  }),
+
+  "browser.addProfile": defineOp({
+    tx: true,
+    run: (ctx, name: string, color: BrowserColor): BrowserProfileResult => {
+      const refused = taken(ctx, name, null);
+      if (refused) return refused;
+      if (ctx.modules.browser.profiles().length >= BROWSER_LIMITS.profiles) return { ok: false, code: "full", error: `there can be ${BROWSER_LIMITS.profiles} profiles` };
+      const profile = { id: randomUUID(), name, color };
+      ctx.conn.run(`INSERT INTO browser_profiles (id, name, name_key, color, created_at) VALUES (?, ?, ?, ?, ?)`, [profile.id, name, name.toLowerCase(), color, Date.now()]);
+      return { ok: true, profile };
+    },
+  }),
+
+  "browser.updateProfile": defineOp({
+    tx: true,
+    run: (ctx, id: string, patch: BrowserProfilePatch): BrowserProfileResult => {
+      const current = ctx.modules.browser.profiles().find((p) => p.id === id);
+      if (!current) return NOT_FOUND;
+      const profile = { ...current, ...patch };
+      const refused = taken(ctx, profile.name, id);
+      if (refused) return refused;
+      ctx.conn.run(`UPDATE browser_profiles SET name = ?, name_key = ?, color = ? WHERE id = ?`, [profile.name, profile.name.toLowerCase(), profile.color, id]);
+      return { ok: true, profile };
+    },
+  }),
+
+  /** Its tabs and the projects it was the default of go on with Main. Gives those projects, or null when there is no such profile. */
+  "browser.removeProfile": defineOp({
+    tx: true,
+    run: ({ conn }, id: string): string[] | null => {
+      if (id === MAIN_PROFILE || conn.run(`DELETE FROM browser_profiles WHERE id = ?`, [id]).changes === 0) return null;
+      conn.run(`UPDATE browser_tabs SET profile_id = ? WHERE profile_id = ?`, [MAIN_PROFILE, id]);
+      return conn.query<{ id: string }, [number, string]>(`UPDATE crews SET browser_profile = NULL, updated_at = ? WHERE browser_profile = ? RETURNING id`).all(Date.now(), id).map((c) => c.id);
     },
   }),
 };

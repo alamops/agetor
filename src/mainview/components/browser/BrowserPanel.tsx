@@ -7,22 +7,31 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { type BrowserLine, lastTab, openBrowserLine } from "@/lib/browser";
 import { problemText } from "@/lib/browser-input";
+import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
-  addressFrom, type BrowserAsk, type BrowserClientMessage, browserOwnerKey, type BrowserOwner, type BrowserServerMessage, type BrowserTab, shownAddress, tabLabel, unpackBrowserFrame,
+  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel,
+  unpackBrowserFrame,
 } from "../../../shared/browser.ts";
+import { BrowserOffer, OldBrowser } from "./BrowserOffer";
 import { nextOption, PageChoice, PageDialog } from "./PageAsk";
 import { type PageHandle, type PageSize, PageView } from "./PageView";
+import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
+import { ProfilesDialog } from "./ProfilesDialog";
 
 interface Props {
   owner: BrowserOwner;
+  /** The project that has the default profile. */
+  crewId: string | null;
   /** Nobody sees it while something covers it: its page is then not filmed. */
   active: boolean;
   onClose: () => void;
 }
 
+/** In a panel narrower than this, the address needs the room more than the name of the profile. */
+const NAMED_FROM = 420;
 const COMMAND = isMacPlatform() ? "⌘" : "Ctrl+";
 const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message : String(e));
 
@@ -31,7 +40,7 @@ const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message :
  * address and the page, which a Chrome without a window draws in the core.
  * Mount it under a key of its owner.
  */
-export function BrowserPanel({ owner, active, onClose }: Props) {
+export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const key = browserOwnerKey(owner);
   // The same one for as long as the panel lives, whatever its parent hands down on each of its renders.
   const [theOwner] = useState(owner);
@@ -51,15 +60,22 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
   const [drawn, setDrawn] = useState<string | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const [inAddress, setInAddress] = useState(false);
+  const [{ profiles, standard }, setProfiles] = useState<{ profiles: BrowserProfile[]; standard: string }>({ profiles: [], standard: MAIN_PROFILE });
+  /** What the new tab is to have in place of the default. */
+  const [picked, setPicked] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"list" | "new" | null>(null);
+  const [download, setDownload] = useState<BrowserDownload | null>(null);
 
   const send = useCallback((m: BrowserClientMessage) => line.current?.send(m), []);
   const show = useCallback((id: string | null) => {
     lastTab.set(key, id);
     setShown(id);
     setTyped(null);
+    setPicked(null);
     setCursor("default");
   }, [key]);
   const tab = tabs?.find((t) => t.id === shown) ?? null;
+  const next = picked === INCOGNITO || profiles.some((p) => p.id === picked) ? picked! : standard;
 
   const onMessage = useRef<(m: BrowserServerMessage) => void>(() => {});
   onMessage.current = (m) => {
@@ -72,6 +88,10 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
       }
       case "shown":
         return show(m.tab);
+      case "profiles":
+        return setProfiles(m);
+      case "download":
+        return setDownload(m.download);
       case "cursor":
         return setCursor(m.cursor);
       case "copied":
@@ -137,9 +157,15 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
       if (text.trim()) toast.error("Only pages on the web, http or https, open here.");
       return;
     }
-    send(tab ? { t: "go", tab: tab.id, url } : { t: "open", url });
+    send(tab ? { t: "go", tab: tab.id, url } : { t: "open", url, profile: next });
     setTyped(null);
     page.current?.focus();
+  };
+  const pickProfile = (id: string) => {
+    if (!tab) {
+      setPicked(id);
+      address.current?.focus();
+    } else if (id !== tab.profile) send({ t: "profile", tab: tab.id, profile: id });
   };
   const move = (to: "back" | "forward" | "reload" | "stop") => tab && send({ t: "history", tab: tab.id, to });
   const pick = (index: number) => {
@@ -164,9 +190,14 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-1.5">
         <div role="tablist" aria-label="Pages" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
           {tabs?.map((t) => (
-            <TabButton key={t.id} tab={t} on={t.id === shown} controls={pageId} onShow={() => show(t.id)} onClose={() => send({ t: "close", tab: t.id })} />
+            <TabButton key={t.id} tab={t} profiles={profiles} on={t.id === shown} controls={pageId} onShow={() => show(t.id)} onClose={() => send({ t: "close", tab: t.id })} />
           ))}
-          {empty && tabs.length > 0 && <span className="flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2 text-xs">New tab</span>}
+          {empty && tabs.length > 0 && (
+            <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs">
+              {marked(profiles, next) && <ProfileAvatar profiles={profiles} id={next} />}
+              New tab
+            </span>
+          )}
         </div>
         <Tooltip label="New tab">
           <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New tab" data-testid="browser-new-tab" onClick={() => { show(null); address.current?.focus(); }}>
@@ -228,6 +259,18 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
             e.preventDefault();
           }}
         />
+        {profiles.length > 0 && (
+          <ProfileButton
+            profiles={profiles}
+            current={tab?.profile ?? next}
+            standard={standard}
+            named={size !== null && size.width >= NAMED_FROM}
+            onPick={pickProfile}
+            onStandard={crewId === null ? null : (id) => void updateCrew(crewId, { browserProfile: id === MAIN_PROFILE ? null : id }).catch(failed)}
+            onNew={() => setDialog("new")}
+            onManage={() => setDialog("list")}
+          />
+        )}
         <Tooltip align="end" label="Open in your browser">
           <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
             <ExternalLink className="size-3.5" />
@@ -235,6 +278,7 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
         </Tooltip>
         {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
       </div>
+      {download?.offer === "old" && <OldBrowser download={download} onDownload={() => send({ t: "download" })} />}
       <div id={pageId} role="tabpanel" aria-label={tab ? tabLabel(tab) : "New tab"} className="relative min-h-0 flex-1 overflow-hidden">
         <PageView
           handle={page}
@@ -250,7 +294,9 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
           <Middle>
             <Globe className="size-6 text-muted-foreground" aria-hidden />
             <p className="text-sm font-medium">Look at a page here</p>
-            <p className="max-w-xs text-xs text-muted-foreground">Type an address above, like localhost:5173 for an app that runs on this computer.</p>
+            <p className="max-w-xs text-xs text-muted-foreground">
+              {next === INCOGNITO ? "Incognito starts signed out and forgets everything when you close the tab. Type an address above." : "Type an address above, like localhost:5173 for an app that runs on this computer."}
+            </p>
           </Middle>
         )}
         {(tabs === null || waiting) && (
@@ -259,7 +305,12 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
             <p role="status" className="text-xs text-muted-foreground">{tabs === null || !ready ? "Opening the browser…" : "Loading…"}</p>
           </Middle>
         )}
-        {tab && problem && (
+        {tab?.problem?.kind === "no-browser" && download?.offer === "missing" && (
+          <Middle testId="browser-problem">
+            <BrowserOffer download={download} onDownload={() => send({ t: "download" })} onAgain={() => move("reload")} />
+          </Middle>
+        )}
+        {tab && problem && !(tab.problem?.kind === "no-browser" && download?.offer === "missing") && (
           <Middle testId="browser-problem">
             <p className="text-sm font-medium">{problem.title}</p>
             <p className="max-w-sm break-words text-xs text-muted-foreground">{problem.text}</p>
@@ -283,23 +334,39 @@ export function BrowserPanel({ owner, active, onClose }: Props) {
           />
         )}
       </div>
+      {dialog && (
+        <ProfilesDialog
+          profiles={profiles}
+          start={dialog}
+          onClose={() => setDialog(null)}
+          onMade={(made) => {
+            if (dialog !== "new") return;
+            // The core's own word of it can come after this.
+            setProfiles((p) => ({ ...p, profiles: [...p.profiles.filter((x) => x.id !== made.id), made] }));
+            pickProfile(made.id);
+          }}
+        />
+      )}
     </section>
   );
 }
+
+/** With one profile, only incognito has to be told apart. */
+const marked = (profiles: BrowserProfile[], id: string): boolean => profiles.length > 1 || id === INCOGNITO;
 
 function Middle({ testId, children }: { testId?: string; children: React.ReactNode }) {
   return <div data-testid={testId} className="absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-card p-6 text-center">{children}</div>;
 }
 
-function TabButton({ tab, on, controls, onShow, onClose }: { tab: BrowserTab; on: boolean; controls: string; onShow: () => void; onClose: () => void }) {
+function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: BrowserTab; profiles: BrowserProfile[]; on: boolean; controls: string; onShow: () => void; onClose: () => void }) {
   const label = tabLabel(tab);
   return (
     <div
       className={cn("group flex h-7 w-40 min-w-16 shrink items-center rounded-md border text-xs", on ? "border-border bg-background" : "border-transparent text-muted-foreground hover:bg-accent")}
       onAuxClick={(e) => e.button === 1 && onClose()}
     >
-      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
-        {tab.loading && <Loader2 className="size-3 shrink-0 animate-spin" aria-hidden />}
+      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\nProfile: ${profileName(profiles, tab.profile)}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
         <span className="truncate">{label}</span>
       </button>
       <button

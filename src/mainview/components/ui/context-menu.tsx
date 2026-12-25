@@ -9,6 +9,8 @@ export interface ContextMenuLeafItem {
   id: string;
   label: string;
   icon?: LucideIcon;
+  /** In the icon's place, when it isn't one of the icon set. */
+  avatar?: React.ReactNode;
   danger?: boolean;
   disabled?: boolean;
   /** Muted text at the end of the row: the item's keys ("⌘↵"). */
@@ -496,6 +498,7 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
             }
             className={ITEM_CLASS(isActive, item.danger, item.disabled)}
           >
+            {item.avatar}
             {Icon && <Icon className="size-3.5 shrink-0" aria-hidden />}
             <span className="min-w-0 flex-1 truncate">{item.label}</span>
             <RowEnd hint={item.hint} checked={item.checked} />

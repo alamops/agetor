@@ -115,7 +115,7 @@ import type {
   WorktreeInfo,
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
-import type { BrowserOwner } from "../../shared/browser.ts";
+import type { BrowserOwner, BrowserProfile, BrowserProfilePatch } from "../../shared/browser.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
 import type {
   DictationErrorCode,
@@ -2332,6 +2332,12 @@ export const api = {
     const { ticket } = await j<{ ticket: string }>("/browser/ticket", { method: "POST", body: JSON.stringify(owner) }, { retry: false });
     return `ws://127.0.0.1:${API_PORT}/browser/ws?ticket=${encodeURIComponent(ticket)}`;
   },
+  browserProfiles: () => j<BrowserProfile[]>("/browser/profiles"),
+  addBrowserProfile: (profile: BrowserProfilePatch) => j<BrowserProfile>("/browser/profiles", { method: "POST", body: JSON.stringify(profile) }, { retry: false }),
+  updateBrowserProfile: (id: string, patch: BrowserProfilePatch) => j<BrowserProfile>(`/browser/profiles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  deleteBrowserProfile: (id: string) => j<void>(`/browser/profiles/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
+  /** Throws away everything the profile kept. */
+  signOutBrowserProfile: (id: string) => j<void>(`/browser/profiles/${encodeURIComponent(id)}/sign-out`, { method: "POST" }, { retry: false }),
   listRuns: (taskId: string) => j<Run[]>(`/tasks/${taskId}/runs`),
   /** Backward page of a task's persisted events, older than `beforeId`
    *  (exclusive) — drives the run panel's "Load earlier" affordance once the

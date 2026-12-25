@@ -5,23 +5,30 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Part | Code |
 |---|---|
 | What the app and the core say to each other, addresses | `src/shared/browser.ts` |
-| Which Chrome, and running it | `src/bun/browser/find.ts`, `chrome.ts`, `cdp.ts` |
+| Which Chrome, getting one, and running it | `src/bun/browser/find.ts`, `download.ts`, `unzip.ts`, `browsers.ts` (one for each profile), `chrome.ts`, `cdp.ts` |
+| Profiles | `src/bun/browser/profiles.ts`, `/browser/profiles` in `server.ts` |
 | One page | `src/bun/browser/page.ts`, `page-script.ts` |
 | Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
-| Tabs on disk | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migration 121 |
+| Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 and 122 |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
 ## The Chrome behind it
 
-`findBrowser` takes the first of Google Chrome, Microsoft Edge, Chromium and Brave that is installed. On Linux a browser from a snap is left out: it can't write to a folder that starts with a dot, which Agetor's is. `AGETOR_BROWSER_BIN` names another one; set to a file that isn't there, it means none (a test's way to have no browser).
+`findBrowser` takes the first of Google Chrome, Microsoft Edge, Chromium and Brave that is installed. On Linux a browser from a snap is left out: it can't write to a folder that starts with a dot, which Agetor's is. With none of them it takes the one it downloaded (below). `AGETOR_BROWSER_BIN` names another one; set to a file that isn't there, it counts as none installed (a test's way to have no browser).
 
 - **No port.** Chrome's debugging protocol runs over two pipes (`--remote-debugging-pipe`, file descriptors 3 and 4) that only the core and that Chrome hold. A port, even on the loopback, would let every program of the user drive the pages they are signed in to. Never add `--remote-debugging-port`.
 - **It ends with the core.** When the pipe closes, however the core ended, Chrome exits by itself. No process id is written down or signalled later. `stopBrowser` asks it to close first on a quit (inside the dictation step's bound, `quit-budget.ts`), so that cookies are on disk.
-- **One Chrome for all owners**, started when a tab first needs a page, and closed when no tab has one any more. Its profile is `<dataDir>/browser/profiles/main` (0700), never the user's own Chrome profile. A Chrome that ended a moment ago can still hold that folder: the start is tried again a few times (`BrowserStartError.busy`).
+- **One Chrome for each profile** that has a page open, and one for all of incognito (`browsers.ts`), started when a tab first needs a page and closed when none has one any more. Its folder is `<dataDir>/browser/profiles/<id>` (0700), never the user's own Chrome profile. A Chrome that ended a moment ago can still hold that folder: the start is tried again a few times (`BrowserStartError.busy`).
 - It goes through `coreSpawn`, so on macOS it does not run under Agetor's own permissions.
 - The flags keep it quiet: no sync, no metrics, no background updates, no sound. It tells sites it is the Chrome it is, without the word "Headless", which many sites turn away.
 - `--force-device-scale-factor=2` is what makes a picture sharp on a Retina screen; each page then sets its own scale.
+
+### A Chrome of its own
+
+On a computer without one, the panel offers **Download Chrome** in the page's place. Nothing is fetched before the user presses it. It is Google's Chrome for Testing: `download.ts` asks for the newest stable version, takes the file only from Google's own storage address, checks it against the checksum that storage gives, unpacks it (`unzip.ts` refuses an entry or a link that leads out of the folder) and puts it into place whole, under `<dataDir>/browser/chrome/<version>`. A download that stops coming for a minute, or doesn't match, leaves nothing behind but its reason in the panel.
+
+It doesn't update itself. After 45 days a bar above the page offers a new one. The old copy can be running, so it is deleted only while no Chrome runs (`clearOldDownloads`). A Chrome or Edge that somebody installs later is taken instead.
 
 ## Tabs
 
@@ -30,6 +37,17 @@ An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`
 A tab is an address with or without a live page. It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
 
 Archiving a task closes its pages and keeps its tabs. Deleting the task or project takes both. Both happen before the worktree goes (`closeBrowserOf`, beside `killTerminalsForTask`).
+
+## Profiles
+
+A profile keeps its own accounts, sign-ins and site data. Because each has a Chrome of its own, two tabs can be two people on the same site at the same time, and nothing can leak from one to the other. All projects share the profiles (`browser_profiles`: name, color). Their Chrome encrypts cookies with its own fixed key (`--use-mock-keychain`, `--password-store=basic`) and not with one from the Mac's Keychain or a Linux key store, which can ask for a password while every page waits. So a sign-in kept here is as safe as the folder: any program that runs as the user, an agent included, could read it, as it could by starting the same Chrome on that folder. **Main** is always there: it can be renamed and signed out, not deleted.
+
+- **On any tab** the button beside the address shows its profile and changes it (`setProfile`): the page is closed and the same address loads in the other profile. Other tabs stay as they are.
+- **The default** is a project's (`crews.browser_profile`; null is Main), set in the same menu or in the project's Settings. New tabs of the project and of its tasks start with it (`standardOf`). A task without a project starts with Main.
+- **Incognito** is not a profile. Each such tab has a context of its own in the incognito Chrome (`makeContext`), shared only with what it opens itself, and dropped when the last of those tabs closes. It is not written to `browser_tabs`, and the folder of that Chrome is deleted when it ends and again before it starts.
+- **Sign out** (`emptyProfile`) ends the profile's Chrome and deletes its folder. Whoever wants a page meanwhile waits for the new one. **Delete** does the same; its tabs and the projects it was the default of go on with Main.
+
+The routes under `/browser/profiles` are for the app only: the CLI token, which an agent can read, gets `403 desktop-only`. An open panel hears of a change over its line (`profilesChanged`).
 
 ## A page
 
@@ -72,4 +90,4 @@ The picture is a canvas in the page's own pixels, and a field nobody sees (`Page
 
 ## Tests
 
-`src/bun/browser/tabs.test.ts` runs a real Chrome on whichever system it is on (macOS, Linux and Windows in CI) and is in `EXCLUSIVE_FILES`; it is skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app. Neither opens a page outside this computer.
+`src/bun/browser/tabs.test.ts` runs a real Chrome on whichever system it is on (macOS, Linux and Windows in CI) and is in `EXCLUSIVE_FILES`; it is skipped where there is none. `e2e/browser.spec.ts` uses the panel in the app. Neither opens a page outside this computer. `download.test.ts` gets, checks and unpacks a small zip from a server of its own; the real download is one of the checks by hand.

@@ -4,6 +4,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { downloadedBrowser } from "./download.ts";
 
 export interface FoundBrowser {
   bin: string;
@@ -58,9 +59,14 @@ export function browserCandidates(platform: NodeJS.Platform, env: Record<string,
   });
 }
 
-/** `AGETOR_BROWSER_BIN` names another one, or, set to a file that isn't there, none. */
-export function findBrowser(): FoundBrowser | null {
+/** One that somebody installed. `AGETOR_BROWSER_BIN` names another one, or, set to a file that isn't there, none. */
+function installedBrowser(): FoundBrowser | null {
   const named = process.env.AGETOR_BROWSER_BIN;
   if (named) return isFile(named) ? { bin: named, name: path.basename(named) } : null;
   return browserCandidates(process.platform, process.env, homedir()).find((c) => isFile(c.bin)) ?? null;
 }
+
+export const findBrowser = (): FoundBrowser | null => installedBrowser() ?? downloadedBrowser();
+
+/** Whether a download would help. */
+export const needsDownload = (): boolean => installedBrowser() === null;

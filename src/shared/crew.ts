@@ -170,6 +170,8 @@ export interface Crew {
   maxRounds: number | null;
   /** People whose texts count as trusted although they can't write to the repository. */
   trustedAuthors: GitAuthor[];
+  /** What a new tab of its browser starts with (docs/architecture/browser.md#profiles): a profile's id or `incognito`; null: Main. */
+  browserProfile: string | null;
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -202,6 +204,7 @@ export interface CrewInput {
   follow?: CrewFollow;
   /** Left out for a new project: `BOT_ROUNDS`. Only the app may set it. */
   maxRounds?: number | null;
+  browserProfile?: string | null;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
@@ -230,6 +233,7 @@ export interface ParsedCrewPatch {
   git?: Partial<GitPermissions>;
   follow?: CrewFollow;
   maxRounds?: number | null;
+  browserProfile?: string | null;
   trustedAuthors?: string[];
   archived?: boolean;
 }
@@ -421,6 +425,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("git", parseGitPermissions) ??
     take("follow", parseOneOf("follow", CREW_FOLLOW)) ??
     take("maxRounds", parseLimit("maxRounds", CREW_LIMITS.maxStarts)) ??
+    take("browserProfile", (v) => (v === null || (typeof v === "string" && v.length > 0 && v.length <= 100) ? { value: v } : { error: "browserProfile must be a profile's id or null" })) ??
     take("trustedAuthors", (v) => (Array.isArray(v) && v.every((k) => typeof k === "string") ? { value: v } : { error: "trustedAuthors must be a list of keys" })) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };

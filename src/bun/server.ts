@@ -28,6 +28,7 @@ import { applyKeepAwakePreferenceWrite } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { childEnv } from "./core-spawn.ts";
 import {
+  browser as savedBrowser,
   tasks,
   backlog,
   drafts,
@@ -326,8 +327,9 @@ import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { type BrowserSocketData, browserOwner, closeBrowserSocket, onBrowserMessage, openBrowserSocket } from "./browser/socket.ts";
-import { closeBrowserOf } from "./browser/tabs.ts";
-import { parseBrowserOwner } from "../shared/browser.ts";
+import { addProfile, removeProfile, updateProfile } from "./browser/profiles.ts";
+import { closeBrowserOf, profilesChanged, signOutProfile } from "./browser/tabs.ts";
+import { MAIN_PROFILE, parseBrowserOwner, parseProfilePatch } from "../shared/browser.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
 import { draftLength, sanitizeReplies } from "./db-core/task-parsers.ts";
@@ -391,6 +393,7 @@ import {
 } from "./bundle.ts";
 import { pickedPaths, singlePickedPath } from "./native-pick.ts";
 import type { AgentProfilePatch } from "./db-async.ts";
+import type { BrowserProfileResult } from "./db-core/ops/browser-ops.ts";
 import { duplicateAgentName } from "../shared/duplicate-name.ts";
 import { resolveSpeedInput } from "../shared/speed.ts";
 import { parseOpencodeServerInput } from "../shared/opencode.ts";
@@ -1465,6 +1468,11 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
   if (result.ok) return json(result.crew, { status: okStatus, headers: corsHeaders(req) });
   const status = { "name-taken": 409, busy: 409, "not-found": 404, "unknown-item": 400 }[result.code];
   return json({ error: result.error, code: result.code }, { status, headers: corsHeaders(req) });
+}
+
+function profileResponse(req: Request, result: BrowserProfileResult, okStatus: number): Response {
+  if (result.ok) return json(result.profile, { status: okStatus, headers: corsHeaders(req) });
+  return json({ error: result.error, code: result.code }, { status: result.code === "not-found" ? 404 : 409, headers: corsHeaders(req) });
 }
 
 /** The orchestrator of a project goes with it: nobody starts, archives, moves or deletes that task by itself. */
@@ -6362,6 +6370,7 @@ export function startApiServer(
           if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens)) await limitsChanged(req.params.id);
           if (result.ok && (patch.value.follow !== undefined || patch.value.git?.read !== undefined)) void lookNow();
           if (result.ok && patch.value.maxRounds !== undefined) await judgeComments(req.params.id);
+          if (result.ok && patch.value.browserProfile !== undefined) await profilesChanged();
           if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),
@@ -10732,6 +10741,38 @@ export function startApiServer(
           const owner = asked && (await browserOwner(asked));
           if (!owner) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           return json(mintWsTicket({ browser: owner, panel: null }), { status: 201, headers: corsHeaders(req) });
+        }),
+      },
+      "/browser/profiles": {
+        GET: authed(async (req) => json(await savedBrowser.profiles(), { headers: corsHeaders(req) })),
+        POST: authed(async (req) => {
+          const asked = parseProfilePatch(await req.json().catch(() => null));
+          if ("error" in asked) return json({ error: asked.error }, { status: 400, headers: corsHeaders(req) });
+          const { name, color } = asked;
+          if (!name) return json({ error: "name required" }, { status: 400, headers: corsHeaders(req) });
+          return profileResponse(req, await addProfile({ name, color }), 201);
+        }),
+      },
+      "/browser/profiles/:id": {
+        PATCH: authed(async (req) => {
+          const patch = parseProfilePatch(await req.json().catch(() => null));
+          if ("error" in patch) return json({ error: patch.error }, { status: 400, headers: corsHeaders(req) });
+          return profileResponse(req, await updateProfile(req.params.id, patch), 200);
+        }),
+        DELETE: authed(async (req) => {
+          if (req.params.id === MAIN_PROFILE) return json({ error: "this profile always stays" }, { status: 409, headers: corsHeaders(req) });
+          const wasDefaultOf = await removeProfile(req.params.id);
+          if (!wasDefaultOf) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          for (const id of wasDefaultOf) void announceCrew(id);
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+      "/browser/profiles/:id/sign-out": {
+        POST: authed(async (req) => {
+          const { id } = req.params;
+          if (!(await savedBrowser.profiles()).some((p) => p.id === id)) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          await signOutProfile(id);
+          return json({ ok: true }, { headers: corsHeaders(req) });
         }),
       },
 
