@@ -1042,7 +1042,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
         {browserOpen && (
           // Over all the room there is left of the panel, below the app bar.
           <div className="absolute bottom-0 right-full top-[40px] flex border-r border-border/60 shadow-2xl" style={{ width: `calc(100vw - ${shownWidth}px)` }}>
-            <BrowserPanel key={mountedTask.pipelineParentId ?? mountedTask.id} owner={browserOwnerOf(mountedTask)} active={open} onClose={() => setBrowserOpen(browserOwnerOf(mountedTask), false)} />
+            <BrowserPanel key={mountedTask.pipelineParentId ?? mountedTask.id} owner={browserOwnerOf(mountedTask)} crewId={mountedTask.crewId ?? null} active={open} onClose={() => setBrowserOpen(browserOwnerOf(mountedTask), false)} />
           </div>
         )}
         <RunPanelBody

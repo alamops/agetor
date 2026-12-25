@@ -15,6 +15,55 @@ export function parseBrowserOwner(v: unknown): BrowserOwner | null {
   return null;
 }
 
+/** The accounts, sign-ins and site data a tab works with. */
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  color: BrowserColor;
+}
+
+/** The one that is always there. */
+export const MAIN_PROFILE = "main";
+/** Not a profile: each of its tabs starts empty and keeps nothing. */
+export const INCOGNITO = "incognito";
+
+/** White text on each of them can be read. */
+export const BROWSER_COLORS = {
+  blue: "#2563eb", orange: "#b45309", green: "#15803d", purple: "#7c3aed", pink: "#be185d", teal: "#0f766e", red: "#b91c1c", gray: "#52525b",
+} as const;
+export type BrowserColor = keyof typeof BROWSER_COLORS;
+
+export interface BrowserProfilePatch {
+  name?: string;
+  color?: BrowserColor;
+}
+
+/** Check a `PATCH /browser/profiles/:id` body. */
+export function parseProfilePatch(raw: unknown): BrowserProfilePatch | { error: string } {
+  const { name, color } = (raw ?? {}) as { name?: unknown; color?: unknown };
+  const out: BrowserProfilePatch = {};
+  if (name !== undefined) {
+    if (typeof name !== "string" || !name.trim()) return { error: "name required" };
+    out.name = name.trim().replace(/\s+/g, " ");
+    if (out.name.length > BROWSER_LIMITS.profileName) return { error: `name must be at most ${BROWSER_LIMITS.profileName} characters` };
+    if (out.name.toLowerCase() === INCOGNITO) return { error: "Incognito is taken" };
+  }
+  if (color !== undefined) {
+    if (typeof color !== "string" || !Object.hasOwn(BROWSER_COLORS, color)) return { error: "unknown color" };
+    out.color = color as BrowserColor;
+  }
+  return out;
+}
+
+/** The Chrome Agetor can get when there is none on the computer. */
+export interface BrowserDownload {
+  /** Offer it: there is no browser, or the one that was downloaded is old. */
+  offer: "missing" | "old" | null;
+  /** Bytes so far while it comes. */
+  progress: { got: number; total: number } | null;
+  failed: string | null;
+}
+
 /** Why a page isn't there. `code` is the browser's own name for it, like `ERR_CONNECTION_REFUSED`. */
 export type BrowserProblem =
   | { kind: "load"; code: string }
@@ -29,6 +78,8 @@ export interface BrowserTab {
   /** Empty for a new tab. */
   url: string;
   title: string;
+  /** A profile's id, or `INCOGNITO`. */
+  profile: string;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
@@ -67,7 +118,12 @@ export type BrowserClientMessage =
   | { t: "show"; tab: string | null; width: number; height: number; scale: number }
   /** The last picture is drawn: send the next one. */
   | { t: "drawn" }
-  | { t: "open"; url: string }
+  /** Without a profile, in the owner's default one. */
+  | { t: "open"; url: string; profile?: string }
+  /** Load its page again with other accounts. */
+  | { t: "profile"; tab: string; profile: string }
+  /** Get a Chrome. */
+  | { t: "download" }
   | { t: "close"; tab: string }
   | { t: "go"; tab: string; url: string }
   | { t: "history"; tab: string; to: "back" | "forward" | "reload" | "stop" }
@@ -84,6 +140,8 @@ export type BrowserClientMessage =
 
 /** From the core to the panel. A picture comes as a binary message (`packBrowserFrame`). */
 export type BrowserServerMessage =
+  | { t: "profiles"; profiles: BrowserProfile[]; standard: string }
+  | { t: "download"; download: BrowserDownload }
   | { t: "tabs"; tabs: BrowserTab[] }
   /** Bring this tab to the screen: the user or a page opened it. */
   | { t: "shown"; tab: string | null }
@@ -127,7 +185,7 @@ export function unpackBrowserFrame(data: ArrayBuffer): BrowserFrame {
   };
 }
 
-export const BROWSER_LIMITS = { tabs: 20, url: 4000, text: 1_000_000 } as const;
+export const BROWSER_LIMITS = { tabs: 20, url: 4000, text: 1_000_000, profiles: 30, profileName: 40 } as const;
 
 const SEARCH = "https://www.google.com/search?q=";
 

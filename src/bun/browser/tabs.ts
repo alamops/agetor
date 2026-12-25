@@ -2,14 +2,15 @@
 // screen, and the Chrome they run in (docs/architecture/browser.md#tabs).
 
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import {
-  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserProblem, type BrowserServerMessage, type BrowserTab, browserUrl, packBrowserFrame,
+  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame,
 } from "../../shared/browser.ts";
 import { browser as saved, op } from "../db-async.ts";
-import { dataDir } from "../db-path.ts";
 import type { CdpEvent } from "./cdp.ts";
-import { BrowserStartError, type Chrome, type ChromePage, startChrome } from "./chrome.ts";
+import { chromeOf, type ChromeHooks, closeUnused, emptyProfile } from "./browsers.ts";
+import type { Chrome, ChromePage } from "./chrome.ts";
+import { downloadBrowser, downloadState } from "./download.ts";
+import { needsDownload } from "./find.ts";
 import { LivePage, type PageHooks, type PageView, setUpPage } from "./page.ts";
 
 interface Tab {
@@ -26,6 +27,16 @@ interface Tab {
   /** Its newest picture while it is filmed, for a panel that comes to it later. */
   picture: Uint8Array<ArrayBuffer> | null;
   usedAt: number;
+  profile: string;
+  /** Only while it is incognito and had a page. */
+  context: Context | null;
+}
+
+/** Where an incognito tab, and what it opened, keeps its sign-ins. It is gone with the last of them. */
+interface Context {
+  id: string;
+  chrome: Chrome;
+  tabs: Set<Tab>;
 }
 
 interface Owner {
@@ -42,53 +53,48 @@ export interface PanelLine {
 }
 
 const owners = new Map<string, Promise<Owner>>();
+/** Those of them that are read from the disk. */
+const loaded = new Set<Owner>();
 /** Every page there is, by Chrome's id for it. */
 const byTarget = new Map<string, Tab>();
-let running: Promise<Chrome> | null = null;
 
 /** A tab nobody looked at or used for this long gives its page back and keeps its address. */
 const ASLEEP_AFTER_MS = 60 * 60_000;
 const SAVE_MS = 500;
-/** Chrome lets go of its folder a moment after it was asked to end. */
-const START_TRIES = 4;
 
 // ── the browser ─────────────────────────────────────────────────────────────
 
-async function start(): Promise<Chrome> {
-  const dir = path.join(dataDir, "browser", "profiles", "main");
-  for (let n = 1; ; n++) {
-    try {
-      const chrome = await startChrome(dir, { onPage, onPageGone, onEvent });
-      const tidy = setInterval(() => letSleep(chrome), 60_000);
-      tidy.unref();
-      void chrome.ended.then(() => {
-        clearInterval(tidy);
-        running = null;
-        for (const tab of [...byTarget.values()]) losePage(tab);
-      });
-      return chrome;
-    } catch (e) {
-      if (n === START_TRIES || !(e instanceof BrowserStartError) || !e.busy) throw e;
-      await Bun.sleep(400 * n);
+const allTabs = (): Tab[] => [...loaded].flatMap((o) => o.tabs);
+
+const hooks: ChromeHooks = {
+  onPage,
+  onPageGone,
+  onEvent,
+  onEnd: (profile) => {
+    for (const tab of allTabs().filter((t) => t.profile === profile)) {
+      if (tab.page) losePage(tab, onScreen(tab) ? { kind: "crashed" } : null);
+      tab.context = null;
     }
-  }
-}
+  },
+};
 
-function browser(): Promise<Chrome> {
-  running ??= start().catch((e: Error) => {
-    running = null;
-    throw e;
-  });
-  return running;
-}
+/** Close the pages nobody used for long, and a Chrome that has none left. */
+const tidy = setInterval(() => {
+  const before = Date.now() - ASLEEP_AFTER_MS;
+  for (const tab of [...byTarget.values()]) if (tab.usedAt < before && !onScreen(tab)) putToSleep(tab);
+  if (opening > 0) return;
+  closeUnused(new Set(allTabs().filter((t) => t.page || t.context).map((t) => t.profile)));
+}, 60_000);
+tidy.unref();
 
-async function onPage(chrome: Pick<Chrome, "send" | "version">, made: ChromePage): Promise<void> {
+async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">, made: ChromePage): Promise<void> {
   const setUp = setUpPage(chrome, made);
   if (made.ours) return setUp;
   // A page opened this one: it becomes the tab next to it.
   const opener = made.openerId === null ? undefined : byTarget.get(made.openerId);
   if (!opener || opener.owner.tabs.length >= BROWSER_LIMITS.tabs) return void chrome.send("Target.closeTarget", { targetId: made.targetId }).catch(() => {});
-  const tab = addTab(opener.owner, "", opener);
+  const tab = addTab(opener.owner, "", profile, opener);
+  joinContext(tab, opener.context);
   givePage(tab, new LivePage(chrome, made, hooksOf(tab)));
   void setUp.then(() => tab.page?.begin()).catch(() => {});
   for (const p of opener.owner.panels) if (p.shown === opener) p.bring(tab);
@@ -112,12 +118,6 @@ function onEvent(e: CdpEvent): void {
     return;
   }
   for (const tab of byTarget.values()) if (tab.page?.owns(e)) return tab.page.handle(e);
-}
-
-function letSleep(chrome: Chrome): void {
-  const before = Date.now() - ASLEEP_AFTER_MS;
-  for (const tab of byTarget.values()) if (tab.usedAt < before && !onScreen(tab)) putToSleep(tab);
-  if (byTarget.size === 0 && !opening) chrome.close();
 }
 
 // ── a tab's page ────────────────────────────────────────────────────────────
@@ -156,14 +156,28 @@ function wake(tab: Tab): Promise<LivePage> {
   return tab.waking;
 }
 
+function joinContext(tab: Tab, context: Context | null): void {
+  tab.context = context;
+  context?.tabs.add(tab);
+}
+
+function leaveContext(tab: Tab): void {
+  const { context } = tab;
+  tab.context = null;
+  if (context?.tabs.delete(tab) && context.tabs.size === 0) context.chrome.dropContext(context.id);
+}
+
 async function makePage(tab: Tab): Promise<LivePage> {
+  const { profile } = tab;
   opening++;
   try {
-    const chrome = await browser();
-    const page = new LivePage(chrome, await chrome.open(), hooksOf(tab));
-    if (!tab.owner.tabs.includes(tab)) {
+    const chrome = await chromeOf(profile, hooks);
+    if (profile === INCOGNITO && !tab.context) joinContext(tab, { id: await chrome.makeContext(), chrome, tabs: new Set() });
+    const page = new LivePage(chrome, await chrome.open(tab.context?.id), hooksOf(tab));
+    if (!tab.owner.tabs.includes(tab) || tab.profile !== profile) {
       void page.close();
-      throw new Error("the tab was closed");
+      leaveContext(tab);
+      throw new Error("the tab was closed, or changed its profile");
     }
     givePage(tab, page);
     if (tab.url) void page.go(tab.url).catch(() => {});
@@ -204,7 +218,8 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
       const o: Owner = { owner, tabs: [], panels: new Set(), saving: null };
-      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0 }));
+      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null }));
+      loaded.add(o);
       return o;
     });
     owners.set(key, got);
@@ -213,8 +228,8 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   return got;
 }
 
-function addTab(owner: Owner, url: string, after?: Tab): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now() };
+function addTab(owner: Owner, url: string, profile: string, after?: Tab): Tab {
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null };
   owner.tabs.splice(after ? owner.tabs.indexOf(after) + 1 : owner.tabs.length, 0, tab);
   save(owner);
   changed(owner);
@@ -227,6 +242,7 @@ function removeTab(tab: Tab): void {
   if (at < 0) return;
   owner.tabs.splice(at, 1);
   putToSleep(tab);
+  leaveContext(tab);
   save(owner);
   for (const p of owner.panels) if (p.shown === tab) p.bring(owner.tabs[at] ?? owner.tabs[at - 1] ?? null);
   changed(owner);
@@ -235,18 +251,31 @@ function removeTab(tab: Tab): void {
 function save(owner: Owner): void {
   owner.saving ??= setTimeout(() => {
     owner.saving = null;
-    const tabs = owner.tabs.map(({ id, url, title }) => ({ id, url, title }));
+    // Incognito leaves nothing on the disk.
+    const tabs = owner.tabs.filter((t) => t.profile !== INCOGNITO).map(({ id, url, title, profile }) => ({ id, url, title, profile }));
     op("browser.saveTabs", [owner.owner, tabs]).catch((e: Error) => console.warn(`[agetor:browser] tabs were not saved: ${e.message}`));
   }, SAVE_MS);
 }
 
-const shape = ({ id, url, title, page, waking, problem }: Tab): BrowserTab => ({
-  id, url, title,
-  loading: page ? page.state.loading : waking !== null,
+const shape = ({ id, url, title, profile, page, waking, problem }: Tab): BrowserTab => ({
+  id, url, title, profile,
+  loading: page ? page.state.loading : waking !== null && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
   canGoForward: page?.state.canGoForward ?? false,
   problem: page ? page.state.problem : problem,
 });
+
+/** The same address with other accounts. */
+function setProfile(tab: Tab, profile: string): void {
+  if (tab.profile === profile) return;
+  putToSleep(tab);
+  leaveContext(tab);
+  tab.profile = profile;
+  tab.title = "";
+  save(tab.owner);
+  changed(tab.owner);
+  for (const p of tab.owner.panels) if (p.shown === tab) p.again();
+}
 
 /** Tell the owner's panels how its tabs are, once for everything that changes together. */
 function changed(owner: Owner): void {
@@ -266,6 +295,9 @@ export class Panel {
   shown: Tab | null = null;
   readonly line: PanelLine;
   readonly #owner: Owner;
+  #profiles: BrowserProfile[] = [];
+  /** What a new tab starts with. */
+  #standard = MAIN_PROFILE;
   #view: PageView | null = null;
   /** A picture is on its way or being drawn. */
   #drawing = false;
@@ -277,6 +309,27 @@ export class Panel {
     this.line = line;
     owner.panels.add(this);
     this.refresh();
+    this.downloads();
+  }
+
+  setProfiles(profiles: BrowserProfile[], standard: string): void {
+    this.#profiles = profiles;
+    this.#standard = standard;
+    this.line.send({ t: "profiles", profiles, standard });
+  }
+
+  downloads(): void {
+    this.line.send({ t: "download", download: downloadState(needsDownload()) });
+  }
+
+  /** Its tab lost its page and is to get a new one. */
+  again(): void {
+    this.#put(this.shown);
+  }
+
+  #profile(asked: string | undefined): string | null {
+    if (asked === undefined) return this.#standard;
+    return asked === INCOGNITO || this.#profiles.some((p) => p.id === asked) ? asked : null;
   }
 
   refresh(): void {
@@ -343,10 +396,18 @@ export class Panel {
       }
       case "open": {
         const url = m.url && browserUrl(m.url);
-        if (url === null) return;
+        const profile = this.#profile(m.profile);
+        if (url === null || profile === null) return;
         if (this.#owner.tabs.length >= BROWSER_LIMITS.tabs) return this.line.send({ t: "notice", text: `There can be ${BROWSER_LIMITS.tabs} tabs here. Close one first.`, url: null });
-        return this.bring(addTab(this.#owner, url));
+        return this.bring(addTab(this.#owner, url, profile));
       }
+      case "profile": {
+        const tab = find(m.tab);
+        const profile = this.#profile(m.profile);
+        return tab && profile ? setProfile(tab, profile) : undefined;
+      }
+      case "download":
+        return void download();
       case "close": {
         const tab = find(m.tab);
         return tab && removeTab(tab);
@@ -392,24 +453,53 @@ function goTo(tab: Tab, url: string): void {
 
 // ── from outside ────────────────────────────────────────────────────────────
 
-export const openPanel = async (owner: BrowserOwner, line: PanelLine): Promise<Panel> => new Panel(await ownerOf(owner), line);
+/** A download is the user's: it goes on without the panel that asked for it. */
+async function download(): Promise<void> {
+  const tell = () => {
+    for (const o of loaded) for (const p of o.panels) p.downloads();
+  };
+  if (!(await downloadBrowser(tell))) return;
+  for (const o of loaded) for (const p of o.panels) if (p.shown?.problem?.kind === "no-browser") p.again();
+}
+
+export async function openPanel(owner: BrowserOwner, line: PanelLine): Promise<Panel> {
+  const [o, profiles, standard] = await Promise.all([ownerOf(owner), saved.profiles(), saved.standardOf(owner)]);
+  const panel = new Panel(o, line);
+  panel.setProfiles(profiles, standard);
+  return panel;
+}
+
+/** After a profile, or the default of a project, was changed. */
+export async function profilesChanged(): Promise<void> {
+  const profiles = await saved.profiles();
+  for (const tab of allTabs()) if (tab.profile !== INCOGNITO && !profiles.some((p) => p.id === tab.profile)) setProfile(tab, MAIN_PROFILE);
+  await Promise.all([...loaded].filter((o) => o.panels.size > 0).map(async (o) => {
+    const standard = await saved.standardOf(o.owner);
+    for (const p of o.panels) p.setProfiles(profiles, standard);
+  }));
+}
+
+/** Throw away what a profile kept. Its tabs stay where they are, signed out. */
+export async function signOutProfile(profile: string): Promise<void> {
+  const tabs = allTabs().filter((t) => t.profile === profile);
+  for (const tab of tabs) putToSleep(tab);
+  const empty = emptyProfile(profile);
+  for (const { owner } of tabs) for (const p of owner.panels) if (p.shown?.profile === profile) p.again();
+  await empty;
+}
 
 /** Its worktree goes, and so do the pages. `forget`: the task or project itself is gone. */
 export async function closeBrowserOf(owner: BrowserOwner, { forget }: { forget: boolean }): Promise<void> {
   const key = browserOwnerKey(owner);
   const o = await owners.get(key)?.catch(() => null);
   if (!o) return;
-  for (const tab of o.tabs) putToSleep(tab);
+  for (const tab of o.tabs) {
+    putToSleep(tab);
+    leaveContext(tab);
+  }
   if (!forget) return;
   owners.delete(key);
+  loaded.delete(o);
   if (o.saving) clearTimeout(o.saving);
   o.tabs = [];
-}
-
-/** Chrome ends with this process anyway. Asked first, it also writes down what its pages kept. */
-export async function stopBrowser(): Promise<void> {
-  const chrome = await running?.catch(() => null);
-  if (!chrome) return;
-  chrome.close();
-  await Promise.race([chrome.ended, Bun.sleep(2000)]);
 }

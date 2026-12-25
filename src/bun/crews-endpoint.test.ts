@@ -220,3 +220,29 @@ test("only the app has the tasks follow more, or one task follow or not", async 
     mod.db.run(`DELETE FROM tasks WHERE id IN ('in', 'out')`);
   }
 });
+
+test("browser profiles are made, changed and thrown away in the app, and a project has a default one", async () => {
+  type Profile = { id: string; name: string; color: string };
+  const profiles = async () => (await (await call("GET", "/browser/profiles")).json()) as Profile[];
+  expect((await profiles()).map((p) => p.name)).toEqual(["Main"]);
+  for (const body of [{}, { name: " " }, { name: "Incognito" }, { name: "x", color: "beige" }]) expect((await call("POST", "/browser/profiles", body)).status).toBe(400);
+  const made = await call("POST", "/browser/profiles", { name: " Store  owner " });
+  expect(made.status).toBe(201);
+  const owner = (await made.json()) as Profile;
+  expect(owner).toMatchObject({ name: "Store owner" });
+  expect(owner.color).not.toBe((await profiles())[0]!.color);
+  expect((await call("POST", "/browser/profiles", { name: "store owner" })).status).toBe(409);
+  expect(await (await call("PATCH", `/browser/profiles/${owner.id}`, { color: "red" })).json()).toEqual({ ...owner, color: "red" });
+  expect((await call("PATCH", "/browser/profiles/nobody", { color: "red" })).status).toBe(404);
+
+  const crew = (await (await call("POST", "/crews", { name: "Shop", browserProfile: owner.id })).json()) as Crew;
+  expect(crew.browserProfile).toBe(owner.id);
+  expect((await call("PATCH", `/crews/${crew.id}`, { browserProfile: "nobody" })).status).toBe(400);
+  expect((await call("POST", `/browser/profiles/${owner.id}/sign-out`)).status).toBe(200);
+  expect((await call("POST", "/browser/profiles/nobody/sign-out")).status).toBe(404);
+
+  expect((await call("DELETE", "/browser/profiles/main")).status).toBe(409);
+  expect((await call("DELETE", `/browser/profiles/${owner.id}`)).status).toBe(200);
+  expect((await call("DELETE", `/browser/profiles/${owner.id}`)).status).toBe(404);
+  expect(((await (await call("GET", `/crews/${crew.id}`)).json()) as Crew).browserProfile).toBeNull();
+});

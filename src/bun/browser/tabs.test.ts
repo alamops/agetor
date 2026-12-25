@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type BrowserAsk, type BrowserClientMessage, type BrowserFrame, type BrowserOwner, type BrowserTab, unpackBrowserFrame } from "../../shared/browser.ts";
+import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserProfile, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 import { findBrowser } from "./find.ts";
 
@@ -13,6 +13,10 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-browser-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 const PAGES: Record<string, string> = {
+  "/who": `<script>
+      document.title = /who=(\\w+)/.exec(document.cookie)?.[1] ?? "nobody";
+      if (location.hash) { document.cookie = "who=" + location.hash.slice(1) + "; max-age=9999"; }
+    </script><a href="/who" target="_blank" style="position:absolute;left:20px;top:200px;width:100px;height:30px">New</a>`,
   "/": `<title>Shop</title><h1>Shop</h1><a id="next" href="/cart" style="position:absolute;left:20px;top:100px;width:100px;height:30px">Cart</a>
     <a href="/cart" target="_blank" style="position:absolute;left:20px;top:200px;width:100px;height:30px">New</a>`,
   "/cart": `<title>Cart</title><body style="margin:0"><input id="i" style="position:absolute;left:20px;top:20px;width:200px;height:30px">
@@ -29,6 +33,8 @@ const PAGES: Record<string, string> = {
 let site: ReturnType<typeof Bun.serve>;
 let at: (page: string) => string;
 let mod: typeof import("./tabs.ts");
+let browser: typeof import("./profiles.ts");
+let browsers: typeof import("./browsers.ts");
 let db: typeof import("../db.ts");
 const OWNER: BrowserOwner = { kind: "crew", id: null };
 
@@ -39,6 +45,9 @@ class Screen {
   cursor = "";
   copied = "";
   notices: string[] = [];
+  profiles: BrowserProfile[] = [];
+  standard = "";
+  download: BrowserDownload | null = null;
   frames: BrowserFrame[] = [];
   panel!: import("./tabs.ts").Panel;
 
@@ -53,6 +62,8 @@ class Screen {
         } else if (m.t === "ask") s.ask = m.ask;
         else if (m.t === "cursor") s.cursor = m.cursor;
         else if (m.t === "copied") s.copied = m.text;
+        else if (m.t === "profiles") Object.assign(s, { profiles: m.profiles, standard: m.standard });
+        else if (m.t === "download") s.download = m.download;
         else s.notices.push(m.text);
       },
       sendFrame: (bytes) => {
@@ -102,14 +113,16 @@ beforeAll(async () => {
   });
   at = (page) => `http://localhost:${site.port}${page}`;
   db = await import("../db.ts");
+  browsers = await import("./browsers.ts");
   mod = await import("./tabs.ts");
+  browser = await import("./profiles.ts");
 });
 beforeEach(async () => {
   await mod.closeBrowserOf(OWNER, { forget: true });
   db.db.run(`DELETE FROM browser_tabs`);
 });
 afterAll(async () => {
-  await mod.stopBrowser();
+  await browsers.stopBrowser();
   db.db.run(`DELETE FROM browser_tabs`);
   void site.stop(true);
   restoreEnv();
@@ -268,7 +281,7 @@ withChrome("tabs come back with their address, and wake when they are looked at"
 }, 40_000);
 
 test("without a browser the tab says so, and works when there is one", async () => {
-  await mod.stopBrowser();
+  await browsers.stopBrowser();
   const was = process.env.AGETOR_BROWSER_BIN;
   process.env.AGETOR_BROWSER_BIN = path.join(DATA_DIR, "nowhere");
   const s = await Screen.open();
@@ -283,3 +296,61 @@ test("without a browser the tab says so, and works when there is one", async () 
   }
   s.panel.close();
 }, 40_000);
+
+withChrome("each profile has its own accounts, and incognito tabs share none and keep none", async () => {
+  const s = await Screen.open();
+  expect(s.standard).toBe("main");
+  const added = await browser.addProfile({ name: "Store owner", color: "orange" });
+  if (!added.ok) throw new Error(added.error);
+  await s.until("the new profile", () => s.profiles.length === 2);
+  const shopper = "main";
+  const owner = added.profile.id;
+  const open = async (profile: string, who: string, title = "nobody") => {
+    s.say({ t: "open", url: at(`/who${who && `#${who}`}`), profile });
+    await s.until(`${title} in ${profile}`, () => s.tab?.profile === profile && s.tab.title === title && !s.tab.loading);
+    return s.shown!;
+  };
+  await open(shopper, "ann");
+  await open(owner, "bob");
+  await open(shopper, "", "ann");
+  const third = await open(owner, "", "bob");
+  await open(INCOGNITO, "eve");
+  // What it opened belongs to it. Another incognito tab doesn't.
+  s.click(40, 210);
+  await s.until("what an incognito tab opened", () => s.tab?.profile === INCOGNITO && s.tab.title === "eve");
+  await open(INCOGNITO, "");
+
+  // The same address with another account.
+  s.say({ t: "profile", tab: third, profile: shopper });
+  s.show((s.shown = third));
+  await s.until("the page as the shopper", () => s.tab?.id === third && s.tab.title === "ann" && s.tab.url === at("/who"));
+
+  // Nothing of incognito is on the disk.
+  await Bun.sleep(700);
+  expect(db.db.query<{ p: string }, []>("SELECT DISTINCT profile_id AS p FROM browser_tabs ORDER BY 1").all().map((r) => r.p).sort()).toEqual([owner, shopper].sort());
+
+  await mod.signOutProfile(shopper);
+  await s.until("the shopper signed out", () => s.tab?.title === "nobody" && !s.tab.loading);
+
+  expect(await browser.removeProfile(owner)).toEqual([]);
+  await s.until("one profile", () => s.profiles.length === 1);
+  expect(s.tabs.filter((t) => t.profile === owner)).toEqual([]);
+  expect(await browser.removeProfile("main")).toBeNull();
+  s.panel.close();
+}, 60_000);
+
+test("the default of a project is what its tasks start with, and Main when that profile goes", async () => {
+  const added = await browser.addProfile({ name: "Tester", color: "green" });
+  if (!added.ok) throw new Error(added.error);
+  expect(await browser.addProfile({ name: "tester", color: "red" })).toMatchObject({ ok: false, code: "name-taken" });
+  const { op, browser: saved } = await import("../db-async.ts");
+  const made = await op("crew.create", [{ name: "Browser test", browserProfile: added.profile.id }]);
+  if (!made.ok) throw new Error(made.error);
+  const owner: BrowserOwner = { kind: "crew", id: made.crew.id };
+  expect(await saved.standardOf(owner)).toBe(added.profile.id);
+  expect(await op("crew.update", [made.crew.id, { browserProfile: "nobody" }])).toMatchObject({ ok: false, code: "unknown-item" });
+  expect(await browser.updateProfile(added.profile.id, { name: "QA" })).toMatchObject({ ok: true, profile: { name: "QA", color: "green" } });
+  expect(await browser.removeProfile(added.profile.id)).toEqual([made.crew.id]);
+  expect(await saved.standardOf(owner)).toBe("main");
+  await op("crew.delete", [made.crew.id]);
+});

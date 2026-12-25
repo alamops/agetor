@@ -26,13 +26,20 @@ const PAGES: Record<string, string> = {
       pay.onclick = () => { document.title = confirm("Pay now?") ? "Paid" : "Not paid" };
     </script>`,
   "/receipt": "<title>Receipt</title><h1>Receipt</h1>",
+  // `?as=` signs in.
+  "/account": `<script>
+      const as = new URLSearchParams(location.search).get("as");
+      if (as) document.cookie = "who=" + as + ";max-age=9999";
+      document.title = document.cookie.includes("who=") ? "Hi " + document.cookie.split("who=")[1] : "Signed out";
+      document.write("<h1>" + document.title + "</h1>");
+    </script>`,
 };
 
 let server: Server;
 let site: string;
 test.beforeAll(async () => {
   server = createServer((req, res) => {
-    const body = PAGES[req.url ?? "/"];
+    const body = PAGES[(req.url ?? "/").split("?")[0]!];
     res.writeHead(body ? 200 : 404, { "content-type": "text/html" }).end(body ?? "nothing");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -147,5 +154,81 @@ test.describe("The browser in the app", () => {
     await expect(page.getByTestId("browser-panel")).toHaveCount(0);
     await page.getByTestId("browser-toggle").click();
     await expect(tabs(page)).toHaveText(["Checkout"]);
+  });
+
+  test("each tab has a profile with accounts of its own, and a project a default one", async ({ page, freshBackend }) => {
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [] });
+    await gotoApp(page, freshBackend.bootBase);
+    await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
+    await page.getByTestId("browser-toggle").click();
+    const profile = page.getByTestId("browser-profile");
+    const pick = async (name: string | RegExp) => {
+      await profile.click();
+      await page.getByTestId("browser-profile-menu").getByText(name).click();
+    };
+    const open = async (url: string, title: string) => {
+      await address(page).fill(site + url);
+      await address(page).press("Enter");
+      await expect(page.locator('[data-testid="browser-tab"][aria-selected="true"]')).toContainText(title);
+    };
+    await expect(profile).toHaveAccessibleName("Profile: Main");
+    await open("/account?as=Ann", "Hi Ann");
+    await open("/account", "Hi Ann");
+
+    // A new profile for a new tab: another account on the same site, at the same time.
+    await page.getByTestId("browser-new-tab").click();
+    await pick("New profile…");
+    await page.getByTestId("browser-profile-name").fill("Store owner");
+    await page.keyboard.press("Enter");
+    await expect(profile).toHaveAccessibleName("Profile: Store owner");
+    await open("/account", "Signed out");
+    await open("/account?as=Bob", "Hi Bob");
+    await open("/account", "Hi Bob");
+    await expect(tabs(page)).toHaveText(["MHi Ann", "SHi Bob"]);
+
+    // The same page as somebody else, and as nobody.
+    await tabs(page).first().click();
+    await pick("Store owner");
+    await expect(tabs(page).first()).toHaveText("SHi Bob");
+    await pick("Incognito");
+    await expect(tabs(page).first()).toHaveText("Signed out");
+    await pick("Main");
+    await expect(tabs(page).first()).toHaveText("MHi Ann");
+
+    // New tabs start with the project's default, which its settings show too.
+    await tabs(page).nth(1).click();
+    await pick("Start this project's tabs with Store owner");
+    await page.getByTestId("browser-new-tab").click();
+    await expect(profile).toHaveAccessibleName("Profile: Store owner");
+    await expect.poll(async () => (await call<Crew>(freshBackend, "GET", `/crews/${crew.id}`)).browserProfile).not.toBeNull();
+
+    await tabs(page).nth(1).click();
+    await pick("Manage profiles…");
+    const list = page.getByTestId("browser-profiles");
+    await list.getByRole("button", { name: "Edit Store owner" }).click();
+    await page.getByTestId("browser-profile-name").fill("Owner");
+    await page.getByRole("radio", { name: "red" }).click();
+    await list.getByRole("button", { name: "Save" }).click();
+    await expect(profile).toHaveAccessibleName("Profile: Owner");
+    await list.getByRole("button", { name: "Sign Owner out everywhere" }).click();
+    await page.getByRole("button", { name: "Sign out everywhere", exact: true }).click();
+    await expect(tabs(page).nth(1)).toHaveText("OSigned out");
+    await list.getByRole("button", { name: "Delete Owner" }).click();
+    await page.getByRole("button", { name: "Delete profile" }).click();
+    await expect(tabs(page)).toHaveText(["Hi Ann", "Hi Ann"]);
+    await expect(profile).toHaveAccessibleName("Profile: Main");
+  });
+});
+
+test.describe("Without a browser on the computer", () => {
+  test.use({ backendEnv: { AGETOR_BROWSER_BIN: "/nowhere/chrome" } });
+  test("a Chrome is offered, and nothing is fetched before the button", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend);
+    await page.keyboard.type(site);
+    await page.keyboard.press("Enter");
+    const problem = page.getByTestId("browser-problem");
+    await expect(problem).toContainText("There is no Chrome on this computer");
+    await expect(problem.getByTestId("browser-download")).toBeEnabled();
+    await expect(problem.getByTestId("browser-download-progress")).toHaveCount(0);
   });
 });

@@ -70,6 +70,7 @@ type CrewRow = {
   follow: Crew["follow"];
   max_rounds: number | null;
   trusted_authors: string;
+  browser_profile: string | null;
 };
 
 const authorsOf = (saved: string): GitAuthor[] => JSON.parse(saved) as GitAuthor[];
@@ -123,6 +124,7 @@ export function makeCrews(conn: Database) {
     follow: r.follow,
     maxRounds: r.max_rounds,
     trustedAuthors: authorsOf(r.trusted_authors),
+    browserProfile: r.browser_profile,
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,
