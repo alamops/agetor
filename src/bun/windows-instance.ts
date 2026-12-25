@@ -53,15 +53,32 @@ export async function claimInstance(
   return "no-answer";
 }
 
-/** Answer later launches: `show` runs for each request. Returns the stop function, for a quit in progress. */
-export function answerShowRequests(channel: InstanceChannel, show: () => void): () => void {
+/**
+ * Answer later launches: `show` runs for each request, and the launch is told only once it has succeeded (after a failure it asks
+ * again). Returns the stop function, for a quit in progress.
+ */
+export function answerShowRequests(channel: InstanceChannel, show: () => void | Promise<void>): () => void {
+  let showing = false;
+  let stopped = false;
+  const answer = async () => {
+    showing = true;
+    try {
+      await show();
+      if (!stopped) channel.confirmShown();
+    } catch (err) {
+      console.error("[agetor] could not show the window for a second launch:", err);
+    } finally {
+      showing = false;
+    }
+  };
   const timer = setInterval(() => {
-    if (!channel.takeShowRequest()) return;
-    show();
-    channel.confirmShown();
+    if (!showing && channel.takeShowRequest()) void answer();
   }, SHOW_POLL_MS);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 /** The shared name of a data folder's objects. Windows paths ignore case. */

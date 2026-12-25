@@ -322,6 +322,47 @@ describe("acquireApiPort", () => {
   });
 });
 
+describe("acquireApiPort with checkOwnerFirst (Windows)", () => {
+  // The owner serves the same data folder on another port, so our own port is free from the first bind on.
+  const OTHER_PORT = PORT + 1;
+  const withOwner = (opts: Parameters<typeof harness>[0]) => {
+    const h = harness({ startSucceedsOnAttempt: 1, ...opts });
+    h.deps.checkOwnerFirst = true;
+    return h;
+  };
+
+  test("a daemon on another port hands off before the bind", async () => {
+    const h = withOwner({ readCreds: () => creds({ port: OTHER_PORT }) });
+    const start = h.deps.start;
+    h.deps.start = () => {
+      expect(h.calls.freeWaits).toEqual([{ port: OTHER_PORT, timeoutMs: TAKEOVER_PORT_FREE_TIMEOUT_MS }]);
+      return start();
+    };
+    expect(await acquireApiPort(h.deps)).toBe("server-1");
+    expect(h.calls.fetches.map((f) => f.url)).toEqual([`http://127.0.0.1:${OTHER_PORT}/daemon/shutdown`]);
+  });
+
+  test("a daemon that does not let go, or a live app, keeps the folder: nothing is bound", async () => {
+    const daemon = withOwner({ readCreds: () => creds({ port: OTHER_PORT }), waitForPortFree: () => false });
+    await expect(acquireApiPort(daemon.deps)).rejects.toThrow(`on port ${OTHER_PORT}`);
+    expect(daemon.calls.starts).toBe(0);
+
+    const app = withOwner({ readCreds: () => creds({ port: OTHER_PORT, kind: "app" }) });
+    await expect(acquireApiPort(app.deps)).rejects.toThrow(`on port ${OTHER_PORT}`);
+    expect(app.calls.fetches).toHaveLength(0);
+    expect(app.calls.starts).toBe(0);
+  });
+
+  test("no creds, or creds of a core that has gone, bind at once", async () => {
+    for (const opts of [{ readCreds: () => null }, { readCreds: () => creds(), probe: () => false }]) {
+      const h = withOwner(opts);
+      expect(await acquireApiPort(h.deps)).toBe("server-1");
+      expect(h.calls.fetches).toHaveLength(0);
+      expect(h.calls.sleeps).toHaveLength(0);
+    }
+  });
+});
+
 describe("startOnFreePort", () => {
   test("binds only when nothing listens on the port", async () => {
     const held = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });

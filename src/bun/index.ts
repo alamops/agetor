@@ -419,6 +419,7 @@ try {
     now: () => Date.now(),
     isPidAlive,
     portListening: (port) => portAcceptsConnections(port),
+    checkOwnerFirst: IS_WINDOWS,
     log: (m) => console.log(m),
   });
 } catch (e) {
@@ -1214,16 +1215,15 @@ Electrobun.events.on("close", (e: { data: { id: number } }) => {
 // like "Dock click does nothing" to the user, with no diagnostic. The
 // boot-time await further below surfaces first-launch failures via the
 // top-level await; this catch covers every subsequent reopen.
-function reopenMainWindow(): void {
-  if (getMainWindow()) {
-    focusMainWindow();
-    return;
-  }
-  windowLifecycle.createMainWindow().catch((err) => {
+async function reopenMainWindow(): Promise<void> {
+  if (getMainWindow()) focusMainWindow();
+  else await windowLifecycle.createMainWindow();
+}
+Electrobun.events.on("reopen", () => {
+  reopenMainWindow().catch((err) => {
     console.error("[agetor] failed to recreate window on reopen:", err);
   });
-}
-Electrobun.events.on("reopen", reopenMainWindow);
+});
 
 // Deep-link entry point: macOS routes a click on our custom `agetor://`
 // scheme (e.g. a click on an AgetorNotifier notification — see

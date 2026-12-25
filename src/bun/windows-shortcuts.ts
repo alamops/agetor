@@ -29,13 +29,18 @@ export function shortcutNeedsIcon(bytes: Uint8Array): boolean {
   return lnk.includes(Buffer.from("launcher.exe", "utf16le")) && !lnk.includes(Buffer.from("app.ico", "utf16le"));
 }
 
-/** Changes only a shortcut that starts this install's launcher and shows that launcher's icon, so an icon the user picked stays. */
+/** Changes only a shortcut that starts this install's launcher and shows that launcher's icon, so an icon the user picked stays,
+ *  another program's launcher.exe included. */
 const REPAIR_SCRIPT = `
 $shell = New-Object -ComObject WScript.Shell
 foreach ($file in $files) {
   $lnk = $shell.CreateShortcut($file)
   if ($lnk.TargetPath -ine $launcher) { continue }
-  if ($lnk.IconLocation -notlike '*launcher.exe,*' -and $lnk.IconLocation -notlike ',*') { continue }
+  $from = $lnk.IconLocation -replace ',-?[0-9]+$', ''
+  if ($from -and $from -ine $launcher) {
+    if ([IO.Path]::GetFileName($from) -ine 'launcher.exe') { continue }
+    if ([IO.Path]::IsPathRooted($from) -and (Test-Path -LiteralPath $from)) { continue }
+  }
   $lnk.IconLocation = "$icon,0"
   $lnk.Save()
 }

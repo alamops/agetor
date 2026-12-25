@@ -181,20 +181,23 @@ multiplexer on Windows any more. What differs on Windows:
     `SetEnvironmentVariableW` and never on `process.env`, which agents and terminals inherit.
   - *Icons.* The window and the tray use `Resources/app.ico`. Electrobun's extractor points the Desktop and Start menu shortcuts at the
     icon of `launcher.exe`, which has none: the installer wrapper corrects both, and `src/bun/windows-shortcuts.ts` corrects those of an
-    older install at launch, because an in-app update does not run the installer. A shortcut with an icon the user chose is left alone.
+    older install at launch, because an in-app update does not run the installer. A shortcut with an icon the user chose is left alone,
+    also when that icon belongs to another program's `launcher.exe`.
 - **FFI callbacks.** Bun 1.4.5 hands a `cstring` callback argument over as a string, not a pointer. `patches/electrobun@1.18.1.patch`
   reads both (`readCString`); without it no webview event and no window drag works.
 - **One app per data folder** (`src/bun/windows-instance.ts`). Opening the app again starts a second process on Windows. It finds a named
   mutex held by the first one, asks it through a named event to show its window (reopened if it was closed to the tray), waits for the
-  answer and exits, before it touches the port, the database or the pid file. When the first one is quitting, the second waits for it to
+  answer, which comes only once the window is up, and exits, before it touches the port, the database or the pid file. When the first one is quitting, the second waits for it to
   end and becomes the app. After 60 s without an answer it exits 1.
 - **The port check** (`startOnFreePort` in `app-takeover.ts`). A second listener can bind a held port on Windows, and requests then reach
   either process, with the wrong token (401). So the app and the headless core connect to the port first and treat an open one as a failed
   bind; the takeover table ([always-on-host.md](always-on-host.md)) then applies as on macOS. The kernel answers the connect, so a busy
-  owner counts too.
+  owner counts too. The app also looks at the core recorded in `agetor-core.json` before it binds (`checkOwnerFirst`): that core can serve
+  the same data folder on another port, so a daemon is asked to hand off first and a live app is never started over.
 - **Codex from the desktop app** (`src/bun/windows-codex.ts`). When `codex` is not on `PATH`, `resolveBin` uses the `codex.exe` inside the
   `OpenAI.Codex` app package, found with an asynchronous `reg.exe` query that boot waits for (3 s at most) and later lookups refresh in the
-  background. `harnessBinDir` puts its folder on the `PATH` of `agetor harness shell` and of the harness terminal.
+  background. `harnessBinDir` puts its folder in front of the harness's own `PATH` in `agetor harness shell` and in the harness terminal
+  (`prependToPath`).
 - Native notifications run the WinRT helper embedded as `src/bun/windows-notifier-script.ts` through
   `powershell.exe -EncodedCommand` (the script ships inside the Bun bundle,
   no `.ps1` is written to disk or read from the app folder). Every argument (the title and body are written by an

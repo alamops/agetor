@@ -103,6 +103,35 @@ test("answerShowRequests shows the window once per request and stops when told",
   expect(shows).toBe(1);
 });
 
+test("answerShowRequests answers only once the window is up, and not after a failure", async () => {
+  const { state, channel } = fakeObjects();
+  const pending: Array<PromiseWithResolvers<void>> = [];
+  const stop = answerShowRequests(channel("a"), () => {
+    const p = Promise.withResolvers<void>();
+    pending.push(p);
+    return p.promise;
+  });
+  try {
+    channel("b").requestShow();
+    await Bun.sleep(400);
+    expect(pending).toHaveLength(1);
+    channel("b").requestShow(); // the launch asks again while the window is being built
+    await Bun.sleep(400);
+    expect(pending).toHaveLength(1);
+    expect(state.shown).toBe(false);
+
+    pending[0]!.reject(new Error("no window"));
+    await Bun.sleep(400);
+    expect(state.shown).toBe(false);
+    expect(pending).toHaveLength(2);
+    pending[1]!.resolve();
+    await Bun.sleep(50);
+    expect(state.shown).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
 test("the name depends on the data folder, not on its case", () => {
   expect(instanceName("/data/Agetor")).toBe(instanceName("/data/agetor"));
   expect(instanceName("/data/agetor")).not.toBe(instanceName("/data/agetor-dev"));

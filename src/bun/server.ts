@@ -27,6 +27,7 @@ import { applyDisclaimPreferenceWrite } from "./disclaim-switch.ts";
 import { applyKeepAwakePreferenceWrite } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { childEnv } from "./core-spawn.ts";
+import { prependToPath } from "./platform.ts";
 import {
   tasks,
   backlog,
@@ -6563,7 +6564,7 @@ export function startApiServer(
               ...harnessEnv(harness),
             };
             const binDir = harnessBinDir(harness);
-            if (binDir) env.PATH = `${binDir};${process.env.PATH ?? ""}`;
+            if (binDir) prependToPath(env, binDir);
             proc = spawnWindowsTerminal(
               [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
               { env },
