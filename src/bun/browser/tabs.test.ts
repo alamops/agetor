@@ -269,9 +269,8 @@ withChrome("a page that opens another one gets a tab beside it, and one that clo
 
 withChrome("a page that isn't there says why, and loads once it is", async () => {
   const s = await Screen.open();
-  const later = Bun.serve({ port: 0, fetch: () => new Response("x") });
-  const { port } = later;
-  await later.stop(true);
+  // Not one the system gives out: another test could be given it in between.
+  const port = 5519;
   s.say({ t: "open", url: `http://localhost:${port}/` });
   await s.until("the reason", () => s.tab?.problem !== null && s.tab !== undefined && !s.tab.loading);
   expect(s.tab).toMatchObject({ url: `http://localhost:${port}/`, problem: { kind: "load", code: "ERR_CONNECTION_REFUSED" } });
