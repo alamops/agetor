@@ -10,8 +10,8 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crew-tasks-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-process.env.AGETOR_API_PORT = "5498";
-const BASE = "http://127.0.0.1:5498";
+process.env.AGETOR_API_PORT = "5518";
+const BASE = "http://127.0.0.1:5518";
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-crew-tasks-dirs-")));
 const SHOP = path.join(ROOT, "shop");

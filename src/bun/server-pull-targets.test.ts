@@ -9,11 +9,11 @@ import { makeGitHubRepo, mockGitHubFetch, type FetchMock } from "./github-test-u
 // Top-level, before any sibling file imports server.ts / db.ts; the port is unique among *.test.ts files.
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-pull-targets-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-process.env.AGETOR_API_PORT = "4777";
+process.env.AGETOR_API_PORT = "5517";
 
 let server: { stop: () => void } | null = null;
 let token: string;
-const url = (p: string) => `http://127.0.0.1:4777${p}`;
+const url = (p: string) => `http://127.0.0.1:5517${p}`;
 let fetchMock: FetchMock | null = null;
 const savedGithubToken = process.env.GITHUB_TOKEN;
 // mockGitHubFetch replaces `globalThis.fetch` wholesale, so the real one is kept for our own server.

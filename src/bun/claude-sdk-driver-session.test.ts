@@ -26,7 +26,7 @@ mkdirSync(process.env.HOME, { recursive: true });
 process.env.CLAUDE_CONFIG_DIR = CONFIG;
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 mkdirSync(process.env.CODEX_HOME, { recursive: true });
-process.env.AGETOR_API_PORT = "4467";
+process.env.AGETOR_API_PORT = "5514";
 process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
 // Nothing here launches an agent. A queue pump that tried would resolve the installed `claude` without this.
 process.env.AGETOR_CLAUDE_BIN = "/nonexistent/agetor-test-claude";
