@@ -1,4 +1,5 @@
 import { isImeKey } from "@/lib/ime-key";
+import { onPageUnder, openLink } from "@/lib/open-link";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -193,9 +194,7 @@ const ghMdLink: NonNullable<GhMdComponents["a"]> = ({ href, children, ...rest })
         e.preventDefault();
         e.stopPropagation();
         if (!safe) return;
-        void api.openExternal(safe).catch((err: unknown) => {
-          toast.error(err instanceof Error ? err.message : "Could not open link");
-        });
+        openLink(safe, e);
       }}
       className="text-primary underline-offset-2 hover:underline"
     >
@@ -1499,9 +1498,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
               ? "Could not load the pull request"
               : "Could not load the issue",
         );
-        void api.openExternal(pending.url).catch((e: unknown) => {
-          toast.error(e instanceof Error ? e.message : "Could not open the browser");
-        });
+        openLink(pending.url);
       }
     })();
     return () => {
@@ -1531,6 +1528,16 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     pendingItemDetailPrefillRef.current = null;
     lastItemDetailPrefillRef.current = null;
   }, [open, resetComposers]);
+
+  // A web link followed from here opens under this dialog, which then closes, as long as nothing the user wrote goes with it.
+  const makeWay = useRef<() => boolean>(() => false);
+  makeWay.current = () => {
+    const boxes = dialogScope.ref.current?.querySelectorAll("textarea") ?? [];
+    if (view.kind === "compose" || Object.values(pendingReview).some((c) => c?.length) || [...boxes].some((b) => b.value.trim())) return false;
+    onClose();
+    return true;
+  };
+  useEffect(() => (open ? onPageUnder(() => makeWay.current()) : undefined), [open]);
 
   const availableLabels = useMemo(() => {
     // Prefer the full repo-label list; fall back to labels seen on loaded items
@@ -3787,7 +3794,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
               variant="ghost"
               title={`Open repository on ${caps.providerName}`}
               aria-label={`Open repository on ${caps.providerName}`}
-              onClick={() => { void api.openExternal(result.webUrl!); }}
+              onClick={(e) => openLink(result.webUrl!, e)}
             >
               <ExternalLink className="size-4" />
             </Button>
@@ -4300,7 +4307,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
                   {transferNotice.message}
                 </span>
                 <div className="flex shrink-0 items-center gap-2">
-                  <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => { void api.openExternal(transferNotice.url); }}>
+                  <Button size="sm" variant="ghost" className="h-6 px-2" onClick={(e) => openLink(transferNotice.url, e)}>
                     Open
                   </Button>
                   <Button size="sm" variant="ghost" className="h-6 px-2" onClick={() => setTransferNotice(null)}>
@@ -4364,7 +4371,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
                       selected={showDetail && !!expandedItem && itemKey(item) === itemKey(expandedItem)}
                       repoBadge={isAggregate ? repoLabelFor(item) : undefined}
                       onOpen={() => openItemDetail(item)}
-                      onOpenExternal={() => { void api.openExternal(item.htmlUrl); }}
+                      onOpenExternal={(e) => openLink(item.htmlUrl, e)}
                       externalLabel={`Open #${item.number} on ${caps.providerName}`}
                       rowRef={(el) => {
                         if (el) rowRefs.current.set(itemKey(item), el);
@@ -5657,7 +5664,7 @@ function ReleaseRow({
           className="size-6"
           title="Open release on GitHub"
           aria-label={`Open ${release.tagName} on GitHub`}
-          onClick={() => { void api.openExternal(release.htmlUrl); }}
+          onClick={(e) => openLink(release.htmlUrl, e)}
         >
           <ExternalLink className="size-3.5" />
         </Button>
@@ -5838,7 +5845,7 @@ function NotificationRow({
             type="button"
             className="min-w-0 flex-1 truncate text-left hover:underline"
             title={notification.title}
-            onClick={() => { void api.openExternal(openUrl); }}
+            onClick={(e) => openLink(openUrl, e)}
           >
             {notification.title}
           </button>
@@ -6155,7 +6162,7 @@ function WorkflowRunRow({
             className="size-6"
             title="Open run on GitHub"
             aria-label={`Open run #${run.runNumber} on GitHub`}
-            onClick={() => { void api.openExternal(run.htmlUrl); }}
+            onClick={(e) => openLink(run.htmlUrl, e)}
           >
             <ExternalLink className="size-3.5" />
           </Button>
@@ -6324,7 +6331,7 @@ function ProjectsPanel({
                   className="size-6"
                   title="Open project on GitHub"
                   aria-label="Open project on GitHub"
-                  onClick={() => { void api.openExternal(selectedProject.url); }}
+                  onClick={(e) => openLink(selectedProject.url, e)}
                 >
                   <ExternalLink className="size-3.5" />
                 </Button>
@@ -6750,7 +6757,7 @@ function DiscussionRow({
           className="size-6 shrink-0"
           title="Open on GitHub"
           aria-label={`Open discussion #${discussion.number} on GitHub`}
-          onClick={() => { void api.openExternal(discussion.url); }}
+          onClick={(e) => openLink(discussion.url, e)}
         >
           <ExternalLink className="size-3.5" />
         </Button>
@@ -7089,7 +7096,7 @@ function GitHubItemRow({
           variant="ghost"
           title={`Open on ${caps.providerName}`}
           aria-label={`Open #${item.number} on ${caps.providerName}`}
-          onClick={() => { void api.openExternal(item.htmlUrl); }}
+          onClick={(e) => openLink(item.htmlUrl, e)}
         >
           <ExternalLink className="size-4" />
         </Button>
@@ -7593,7 +7600,7 @@ function GitHubItemDetail({
                   <button
                     type="button"
                     className="flex w-full min-w-0 items-center gap-1.5 text-left text-sm hover:underline"
-                    onClick={() => { void api.openExternal(issue.url); }}
+                    onClick={(e) => openLink(issue.url, e)}
                   >
                     {issue.state === "OPEN" ? <CircleDot className="size-3.5 shrink-0 text-success" /> : <CheckCircle2 className="size-3.5 shrink-0 text-merged" />}
                     <span className="truncate">#{issue.number} {issue.title}</span>
@@ -7734,7 +7741,7 @@ function GitHubItemDetail({
               className="size-8"
               title={`Open on ${caps.providerName}`}
               aria-label={`Open on ${caps.providerName}`}
-              onClick={() => { void api.openExternal(item.htmlUrl); }}
+              onClick={(e) => openLink(item.htmlUrl, e)}
             >
               <ExternalLink className="size-4" />
             </Button>
@@ -8594,7 +8601,7 @@ function SubIssues({ path, issueNumber, canPush }: { path: string; issueNumber: 
                   <button
                     type="button"
                     className="min-w-0 truncate text-left hover:underline"
-                    onClick={() => { void api.openExternal(child.htmlUrl); }}
+                    onClick={(e) => openLink(child.htmlUrl, e)}
                   >
                     #{child.number} {child.title}
                   </button>
@@ -9423,7 +9430,7 @@ function LinkedIssuesLine({ issues }: { issues: GitHubLinkedIssue[] }) {
             issue.state === "CLOSED" && "text-muted-foreground/60 line-through",
           )}
           title={issue.title}
-          onClick={() => { void api.openExternal(issue.url); }}
+          onClick={(e) => openLink(issue.url, e)}
         >
           #{issue.number}
         </button>
@@ -9498,7 +9505,7 @@ function PullCommits({
                     className="shrink-0 font-mono text-[11px] text-muted-foreground hover:underline"
                     title="Open commit"
                     aria-label={`Open commit ${commit.sha.slice(0, 7)}`}
-                    onClick={() => { void api.openExternal(commit.htmlUrl); }}
+                    onClick={(e) => openLink(commit.htmlUrl, e)}
                   >
                     {commit.sha.slice(0, 7)}
                   </button>
@@ -9593,7 +9600,7 @@ function CheckRuns({
                   variant="ghost"
                   title="Open check"
                   aria-label={`Open ${run.name} check`}
-                  onClick={() => { void api.openExternal(run.htmlUrl!); }}
+                  onClick={(e) => openLink(run.htmlUrl!, e)}
                 >
                   <ExternalLink className="size-3.5" />
                 </Button>
@@ -9689,7 +9696,7 @@ function CommitStatus({
                   variant="ghost"
                   title="Open status target on GitHub"
                   aria-label={`Open ${ctx.context} status on GitHub`}
-                  onClick={() => { void api.openExternal(ctx.targetUrl!); }}
+                  onClick={(e) => openLink(ctx.targetUrl!, e)}
                 >
                   <ExternalLink className="size-3.5" />
                 </Button>

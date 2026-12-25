@@ -2332,6 +2332,8 @@ export const api = {
     const { ticket } = await j<{ ticket: string }>("/browser/ticket", { method: "POST", body: JSON.stringify(owner) }, { retry: false });
     return `ws://127.0.0.1:${API_PORT}/browser/ws?ticket=${encodeURIComponent(ticket)}`;
   },
+  /** Whether there is a Chrome for the browser in the app. */
+  browserFound: () => j<{ found: boolean }>("/browser").then((r) => r.found),
   browserProfiles: () => j<BrowserProfile[]>("/browser/profiles"),
   addBrowserProfile: (profile: BrowserProfilePatch) => j<BrowserProfile>("/browser/profiles", { method: "POST", body: JSON.stringify(profile) }, { retry: false }),
   updateBrowserProfile: (id: string, patch: BrowserProfilePatch) => j<BrowserProfile>(`/browser/profiles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),

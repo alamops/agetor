@@ -327,6 +327,7 @@ import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import { type BrowserSocketData, browserOwner, closeBrowserSocket, onBrowserMessage, openBrowserSocket } from "./browser/socket.ts";
+import { findBrowser } from "./browser/find.ts";
 import { addProfile, removeProfile, updateProfile } from "./browser/profiles.ts";
 import { closeBrowserOf, profilesChanged, signOutProfile } from "./browser/tabs.ts";
 import { MAIN_PROFILE, parseBrowserOwner, parseProfilePatch } from "../shared/browser.ts";
@@ -10735,6 +10736,9 @@ export function startApiServer(
       },
 
       // The line of a browser panel: what its tabs show, and what the user does in them.
+      "/browser": {
+        GET: authed((req) => json({ found: findBrowser() !== null }, { headers: corsHeaders(req) })),
+      },
       "/browser/ticket": {
         POST: authed(async (req) => {
           const asked = parseBrowserOwner(await req.json().catch(() => null));

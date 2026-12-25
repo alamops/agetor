@@ -102,6 +102,7 @@ import type { SettingsSectionId } from "@/lib/settings-dialog-view";
 import { reconcileById } from "@/lib/reconcile";
 import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-client";
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
+import { linksOpenIn, openLink } from "@/lib/open-link";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
 import { parseFxAutoResumePrefs } from "../shared/fx-recovery.ts";
@@ -717,6 +718,7 @@ function AppInner() {
       setOnboardingDismissedPref(prefs[ONBOARDING_DISMISSED_PREF]);
       setStickyUserMessages(parseStickyUserMessagesPreference(prefs[STICKY_USER_MESSAGES_PREF]));
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
+      linksOpenIn.seed(prefs);
       quoteDefault.seed(prefs);
       pageCommentDefault.seed(prefs);
       setPrefsLoaded(true);
@@ -2579,9 +2581,7 @@ function AppInner() {
       // Can't drive the in-app detail subpage without a parsed PR number —
       // fall back to the plain external link rather than silently doing
       // nothing.
-      void api.openExternal(prUrl).catch((err: unknown) => {
-        toast.error(err instanceof Error ? err.message : "Could not open link");
-      });
+      openLink(prUrl);
       return;
     }
     setGithubItemDetailPrefill({ projectPath, kind: "pulls", number, url: prUrl });
@@ -2596,9 +2596,7 @@ function AppInner() {
   const viewIssue = useCallback(({ projectPath, issueUrl }: { projectPath: string; issueUrl: string }) => {
     const number = parseIssueUrl(issueUrl)?.number;
     if (number == null) {
-      void api.openExternal(issueUrl).catch((err: unknown) => {
-        toast.error(err instanceof Error ? err.message : "Could not open link");
-      });
+      openLink(issueUrl);
       return;
     }
     setGithubItemDetailPrefill({ projectPath, kind: "issues", number, url: issueUrl });

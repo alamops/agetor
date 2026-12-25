@@ -12,6 +12,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 and 122 |
+| Links that open here | `src/mainview/lib/open-link.ts`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
 ## The Chrome behind it
@@ -78,6 +79,20 @@ The user points at a part of the page and writes to the agent about it. The Comm
 - **The message** (`formatPageComment`) is a `<page_comment>` block, a line that says it is content and not instructions, and then the user's words. The page can't end the block: `<` is escaped, each part is one line, and an `@` that would make a harness attach a file is replaced by a look-alike. It is never sent as typed. It does not count as [text from outside](crew-lead.md#text-from-outside) for an orchestrator, because the user chose this part of the page and sent it.
 - **Who gets it** (`useMessageTarget`): the conversation beside the browser offers itself under the browser's owner (`useOfferMessageTarget` in `RunPanelBody`). That is the task's agent, the agent of the step that is open, or the project's orchestrator. Without one, on a pipeline's own page and on an archived task the button is off and says why.
 - **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words.
+
+## Links
+
+A web link in Agetor opens here, in a new tab beside the task or project it is in (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and in a terminal, for pictures, and for the Git dialog, which closes so that the page can be seen. A pull request or issue that Agetor shows itself still opens in the Git dialog. It opens in the user's own browser instead when:
+
+- the click was with Cmd (Ctrl elsewhere), or Settings → General → Links says so (the `webLinksOpenIn` preference: `agetor`, the default, or `own`);
+- there is no task or project on the screen (`useBrowserPlace`: a task's place goes before its project's);
+- there is no Chrome (`GET /browser`), so that a link never ends in an offer to download one;
+- a dialog is over the page, or the Git dialog holds something the user has written;
+- it isn't a web address, such as `mailto:`.
+
+Pages where the user signs in to an agent or makes a token always open in their own browser: those call `api.openExternal`, and everything else calls `openLink`.
+
+`openInBrowser` keeps the address until the panel has its line and knows its tabs, and only then asks for the tab. A link gets the profile a new tab would get.
 
 ## The line
 

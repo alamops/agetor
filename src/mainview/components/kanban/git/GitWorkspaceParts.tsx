@@ -311,7 +311,7 @@ export function GitItemListRow({
   selected: boolean;
   repoBadge?: string;
   onOpen: () => void;
-  onOpenExternal: () => void;
+  onOpenExternal: (e: React.MouseEvent) => void;
   externalLabel: string;
   rowRef?: (el: HTMLDivElement | null) => void;
 }) {

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import { type BrowserLine, lastTab, openBrowserLine } from "@/lib/browser";
+import { type BrowserLine, lastTab, openBrowserLine, useLinks } from "@/lib/browser";
 import { problemText } from "@/lib/browser-input";
 import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
@@ -141,6 +141,9 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
     line.current = opened;
     return () => opened.close();
   }, [theOwner]);
+
+  // Not before the tabs are known: the last one shown would come over the link's.
+  useLinks(key, ready && tabs !== null, (url) => send({ t: "open", url }));
 
   // Which page, and how large it is here. An empty answer to `shown` also stops the one before.
   useEffect(() => {

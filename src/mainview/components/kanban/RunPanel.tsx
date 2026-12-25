@@ -56,6 +56,7 @@ import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
 import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
 import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
+import { openLink } from "@/lib/open-link";
 import { useOfferMessageTarget } from "@/lib/message-target";
 import { appendQuote, replyPictures, withReplies } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
@@ -91,7 +92,7 @@ import {
   parseFxRecoveryPayload,
 } from "../../../shared/fx-recovery.ts";
 import { reconcileById } from "@/lib/reconcile";
-import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
+import { setBrowserOpen, useBrowserOpen, useBrowserPlace } from "@/lib/browser";
 import { BrowserButton } from "@/components/browser/BrowserButton";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { type BrowserOwner, browserOwnerKey } from "../../../shared/browser.ts";
@@ -864,6 +865,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
 
   // The browser stands left of the panel, which makes room for it.
   const browserOpen = useBrowserOpen(mountedTask && browserOwnerOf(mountedTask));
+  useBrowserPlace(open && mountedTask ? browserOwnerOf(mountedTask) : null);
   const shownWidth = browserOpen ? Math.max(RUN_PANEL_MIN_WIDTH, Math.min(width, window.innerWidth - BROWSER_MIN_WIDTH)) : width;
 
   // Single owner for every non-React consumer of the width: publish it as a
@@ -5097,7 +5099,7 @@ function RunPanelBody({
         prUrl: url,
       });
     } else {
-      void api.openExternal(url).catch(() => {});
+      openLink(url);
     }
   };
   // The header PR menu's items are built once per set of PRs: `ContextMenu`
@@ -10877,7 +10879,7 @@ function TaskDetails({
                               if (parsePullNumber(p.url) != null) {
                                 onViewPullRequest({ projectPath: repo.worktreePath ?? repo.path, prUrl: p.url });
                               } else {
-                                void api.openExternal(p.url).catch(() => {});
+                                openLink(p.url);
                               }
                             }}
                           >
