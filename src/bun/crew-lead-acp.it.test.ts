@@ -41,7 +41,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the orchestrator of a project", () => {
     (await import("./crew/news.ts")).__resetCrewNewsForTest();
     const lead = await (await import("./db-async.ts")).tasks.leadOf(crew.id);
     if (lead?.runId) await (await import("./orchestrator.ts")).cancelRun(lead.runId);
-    await (await import("./crew/lead.ts")).deleteLead(crew.id);
+    await (await import("./crew/lead.ts")).deleteCrew(crew.id);
     delete process.env.CURSOR_FAKE_GATE_FILE;
     delete process.env.FX_FAKE_MCP_HTTP;
   });

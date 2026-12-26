@@ -482,6 +482,26 @@ test("a host that can't be reached is asked again later, and nothing is lost", a
   expect((await op("follow.of", [task.id]))!.items[0]!.error).toBeNull();
 });
 
+test("a host that didn't say who the user is, is asked again", async () => {
+  mock.restore();
+  mock = mockGitHubFetch([{ match: /api\.github\.com\/user$/, status: 500, json: {} }]);
+  expect(await authors.accountProblem(SHOP)).toBeString();
+  mock.restore();
+  mock = mockGitHubFetch(ROUTES);
+  expect(await authors.accountProblem(SHOP)).toBeNull();
+});
+
+test("a task that can't be told keeps no other one waiting", async () => {
+  const tasks = [await worked(), await worked({ issueUrl: ISSUE }, false)].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const [broken, other] = [tasks[0]!, tasks[1]!];
+  db.db.run(`INSERT INTO crew_heard (task_id, url, key, kind, payload, held, created_at) VALUES (?, ?, 'x', 'comment', '{', 0, 0)`, [broken.id, PULL]);
+  expect((await op("follow.owing", []))[0]).toBe(broken.id);
+  change({ comments: [{ id: 1, login: "ana", body: "One." }], issue: [{ id: 2, login: "ana", body: "Two." }] });
+  await look();
+  expect(got(broken)).toEqual([]);
+  expect(got(other)).toHaveLength(1);
+});
+
 test("a pull request an agent opened with a gh of its own is found when it rests", async () => {
   const task = await worked({}, false);
   follow.initCrewFollow();

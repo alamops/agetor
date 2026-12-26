@@ -76,13 +76,18 @@ export async function stopEverything(crewId: string): Promise<number> {
   await announceCrew(crewId);
   const lead = await tasks.leadOf(crewId);
   if (lead) await cancelLiveRunOfTask(lead.id);
-  // Behind this lock no start of the orchestrator is halfway: it has either begun, or is refused.
-  return withStartLock(crewId, async () => {
+  const ended = new Set<string>();
+  const sweep = async (): Promise<void> => {
     const open = (await projectTasks(crewId)).filter((t) => t.archivedAt == null);
     // The line first, or a task that ends lets the next one in.
-    const waited = new Set<string>();
-    for (const t of open) if (t.crewQueuedAt != null && (await leaveQueue(t.id))) waited.add(t.id);
-    const stopped = await Promise.all(open.map(async (t) => (t.pipelineRun ? !("error" in (await cancelPipelineRun(t.id))) : cancelLiveRunOfTask(t.id))));
-    return open.filter((t, i) => stopped[i] || waited.has(t.id)).length;
-  });
+    for (const t of open) if (t.crewQueuedAt != null && (await leaveQueue(t.id))) ended.add(t.id);
+    await Promise.all(open.map(async (t) => {
+      if (t.pipelineRun ? !("error" in (await cancelPipelineRun(t.id))) : await cancelLiveRunOfTask(t.id)) ended.add(t.id);
+    }));
+  };
+  // What works now is not kept waiting by a start that is halfway, which can take minutes: it may fetch a branch.
+  await sweep();
+  // Behind this lock none is: it has either begun, or is refused.
+  await withStartLock(crewId, sweep);
+  return ended.size;
 }

@@ -52,7 +52,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 - **A new folder must be a saved one.** The route compares paths as text and never opens them, so it needs no path gate for the command line. A folder that later leaves the saved list stays in the projects that had it, and sending that selection back still works.
 - **Deleting a pipeline or an Agent is never blocked**, and takes it off every project (`ON DELETE CASCADE`).
 - **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too. A project with a running, starting or waiting task can't be archived; an orchestrator at work is stopped.
-- **Deleting a project deletes no task.** The same op moves its tasks to [Earlier tasks](#earlier-tasks), and one that waits leaves the line. Its orchestrator is not one of its tasks: it goes first, with its chat ([crew-lead.md](crew-lead.md#its-life)).
+- **Deleting a project deletes no task.** The same op moves its tasks to [Earlier tasks](#earlier-tasks), and one that waits leaves the line. They lose what only that project knew them by: the key of their start, which is unique in a project, and what held them back. Its orchestrator is not one of its tasks: it goes first, with its chat ([crew-lead.md](crew-lead.md#its-life)).
 
 ## Tasks
 

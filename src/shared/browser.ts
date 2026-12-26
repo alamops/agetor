@@ -292,8 +292,9 @@ export function isLocalHost(host: string): boolean {
   return h === "localhost" || h.endsWith(".localhost") || h === "::1" || h === "0.0.0.0" || /^127\.\d+\.\d+\.\d+$/.test(h);
 }
 
-const isPrivateHost = (host: string): boolean =>
-  isLocalHost(host) || !/[.:]/.test(host) || host.endsWith(".local") || /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\.\d/.test(host);
+/** Whether a host is this computer or in its network. A number in front doesn't make it one: `10.example.com` is anybody's. */
+export const isPrivateHost = (host: string): boolean =>
+  isLocalHost(host) || /\.local$/i.test(host) || (/^\d+(\.\d+){3}$/.test(host) && /^(10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host));
 
 /** The page an address leads to, or null when this browser doesn't open it. */
 export function browserUrl(address: string): string | null {
@@ -315,7 +316,7 @@ export function addressFrom(typed: string): string | null {
   if (host) {
     const [, name, port] = host;
     const named = isLocalHost(name!) || name!.startsWith("[") || port !== undefined || /^[^.]+(\.[^.]+)*\.([a-z]{2,}|\d+)$/i.test(name!);
-    if (named) return browserUrl(`${isPrivateHost(name!) ? "http" : "https"}://${text}`);
+    if (named) return browserUrl(`${isPrivateHost(name!) || !/[.:]/.test(name!) ? "http" : "https"}://${text}`);
   } else if (/^[a-z][a-z0-9+.-]*:\S/i.test(text)) return null;
   return browserUrl(SEARCH + encodeURIComponent(text));
 }

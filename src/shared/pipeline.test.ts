@@ -3475,6 +3475,9 @@ describe("human steps — prompt", () => {
     expect(plain).toContain("This is the first step — there is no prior handoff.");
     expect(composeStepPrompt({ ...args, humanFeedback: null, returned: false })).toBe(plain);
     expect(composeStepPrompt({ ...args, returned: true })).toContain("re-running this step at the owner's request");
+    const byLead = composeStepPrompt({ ...args, returned: true, leadFeedback: "add tests" });
+    expect(byLead).toContain("because the work was sent back");
+    expect(byLead).not.toContain("owner");
   });
 
   test("the return message contains the comment and the handoff contract, and names no product", () => {

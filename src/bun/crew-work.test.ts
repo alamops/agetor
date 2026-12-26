@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Crew } from "../shared/crew.ts";
+import { type Crew, EARLIER_TASKS_ID } from "../shared/crew.ts";
 import type { PipelineRunState, Task } from "../shared/types.ts";
 import type { AskQuestionsRequest } from "./interactions.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
@@ -33,6 +33,7 @@ let mod: typeof import("./db.ts");
 let orchestrator: typeof import("./orchestrator.ts");
 let news: typeof import("./crew/news.ts");
 let asks: typeof import("./crew/asks.ts");
+let withStartLock: typeof import("./crew/keyed-lock.ts").withStartLock;
 let autonomy: typeof import("./crew/autonomy.ts");
 let interactions: typeof import("./interactions.ts");
 let restoreHarnesses: () => void;
@@ -75,6 +76,7 @@ beforeAll(async () => {
   asks = await import("./crew/asks.ts");
   (await import("./pipeline-runner.ts")).initPipelineRunner();
   autonomy = await import("./crew/autonomy.ts");
+  ({ withStartLock } = await import("./crew/keyed-lock.ts"));
   interactions = await import("./interactions.ts");
   const api = await import("./api-config.ts");
   const { startApiServer } = await import("./server.ts");
@@ -191,6 +193,20 @@ const pipeline = (profileId: string) =>
     name: "Bug fix",
     graph: { steps: [{ id: "s1", name: "Fix", instructions: "", agentProfileId: profileId, position: { x: 0, y: 0 } }], edges: [], startStepId: "s1" } as never,
   }).id;
+
+test("projects whose orchestrators took the same key can all be deleted, and a task that waited no longer does", async () => {
+  for (const name of ["One", "Two"]) {
+    const crew = await makeCrew({ name });
+    const task = await start(crew);
+    expect(mod.tasks.byCrewStartKey(crew.id, START.key)?.id).toBe(task.id);
+    await reads(crew);
+    const held = mod.tasks.get((await start(crew, { key: `held-${name}` })).id)!;
+    expect(held.crewHeld).toBe("outside");
+    await ok(call("DELETE", `/crews/${crew.id}`));
+    expect(mod.tasks.get(task.id)?.crewId).toBe(EARLIER_TASKS_ID);
+    expect(mod.tasks.get(held.id)).toMatchObject({ crewId: EARLIER_TASKS_ID, crewHeld: null });
+  }
+});
 
 // ── starting tasks ──────────────────────────────────────────────────────────
 
@@ -454,6 +470,21 @@ test("Stop all ends every task and the orchestrator's turn, and nothing starts u
   await ended(await say(crew, "go on"));
   expect(now(crew).pausedAt).toBeNull();
   await until("it is told", () => told(crew).length > 0);
+});
+
+test("Stop all doesn't wait for a start that is halfway", async () => {
+  const crew = await makeCrew();
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  const starting = Promise.withResolvers<void>();
+  void withStartLock(crew.id, () => starting.promise);
+  const stopped = autonomy.stopEverything(crew.id);
+  try {
+    await until("it ended", () => mod.tasks.get(own.id)?.column === "ready");
+  } finally {
+    starting.resolve();
+  }
+  expect(await stopped).toBe(1);
 });
 
 test("the command line can make it ask first, not the other way round", async () => {

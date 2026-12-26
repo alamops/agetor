@@ -14,13 +14,14 @@ const KEEP_MS = 5 * 60_000;
 const MAX_KEPT = 2_000;
 const kept = new Map<string, { until: number; value: Promise<unknown> }>();
 
-function remember<T>(key: string, ask: () => Promise<T>): Promise<T> {
+function remember<T>(key: string, ask: () => Promise<T>, isAnswer: (value: T) => boolean = () => true): Promise<T> {
   const known = kept.get(key);
   if (known && known.until > Date.now()) return known.value as Promise<T>;
   if (kept.size >= MAX_KEPT) kept.clear();
   const value = ask();
   kept.set(key, { until: Date.now() + KEEP_MS, value });
-  value.catch(() => kept.delete(key));
+  const forget = () => void (kept.get(key)?.value === value && kept.delete(key));
+  value.then((v) => isAnswer(v) || forget(), forget);
   return value;
 }
 
@@ -39,7 +40,8 @@ export interface Outsiders {
   authorOf(user: GitHubUser | null): GitAuthor | null;
 }
 
-const viewerOf = (dir: string) => remember(`viewer ${dir}`, () => viewer({ dir }));
+/** A host that could not be asked is asked again next time: until then the user's own words would count as a stranger's. */
+const viewerOf = (dir: string) => remember(`viewer ${dir}`, () => viewer({ dir }), (me) => me.ok && me.login !== "");
 
 /** Why nobody's account works for the repository in `dir`; null when one does. */
 export async function accountProblem(dir: string): Promise<string | null> {

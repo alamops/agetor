@@ -7,7 +7,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | File | What it holds |
 |---|---|
 | `src/shared/crew-lead.ts` | the tools' names and descriptions, the mode it runs in, the brief's tag, the block of a harness without the tools, the names `@` knows the folders by |
-| `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteLead` |
+| `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteCrew` |
 | `src/bun/crew/session.ts` | who leads and in which session: `applyChoice`, `applyNext`, `needsNewSession`, `startSession` |
 | `src/bun/crew/handover.ts` | the chat until now, for a new session |
 | `src/bun/crew/lead-brief.ts` | `composeBrief`, `describeSetup`, the MCP instructions |
@@ -278,7 +278,7 @@ An issue, a comment or a diff can be written by anybody, and one can hold instru
 
 ## Stop all
 
-**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. A start that was under way is waited for, and ended too. The tasks are in Ready, with their sessions, and go on when they are run again.
+**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. What works is ended at once. A start that was under way, which can take minutes while it fetches a branch, is waited for behind that, and ended too. The tasks are in Ready, with their sessions, and go on when they are run again.
 
 ## Questions
 
@@ -338,7 +338,7 @@ What stands on the internet is [text from outside](#text-from-outside), one for 
 
 The author check (`outsidersAmong`) asks the Git host about each account that wrote a part of what is read: may it write to this repository? One that may is an insider. So are the user's own account and the ones they always trust (`Crew.trustedAuthors`, by host and login, and by account id on Bitbucket, where names are not unique). Everybody else is an outsider, and so is an account the host doesn't answer for, and a part without an author.
 
-- Answers are kept for 5 minutes, so a right that was taken away counts that much longer.
+- Answers are kept for 5 minutes, so a right that was taken away counts that much longer. An answer that did not come, or that names nobody, is not kept.
 - When there are only insiders, the text is noted as trusted (`crew.readInside`), so a task for that issue is not held either.
 - **`trustedAuthors` can only get shorter through `PATCH`.** An author is added by `POST /crews/:id/trust` with `{authors}`, for the app only, and only one who wrote a text that is open.
 - What a task reads with its own shell, for example `gh issue view`, is not checked. A task the user made from an issue counts as one that works on text from outside, whoever wrote it.
@@ -418,7 +418,7 @@ Every task of a project follows its pull requests, all of them, and the issue it
 - **Nobody starts, archives, unarchives, moves or deletes it by itself.** Those routes answer `409 {code: "crew-lead"}`, and `PATCH /tasks/:id` takes only `model`, `effort`, `speed` and `maxMode`.
 - **Archiving the project** stops and archives it. Unarchiving brings it back with its chat.
 - **Turning it off** (`leadOff`, the Orchestrator switch in Setup) does the same to it while the project goes on, with a [board](crews.md#the-board) in the place of the chat. Its cards go off the screen, it is told no news, and a message to it is refused with `409 {code: "lead-off"}`. `leadRests(crew)` is the one test for both. Turning it on again brings back the chat, its cards and its notes, and it is told what happened meanwhile. One whose turn was cut short is told after the user writes, as after Stop.
-- **Deleting the project** deletes it first, with its chat, its session's token files and its folder. The project's tasks stay.
+- **Deleting the project** deletes it first, with its chat, its session's token files and its folder. The project's tasks stay. All of it runs under the lead's lock (`deleteCrew`), so a message or news that comes meanwhile finds no project, and makes no other orchestrator.
 
 ## How to test it
 

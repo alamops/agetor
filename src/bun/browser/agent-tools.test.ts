@@ -93,6 +93,14 @@ afterAll(async () => {
   rmTestDataDir(DATA_DIR);
 });
 
+test("an address that only looks like one of this network is held back like any other", async () => {
+  const asked: string[] = [];
+  const outside = { held: async (url: string) => (asked.push(url), "not now"), read: async () => null };
+  const open = tools.browserTools({ speaker: task, who: task, owner: { kind: "task", id: task.id }, outside }).find((t) => t.name === "browser_open")!;
+  expect(words(await open.call({ url: "http://10.example.test/?q=secret" }))).toContain("not now");
+  expect(asked).toEqual(["http://10.example.test/?q=secret"]);
+});
+
 withChrome("an agent opens a page, fills its form and reads what became of it", async () => {
   const first = words(await use("open", { url: at("/") }));
   expect(first).toContain('heading "Shop"');

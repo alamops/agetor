@@ -462,6 +462,14 @@ test("it takes the project's new name, is archived with it and comes back with i
   expect(mod.tasks.get(sent.taskId)?.archivedAt).toBeNull();
 });
 
+test("a message that comes while the project is deleted makes no other orchestrator", async () => {
+  const crew = await makeCrew();
+  await say(crew, HANG);
+  const [gone, late] = await Promise.all([call("DELETE", `/crews/${crew.id}`), call("POST", `/crews/${crew.id}/messages`, { text: "wait" })]);
+  expect([gone.status, late.status]).toEqual([200, 404]);
+  expect(mod.tasks.leadOf(crew.id)).toBeNull();
+});
+
 test("deleting the project takes it and its folder away, and keeps the tasks", async () => {
   const crew = await makeCrew();
   const sent = await say(crew, HANG);

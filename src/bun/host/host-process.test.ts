@@ -92,6 +92,7 @@ describe("a host as a real process", () => {
     writeFileSync(mayExit, "");
     await host.exited;
     const { peakMb: peak, samples } = await sampler.done;
+    console.log(`[measure] host on ${process.platform}: idle ${idle.peakMb} MB, peak ${peak} MB`);
     expect(samples - idle.samples).toBeGreaterThan(5); // the sampler really sampled while output was flowing
     expect(idle.peakMb).toBeGreaterThan(10);
     // measured: idle about 31 MB on Linux and 45 MB on a Windows runner, peak about 46 MB and 60 MB

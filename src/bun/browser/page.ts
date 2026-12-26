@@ -54,6 +54,10 @@ export interface PageHooks {
 const CERTIFICATE = /^ERR_CERT_/;
 const problemOf = (code: string): BrowserProblem => ({ kind: CERTIFICATE.test(code) ? "certificate" : "load", code });
 
+/** Chrome gives what is behind the # by itself. */
+const fullUrl = (of: { url: string; urlFragment?: string }): string => of.url + (of.urlFragment ?? "");
+const withoutHash = (url: string): string => url.split("#", 1)[0]!;
+
 const isEmpty = (url: string): boolean => /^about:blank(#|$)/.test(url);
 
 export const START_VIEW: PageView = { width: 1280, height: 800, scale: 1 };
@@ -137,6 +141,12 @@ export class LivePage {
   /** Requests that are under way. */
   #requests = new Map<string, string>();
   #waiting = new Set<() => void>();
+  /** The hosts the user opens although their certificate isn't trusted. */
+  readonly #trusted = new Set<string>();
+  /** Chrome asks about each certificate that isn't trusted. */
+  #judging = false;
+  /** The address the page itself is loaded from. */
+  #document = "";
   /** Makes a video of it. */
   #recorder: Recorder | null = null;
 
@@ -158,9 +168,9 @@ export class LivePage {
 
   /** What it already shows, for a page another page opened. */
   async begin(): Promise<void> {
-    const { frameTree } = await this.send<{ frameTree: { frame: { id: string; url: string } } }>("Page.getFrameTree");
+    const { frameTree } = await this.send<{ frameTree: { frame: { id: string; url: string; urlFragment?: string } } }>("Page.getFrameTree");
     this.#mainFrame = frameTree.frame.id;
-    this.#took(frameTree.frame.url);
+    this.#took(fullUrl(frameTree.frame));
     await this.#history();
   }
 
@@ -178,7 +188,7 @@ export class LivePage {
         return;
       }
       case "Page.frameNavigated": {
-        const { frame } = params as { frame: { id: string; parentId?: string; url: string; unreachableUrl?: string; loaderId: string } };
+        const { frame } = params as { frame: { id: string; parentId?: string; url: string; urlFragment?: string; unreachableUrl?: string; loaderId: string } };
         if (frame.parentId) return;
         this.#mainFrame = frame.id;
         this.#pointer = null;
@@ -187,7 +197,7 @@ export class LivePage {
         const lost = frame.unreachableUrl;
         this.state.problem = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
-        this.#took(lost ?? frame.url);
+        this.#took(lost ?? fullUrl(frame));
         this.#setAsk(null);
         void this.#history();
         return;
@@ -222,7 +232,8 @@ export class LivePage {
         return this.#poke();
       }
       case "Network.requestWillBeSent": {
-        const { requestId, request } = params as { requestId: string; request: { method: string; url: string } };
+        const { requestId, request, type, frameId } = params as { requestId: string; request: { method: string; url: string; urlFragment?: string }; type?: string; frameId?: string };
+        if (type === "Document" && frameId === this.#mainFrame) this.#document = fullUrl(request);
         if (/^https?:/.test(request.url)) this.#requests.set(requestId, `${request.method} ${request.url.slice(0, 500)}`);
         return;
       }
@@ -235,6 +246,11 @@ export class LivePage {
       case "Network.loadingFinished":
         this.#requests.delete(params.requestId as string);
         return this.#poke();
+      case "Security.certificateError": {
+        const { eventId, requestURL } = params as { eventId: number; requestURL: string };
+        if (this.#judging) void this.#judge(eventId, requestURL).catch(() => {});
+        return;
+      }
       case "Runtime.exceptionThrown": {
         const { exceptionDetails: d } = params as { exceptionDetails: { text: string; url?: string; lineNumber?: number; exception?: { description?: string } } };
         return this.#trouble("error", `${d.exception?.description ?? d.text}${d.url ? ` (${d.url}:${(d.lineNumber ?? 0) + 1})` : ""}`);
@@ -399,12 +415,12 @@ export class LivePage {
     this.state.problem = null;
     this.#hooks.onState();
     const { errorText } = await this.send<{ errorText?: string }>("Page.navigate", { url: to });
-    // ERR_ABORTED: something else was opened meanwhile, or it is a download.
-    if (errorText && errorText !== "net::ERR_ABORTED") this.state.problem = problemOf(errorText.replace(/^net::/, ""));
-    if (errorText) {
-      this.state.loading = false;
-      this.#hooks.onState();
-    }
+    if (!errorText) return;
+    // ERR_ABORTED: something else was opened meanwhile, or it is a download. After any other, Chrome still loads its own page about it.
+    if (errorText === "net::ERR_ABORTED") this.state.loading = false;
+    else this.state.problem = problemOf(errorText.replace(/^net::/, ""));
+    this.#poke();
+    this.#hooks.onState();
   }
 
   async move(to: "back" | "forward" | "reload" | "stop"): Promise<void> {
@@ -418,10 +434,32 @@ export class LivePage {
     if (entry && !isEmpty(entry.url)) await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
   }
 
+  /** Open the page although its certificate isn't trusted. That counts for its host alone, for as long as this page lives. */
   async trustCertificate(): Promise<void> {
+    if (this.state.problem?.kind !== "certificate") return;
+    this.#trusted.add(new URL(this.state.url).hostname);
     await this.send("Security.enable");
-    await this.send("Security.setIgnoreCertificateErrors", { ignore: true });
+    await this.#askAboutCertificates(true);
     await this.go(this.state.url);
+  }
+
+  async #askAboutCertificates(on: boolean): Promise<void> {
+    this.#judging = on;
+    await this.send("Security.setOverrideCertificateErrors", { override: on });
+  }
+
+  async #judge(eventId: number, url: string): Promise<void> {
+    const trusted = this.#trusted.has(new URL(url).hostname);
+    const page = this.#document;
+    if (trusted || withoutHash(url) !== withoutHash(page)) return void (await this.send("Security.handleCertificateError", { eventId, action: trusted ? "continue" : "cancel" }));
+    // Refused here, it leaves the page before on the screen. Without the question Chrome says itself what is wrong,
+    // but it takes no second try while the first is under way.
+    await this.#askAboutCertificates(false);
+    try {
+      if ((await this.#until(() => !this.state.loading, 5000)) && this.#document === page) await this.go(page);
+    } finally {
+      await this.#askAboutCertificates(true);
+    }
   }
 
   async close(): Promise<void> {

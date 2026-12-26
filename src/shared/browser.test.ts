@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addressFrom, browserUrl, packBrowserFrame, parseBrowserOwner, shownAddress, tabLabel, unpackBrowserFrame } from "./browser.ts";
+import { addressFrom, browserUrl, isPrivateHost, packBrowserFrame, parseBrowserOwner, shownAddress, tabLabel, unpackBrowserFrame } from "./browser.ts";
 
 test("what is typed becomes an address, or a search", () => {
   for (const [typed, url] of [
@@ -11,6 +11,8 @@ test("what is typed becomes an address, or a search", () => {
     ["192.168.1.4:8080", "http://192.168.1.4:8080/"],
     ["devbox:8080", "http://devbox:8080/"],
     ["mac.local", "http://mac.local/"],
+    ["10.example.com", "https://10.example.com/"],
+    ["[2001:db8::1]", "https://[2001:db8::1]/"],
     ["example.com", "https://example.com/"],
     ["example.com/pay?a=1", "https://example.com/pay?a=1"],
     ["HTTP://Example.com", "http://example.com/"],
@@ -23,6 +25,11 @@ test("what is typed becomes an address, or a search", () => {
 test("only web pages open", () => {
   for (const typed of ["", "  ", "file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", "about:blank"]) expect([typed, addressFrom(typed)]).toEqual([typed, null]);
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "ftp://a.b", "nope", `https://a.b/${"x".repeat(5000)}`]) expect(browserUrl(url)).toBeNull();
+});
+
+test("only this computer and its network are private, whatever a name begins with", () => {
+  for (const host of ["localhost", "app.localhost", "[::1]", "127.0.0.1", "0.0.0.0", "10.1.2.3", "192.168.1.4", "172.16.0.1", "172.31.255.1", "mac.local"]) expect([host, isPrivateHost(host)]).toEqual([host, true]);
+  for (const host of ["example.com", "10.example.com", "127.0.0.1.example.com", "192.168.example.com", "172.16.0.1.nip.io", "172.32.0.1", "11.0.0.1", "local", "localhost.example.com", "[2001:db8::1]"]) expect([host, isPrivateHost(host)]).toEqual([host, false]);
 });
 
 test("an address is shown without what goes without saying", () => {

@@ -212,7 +212,7 @@ async function look(): Promise<void> {
       });
     }
   }));
-  for (const taskId of await op("follow.owing", [])) await withTaskLock(taskId, () => deliver(taskId));
+  for (const taskId of await op("follow.owing", [])) await deliverOrWarn(taskId);
 }
 
 /** Look at what is due now, and hand on what waits. Calls during a look share it. */
@@ -374,6 +374,10 @@ async function giveUp(task: Task, crew: Crew, url: string, wrong: News[]): Promi
   } else await tellUser(task.id, crew, wrong);
 }
 
+/** One that fails is tried again with the next look, and keeps no other task waiting. */
+const deliverOrWarn = (taskId: string): Promise<void> =>
+  withTaskLock(taskId, () => deliver(taskId)).catch((err) => console.warn(`[agetor] telling task ${taskId} what was written failed:`, err));
+
 /** Give a task what waits for it, when it rests and nothing is in the way. Runs under the task's lock. */
 async function deliver(taskId: string): Promise<void> {
   const task = await tasks.get(taskId);
@@ -489,7 +493,7 @@ export async function judgeComments(crewId: string, said: { ids: number[]; allow
   void announceCrew(crewId);
   tellSoon(crewId);
   for (const taskId of touched) {
-    void withTaskLock(taskId, () => deliver(taskId)).catch((err) => console.warn(`[agetor] telling task ${taskId} what was written failed:`, err));
+    void deliverOrWarn(taskId);
   }
   return true;
 }
