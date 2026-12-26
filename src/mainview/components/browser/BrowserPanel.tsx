@@ -409,6 +409,7 @@ function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: Brow
       <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\nProfile: ${profileName(profiles, tab.profile)}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
         {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
         <span className="truncate">{label}</span>
+        {tab.recording && <span role="img" aria-label="An agent makes a video of it" title="An agent makes a video of it" className="size-2 shrink-0 animate-pulse rounded-full bg-danger" />}
         {tab.agents && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Opened by an agent" />}
       </button>
       <button

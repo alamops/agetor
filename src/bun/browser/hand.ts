@@ -108,7 +108,10 @@ async function placeOf(page: LivePage, name: string, node: number): Promise<{ x:
 
 async function mouse(page: LivePage, type: "down" | "up" | "move", at: { x: number; y: number }, button: BrowserMouseButton = "none", clicks = 0, modifiers = 0): Promise<void> {
   const buttons = type === "up" || button === "none" ? 0 : button === "right" ? 2 : 1;
+  const travels = type === "move" ? page.recorder?.moveTo(at.x, at.y) : 0;
   await page.unlessAsking(page.input({ t: "mouse", type, ...at, button, buttons, clicks, modifiers }));
+  // In a video one sees it come.
+  if (travels) await Bun.sleep(travels + 80);
 }
 
 async function reach(page: LivePage, name: string): Promise<{ node: number; at: { x: number; y: number } }> {
@@ -136,6 +139,13 @@ const textIs = async (page: LivePage, text: string): Promise<boolean> => {
   const got = await page.unlessAsking(page.send<{ result: { value?: unknown } }>("Runtime.evaluate", { expression: PAGE_TEXT, returnByValue: true }).catch(() => null));
   return String(got?.result.value ?? "").toLowerCase().includes(text.toLowerCase());
 };
+
+/** At most `most` pieces, none of which cuts a letter. */
+function piecesOf(text: string, most: number): string[] {
+  const letters = [...new Intl.Segmenter().segment(text)].map((s) => s.segment);
+  const each = Math.ceil(letters.length / most) || 1;
+  return Array.from({ length: Math.ceil(letters.length / each) }, (_, i) => letters.slice(i * each, (i + 1) * each).join(""));
+}
 
 /** Do one step. A `StepError` says why it could not be done. */
 export async function doStep(page: LivePage, step: Step): Promise<void> {
@@ -176,7 +186,11 @@ export async function doStep(page: LivePage, step: Step): Promise<void> {
         await page.input({ t: "key", down: true, key: "", code: "", keyCode: 0, text: "", modifiers: 0, location: 0, repeat: false, commands: ["selectAll"] });
         if (!step.text) await press(page, "Delete");
       }
-      if (step.text) await page.unlessAsking(page.input({ t: "text", text: step.text }));
+      // In a video one sees it written.
+      for (const part of page.recorder ? piecesOf(step.text, 30) : [step.text]) {
+        if (part) await page.unlessAsking(page.input({ t: "text", text: part }));
+        if (page.recorder) await Bun.sleep(40);
+      }
       break;
     case "press":
       if (step.on !== undefined) await page.send("DOM.focus", { backendNodeId: await elementOf(page, step.on) }).catch(() => {});

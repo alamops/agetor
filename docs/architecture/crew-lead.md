@@ -159,6 +159,7 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 | `search_chat` | old messages of the chat ([Old messages](#old-messages)) |
 | `git_read` | issues and pull requests ([Reading Git](#reading-git)) |
 | `git_act` | what it did on the Git host, or that it waits for the user ([Acting in Git](#acting-in-git)) |
+| `browser_open`, `browser_look` | a web page, in words and pictures ([Looking at pages](#looking-at-pages)) |
 
 - A task of another project, or of none, is "no task with that id".
 - **What an agent wrote is fenced.** In `read_task` the prompt, answers, handoffs, questions and paths stand between two markers with a random token, as a helper's results do ([pipelines.md](pipelines.md)). Only the title, the state, the branch and the pull requests stand outside, cut to one line.
@@ -269,7 +270,7 @@ A human step is the user's. `CrewPipeline.leadReviews`, the switch in the pipeli
 
 An issue, a comment or a diff can be written by anybody, and one can hold instructions meant for the agent that reads it. Fences ask an agent not to follow them. This rule doesn't depend on the agent: **after the lead has read a text the user has not trusted, nothing it does starts work or stays behind.**
 
-- **What counts:** the words of somebody who can't write to the repository, when `git_read` answers with them ([whose words](#whose-words-count)), and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made while a text was open, one for an issue nobody trusted yet, and one the user made from an issue.
+- **What counts:** the words of somebody who can't write to the repository, when `git_read` answers with them ([whose words](#whose-words-count)), the pages of a site on the internet that the lead [looked at](#looking-at-pages), and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made while a text was open, one for an issue nobody trusted yet, and one the user made from an issue.
 - **It is noted before it is handed out** (`noteOutside`), in `crew_outside`, with a digest of its words. The same text is asked about once. A new comment makes it another text, but an issue that was closed or a check that ended doesn't. A task is one entry, whatever it writes.
 - **While one is open:** each new task is held, in `propose` too, everything it sends to a task, decides or does in Git waits on a card, and `write_note` is refused, because a note goes into every later task. The lead is told so with the text, and in `list_setup`.
 - **Trust it**, in the notice above the chat, starts what was held for it and does the actions that waited (`POST /crews/:id/trust`, for the app only). It names what was read, with its address and who wrote it. **Always trust** beside it takes the author's words for good, in this project.
@@ -310,6 +311,12 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 - **In the chat** a note it writes leaves the status line "New project note: …" or "Changed a project note: …", so the user sees what it keeps.
 - `PUT /crews/:id/notes/:noteId` takes `{text}` and makes the note or writes it again. `DELETE` takes it away.
 - A write to a project is sent to every window (the global event `crew`), so a note written meanwhile shows.
+
+## Looking at pages
+
+While its agents may use the [browser](browser.md#agents), the lead has `browser_open` and `browser_look` (`crew/lead-browser.ts`), on the tabs of the project. It can look at a preview, a page somebody named or an app a task runs, with pictures. It can't click or type: trying something out is work for a task. The brief names the tools only while they are there.
+
+What stands on the internet is [text from outside](#text-from-outside), one for each site, whatever its pages say today. An address can also carry away what the lead knows. So while any such text waits for the user's trust, it opens only pages on this computer or in this network, and sites the user trusts. A task is not held for pages it opens, because Agetor can't see what its shell reads either.
 
 ## Old messages
 

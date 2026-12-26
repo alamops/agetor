@@ -8,17 +8,18 @@ import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { BROWSER_LIMITS, type BrowserOwner, type BrowserProfile, browserUrl, INCOGNITO, MAIN_PROFILE } from "../../shared/browser.ts";
-import { BROWSER_TOOLS, type BrowserShot, browserShotsStatus } from "../../shared/browser-tools.ts";
+import { BROWSER_TOOLS, type BrowserShot, type BrowserShots, browserShotsStatus, posterOf } from "../../shared/browser-tools.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browser as saved, op, runs } from "../db-async.ts";
 import { registerFxPermission } from "../interactions.ts";
-import { saveStatusLineQuietly } from "../orchestrator.ts";
+import { isTaskRunLive, saveStatusLineQuietly } from "../orchestrator.ts";
 import { shotsFolder } from "./agent-access.ts";
 import { doStep, MAX_WAIT_MS, type Step, StepError } from "./hand.ts";
 import { clipLines, OUTLINE_CHARS, readOutline } from "./outline.ts";
 import type { LivePage, PageView } from "./page.ts";
+import { LONGEST_VIDEO_MS } from "./recorder.ts";
 import { type AgentTab, agentTabs, openAgentTab } from "./tabs.ts";
 
 /** Who uses it. */
@@ -28,8 +29,9 @@ export interface BrowserAgent {
   /** The task the user sees, for a step that of its pipeline. */
   who: Task;
   owner: BrowserOwner;
-  /** Called before the words of a page from the internet are handed out. What it answers is said with them. */
-  outside?: (url: string) => Promise<string | null>;
+  /** For one that is held back by text from outside: about a page of the internet, why it can't be opened now, and before its
+   *  words are handed out what is said with them. */
+  outside?: Record<"held" | "read", (url: string) => Promise<string | null>>;
   /** Only `open` and `look`. */
   looksOnly?: boolean;
 }
@@ -123,6 +125,9 @@ function inTurn<T>(tab: string, work: () => Promise<T>): Promise<T> {
   return mine;
 }
 
+/** Something that is done on a page. In a video of it there is time to see what came of it. */
+const filmed = (page: LivePage, work: () => Promise<void>): Promise<void> => page.recorder?.during(work().then(() => Bun.sleep(500))) ?? work();
+
 const nameOf = (tab: { id: string }): string => tab.id.slice(0, 6);
 
 /** The tabs it may see: its own, and those with a profile it was given. */
@@ -168,7 +173,7 @@ function headOf(tab: AgentTab, page: LivePage): string[] {
 
 /** Whether the words of this page wait for the user's trust, said with them. */
 const noteOf = async (agent: BrowserAgent, page: LivePage): Promise<string | null> =>
-  agent.outside && page.state.url && !isLocalAddress(page.state.url) ? agent.outside(page.state.url) : null;
+  agent.outside && page.state.url && !isLocalAddress(page.state.url) ? agent.outside.read(page.state.url) : null;
 
 async function describe(agent: BrowserAgent, tab: AgentTab, page: LivePage, element: number | null = null): Promise<string> {
   const head = headOf(tab, page);
@@ -183,6 +188,29 @@ async function describe(agent: BrowserAgent, tab: AgentTab, page: LivePage, elem
     ...(wrong ? [`Errors and failed requests since it loaded: ${wrong}. See them with what: ["log"].`] : []),
     lines.length ? fenced(clipLines(lines, OUTLINE_CHARS)) : "The page is empty.",
   ].join("\n");
+}
+
+// ── what it leaves for the user ─────────────────────────────────────────────
+
+async function newFile({ who }: BrowserAgent, kind: "png" | "mp4"): Promise<string> {
+  const folder = shotsFolder(who.id);
+  await mkdir(folder, { recursive: true, mode: 0o700 });
+  return path.join(folder, `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}-${randomBytes(3).toString("hex")}.${kind}`);
+}
+
+/** The files to compare with. Only what an agent of this task took. */
+async function beforeOf({ who }: BrowserAgent, raw: unknown, most: number, kind: "png" | "mp4"): Promise<string[]> {
+  const files = raw === undefined || raw === null ? [] : [raw].flat();
+  if (files.length > most) refuse(`before names ${files.length} files for ${most}`);
+  for (const f of files) {
+    if (typeof f !== "string" || path.dirname(f) !== shotsFolder(who.id) || !f.endsWith(`.${kind}`) || !(await Bun.file(f).exists())) refuse(`before must be a file one of these tools answered with, a ${kind === "png" ? "picture" : "video"}`);
+  }
+  return files as string[];
+}
+
+async function tell({ speaker }: BrowserAgent, shots: BrowserShots): Promise<void> {
+  const run = await runs.latestForTask(speaker.id);
+  if (run) await saveStatusLineQuietly(run.id, speaker.id, browserShotsStatus(shots));
 }
 
 // ── the tools ───────────────────────────────────────────────────────────────
@@ -209,8 +237,20 @@ const LOOK_ARGS = {
     whole: { type: "boolean", description: "The picture shows the whole page, not only what fits on the screen." },
     sizes: { type: "array", items: { type: "string", enum: Object.keys(SIZES) }, description: "One picture for each of these sizes." },
     themes: { type: "array", items: { type: "string", enum: ["light", "dark"] }, description: "One picture for each of these." },
-    label: { type: "string", maxLength: 120, description: "What the picture shows, for the user, in a few words. Say before and after when you compare." },
+    label: { type: "string", maxLength: 120, description: "What the picture shows, for the user, in a few words." },
+    before: { type: "array", items: { type: "string" }, description: "Earlier pictures to compare with, by their files, one for each this takes, in the same order. The user sees them side by side as before and after." },
   },
+};
+
+const RECORD_ARGS = {
+  type: "object",
+  properties: {
+    do: { type: "string", enum: ["start", "stop"] },
+    tab: TAB_ARG,
+    label: { type: "string", maxLength: 120, description: "start: what the video shows, for the user, in a few words." },
+    before: { type: "string", description: "start: the file of an earlier video. The user sees the two side by side as before and after." },
+  },
+  required: ["do"],
 };
 
 const on = { type: "string", description: "The element: its name, such as e12, or a CSS selector." };
@@ -250,6 +290,8 @@ const ACT_ARGS = {
 
 async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
   const url = browserUrl(text(args.url, "url") ?? "") ?? refuse("url must be a web address, with http:// or https://");
+  const held = isLocalAddress(url) ? null : await agent.outside?.held(url);
+  if (held) refuse(held);
   const size = text(args.size, "size");
   if (size !== undefined && size !== "panel" && !SIZES[size]) refuse(`size must be one of ${Object.keys(SIZES).join(", ")}, panel`);
   const named = text(args.tab, "tab");
@@ -265,8 +307,11 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
   return inTurn(tab.id, async () => {
     const page = await tab.page();
     if (size !== undefined) await page.setSize(SIZES[size] ?? null);
-    if (named !== undefined) await page.unlessAsking(page.go(url));
-    await page.settled();
+    if (named !== undefined) await filmed(page, async () => {
+      await page.unlessAsking(page.go(url));
+      await page.settled();
+    });
+    else await page.settled();
     return toolText(await describe(agent, tab, page));
   });
 }
@@ -303,21 +348,20 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
       const wanted = (sizes.length ? sizes : [null]).flatMap((s) => (themes.length ? themes : [null]).map((t) => ({ size: s, theme: t })));
       if (wanted.length > MAX_SHOTS) refuse(`at most ${MAX_SHOTS} pictures at once`);
       const label = inlineText(text(args.label, "label") ?? page.state.title ?? "", randomHandoffNonce(), 120) || "A page";
-      const folder = shotsFolder(agent.who.id);
-      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const before = await beforeOf(agent, args.before, wanted.length, "png");
       const shots: BrowserShot[] = [];
       for (const { size, theme } of wanted) {
         const got = await page.picture({ ...(size ? { view: SIZES[size] } : {}), ...(theme ? { theme } : {}), ...(element !== null ? { element } : {}), whole: args.whole === true, longest: PICTURE_EDGE });
         if (!got) refuse("the page asks something: answer it first");
         const as = [size, theme].filter(Boolean).join(", ");
-        const file = path.join(folder, `${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}-${randomBytes(3).toString("hex")}.png`);
+        const file = await newFile(agent, "png");
         await Bun.write(file, got!.png);
-        shots.push({ path: file, as: as && as[0]!.toUpperCase() + as.slice(1), width: got!.width, height: got!.height });
+        const other = before[shots.length];
+        shots.push({ path: file, as: as && as[0]!.toUpperCase() + as.slice(1), width: got!.width, height: got!.height, ...(other ? { before: other } : {}) });
         say(`${as || "Picture"}, ${got!.width} × ${got!.height}, in ${file}`);
         content.push({ type: "image", data: got!.small.toString("base64"), mimeType: "image/jpeg" });
       }
-      const run = await runs.latestForTask(agent.speaker.id);
-      if (run) await saveStatusLineQuietly(run.id, agent.speaker.id, browserShotsStatus({ label, url: page.state.url, shots }));
+      await tell(agent, { label, url: page.state.url, shots });
     }
     return { content, isError: false };
   });
@@ -350,6 +394,50 @@ function parseStep(raw: unknown, i: number): Step | { do: "close" } {
   }
 }
 
+// ── videos ──────────────────────────────────────────────────────────────────
+
+/** Tabs that are filmed, and how each video ends. */
+const filming = new Map<string, () => Promise<string>>();
+
+async function record(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
+  const named = text(args.tab, "tab");
+  if (args.do === "stop") {
+    // Its tab can be closed by now, and the video then ended with it.
+    const id = [...filming.keys()].find((t) => (named === undefined ? t === lastTab.get(agent.speaker.id) : t.startsWith(named))) ?? (await tabFor(agent, named)).id;
+    return toolText(await (filming.get(id) ?? refuse(`tab ${nameOf({ id })} is not being filmed, or its video is already done`))());
+  }
+  if (args.do !== "start") refuse("do must be start or stop");
+  const label = text(args.label, "label") ?? refuse("label is missing: say in a few words what the video shows");
+  const before = await beforeOf(agent, args.before, 1, "mp4");
+  const tab = await tabFor(agent, named);
+  return inTurn(tab.id, async () => {
+    if (filming.has(tab.id)) refuse(`tab ${nameOf(tab)} is already being filmed`);
+    const page = await tab.page();
+    if (page.state.problem) refuse("there is no page to film");
+    await page.settled();
+    const url = page.state.url;
+    const recorder = await tab.record();
+    const make = async (): Promise<string> => {
+      clearInterval(watch);
+      filming.delete(tab.id);
+      const video = await recorder.stop().finally(() => page.record(null).catch(() => {}));
+      if (!video) return "The page showed nothing, so there is no video.";
+      const file = await newFile(agent, "mp4");
+      await Promise.all([Bun.write(file, video.mp4), Bun.write(posterOf(file), video.poster)]);
+      await tell(agent, { label: inlineText(label, randomHandoffNonce(), 120), url, shots: [{ path: file, as: "", width: video.width, height: video.height, seconds: video.seconds, ...(before[0] ? { before: before[0] } : {}) }] });
+      return `The video is ${video.seconds} s long, in ${file}. The user sees it in this conversation.`;
+    };
+    let made: Promise<string> | null = null;
+    const end = () => (made ??= make());
+    const byItself = () => void end().catch((e: Error) => console.warn(`[agetor:browser] a video was lost: ${e.message}`));
+    recorder.onOver = byItself;
+    // An agent that forgot it: the video ends with its turn.
+    const watch = setInterval(() => void isTaskRunLive(agent.speaker.id).then((live) => !live && byItself()).catch(() => {}), 2000);
+    filming.set(tab.id, end);
+    return toolText(`Tab ${nameOf(tab)} is being filmed. Do what the video is to show, then call this with do: "stop". It gets at most ${LONGEST_VIDEO_MS / 60_000} minutes long.`);
+  });
+}
+
 const wordsOf = (s: Step | { do: "close" }): string => ["do" in s ? s.do : "", "on" in s && s.on, "key" in s && s.key, "option" in s && JSON.stringify(s.option)].filter(Boolean).join(" ");
 
 async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
@@ -373,7 +461,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
         return toolText([...done, `${i + 1}. close: done. Tab ${nameOf(tab)} is gone.`].join("\n"));
       }
       try {
-        await doStep(page, step);
+        await filmed(page, () => doStep(page, step));
         done.push(`${i + 1}. ${wordsOf(step)}: done`);
       } catch (e) {
         failed = true;
@@ -402,6 +490,6 @@ export function browserTools(agent: BrowserAgent): McpTool[] {
   return [
     { ...BROWSER_TOOLS.open, inputSchema: OPEN_ARGS, call: safely(open) },
     { ...BROWSER_TOOLS.look, inputSchema: LOOK_ARGS, call: safely(look) },
-    ...(agent.looksOnly ? [] : [{ ...BROWSER_TOOLS.act, inputSchema: ACT_ARGS, call: safely(act) }]),
+    ...(agent.looksOnly ? [] : [{ ...BROWSER_TOOLS.act, inputSchema: ACT_ARGS, call: safely(act) }, { ...BROWSER_TOOLS.record, inputSchema: RECORD_ARGS, call: safely(record) }]),
   ];
 }

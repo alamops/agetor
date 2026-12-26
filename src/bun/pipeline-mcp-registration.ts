@@ -32,6 +32,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { BROWSER_TOOLS } from "../shared/browser-tools.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS } from "../shared/crew-lead.ts";
 import { PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
 import type { AgentKind } from "../shared/types.ts";
@@ -92,7 +93,7 @@ export const PIPELINE_MCP_SERVER: AgentMcpServer = {
 /** What the orchestrator of a project gets instead (docs/architecture/crew-lead.md). */
 export const LEAD_MCP_SERVER: AgentMcpServer = {
   name: LEAD_MCP_SERVER_NAME,
-  tools: Object.values(LEAD_TOOLS).map((t) => t.name),
+  tools: [...Object.values(LEAD_TOOLS), BROWSER_TOOLS.open, BROWSER_TOOLS.look].map((t) => t.name),
   tokenEnv: "PROJECT_MCP_TOKEN",
 };
 

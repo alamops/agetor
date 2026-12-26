@@ -336,6 +336,30 @@ test("an agent works in the browser of its task, in sight of the user, and shows
   await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
+test("an agent makes a video, and shows a later one beside it", async ({ page, freshBackend }) => {
+  const film = (label: string, before?: string) =>
+    [uses("record", { do: "start", label, before }), uses("act", { steps: [{ do: "type", on: "#name", text: label }] }), uses("record", { do: "stop" })].join("\n");
+  await openTask(page, freshBackend, true, `${uses("open", { url: `http://${site}/` })}\n${film("The bug")}`);
+  const videos = page.getByTestId("browser-shots");
+  await expect(videos).toHaveCount(1);
+  const [, first] = /in (\/\S+\.mp4)\. The user/.exec((await page.getByText(/The video is \d+ s long/).last().textContent())!)!;
+  await page.getByPlaceholder(/message|follow/i).last().fill(film("The fix", first));
+  await page.getByPlaceholder(/message|follow/i).last().press("Enter");
+  await expect(videos).toHaveCount(2);
+  await expect(videos.last()).toContainText("Before");
+  await expect(videos.last().locator("img")).toHaveCount(2);
+  await videos.last().getByRole("button", { name: "Play The fix" }).click();
+  const viewer = page.getByRole("dialog", { name: "The fix" });
+  await expect(viewer).toContainText("After");
+  // Both play.
+  const players = viewer.getByTestId("browser-video");
+  await expect(players).toHaveCount(2);
+  for (const player of await players.all()) await expect.poll(() => player.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.keyboard.press("Escape");
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-card.png") });
+});
+
 test("an agent gets a profile of the user only with their OK, given in the app", async ({ page, freshBackend }) => {
   await openTask(page, freshBackend, true, uses("open", { url: `http://${site}/account`, profile: "Main" }));
   const card = page.getByTestId("permission-card");

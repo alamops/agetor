@@ -15,13 +15,13 @@ import { leadHasNoTools } from "./tool-contact.ts";
 const MAX_UNREADABLE = 3;
 const unreadable = new Map<string, number>();
 
-export const toolManual = (lead: Task): string =>
+export const toolManual = async (lead: Task): Promise<string> =>
   [
     "Your harness did not load your tools, so ask for them in your replies. End a reply with a block like this one, and nothing after it:",
     `<${TOOL_BLOCK_TAG}>\n[{"tool": "${LEAD_TOOLS.listTasks.name}", "arguments": {}}]\n</${TOOL_BLOCK_TAG}>`,
     "It is a JSON list with every call you need now. The answers come as the next message, so end your turn there. "
       + "Write no block when you need no tool. These are the tools:",
-    ...leadTools(lead).map((t) => `${t.name}: ${t.description}\nArguments, as a JSON schema: ${JSON.stringify(t.inputSchema)}`),
+    ...(await leadTools(lead)).map((t) => `${t.name}: ${t.description}\nArguments, as a JSON schema: ${JSON.stringify(t.inputSchema)}`),
   ].join("\n\n");
 
 /** What the last reply of an orchestrator asked for, and whether its harness has the tools. True when there is news for it. */
@@ -44,7 +44,7 @@ export function readReply(lead: Task): Promise<boolean> {
     let answers: { tool: string; text: string; failed: boolean }[] | null = null;
     if (block.calls) {
       unreadable.delete(lead.id);
-      const tools = leadTools(lead);
+      const tools = await leadTools(lead);
       answers = [];
       for (const call of block.calls) {
         const tool = tools.find((t) => t.name === call.tool);

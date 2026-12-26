@@ -12,7 +12,6 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } fro
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
-import { LEAD_TOOLS } from "../shared/crew-lead.ts";
 
 setDefaultTimeout(90_000);
 
@@ -45,6 +44,7 @@ const { op } = await import("./db-async.ts");
 const { harnesses, projects, runs, tasks, trust, db } = await import("./db.ts");
 const { dataDir } = await import("./db-path.ts");
 const orch = await import("./orchestrator.ts");
+const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
 const { messageLead, openLead, deleteLead, followCrewChange } = await import("./crew/lead.ts");
 const { __setSessionCharsForTest } = await import("./crew/session.ts");
 const restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
@@ -107,7 +107,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   const config = JSON.parse(readFileSync(valueOf(argv!, "--mcp-config")!, "utf8")) as { mcpServers: Record<string, { url: string }> };
   expect(Object.keys(config.mcpServers)).toEqual(["project_tools"]);
   expect(config.mcpServers.project_tools!.url).toEndWith(`/mcp/project/${sent.taskId}`);
-  expect(valueOf(argv!, "--allowedTools")).toBe(Object.values(LEAD_TOOLS).map((t) => `mcp__project_tools__${t.name}`).join(","));
+  expect(valueOf(argv!, "--allowedTools")).toBe(LEAD_MCP_SERVER.tools.map((t) => `mcp__project_tools__${t}`).join(","));
   expect(valueOf(argv!, "--session-id")).toBe(runs.get(sent.runId)!.claudeSessionId!);
 
   // The next message goes into the same session: nothing is launched for it.

@@ -1,20 +1,28 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Camera, ChevronLeft, ChevronRight, ExternalLink, ImageOff } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, ExternalLink, ImageOff, Play, Video } from "lucide-react";
 import { toast } from "sonner";
 import { AuthedImg } from "@/components/ui/authed-img";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { api } from "@/lib/api";
-import type { BrowserShot, BrowserShots } from "../../../shared/browser-tools.ts";
+import { cn } from "@/lib/utils";
+import { useAuthedObjectUrl } from "@/lib/authed-blob";
+import { type BrowserShot, type BrowserShots, posterOf } from "../../../shared/browser-tools.ts";
 
-/** What an agent photographed in the browser, in its conversation (docs/architecture/browser.md#agents). */
+const minutes = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+const captionOf = ({ as, seconds }: BrowserShot): string => [as, seconds !== undefined && minutes(seconds)].filter(Boolean).join(", ");
+/** The files a shot stands for: with something to compare with, both. */
+const sidesOf = ({ path, before }: BrowserShot): { path: string; side: string }[] => (before ? [{ path: before, side: "Before" }, { path, side: "After" }] : [{ path, side: "" }]);
+
+/** What an agent photographed or filmed in the browser, in its conversation (docs/architecture/browser.md#agents). */
 export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label, url, shots } }: { notice: BrowserShots }) {
   const [at, setAt] = useState<number | null>(null);
+  const Icon = shots.some((s) => s.seconds !== undefined) ? Video : Camera;
   return (
     <div data-testid="browser-shots" className="rounded-md border border-border/60 bg-card p-3">
       <div className="flex items-center gap-2 text-sm">
-        <Camera className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
         <span className="min-w-0 font-medium [overflow-wrap:anywhere]">{label}</span>
         <span className="ml-auto min-w-0 max-w-[45%] truncate text-xs text-muted-foreground" title={url}>{url.replace(/^https?:\/\//, "")}</span>
       </div>
@@ -23,12 +31,22 @@ export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label
           <button
             key={shot.path}
             type="button"
-            aria-label={`Show ${label}${shot.as && `, ${shot.as}`}`}
+            aria-label={`${shot.seconds === undefined ? "Show" : "Play"} ${label}${shot.as && `, ${shot.as}`}`}
             onClick={() => setAt(i)}
-            className="flex max-w-full flex-col gap-1 rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="flex max-w-full flex-col items-start gap-1 rounded-md outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <Picture shot={shot} label={label} className="max-h-44 max-w-full rounded-md border border-border/60 object-contain" />
-            {shot.as && <span className="text-2xs text-muted-foreground">{shot.as}</span>}
+            <span className="flex max-w-full items-start gap-1">
+              {sidesOf(shot).map(({ path, side }) => (
+                <span key={path} className={cn("relative flex min-w-0 flex-col items-start gap-1", side && "max-w-[50%]")}>
+                  {side && <span className="text-2xs text-muted-foreground">{side}</span>}
+                  <span className="relative block max-w-full">
+                    <Picture file={shot.seconds === undefined ? path : posterOf(path)} shot={shot} alt={[label, side, shot.as].filter(Boolean).join(", ")} className="max-h-44 max-w-full rounded-md border border-border/60 object-contain" />
+                    {shot.seconds !== undefined && <span aria-hidden className="absolute inset-0 m-auto flex size-9 items-center justify-center rounded-full bg-black/60 text-white"><Play className="size-4 translate-x-px fill-current" /></span>}
+                  </span>
+                </span>
+              ))}
+            </span>
+            {captionOf(shot) && <span className="text-2xs tabular-nums text-muted-foreground">{captionOf(shot)}</span>}
           </button>
         ))}
       </div>
@@ -37,19 +55,37 @@ export const BrowserShotsCard = memo(function BrowserShotsCard({ notice: { label
   );
 });
 
-function Picture({ shot, label, className }: { shot: BrowserShot; label: string; className: string }) {
+function Gone({ what }: { what: string }) {
+  return <span className="flex h-20 w-28 items-center justify-center rounded-md border border-border/60 text-muted-foreground" title={`This ${what} is no longer there`}><ImageOff className="size-5" aria-hidden /></span>;
+}
+
+function Waiting({ shot, className }: { shot: BrowserShot; className: string }) {
+  return <span aria-hidden className={cn("block animate-pulse rounded-md bg-muted/30", className)} style={{ aspectRatio: `${shot.width} / ${shot.height}`, maxWidth: "100%" }} />;
+}
+
+function Picture({ file, shot, alt, className }: { file: string; shot: BrowserShot; alt: string; className: string }) {
   const [gone, setGone] = useState(false);
-  if (gone) return <span className="flex h-20 w-28 items-center justify-center rounded-md border border-border/60 text-muted-foreground" title="This picture is no longer there"><ImageOff className="size-5" aria-hidden /></span>;
+  if (gone) return <Gone what="picture" />;
   return (
     <AuthedImg
-      url={api.filePreviewUrl(shot.path)}
-      alt={[label, shot.as].filter(Boolean).join(", ")}
+      url={api.filePreviewUrl(file)}
+      alt={alt}
       className={className}
       style={{ maxWidth: `min(100%, ${shot.width}px)` }}
-      placeholder={<span aria-hidden className="block h-44 animate-pulse rounded-md bg-muted/30" style={{ aspectRatio: `${shot.width} / ${shot.height}`, maxWidth: "100%" }} />}
+      placeholder={<Waiting shot={shot} className="h-44" />}
       onStatus={(status) => status !== "ok" && setGone(true)}
     />
   );
+}
+
+/** It plays at once, without sound, because it has none. */
+function Film({ file, shot, label }: { file: string; shot: BrowserShot; label: string }) {
+  const { src, status } = useAuthedObjectUrl(api.filePreviewUrl(file));
+  const [broken, setBroken] = useState(false);
+  if (broken) return <p className="max-w-xs text-sm text-muted-foreground">This video doesn't play here. Open the file to see it in another app.</p>;
+  if (status === "loading") return <Waiting shot={shot} className="h-[60vh]" />;
+  if (!src) return <Gone what="video" />;
+  return <video data-testid="browser-video" src={src} aria-label={label} controls autoPlay muted playsInline onError={() => setBroken(true)} className="max-h-[70vh] max-w-full rounded-md" />;
 }
 
 function ShotDialog({ label, shots, at, onAt, onClose }: { label: string; shots: BrowserShot[]; at: number; onAt: (at: number) => void; onClose: () => void }) {
@@ -69,8 +105,15 @@ function ShotDialog({ label, shots, at, onAt, onClose }: { label: string; shots:
       <DialogHeader>
         <DialogTitle id="browser-shot-title">{[label, shot.as].filter(Boolean).join(", ")}</DialogTitle>
       </DialogHeader>
-      <DialogBody className="flex min-h-0 justify-center">
-        <Picture key={shot.path} shot={shot} label={label} className="h-auto max-w-full self-start" />
+      <DialogBody className="flex min-h-0 justify-center gap-3">
+        {sidesOf(shot).map(({ path, side }) => (
+          <div key={path} className="flex min-w-0 flex-col gap-1.5 self-start">
+            {side && <span className="text-xs font-medium text-muted-foreground">{side}</span>}
+            {shot.seconds === undefined
+              ? <Picture file={path} shot={shot} alt={[label, side, shot.as].filter(Boolean).join(", ")} className="h-auto max-w-full" />
+              : <Film file={path} shot={shot} label={[label, side].filter(Boolean).join(", ")} />}
+          </div>
+        ))}
       </DialogBody>
       <DialogFooter>
         {shots.length > 1 && (

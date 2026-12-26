@@ -21,6 +21,7 @@ import { askers, changedFiles, clip, describeRequest, headLines, lastRun, pipeli
 import { GIT_ACT_ARGS, gitAct } from "./git-act.ts";
 import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
+import { leadBrowserTools } from "./lead-browser.ts";
 import { SEARCH_CHAT_ARGS, searchChat, WRITE_NOTE_ARGS, writeNote } from "./memory.ts";
 import { START_TASK_ARGS, startTaskTool } from "./start.ts";
 import { leadConnected } from "./tool-contact.ts";
@@ -93,7 +94,7 @@ const LIST_TASKS_ARGS = {
 };
 
 /** The tools of the orchestrator `lead`. */
-export function leadTools(lead: Task): McpTool[] {
+export async function leadTools(lead: Task): Promise<McpTool[]> {
   /** Read again for every call: the user can change the project meanwhile. */
   const inProject = (run: (args: Record<string, unknown>, crew: Crew) => Promise<ToolAnswer>) => async (args: Record<string, unknown>) => {
     const crew = await crews.get(lead.crewLeadOf!);
@@ -114,6 +115,7 @@ export function leadTools(lead: Task): McpTool[] {
     { ...LEAD_TOOLS.actGit, inputSchema: GIT_ACT_ARGS, call: inProject((args, crew) => gitAct(args, crew, { who: lead, speaker: lead })) },
     { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead)) },
     { ...LEAD_TOOLS.searchChat, inputSchema: SEARCH_CHAT_ARGS, call: inProject((args) => searchChat(args, lead)) },
+    ...(await leadBrowserTools(lead)),
   ];
 }
 
@@ -124,7 +126,7 @@ export async function handleLeadMcp(body: unknown, ctx: { leadTaskId: string }):
   return handleMcp(body, {
     name: LEAD_MCP_SERVER_NAME,
     instructions: LEAD_MCP_INSTRUCTIONS,
-    tools: lead?.crewLeadOf ? leadTools(lead) : [],
+    tools: lead?.crewLeadOf ? await leadTools(lead) : [],
     failureText: "the request could not be completed; try again",
   });
 }

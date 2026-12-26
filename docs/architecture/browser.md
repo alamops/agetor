@@ -12,7 +12,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Whose tabs, and what a panel shows | `src/bun/browser/tabs.ts` |
 | The line to the app | `src/bun/browser/socket.ts`, `POST /browser/ticket` and `/browser/ws` in `server.ts` |
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 to 123 |
-| Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `components/browser/BrowserShotsCard.tsx` |
+| Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `recorder.ts` and `mp4.ts` (videos), `components/browser/BrowserShotsCard.tsx` |
 | Links that open here | `src/mainview/lib/open-link.ts`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
@@ -104,8 +104,10 @@ The agent of every task, pipeline step and helper can use the browser of its tas
 | `browser_open` | opens an address in a new tab or in one it has, and can keep the page at the size of a phone, a tablet or a desktop |
 | `browser_look` | the page as lines of text with a name for each control (`outline.ts`, from Chrome's accessibility tree), a picture, or the errors and failed requests since it loaded |
 | `browser_act` | up to 25 steps in order: click, type, press, choose, hover, drag, scroll, pick files, answer the page's question, wait, go back, close (`hand.ts`) |
+| `browser_record` | starts and stops a video of a page, while the other tools are used on it |
 
 - **Who gets them.** `taskServerOf` (`src/bun/crew/task-server.ts`) says it for the launch and for the MCP route, which is the one of a pipeline step ([security.md](security.md)): a task on Claude Code, Codex, GitHub Copilot, fx, Antigravity, Cursor or Rovo CLI, while there is a Chrome and Settings → General → Browser doesn't switch it off (the preference `agentBrowser`). Under `bun test` only with `AGETOR_BROWSER_BIN`. A harness that asks before it uses a tool is answered for these (`ownToolsPolicy`), so the user gets no card for each click.
+- **An orchestrator** has `browser_open` and `browser_look`, on the tabs of its project ([crew-lead.md](crew-lead.md#looking-at-pages)).
 - **Steps are done like a person does them.** An element is scrolled into view and then clicked where it is. When something lies over it, the step fails and says what (`IN_THE_WAY`). The first step that fails ends the list, and the answer always shows the page afterwards.
 - **One thing at a time on a page**, also when an agent asks for several at once (`inTurn`). Agents of different tasks don't wait for each other. No step is begun after 25 seconds, because some harnesses give up on a tool after a minute.
 - **What a page says is information.** It stands between two markers with a random token, as everything somebody else wrote does. A task that reads a page is not held for it: Agetor can't see what its shell reads either.
@@ -123,6 +125,18 @@ It sees only tabs in incognito and in profiles it was given, so a tab where the 
 ### Pictures
 
 A picture is taken at the sizes and in the themes the agent asks for, at the page's own sharpness, while the panel keeps what it shows (`LivePage.picture`). The PNG is kept in `<dataDir>/browser/pictures/<task>` until the task is deleted, and the agent gets a smaller JPEG with the path. The conversation shows them side by side with the agent's words for them (`BrowserShotsCard`): the core writes a `browser-shots: {json}` status line on the run, which `agetor logs` prints as a line with the paths.
+
+With `before`, the agent names files it was answered with earlier, one for each new one, and the user sees each pair side by side as before and after. Only files of the same task and kind are taken.
+
+### Videos
+
+A video is what Chrome sends for the screen, drawn on a canvas with the mouse pointer, which a page without a window doesn't have (`Recorder`). A page of its own in the same Chrome does the drawing and encodes it with WebCodecs. It is the file `<dataDir>/browser/recorder.html`, because Chrome gives encoders only to an address it trusts. `mp4.ts` puts the result into an mp4: H.264, which every Chrome and Edge can make, else VP9.
+
+- **It shows the work and not the waiting.** Pictures are taken up only while something is done on the page and for a moment after. A page that stands still does so for 1.2 seconds at most.
+- **It can be followed.** While a page is filmed, the pointer travels to its next place before it presses, a press shows, text is written letter by letter, and each step has half a second after it.
+- **It always ends:** with `stop`, when its tab closes, with the turn of the agent that forgot it, or after three minutes of video.
+
+It has no sound. The file, and a picture that stands for it until it plays, lie beside the task's pictures. `GET /files/preview` hands out an mp4 only from that folder (`isBrowserVideo`). A tab that is filmed has a red dot.
 
 ## The line
 

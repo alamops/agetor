@@ -6,7 +6,8 @@
  * in-process database for the messages.
  */
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
@@ -28,6 +29,8 @@ const qm = await import("./queued-inputs.ts");
 const turn = await import("./oneshot-turn.ts");
 const { OneshotHostLostError } = await import("./oneshot-host.ts");
 const { HostLaunchRefusedError } = await import("./host/launcher.ts");
+const { hostPaths } = await import("./host/paths.ts");
+const { STARTING_GRACE_MS } = await import("./host/registry.ts");
 const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 type RunEventStream = import("../shared/types.ts").RunEventStream;
 
@@ -244,6 +247,27 @@ describe("superviseOneshot", () => {
     } finally {
       rpc.call = realCall as typeof rpc.call;
     }
+  });
+
+  test("the files of a host ended by force, which has no `.json` left to be found by, go once they are old enough not to be a host that starts", async () => {
+    const { run } = await sendingMessage();
+    const id = randomBytes(6).toString("hex");
+    const first = fakeHandle(id);
+    // The clean-up looks in the app's own folder, which the first file of a `bun test` process chose.
+    const { dataDir } = await import("./db-path.ts");
+    const { log } = hostPaths(dataDir, id);
+    mkdirSync(path.dirname(log), { recursive: true });
+    writeFileSync(log, "", { mode: 0o600 });
+    const written = (Date.now() - STARTING_GRACE_MS + 1500) / 1000;
+    utimesSync(log, written, written);
+    const agent = turn.superviseOneshot({ kind: "codex", dataDir, taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk });
+    first.resolve(1);
+    await agent.done;
+    dbm.db.query("UPDATE runs SET status = 'cancelled', ended_at = ? WHERE id = ?").run(Date.now(), run.id);
+    await Bun.sleep(500);
+    expect(existsSync(log)).toBe(true);
+    for (let i = 0; i < 80 && existsSync(log); i++) await Bun.sleep(50);
+    expect(existsSync(log)).toBe(false);
   });
 
   test("a Stop that comes while the first host is lost starts nothing", async () => {

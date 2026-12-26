@@ -51,6 +51,9 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
 });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** A phone that is refused hears nothing, and gives up after its own 4 s (`timeoutMs` below). A test that waits for that needs more than Bun's 5 s. */
+const REFUSED_MS = 15_000;
+
 async function until(cond: () => boolean, ms = 5000): Promise<void> {
   const end = Date.now() + ms;
   while (!cond()) {
@@ -244,7 +247,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(r.events.some((e) => e.type === "remote_action" && e.action === "device-revoked")).toBe(true);
     // and it cannot come back
     await expect(r.connect(dev)).rejects.toThrow();
-  });
+  }, REFUSED_MS);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("with two devices, revoking one leaves the other's session and the link", async () => {
     const r = await rig();
@@ -275,7 +278,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     await until(() => g.status().activeSessions === 1, 2000);
     expect((await b.phone.request("GET", "/tasks")).status).toBe(200);
     await expect(r.connect(a)).rejects.toThrow();
-  });
+  }, REFUSED_MS);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("R5-S1: an older pass over the trusted set that resolves late never closes the mailbox of a phone a newer pass just opened", async () => {
     const r = await rig();

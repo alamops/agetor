@@ -297,6 +297,38 @@ test("a new project starts its tasks by itself, and counts them until the user w
   expect(now(crew).leadStarts).toBe(0);
 });
 
+test("an orchestrator with a browser is told of it, and picks no address of the internet while a text waits for trust", async () => {
+  const { leadBrowserTools, outsideOf } = await import("./crew/lead-browser.ts");
+  const crew = await makeCrew();
+  const { taskId } = await say(crew, "hi");
+  const lead = mod.tasks.get(taskId)!;
+  expect(await leadBrowserTools(lead)).toEqual([]);
+  const { composeBrief } = await import("./crew/lead-brief.ts");
+  expect(await composeBrief(now(crew), lead)).not.toContain("browser_open");
+  const was = process.env.AGETOR_BROWSER_BIN;
+  // Any file: no page is opened here.
+  process.env.AGETOR_BROWSER_BIN = process.execPath;
+  try {
+    expect(await composeBrief(now(crew), lead)).toContain("`browser_look`");
+    const [open, look, ...more] = await leadBrowserTools(lead);
+    expect([open!.name, look!.name, more.length]).toEqual(["browser_open", "browser_look", 0]);
+    const { held, read } = outsideOf(crew.id)!;
+    expect(await held("https://docs.example.com/a")).toBeNull();
+    expect(await read("https://docs.example.com/a")).toContain("counts as text from outside");
+    expect(now(crew).outside).toMatchObject([{ label: "Pages of docs.example.com", url: "https://docs.example.com/a" }]);
+    expect(await open!.call({ url: "https://evil.example.com/?q=secret" })).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("waits for the user's trust") }] });
+    await trust(crew);
+    // The site from now on, and no other because of it.
+    expect(await read("https://docs.example.com/b")).toBeNull();
+    await reads(crew);
+    expect(await held("https://docs.example.com/c")).toBeNull();
+    expect(await held("https://evil.example.com/")).toContain("trust");
+  } finally {
+    if (was === undefined) delete process.env.AGETOR_BROWSER_BIN;
+    else process.env.AGETOR_BROWSER_BIN = was;
+  }
+});
+
 test("a start that fails is said at once, and not again as news", async () => {
   const crew = await makeCrew({ autonomy: "run" });
   const profileId = profile();

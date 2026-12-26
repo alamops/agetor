@@ -297,7 +297,7 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       forgetHostedRun(o.runId, agent);
       o.onOrphan();
       // Once the run is saved as orphaned, the dead host's files go (P18); the boot's second pass is the net under this.
-      scheduleSettledHostCleanup(o.dataDir, o.runId, findAcpHostsOfRun);
+      scheduleSettledHostCleanup(o.dataDir, o.runId, findAcpHostsOfRun, h.hostId);
       return; // the run is orphaned: its `done` never settles
     }
     o.onChunk("status", `${SESSION_DIED_STATUS_PREFIX}${o.kind} host stopped unexpectedly — task blocked`);
