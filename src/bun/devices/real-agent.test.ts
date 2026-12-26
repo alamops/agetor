@@ -104,6 +104,8 @@ test.skipIf(!device)("an agent installs an app, uses it, and shows pictures and 
   const rest = await act([{ do: "home" }, { do: "restart" }, { do: "turn" }, { do: "tap", on: "Pay $54.00" }, { do: "turn" }, { do: "swipe", at: [50, 80], to: [50, 40] }, { do: "tap", at: [50, 50] }, { do: "set", size: "large" }, { do: "scroll", to: "down" }]);
   expect(rest).not.toContain("failed");
   expect(rest).toContain(". scroll to down: done");
+  // The framework of the next test gives an app two seconds to leave the screen. A device nobody uses any more ends after a minute.
+  await rested();
   expect(await use("act", { steps: [{ do: "close" }] })).toContain("close: done");
 }, 1_500_000);
 
@@ -132,8 +134,6 @@ test("pays it back", async ({ app, screen }) => {
 `);
   for (const command of [["git", "init", "-q"], [process.execPath, "install"]]) expect(Bun.spawnSync(command, { cwd: dir, stdout: "inherit", stderr: "inherit" }).exitCode).toBe(0);
   const { runningTests, startTests, testsOf } = await import("../browser/test-run.ts");
-  // The framework gives an app two seconds to leave the screen once it is closed.
-  await rested();
   const { over } = await startTests(of, { config: "e2e.config.ts", only: null });
   const watch = setInterval(() => console.log(runningTests(of.id)?.run), 20_000);
   await over;
