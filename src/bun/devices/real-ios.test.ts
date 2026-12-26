@@ -125,6 +125,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("its home screen", async () => !(await on(/^General$/)));
   say("home works");
 
+  /** What the page told. Each on its way by itself, so not always in order. */
   const did: string[] = [];
   const site = Bun.serve({
     port: 0,
@@ -147,7 +148,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   tap(await until("its field", () => on(/^Words$/)));
   await Bun.sleep(3000);
   screen.input({ t: "text", text: "Wall-1" });
-  await until("what was typed", () => did.at(-1) === "typed Wall-1");
+  await until("what was typed", () => did.includes("typed Wall-1"));
   // TRIAL
   const { runTool } = await import("./simctl.ts");
   const tell = async (what: string, args: string[], input?: string) => say("DBG", what, JSON.stringify(await runTool(["/usr/bin/xcrun", ...args], input).catch((e: Error) => `ERR ${e.message}`)));
@@ -161,25 +162,25 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await tell("devicectl paste", board("paste"));
   let missed = "";
   screen.input({ t: "text", text: " é日" });
-  await until("what can't be typed", () => did.at(-1) === "typed Wall-1 é日", 40_000).catch(async (e: Error) => {
+  await until("what can't be typed", () => did.includes("typed Wall-1 é日"), 40_000).catch(async (e: Error) => {
     missed = e.message;
     say("DBG typed until now", did.slice(-3));
     await tell("holds", ["simctl", "pbpaste", udid]);
     for (const m of [4, 2]) {
       key({ key: "v", modifiers: m });
       await Bun.sleep(6000);
-      say("DBG after another paste", m, did.at(-1), (await said().catch(String)).slice(0, 1500));
+      say("DBG after another paste", m, did, (await said().catch(String)).slice(0, 1500));
     }
     const at = (await on(/^Words$/))!;
     screen.input({ t: "mouse", type: "down", ...at, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
     await Bun.sleep(1500);
     screen.input({ t: "mouse", type: "up", ...at, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
     await Bun.sleep(4000);
-    say("DBG after a long press", did.at(-1), (await said().catch(String)).slice(0, 1500));
+    say("DBG after a long press", did, (await said().catch(String)).slice(0, 1500));
     const paste = await on(/^Paste$/);
     if (paste) tap(paste);
     await Bun.sleep(4000);
-    say("DBG after its Paste", did.at(-1), (await said().catch(String)).slice(0, 1500));
+    say("DBG after its Paste", did, (await said().catch(String)).slice(0, 1500));
   });
   key({ key: "a", modifiers: 4 });
   await Bun.sleep(1000);
