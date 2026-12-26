@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Crew, CrewAction, CrewActionInput, CrewAgent, CrewFolder, CrewNote, CrewOutside, CrewPipeline } from "../../shared/crew.ts";
+import { EARLIER_TASKS_ID, type Crew, type CrewAction, type CrewActionInput, type CrewAgent, type CrewFolder, type CrewNote, type CrewOutside, type CrewPipeline } from "../../shared/crew.ts";
 import { type GitAuthor, readGitPermissions } from "../../shared/crew-git.ts";
 import type { HeardEvent } from "./ops/crew-follow-ops.ts";
 import type { AskQuestion } from "../interactions.ts";
@@ -132,9 +132,9 @@ export function makeCrews(conn: Database) {
     archivedAt: r.archived_at,
   });
   return {
-    /** By name. Archived ones come along: the caller decides what to show. */
+    /** By name, Earlier tasks last. Archived ones come along: the caller decides what to show. */
     list(): Crew[] {
-      return conn.query<CrewRow, []>(`SELECT * FROM crews ORDER BY name_key, id`).all().map(toCrew);
+      return conn.query<CrewRow, [string]>(`SELECT * FROM crews ORDER BY id = ?, name_key, id`).all(EARLIER_TASKS_ID).map(toCrew);
     },
     get(id: string): Crew | null {
       const row = conn.query<CrewRow, [string]>(`SELECT * FROM crews WHERE id = ?`).get(id);

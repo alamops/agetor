@@ -15,7 +15,7 @@ import { isImeKey } from "@/lib/ime-key";
 import { CHAT_BESIDE_BROWSER, readChatWidth, writeChatWidth } from "@/lib/panel-width";
 import { cn } from "@/lib/utils";
 import type { BrowserOwner } from "../../../shared/browser.ts";
-import { CREW_LIMITS, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
 import { TaskHolds } from "./LeadHolds";
@@ -110,7 +110,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
           {error && <Notice tone="danger" data-testid="project-save-error">Not saved: {error}</Notice>}
           {tab === "setup" && (
             <>
-              <ProjectFields idPrefix="project" value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
+              <ProjectFields idPrefix="project" fixedName={crew.id === EARLIER_TASKS_ID} value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
               <ProjectNotes crew={crew} />
             </>
           )}
@@ -314,9 +314,11 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
             <Button size="sm" variant="outline" onClick={() => onChange({ archived: false })}>Restore</Button>
           </Action>
         )}
-        <Action title="Delete project" detail={`Its tasks stay, under ${EARLIER_TASKS_NAME}.`}>
-          <Button size="sm" variant="outline" className="text-danger hover:text-danger" onClick={() => void remove()}>Delete</Button>
-        </Action>
+        {crew.id !== EARLIER_TASKS_ID && (
+          <Action title="Delete project" detail={`Its tasks stay, under ${EARLIER_TASKS_NAME}.`}>
+            <Button size="sm" variant="outline" className="text-danger hover:text-danger" onClick={() => void remove()}>Delete</Button>
+          </Action>
+        )}
       </div>
     </div>
   );

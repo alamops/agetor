@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import { test as base } from "@playwright/test";
 import { describeLeaks, sweepHostsUnder, type SweepResult } from "../src/test-host-sweep.ts";
 import { E2E_BASE_URL, E2E_VITE_PORT, assertBrowserSafePort, e2eIntEnv } from "../playwright.config";
+import { NEW_PROJECT_LEAD_PREF } from "../src/shared/crew.ts";
 import { DICTATION_MODELS } from "../src/shared/dictation.ts";
 import { type StubExtSeed, editJson, editSeed } from "../src/bun/fixtures/claude/ext-state.ts";
 
@@ -705,6 +706,17 @@ async function waitForBoot(apiBase: string, token: string): Promise<void> {
   if (!res.ok) throw new Error(`headless backend at ${apiBase} never finished booting (GET /preferences -> ${res.status})`);
 }
 
+/** Projects start on their board here, without an orchestrator: most specs make a task without a project and look for its
+ *  card on the board of Earlier tasks. A spec about an orchestrator says `leadOff: false`, or sets this to "on". */
+async function keepTheBoard(apiBase: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBase}/preferences/${NEW_PROJECT_LEAD_PREF}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ value: "off" }),
+  });
+  if (!res.ok) throw new Error(`could not set ${NEW_PROJECT_LEAD_PREF} at ${apiBase}: ${res.status}`);
+}
+
 /** SIGTERM, wait up to TEARDOWN_GRACE_MS for a clean exit, SIGKILL fallback.
  *  Resolves once the process has exited (or we've waited as long as we're
  *  willing to), so the caller can `rm -rf` the data dir right after without
@@ -990,6 +1002,7 @@ async function provisionBackend(
   // Boxed in an object so TS doesn't narrow the read below back to `null` across the intervening `await use(backend)`.
   const deathReport: { info: { code: number | null; signal: NodeJS.Signals | null } | null } = { info: null };
 
+  let prepared = false;
   async function startCore(): Promise<void> {
     if (child && child.exitCode === null && child.signalCode === null) {
       throw new Error(`the core of ${logLabel} is already running (pid ${child.pid}): stop() it first`);
@@ -1037,6 +1050,8 @@ async function provisionBackend(
       );
     }
     await Promise.race([waitForBoot(apiBase, apiToken), spawnError]);
+    if (!prepared) await keepTheBoard(apiBase, apiToken);
+    prepared = true;
   }
 
   /** SIGTERM (default: with a SIGKILL fallback after the grace) or exactly `signal`; resolves once the core is gone. */

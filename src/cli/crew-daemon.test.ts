@@ -11,7 +11,7 @@ import path from "node:path";
 import type { AgetorClient } from "./api-client.ts";
 import type { Flags } from "./context.ts";
 import { rmTestDataDir } from "../bun/test-data-dir.ts";
-import type { Crew } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, type Crew } from "../shared/crew.ts";
 import type { Task } from "../shared/types.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cli-crew-"));
@@ -84,7 +84,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
-  for (const crew of await client.listCrews()) await client.deleteCrew(crew.id);
+  for (const crew of await client.listCrews()) if (crew.id !== EARLIER_TASKS_ID) await client.deleteCrew(crew.id);
   for (const task of await client.listTasks()) await client.deleteTask(task.id).catch(() => {});
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
@@ -95,7 +95,9 @@ beforeEach(async () => {
   notes = [];
   json = [];
   if (AGETOR_WINDOWS_SKIP) return;
-  for (const crew of await client.listCrews()) await client.deleteCrew(crew.id);
+  for (const crew of await client.listCrews()) if (crew.id !== EARLIER_TASKS_ID) await client.deleteCrew(crew.id);
+  // Nobody can delete it, so it goes by hand.
+  (await import("../bun/db.ts")).db.run(`DELETE FROM crews WHERE id = ?`, [EARLIER_TASKS_ID]);
   for (const dir of [api, web]) await client.addProject(dir);
 });
 
@@ -168,7 +170,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a new task goes to its project", async () => {
   // The only project that has the folder, and the project's branch.
   const found = await addTask("--workdir", api);
   expect(found).toMatchObject({ crewId: shop.id, baseBranch: "develop" });
-  expect((await addTask("--workdir", api, "--no-project")).crewId).toBeNull();
+  expect((await addTask("--workdir", api, "--no-project")).crewId).toBe(EARLIER_TASKS_ID);
   expect((await addTask("--repo", api, "--repo", web, "--project", "shop")).repositories?.map((r) => r.path)).toEqual([api, web]);
 
   // No folder named, and the command doesn't run in one of them.
@@ -177,9 +179,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a new task goes to its project", async () => {
   expect((await addTask("--project", "shop")).workdir).toBe(api);
   await expect(addTask("--project", "shop", "--workdir", web)).rejects.toThrow(web);
 
-  // Two projects have it: the task has none rather than a guess.
+  // Two projects have it: Earlier tasks rather than a guess.
   await cmdProjects(["add", "Other", "--folder", api], flags());
-  expect((await addTask("--workdir", api)).crewId).toBeNull();
+  expect((await addTask("--workdir", api)).crewId).toBe(EARLIER_TASKS_ID);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a start over the limit says it waits, and cancel leaves the line", async () => {

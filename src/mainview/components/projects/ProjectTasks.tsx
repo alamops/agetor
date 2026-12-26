@@ -24,8 +24,8 @@ import { StopAll } from "./StopAll";
 import { PanelEdgeToggle } from "./PanelEdgeToggle";
 
 interface Props extends TaskCardWiring {
-  /** The open project; null for the tasks without one, undefined until the
-   *  projects are read. */
+  /** The open project; null while there is none, undefined until the projects
+   *  are read. */
   crewId: string | null | undefined;
   /** A board in the middle has the tasks: the panel is there only for New task. */
   board: boolean;

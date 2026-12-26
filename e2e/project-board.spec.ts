@@ -28,7 +28,7 @@ async function project(backend: E2EBackend, name: string, more: object = {}): Pr
   const dir = path.join(backend.dataDir, "e2e-folders", name.toLowerCase());
   mkdirSync(dir, { recursive: true });
   await call(backend, "POST", "/projects", { path: dir, name });
-  return { crew: await call<Crew>(backend, "POST", "/crews", { name, folders: [{ path: dir }], ...more }), dir };
+  return { crew: await call<Crew>(backend, "POST", "/crews", { leadOff: false, name, folders: [{ path: dir }], ...more }), dir };
 }
 
 const task = (backend: E2EBackend, title: string, workdir: string, crewId?: string) =>
@@ -118,7 +118,8 @@ test.describe("A project's board", () => {
     await expect(board(page).getByRole("heading", { level: 2 })).toHaveText(["Review"]);
   });
 
-  test("Settings say what a new project starts with, and tasks without a project have a board", async ({ page, freshBackend }) => {
+  test("Settings say what a new project starts with, and Earlier tasks goes by it too", async ({ page, freshBackend }) => {
+    await call(freshBackend, "PUT", "/preferences/newProjectOrchestrator", { value: "on" });
     await gotoApp(page, freshBackend.bootBase);
     await page.getByRole("button", { name: "Settings", exact: true }).click();
     const standard = page.getByTestId("new-project-orchestrator");

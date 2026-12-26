@@ -366,7 +366,7 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
-import { NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit } from "../shared/crew.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
@@ -6418,10 +6418,15 @@ export function startApiServer(
           return crewWriteResponse(req, result, 200);
         }),
         DELETE: authed(async (req) => {
+          if (req.params.id === EARLIER_TASKS_ID) {
+            return json({ error: `"${EARLIER_TASKS_NAME}" can't be deleted, because the tasks without a project are in it. You can archive it.`, code: "busy" }, { status: 409, headers: corsHeaders(req) });
+          }
           // Ending the orchestrator's session can take longer than the idle timeout.
           server.timeout(req, 0);
           await deleteLead(req.params.id);
           const removed = await op("crew.delete", [req.params.id]);
+          // Its tasks went there.
+          if (removed) void announceCrew(EARLIER_TASKS_ID);
           if (removed) await closeBrowserOf({ kind: "crew", id: req.params.id }, { forget: true });
           if (removed) void announceCrew(req.params.id);
           return removed

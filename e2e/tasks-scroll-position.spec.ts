@@ -35,8 +35,8 @@ test("the Tasks panel keeps its place across the Pipelines page, the editor and 
     return (await res.json()) as { id: string };
   };
   await post("/projects", { path: tmpdir(), name: "tmp" });
-  await post("/crews", { name: "Storefront" });
-  const catalogue = await post("/crews", { name: "Catalogue", folders: [{ path: tmpdir() }] });
+  await post("/crews", { leadOff: false, name: "Storefront" });
+  const catalogue = await post("/crews", { leadOff: false, name: "Catalogue", folders: [{ path: tmpdir() }] });
   await createPlainTasksRest(backend, 12, "Plain", catalogue.id);
 
   await gotoApp(page, backend.bootBase);

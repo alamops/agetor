@@ -40,7 +40,7 @@ test("steps put together for a task stand under its card and can be kept as a pi
   git("commit", "-q", "-m", "first");
   await call(freshBackend, "POST", "/projects", { path: dir, name: "storefront" });
   const [looker, builder] = [await agent(freshBackend, "Investigator"), await agent(freshBackend, "Builder")];
-  const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: dir }], agents: [{ profileId: looker.id }, { profileId: builder.id }] });
+  const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: dir }], agents: [{ profileId: looker.id }, { profileId: builder.id }] });
   await gotoApp(page, freshBackend.bootBase);
   const project = page.getByRole("tablist", { name: "Project" });
 

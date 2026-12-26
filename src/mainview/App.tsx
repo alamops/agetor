@@ -42,7 +42,7 @@ import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
 import { crewActivity, crewToOpen, readLastProject, refreshCrews, useCrews, writeLastProject } from "@/lib/crews";
-import { EarlierTasks } from "@/components/projects/EarlierTasks";
+import { NoProjects } from "@/components/projects/NoProjects";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
 import type { TaskCardWiring } from "@/components/projects/ChatTaskCard";
 import { ProjectBoard } from "@/components/projects/ProjectBoard";
@@ -215,9 +215,8 @@ const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
 };
 
 /** The project screen: where the tasks are, and where leaving any other page
- *  returns to. Without a `crewId` it is the first project; null is the view of
- *  the tasks without a project. */
-type HomeView = { kind: "project"; crewId?: string | null };
+ *  returns to. Without a `crewId` it is the first project. */
+type HomeView = { kind: "project"; crewId?: string };
 
 /**
  * Full-page view state (D5, `docs/plans/pipelines.md`) — the first true
@@ -2160,7 +2159,7 @@ function AppInner() {
   const openCrew = crewToOpen(crews, home.crewId);
   const activity = useMemo(() => crewActivity(tasks, shownLead), [tasks, shownLead]);
   const openLead = useMemo(() => tasks.find((t) => openCrew !== null && t.crewLeadOf === openCrew.id) ?? null, [tasks, openCrew]);
-  const openProject = useCallback((crewId: string | null) => navigate({ kind: "project", crewId }), [navigate]);
+  const openProject = useCallback((crewId: string) => navigate({ kind: "project", crewId }), [navigate]);
   const openPipelinesPage = useCallback(() => {
     navigate({ kind: "pipelines", pipelineId: null, editing: false });
   }, [navigate]);
@@ -3014,25 +3013,23 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     />
   );
 
-  const board = (
+  const board = openCrew && (
     <ProjectBoard
-      crewId={openCrew?.id ?? null}
+      crewId={openCrew.id}
       tasks={nonStepTasks}
       visibleTasks={visibleTasks}
       statusFilter={statusFilter}
       filtersActive={filtersActive}
       renderFilters={renderFilters}
       onMove={moveTask}
-      onNewTask={openCrew?.archivedAt != null ? null : openNewTask}
+      onNewTask={openCrew.archivedAt !== null ? null : openNewTask}
       hints={onboardingVisibility.showChecklist}
       {...taskCards}
     />
   );
   // The guide takes the middle of the screen until there is a task or a project.
   const fullGuide = onboardingVisibility.showChecklist && tasks.length === 0 && crewsLoaded && !openCrew;
-  const firstUse = crews.length === 0 && nonStepTasks.length === 0;
-  // The tasks without a project have nobody to talk to, so they always have the board.
-  const boardShown = view.kind === "project" && crewsLoaded && (openCrew ? openCrew.leadOff : !fullGuide && !firstUse);
+  const boardShown = view.kind === "project" && openCrew?.leadOff === true;
   boardShownRef.current = boardShown;
   const onboardingGuide = (compact: boolean) => (
     <OnboardingChecklist
@@ -3085,7 +3082,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
       <div className="flex min-h-0 flex-1">
         <ProjectSidebar
           crews={crews}
-          selectedId={crewsLoaded ? openCrew?.id ?? null : undefined}
+          selectedId={openCrew?.id}
           activity={activity}
           harnesses={harnesses}
           onSelect={openProject}
@@ -3149,7 +3146,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       <div className="flex h-fit max-h-full w-full max-w-4xl overscroll-contain">{onboardingGuide(false)}</div>
                     </div>
                   ) : crewsLoaded ? (
-                    <EarlierTasks board={firstUse ? null : board} onNew={() => setNewProjectOpen(true)} />
+                    <NoProjects onNew={() => setNewProjectOpen(true)} />
                   ) : (
                     <div className="min-w-0 flex-1 p-5">
                       {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}

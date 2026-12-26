@@ -14,8 +14,10 @@ import type { CrewHold } from "./types.ts";
 export const CREW_LIMITS = {
   name: 80,
   instructions: 20_000,
-  /** Folders, skills, pipelines and Agents: each list on its own. */
+  /** Skills, pipelines and Agents: each list on its own. */
   list: 50,
+  /** More than of the others: "Earlier tasks" selects every folder that a task of 1.x used. */
+  folders: 200,
   purpose: 2_000,
   path: 4_096,
   base: 250,
@@ -27,9 +29,10 @@ export const CREW_LIMITS = {
   notesTotal: 20_000,
 } as const;
 
-/** The name of the project that will hold every 1.x task after the upgrade to
- *  2.0, and until then of the view of tasks without a project. No other
- *  project may take it. */
+/** The project of the tasks that name none: every task of 1.x after the upgrade
+ *  (crews.md, "Earlier tasks"). It is made when the first one needs it, keeps
+ *  its name, and no other project may take that. */
+export const EARLIER_TASKS_ID = "earlier-tasks";
 export const EARLIER_TASKS_NAME = "Earlier tasks";
 
 export interface CrewFolder {
@@ -302,7 +305,7 @@ function parseName(value: unknown): Parsed<string> {
   if (!text.value) return { error: "name required" };
   if (CONTROL_CHAR_RE.test(text.value)) return { error: "name must not contain control characters" };
   if (crewNameKey(text.value) === crewNameKey(EARLIER_TASKS_NAME)) {
-    return { error: `"${EARLIER_TASKS_NAME}" is kept for the tasks without a project` };
+    return { error: `"${EARLIER_TASKS_NAME}" is the project of the tasks that name none` };
   }
   return text;
 }
@@ -317,9 +320,9 @@ function parsePurpose(value: unknown, what: string): Parsed<string | null> {
 
 /** One list of a body. An entry named twice is refused, not merged: the two
  *  could carry different texts, and picking one would drop the other unseen. */
-function parseList<T>(value: unknown, what: string, one: (entry: unknown) => Parsed<T>, keyOf: (entry: T) => string): Parsed<T[]> {
+function parseList<T>(value: unknown, what: string, one: (entry: unknown) => Parsed<T>, keyOf: (entry: T) => string, max: number = CREW_LIMITS.list): Parsed<T[]> {
   if (!Array.isArray(value)) return { error: `${what} must be a list` };
-  if (value.length > CREW_LIMITS.list) return { error: `a project can have at most ${CREW_LIMITS.list} ${what}` };
+  if (value.length > max) return { error: `a project can have at most ${max} ${what}` };
   const out: T[] = [];
   const seen = new Set<string>();
   for (const entry of value) {
@@ -416,7 +419,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
   const error =
     take("name", parseName) ??
     take("instructions", (v) => parseText(v, "instructions", CREW_LIMITS.instructions)) ??
-    take("folders", (v) => parseList(v, "folders", parseFolder, (f) => f.path)) ??
+    take("folders", (v) => parseList(v, "folders", parseFolder, (f) => f.path, CREW_LIMITS.folders)) ??
     take("skills", (v) => parseList(v, "skills", parseSkill, (s) => s)) ??
     take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
@@ -457,10 +460,10 @@ export function matchCrewRef(crews: Crew[], ref: string): { crew: Crew } | { err
 }
 
 /** The project of a task that named only its folders: the one project that has
- *  them all, or `openId` when that is one of several. Otherwise the task has no
- *  project. */
+ *  them all, or `openId` when that is one of several. Null is Earlier tasks,
+ *  which takes any folder, and is also the answer while that is the open one. */
 export function crewForFolders(crews: readonly Crew[], dirs: readonly string[], openId: string | null = null): Crew | null {
-  if (dirs.length === 0) return null;
-  const matching = crews.filter((crew) => crew.archivedAt === null && dirs.every((dir) => crew.folders.some((f) => f.path === dir)));
+  if (dirs.length === 0 || openId === EARLIER_TASKS_ID) return null;
+  const matching = crews.filter((crew) => crew.archivedAt === null && crew.id !== EARLIER_TASKS_ID && dirs.every((dir) => crew.folders.some((f) => f.path === dir)));
   return matching.length === 1 ? matching[0]! : (matching.find((crew) => crew.id === openId) ?? null);
 }

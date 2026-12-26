@@ -1,7 +1,7 @@
 /**
  * Session memory for the scroll position of each project's board
  * (`docs/plans/board-scroll-position.md`). A board is known by its project's
- * id, null for the tasks without one.
+ * id.
  *
  * `App.tsx` swaps whole pages under `<AnimatePresence mode="wait">`, so going
  * to any pipeline page unmounts the board and its `.kanban-scroll` element

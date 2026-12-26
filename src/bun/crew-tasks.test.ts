@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EARLIER_TASKS_NAME, type Crew } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew } from "../shared/crew.ts";
 import type { Task } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
@@ -170,8 +170,8 @@ test("a task's project can't be patched, and deleting the project keeps the task
   await start(first);
   await start(second);
   await ok(call("DELETE", `/crews/${crew.id}`));
-  expect(row(first)).toMatchObject({ crewId: null, column: "running" });
-  expect(row(second)).toMatchObject({ crewId: null, crewQueuedAt: null, column: "ready" });
+  expect(row(first)).toMatchObject({ crewId: EARLIER_TASKS_ID, column: "running" });
+  expect(row(second)).toMatchObject({ crewId: EARLIER_TASKS_ID, crewQueuedAt: null, column: "ready" });
 });
 
 // ── the queue ───────────────────────────────────────────────────────────────
@@ -288,6 +288,31 @@ test("a project with a running or waiting task isn't archived", async () => {
   await stop(task);
   await until("it stopped", () => row(task).column !== "running");
   expect((await ok<Crew>(call("PATCH", `/crews/${crew.id}`, { archived: true }))).archivedAt).toBeNumber();
+});
+
+test("a task without a project goes to Earlier tasks, from any folder", async () => {
+  const earlier = () => ok<Crew>(call("GET", `/crews/${EARLIER_TASKS_ID}`));
+  expect((await makeTask(null)).crewId).toBe(EARLIER_TASKS_ID);
+  expect(await earlier()).toMatchObject({ name: EARLIER_TASKS_NAME, folders: [{ path: SHOP, base: null }], follow: "off", leadOff: false });
+  // Naming it is the same, and it comes back from Archived.
+  await ok(call("PATCH", `/crews/${EARLIER_TASKS_ID}`, { archived: true }));
+  await makeTask(null, { crewId: EARLIER_TASKS_ID, workdir: OTHER });
+  expect(await earlier()).toMatchObject({ archivedAt: null, folders: [{ path: SHOP }, { path: OTHER }] });
+  // It is there to stay, under its name, after the others.
+  expect((await call("DELETE", `/crews/${EARLIER_TASKS_ID}`)).status).toBe(409);
+  expect((await call("PATCH", `/crews/${EARLIER_TASKS_ID}`, { name: "Mine" })).status).toBe(409);
+  await makeCrew({ name: "Zoo" });
+  expect((await ok<Crew[]>(call("GET", "/crews"))).map((c) => c.name)).toEqual(["Zoo", EARLIER_TASKS_NAME]);
+});
+
+test("Settings says whether it starts with its orchestrator, as for any new project", async () => {
+  mod.preferences.set("newProjectOrchestrator", "off");
+  try {
+    await makeTask(null);
+    expect((await ok<Crew>(call("GET", `/crews/${EARLIER_TASKS_ID}`))).leadOff).toBe(true);
+  } finally {
+    mod.preferences.delete("newProjectOrchestrator");
+  }
 });
 
 test("tasks of another project, or of none, don't take a place", async () => {

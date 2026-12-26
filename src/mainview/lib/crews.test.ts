@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Crew, CrewPatch } from "../../shared/crew.ts";
 import type { AgentProfile, Harness, Pipeline, Task } from "../../shared/types.ts";
-import { agentStops, crewActivity, crewFolderChoices, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
+import { agentStops, crewActivity, crewFolderChoices, crewToOpen, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
 
 const task = (over: Partial<Task>): Task => ({ id: "t", column: "ready", pendingInteractionCount: 0, archivedAt: null, ...over }) as Task;
 const harness = (over: Partial<Harness> = {}): Harness => ({ id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true, ...over }) as Harness;
@@ -26,6 +26,15 @@ describe("the Setup tab's saves", () => {
   });
 });
 
+test("the project to open is the last one, else the first that isn't archived", () => {
+  const list = [{ id: "old", archivedAt: 1 }, { id: "a", archivedAt: null }, { id: "earlier-tasks", archivedAt: null }] as Crew[];
+  expect(crewToOpen(list, "earlier-tasks")?.id).toBe("earlier-tasks");
+  expect(crewToOpen(list, "old")?.id).toBe("old");
+  expect(crewToOpen(list, "gone")?.id).toBe("a");
+  expect(crewToOpen(list, undefined)?.id).toBe("a");
+  expect(crewToOpen([], undefined)).toBeNull();
+});
+
 describe("crewActivity", () => {
   test("counts per project, leaves out steps and archived tasks, and marks what waits for the person", () => {
     const activity = crewActivity([
@@ -33,11 +42,9 @@ describe("crewActivity", () => {
       task({ id: "2", crewId: "c", column: "running", pendingInteractionCount: 1 }),
       task({ id: "3", crewId: "c", column: "running", pipelineParentId: "1" }),
       task({ id: "4", crewId: "d", column: "blocked", archivedAt: 1 }),
-      task({ id: "5", column: "ready" }),
     ]);
     expect(activity.get("c")).toEqual({ running: 2, attention: true, reply: false });
     expect(activity.has("d")).toBe(false);
-    expect(activity.get(null)).toEqual({ running: 0, attention: false, reply: false });
   });
 
   test("an orchestrator is not a running task, but a question of it marks its project", () => {

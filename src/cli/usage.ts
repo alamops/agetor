@@ -44,7 +44,7 @@ export const USAGE: Record<string, string> = {
                         its folders are the ones the task may use, and without
                         --workdir it is the one you are in, or its only one.
                         Left out, it is the only project that has the folders;
-                        --no-project gives it none
+                        --no-project puts it in Earlier tasks
     --type <t>         task | subtask | epic | feature | bug | spike
     --ref <path>       attach a file/folder reference (repeatable)
     --issue <url>      seed title/prompt from a GitHub/GitLab issue + its thread

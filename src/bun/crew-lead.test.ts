@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Crew } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, type Crew } from "../shared/crew.ts";
 import { DEFAULT_EFFORT, DEFAULT_MODEL, type Run, type Task } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
@@ -469,5 +469,5 @@ test("deleting the project takes it and its folder away, and keeps the tasks", a
   await ok(call("DELETE", `/crews/${crew.id}`));
   expect(mod.tasks.get(sent.taskId)).toBeNull();
   expect(existsSync(path.join(dataDir, "crews", crew.id))).toBe(false);
-  expect(mod.tasks.get(task.id)?.crewId).toBeNull();
+  expect(mod.tasks.get(task.id)?.crewId).toBe(EARLIER_TASKS_ID);
 });

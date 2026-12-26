@@ -303,7 +303,7 @@ test("the agent of a task gets the tools of its project, and a step acts for the
   expect((await taskServerOf(task))!.server).toMatchObject({ name: "project_tools", tools: ["git_read", "git_act"] });
   const step = { ...task, id: "step", crewId: null, pipelineParentId: task.id, pipelineStepId: "s1" };
   expect((await taskServerOf(step))!.git!.who.id).toBe(task.id);
-  for (const none of [null, await make(), lead, { ...step, helperOfTaskId: "step" }]) expect(await taskServerOf(none)).toBeNull();
+  for (const none of [null, lead, { ...step, helperOfTaskId: "step" }]) expect(await taskServerOf(none)).toBeNull();
 
   const { tools } = await taskTools(task.id);
   const read = tools.find((t) => t.name === "git_read")!;

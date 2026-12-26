@@ -25,6 +25,8 @@
 import { Database } from "bun:sqlite";
 import { migrate } from "../migrate.ts";
 import { migrations } from "../migrations/index.ts";
+import { adoptTasksWithoutProject } from "../db-core/earlier-tasks.ts";
+import { copy1xDatabase } from "../db-core/upgrade-copy.ts";
 import { applyConnectionPragmas } from "../db-core/connection.ts";
 import { buildDbModules, type DbModules } from "../db-core/modules.ts";
 import { findOp, runOp } from "../db-core/ops/index.ts";
@@ -90,8 +92,10 @@ export function openWorkerDb(dbPath: string, hooks: OpenWorkerDbHooks = {}): Wor
     // Opening is done; what follows is the migration run, which can take minutes
     // on a large database. The main thread stops its ready timer on this signal.
     hooks.beforeMigrate?.();
+    copy1xDatabase(conn, dbPath);
     const applied = migrate(conn, migrations);
     if (applied.length) console.log(`[agetor] applied migrations: ${applied.join(", ")}`);
+    adoptTasksWithoutProject(conn);
     const modules = buildDbModules(conn);
     const revQuery = conn.query<{ rev: number }, []>(`SELECT rev FROM task_rev_meta WHERE id = 1`);
     return {

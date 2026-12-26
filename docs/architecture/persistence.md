@@ -237,7 +237,7 @@ history should clean up after itself). Model:
 
 `109_purpose.sql` adds `purpose TEXT NOT NULL DEFAULT ''` to `pipelines` and `agent_profiles`: "What it's for" ([crews.md](crews.md)). Additive. An older Agetor ignores the column and keeps its text, because its statements name their columns.
 
-`110_crew_tasks.sql` adds `max_parallel` to `crews`, and `crew_id`, `crew_queued_at` and `crew_start_error` to `tasks`: a task's project and its place in the project's line ([crews.md](crews.md#the-queue)). All three are server-managed: `crew_id` is written at insert, the other two only by the `crew.*` ops, and `crew.delete` clears them together. `crew_id` has no foreign key. The revision triggers cover them like any task column. Additive. An older Agetor ignores them, and starts a waiting task only when it is asked to.
+`110_crew_tasks.sql` adds `max_parallel` to `crews`, and `crew_id`, `crew_queued_at` and `crew_start_error` to `tasks`: a task's project and its place in the project's line ([crews.md](crews.md#the-queue)). All three are server-managed: `crew_id` is written at insert, by `crew.delete` and by the [move at the upgrade](crews.md#earlier-tasks), the other two only by the `crew.*` ops. `crew_id` has no foreign key. The revision triggers cover them like any task column. Additive. An older Agetor ignores them, and starts a waiting task only when it is asked to.
 
 `111_crew_lead.sql` adds `crew_lead_of` to `tasks`, the project this task is the orchestrator of ([crew-lead.md](crew-lead.md)), with a unique index over the rows that have one. Server-managed, written only at insert. Additive. An older Agetor ignores it and shows the orchestrator as an ordinary task.
 
@@ -248,6 +248,14 @@ history should clean up after itself). Model:
 `114_crew_lead_next.sql` adds `crews.lead_next`: the harness, model and effort that lead a project once the turn of its orchestrator that is under way has ended ([crew-lead.md](crew-lead.md#who-leads-it)), as JSON. Server-managed. Additive.
 
 `120_crew_follow.sql` adds what tasks follow on their Git hosts ([crew-lead.md](crew-lead.md#following)): `crews.follow`, `crews.max_rounds`, `tasks.crew_follow_off` and `tasks.crew_bot_rounds` (both server-managed, written only by the ops in `crew-follow-ops.ts`), and the tables `crew_follows` (one row for each pull request or issue of a task, with how it stood at the last look), `crew_heard` (what happened there, once for each key) and `crew_posted` (digests of what the agents posted). The rows go with their task or project. Additive.
+
+### The copy of 1.x
+
+Before the first migration of 2.0 (`108_crews`) runs on a database with work in it, `copy1xDatabase` (`db-core/upgrade-copy.ts`) keeps a copy beside it, `agetor-1.x.sqlite`. Both openers call it, the worker's and `db.ts`. It is written with `VACUUM INTO`, so it is whole whatever the `-wal` file holds, under another name until it is finished, and with mode 0600. An earlier copy is never overwritten: the next one is `agetor-1.x-2.sqlite`. A database without a task, an Agent or a pipeline gets none.
+
+A copy that can't be made (a full disk) is logged and doesn't stop the start. All migrations of 2.0 are additive, so 1.x can still open the upgraded database. It then shows orchestrators as ordinary tasks.
+
+**Going back to 1.x** with the copy: quit Agetor, put the copy in the place of `agetor.sqlite`, delete `agetor.sqlite-wal` and `agetor.sqlite-shm`, and start 1.x. What was done in 2.0 is then only in the database that was replaced.
 
 ## Agent host (migrations 100, 101, 102)
 

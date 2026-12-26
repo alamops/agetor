@@ -3,7 +3,9 @@ import { migrate } from "./migrate.ts";
 import { migrations } from "./migrations/index.ts";
 import { dataDir, pidFilePath, credsFilePath, resolveDbPath } from "./db-path.ts";
 import { applyConnectionPragmas, SHORT_BUSY_TIMEOUT_MS } from "./db-core/connection.ts";
+import { adoptTasksWithoutProject } from "./db-core/earlier-tasks.ts";
 import { buildDbModules } from "./db-core/modules.ts";
+import { copy1xDatabase } from "./db-core/upgrade-copy.ts";
 import type { TaskDecorationDeps } from "./db-core/tasks.ts";
 import { findOp, runOp } from "./db-core/ops/index.ts";
 import { makeQueuedInputsApi } from "./db-core/ops/queued-inputs.ts";
@@ -36,8 +38,10 @@ export { dataDir, pidFilePath, credsFilePath };
 export const db = new Database(resolveDbPath());
 applyConnectionPragmas(db);
 
+copy1xDatabase(db, resolveDbPath());
 const applied = migrate(db, migrations);
 if (applied.length) console.log(`[agetor] applied migrations: ${applied.join(", ")}`);
+adoptTasksWithoutProject(db);
 // This connection is the main thread's (tests, and the AGETOR_DB_MODE=inprocess
 // kill switch, which production honors): outside tests a contended write must
 // fail fast instead of freezing the event loop for the 5 s the worker may wait.

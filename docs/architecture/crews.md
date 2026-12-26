@@ -6,7 +6,8 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 
 | File | What it holds |
 |---|---|
-| `src/shared/crew.ts` | the types, the limits, `parseCrewInput` / `parseCrewPatch`, `matchCrewRef`, `EARLIER_TASKS_NAME` |
+| `src/shared/crew.ts` | the types, the limits, `parseCrewInput` / `parseCrewPatch`, `matchCrewRef`, `EARLIER_TASKS_ID` and its name |
+| `src/bun/db-core/earlier-tasks.ts` | [Earlier tasks](#earlier-tasks): made, given folders, and the move of the tasks |
 | `src/bun/db-core/crews.ts` | the reads |
 | `src/bun/db-core/ops/crew-ops.ts` | `crew.create`, `crew.update`, `crew.delete`, and the line: `crew.enqueue`, `crew.dequeue`, `crew.queueState` |
 | `src/bun/crew/task-folders.ts` | `resolveCrewFolders`: what a new task works on |
@@ -20,7 +21,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 
 | Field | Notes |
 |---|---|
-| `name` | Trimmed, at most 80 characters, unique in any case. "Earlier tasks" is refused: it names the view of tasks without a project, and the project that takes the 1.x tasks at the upgrade |
+| `name` | Trimmed, at most 80 characters, unique in any case. "Earlier tasks" is refused: it is [the project of the tasks that name none](#earlier-tasks) |
 | `instructions` | At most 20,000 characters |
 | `folders` | A saved folder's path, and an optional `base` branch. Null means what the folder has checked out |
 | `skills` | Bare names, normalized as an Agent's skills are |
@@ -41,7 +42,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
 | `pipelines`, `agents` | An id, and an optional `purpose` for this project only. Null means its own text, and empty text is stored as null. A pipeline also has `leadReviews`: the orchestrator decides its human steps in this project ([crew-lead.md](crew-lead.md#reviews)). Only the app may turn it on |
 
-Each list holds at most 50 entries, in the user's order. An entry that is there twice is refused, because the two could carry different texts.
+`folders` holds at most 200 entries and every other list 50, in the user's order. An entry that is there twice is refused, because the two could carry different texts.
 
 ## The rules
 
@@ -50,11 +51,11 @@ Each list holds at most 50 entries, in the user's order. An entry that is there 
 - **A new folder must be a saved one.** The route compares paths as text and never opens them, so it needs no path gate for the command line. A folder that later leaves the saved list stays in the projects that had it, and sending that selection back still works.
 - **Deleting a pipeline or an Agent is never blocked**, and takes it off every project (`ON DELETE CASCADE`).
 - **Archiving** sets `archivedAt` through `PATCH {archived}`. Archiving twice keeps the first date. `GET /crews` returns archived projects too. A project with a running, starting or waiting task can't be archived; an orchestrator at work is stopped.
-- **Deleting a project deletes no task.** The same op clears the project from its tasks, and one that waits leaves the line. Its orchestrator is not one of its tasks: it goes first, with its chat ([crew-lead.md](crew-lead.md#its-life)).
+- **Deleting a project deletes no task.** The same op moves its tasks to [Earlier tasks](#earlier-tasks), and one that waits leaves the line. Its orchestrator is not one of its tasks: it goes first, with its chat ([crew-lead.md](crew-lead.md#its-life)).
 
 ## Tasks
 
-`POST /tasks` takes a `crewId`, and only then: it is not in `ALLOWED_PATCH_FIELDS`. An unknown or archived project is refused. Everything else a task has works as it does without a project.
+`POST /tasks` takes a `crewId`, and only then: it is not in `ALLOWED_PATCH_FIELDS`. An unknown or archived project is refused. Without one the task goes to [Earlier tasks](#earlier-tasks). So every task is in a project, except for orchestrators and the hidden steps and helpers of a pipeline, which have none of their own.
 
 A task works on folders of its project. It names them as any task does (`repositories`, or `workdir`), and each one must be in the project as it is written there. Naming none, or another one, is refused, and the answer lists the project's folders.
 
@@ -63,9 +64,19 @@ A task works on folders of its project. It names them as any task does (`reposit
 
 Three task columns are server-managed, and no write to them goes through the generic update: `crew_id`, `crew_queued_at` (when it got in line) and `crew_start_error` (why its queued start failed).
 
+## Earlier tasks
+
+The project of the tasks that name none (`EARLIER_TASKS_ID`, a fixed id): every task of 1.x after the upgrade, those of a deleted project, and later what `agetor add` or a Git dialog makes where no project fits. It is a row like any other, with two rules of its own: it keeps its name, and it can't be deleted, only archived.
+
+- **It is made when the first task needs it** (`openEarlierTasks`), so a new user without such a task never sees it. A task that comes takes it out of Archived.
+- **The upgrade** is `adoptTasksWithoutProject`. It runs each time the database is opened, after the migrations, and moves every task that has no project in one transaction. So it also finds the tasks that a 1.x made which opened this database again. No task changes otherwise: status, history, branch and worktree stay, and `updated_at` too. Before the first migration of 2.0 a [copy of the 1.x database](persistence.md#the-copy-of-1x) is kept.
+- **Its folders** are all that its tasks use, those of the newest task first. A person may start a task from any folder in it, as in 1.x, and that folder is selected then. Its orchestrator stays within what is selected.
+- **It costs nothing by itself.** Its orchestrator starts when the user writes to it, like every one. `follow` is `off` at the start, because following old pull requests would wake old tasks. The user can turn it on.
+- **As 1.x was:** turn the orchestrator off in its Setup, and [the board](#the-board) takes its place.
+
 ## The queue
 
-A project may limit how many of its tasks run at once. A start over the limit doesn't fail: the task goes to Ready, `crew_queued_at` is stamped, and `POST /tasks/:id/start` answers `{queued: true, position}` with no `runId`. A task without a project, or in a project without a limit, never waits.
+A project may limit how many of its tasks run at once. A start over the limit doesn't fail: the task goes to Ready, `crew_queued_at` is stamped, and `POST /tasks/:id/start` answers `{queued: true, position}` with no `runId`. A task in a project without a limit never waits.
 
 - **What takes a place:** a task with a live run or one that is starting, and a pipeline as one, whatever its number of steps. Helpers and steps are never counted or queued on their own.
 - **The order** is `crew_queued_at`, then the id. Two starts never get the same moment.
@@ -81,22 +92,22 @@ Only a start that a person or a command asked for goes through the queue. A mess
 
 - **`agetor projects`**: `ls [--all]`, `show`, `add <name>`, `edit`, `archive`, `unarchive`, `rm --yes`, and `say`, `chat` and `answer` for its orchestrator ([crew-lead.md](crew-lead.md#the-chat)). A project is named by its name, its id, or the start of its id. `--folder <path[=branch]>`, `--skill`, `--pipeline` and `--profile` add to a list, and the `--no-` form of each takes out. An unknown flag stops the command. `--orchestrator on` or `off` is the switch between the orchestrator and the board. `--autonomy propose` has the user start each task; `run` is refused for a project that has `propose`, because only the app may allow more. There is no flag for the limits, for the same reason. `agetor projects stop <ref>` is [Stop all](crew-lead.md#stop-all).
 - **`agetor folders`** is what `agetor projects` was before v2: the list of saved folders. `agetor projects add <path>` and `branches <path>` still work and say where they moved. `rm <path>` is refused, because it could be read as deleting a project.
-- **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it has no project. `--no-project` says so outright.
+- **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it goes to [Earlier tasks](#earlier-tasks), and `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
 
 ## The screen
 
-It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. Where another doc says "the board", it means the tasks of this screen, in the panel or on [the board](#the-board). `App.tsx` holds it as the view `{kind: "project", crewId}`. A null `crewId` is **Earlier tasks**, the view of the tasks without a project. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one, else on Earlier tasks (`crewToOpen`).
+It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. Where another doc says "the board", it means the tasks of this screen, in the panel or on [the board](#the-board). `App.tsx` holds it as the view `{kind: "project", crewId}`. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one (`crewToOpen`), and Earlier tasks comes after all others. Before there is any project, `NoProjects` or the setup guide stands in the middle.
 
 | Part | Component | What it does |
 |---|---|---|
-| Left | `ProjectSidebar` | The projects by name, Earlier tasks while there is one, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
-| Middle | `ProjectMain`, `EarlierTasks` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), archive, delete |
+| Left | `ProjectSidebar` | The projects by name, [Earlier tasks](#earlier-tasks) last, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote |
+| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board
 
-The board of 1.x (`ProjectBoard`) is the middle of the screen in two cases: a project whose orchestrator is off, in the place of its Conversation tab, and Earlier tasks, which has nobody to talk to. It isn't shown before there is a first project or task.
+The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of a project whose orchestrator is off.
 
 - **Six columns**, one per status, `w-72` each. A status filter leaves only its columns. The filters are one bar above, with the count and **New task** at its end, and Cmd/Ctrl+F goes to its search.
 - **A card is dragged** between columns with the mouse or the keyboard ([task-card.md](task-card.md#keyboard)). `App.tsx`'s `moveTask` moves it at once and asks the server after. A pipeline's task stays where its run has it, except to Done when the run is over.
@@ -109,7 +120,7 @@ The board of 1.x (`ProjectBoard`) is the middle of the screen in two cases: a pr
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out. A pipeline with human steps has a switch that hands them to the orchestrator.
 - **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none. The form closes when the task is sent, and keeps what was in it when it is closed before that.
-- **A task from a Git dialog** (an issue, a pull request) goes to a project that has its folders, the open one first, else to Earlier tasks (`crewForFolders`). An imported session goes to Earlier tasks.
+- **A task from a Git dialog** (an issue, a pull request) goes to a project that has its folders, the open one first, else to Earlier tasks, which `crewForFolders` never names itself: it has every folder. An imported session goes to Earlier tasks.
 - **A waiting task** shows its place in line, and **Stop waiting** in the place of Run, on the card, in its menu and in the task panel. A queued start that failed says so on the card and in the panel.
 - **A task opens** in the run panel over the screen, and a pipeline's task on its run view.
 - **`lib/crews.ts`** keeps the one list of projects. It is read at launch, again every 2 s until that works, when the window gets the focus, and on the global event `crew`, which every write to a project sends.
@@ -131,8 +142,8 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | 400 | A body of the wrong shape, or `unknown-item`: a folder that isn't saved, a pipeline or an Agent that doesn't exist |
 | 403 `desktop-only` | The command line sent a limit, changed `propose` to `run`, or started a [held task](crew-lead.md#what-holds-a-task) |
 | 404 `not-found` | No such project |
-| 409 `name-taken` | Another project has the name |
-| 409 `busy` | Archiving a project with a running, starting or waiting task |
+| 409 `name-taken` | Another project has the name, or it is Earlier tasks, which keeps its own |
+| 409 `busy` | Archiving a project with a running, starting or waiting task, or deleting Earlier tasks |
 | 409 `lead-off` | A message to an orchestrator that is off |
 
 ## Tests
@@ -141,7 +152,8 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 |---|---|
 | `src/shared/crew.test.ts` | the shape of a body |
 | `src/bun/crews-endpoint.test.ts` | the routes |
-| `src/bun/crew-tasks.test.ts` | a task's folders, and the queue |
+| `src/bun/crew-tasks.test.ts` | a task's folders, Earlier tasks, and the queue |
+| `src/bun/upgrade-from-1x.test.ts` | the upgrade: the copy of the 1.x database, and its tasks in Earlier tasks |
 | `src/bun/host/kill-crew-queue.it.test.ts` | the core is killed with one task running and two waiting, and the order holds |
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |

@@ -429,7 +429,7 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
   }
   if (!crew && o.project === undefined) {
     const dirs = input.repositories?.map((r) => r.path) ?? (input.workdir ? [input.workdir] : []);
-    // A core from before v2 has no projects, and then the task has none.
+    // A core from before v2 has no projects, and knows nothing of Earlier tasks either.
     if (dirs.length > 0) {
       const crews = await client.listCrews().catch((e: unknown) => {
         if (e instanceof ApiError && e.status === 404) return [];

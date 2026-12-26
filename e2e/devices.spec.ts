@@ -184,7 +184,7 @@ test.describe("A phone in the app", () => {
   });
 
   test("a project has a device it uses, and one is set, made fresh and counted", async ({ page, freshBackend }) => {
-    const crew = await call<{ id: string; name: string }>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [] });
+    const crew = await call<{ id: string; name: string }>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);
     await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     await page.getByTestId("browser-toggle").click();

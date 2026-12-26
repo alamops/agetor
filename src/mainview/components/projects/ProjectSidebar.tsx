@@ -8,19 +8,17 @@ import { PROJECTS_PANEL_COLLAPSED_KEY, readCollapsed, writeCollapsed } from "@/l
 import { usePipelines } from "@/lib/pipelines";
 import { projectRowLabels } from "@/lib/repo-selection";
 import { cn } from "@/lib/utils";
-import { EARLIER_TASKS_NAME, type Crew } from "../../../shared/crew.ts";
+import { EARLIER_TASKS_ID, type Crew } from "../../../shared/crew.ts";
 import type { Harness } from "../../../shared/types.ts";
 import { PanelEdgeToggle } from "./PanelEdgeToggle";
 
 interface Props {
   /** Every project, by name. */
   crews: Crew[];
-  /** The open one; null is the view of the tasks without a project, undefined
-   *  while the projects are being read. */
-  selectedId: string | null | undefined;
-  activity: ReadonlyMap<string | null, CrewActivity>;
+  selectedId: string | undefined;
+  activity: ReadonlyMap<string, CrewActivity>;
   harnesses: Harness[];
-  onSelect: (id: string | null) => void;
+  onSelect: (id: string) => void;
   onNew: () => void;
 }
 
@@ -32,7 +30,7 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
   const archived = crews.filter((c) => c.archivedAt !== null);
   const [showArchived, setShowArchived] = useState(false);
   const row = (c: Crew) => (
-    <ProjectRow key={c.id} name={c.name} icon={FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} waits={c.actions.length > 0} onClick={() => onSelect(c.id)} />
+    <ProjectRow key={c.id} name={c.name} icon={c.id === EARLIER_TASKS_ID ? History : FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} waits={c.actions.length > 0} onClick={() => onSelect(c.id)} />
   );
   const toggle = () => {
     writeCollapsed(PROJECTS_PANEL_COLLAPSED_KEY, !collapsed);
@@ -59,10 +57,6 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
           <nav aria-label="Projects" className="min-h-0 flex-1 space-y-5 overflow-y-auto px-3 py-3">
             <ul className="space-y-0.5">
               {crews.filter((c) => c.archivedAt === null).map(row)}
-              {/* Only while there is something in it: a new user never sees it. */}
-              {(activity.has(null) || (selectedId === null && crews.length > 0)) && (
-                <ProjectRow name={EARLIER_TASKS_NAME} icon={History} selected={selectedId === null} activity={activity.get(null)} onClick={() => onSelect(null)} />
-              )}
               <li>
                 <button type="button" onClick={onNew} data-testid="new-project" className={cn(ROW, "text-muted-foreground")}>
                   <Plus className="size-4 shrink-0" aria-hidden /> New project
