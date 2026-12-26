@@ -36,7 +36,8 @@ export class AdbShell {
   }
 
   #start(): Open {
-    const proc = coreSpawn([this.adb, "-s", this.serial, "shell"], { stdio: ["pipe", "pipe", "pipe"] });
+    // For adb it is offline for some moments more after its system has started.
+    const proc = coreSpawn([this.adb, "-s", this.serial, "wait-for-device", "shell"], { stdio: ["pipe", "pipe", "pipe"] });
     const stdin = proc.stdin as Bun.FileSink;
     const open: Open = {
       write: (line) => {

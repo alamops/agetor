@@ -10,7 +10,7 @@ on:
       - ".github/workflows/devices.yml"
 
 concurrency:
-  group: devices-${{ github.sha }}
+  group: devices-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -21,11 +21,7 @@ env:
 
 jobs:
   android:
-    name: Android ${{ matrix.who }}
-    strategy:
-      fail-fast: false
-      matrix:
-        who: [1, 2, 3]
+    name: Android
     runs-on: ubuntu-latest
     timeout-minutes: 55
     steps:
@@ -57,10 +53,9 @@ jobs:
       - name: Use it in the panel
         run: |
           unset XDG_CONFIG_HOME
-          WHO=${{ matrix.who }} AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/trial.test.ts --timeout 900000
+          AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/real-android.test.ts --timeout 900000
 
   ios:
-    if: false
     name: iOS
     runs-on: macos-26
     timeout-minutes: 55

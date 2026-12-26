@@ -120,21 +120,24 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   // What is written before a field has the focus goes nowhere.
   tap(await until("a field", () => on(/:id\/open_search_view_edit_text$/)));
   await until("the field to have the focus", async () => /:id\/open_search_view_edit_text"[^>]* focused="true"/.test(await dump()));
-  // By what is copied from it: this screen moves for so long on a slow machine that its parts are not always told.
-  const isWritten = async (what: string) => {
-    screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
+  const key = (name: string, code: number, modifiers = 0) => screen.input({ t: "key", down: true, key: name, code: "", keyCode: code, text: "", modifiers, location: 0, repeat: false });
+  // Told by what is copied from it. On a slow machine this field sometimes empties itself some seconds after the search has started, so it is written again.
+  const writes = async (...parts: string[]) => {
+    key("a", 65, 2);
+    for (const part of parts) {
+      screen.input({ t: "text", text: part });
+      key("End", 35);
+    }
+    key("a", 65, 2);
     const copied = await screen.copy(false);
-    if (copied === what) return true;
+    if (copied === parts.join("")) return true;
     say("copied until now", copied);
     // Another app may have asked for something over it.
     await on(/^$/);
     return false;
   };
-  screen.input({ t: "text", text: "wall" });
-  await until("what was typed", () => isWritten("wall"));
-  screen.input({ t: "key", down: true, key: "End", code: "End", keyCode: 35, text: "", modifiers: 0, location: 0, repeat: false });
-  screen.input({ t: "text", text: "é日" });
-  await until("what can't be typed", () => isWritten("wallé日"));
+  await until("what was typed", () => writes("wall"));
+  await until("what can't be typed", () => writes("wall", "é日"));
   say("typing and copying work");
 
   await shell.run("settings put system accelerometer_rotation 1");
