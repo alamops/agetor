@@ -11,7 +11,8 @@
  * throws.
  */
 import { bundleNameKey, findInvisibleChar, LONE_SURROGATE_RE, stripInvisible } from "./bundle.ts";
-import type { BundleHarnessRef, ParsedBundle } from "./bundle.ts";
+import type { BundleHarnessRef, BundleProject, ParsedBundle } from "./bundle.ts";
+import { CREW_LIMITS, type Crew, EARLIER_TASKS_NAME } from "./crew.ts";
 import { AGENT_PROFILE_LIMITS } from "./agent-profile.ts";
 import { PIPELINE_CONTROL_CHAR_RE } from "./pipeline.ts";
 import { DEFAULT_MODEL, PIPELINE_LIMITS } from "./types.ts";
@@ -41,6 +42,7 @@ export interface BundleLocalState {
   knownKinds: string[];
   agentNames: string[];
   pipelineNames: string[];
+  projectNames: string[];
   profiles: { id: string; name: string }[];
   /** By local harness id; null = can't tell, no warning. */
   knownModels: Record<string, string[] | null>;
@@ -57,8 +59,10 @@ export interface BundleImportOptions {
   agentNames?: Record<string, string>;
   /** Pipeline index (as a string) → explicit target name. */
   pipelineNames?: Record<string, string>;
-  /** CLI `--name`: the file's only Pipeline, or its only Agent when it has
-   *  no Pipelines. */
+  /** Project index (as a string) → explicit target name. */
+  projectNames?: Record<string, string>;
+  /** CLI `--name`: the file's only project; without projects its only
+   *  Pipeline; without either its only Agent. */
   singleName?: string;
   /** Disabled harnesses to enable as part of the import, or "all". */
   enableHarnesses?: string[] | "all";
@@ -127,6 +131,19 @@ export interface PlannedPipeline {
   errors: BundleIssue[];
 }
 
+export interface PlannedProject {
+  index: number;
+  sourceName: string;
+  name: string;
+  renamed: boolean;
+  instructions: string;
+  skills: string[];
+  /** The two lists name them as the import will. */
+  pipelines: (BundleProject["pipelines"][number] & { name: string })[];
+  agents: (BundleProject["agents"][number] & { name: string })[];
+  errors: BundleIssue[];
+}
+
 export interface PlannedHarness {
   id: string;
   kind: AgentKind;
@@ -146,6 +163,8 @@ export interface BundleImportPlan {
   legacy: boolean;
   agents: PlannedAgent[];
   pipelines: PlannedPipeline[];
+  /** Only for a file that has any, so a core before 2.0 sends the same. */
+  projects?: PlannedProject[];
   harnesses: PlannedHarness[];
   localHarnesses: BundleLocalHarness[];
   /** Every warning in the plan (Agents, Pipelines, harnesses), flattened. */
@@ -163,6 +182,8 @@ export interface BundleImportPlan {
 export interface BundleImportResponse {
   agents: AgentProfile[];
   pipelines: Pipeline[];
+  /** Only when the file had any. */
+  projects?: Crew[];
   /** Harnesses the import enabled. */
   enabledHarnesses: string[];
   warnings: BundleIssue[];
@@ -252,7 +273,7 @@ interface Nameable {
  * clashes with a local name or an earlier item, in which case it gets the
  * next automatic `(imported)` name.
  */
-function assignNames(items: Nameable[], localNames: string[], limit: number, noun: "Agent" | "Pipeline"): void {
+function assignNames(items: Nameable[], localNames: string[], limit: number, noun: "Agent" | "Pipeline" | "Project"): void {
   const taken = new Set(localNames.map(nameKey));
   const explicitTaken = new Set<string>();
   for (const item of items) {
@@ -300,6 +321,7 @@ export function planBundleImport(
   const agentHarness = stringMap(options.agentHarness);
   const agentNames = stringMap(options.agentNames);
   const pipelineNames = stringMap(options.pipelineNames);
+  const projectNames = stringMap(options.projectNames);
   const singleName = typeof options.singleName === "string" ? options.singleName.trim() : "";
   const enable = options.enableHarnesses;
   const enableAll = enable === "all";
@@ -318,15 +340,16 @@ export function planBundleImport(
   const planLevelBlocking: BundleIssue[] = [];
 
   // CLI --name: which single item it renames.
-  let singleTarget: { kind: "pipeline" | "agent"; index: number } | null = null;
+  let singleTarget: { kind: "project" | "pipeline" | "agent"; index: number } | null = null;
   if (singleName) {
-    if (parsed.pipelines.length === 1) singleTarget = { kind: "pipeline", index: 0 };
-    else if (parsed.pipelines.length === 0 && parsed.agents.length === 1) singleTarget = { kind: "agent", index: 0 };
+    if (parsed.projects.length === 1) singleTarget = { kind: "project", index: 0 };
+    else if (parsed.projects.length === 0 && parsed.pipelines.length === 1) singleTarget = { kind: "pipeline", index: 0 };
+    else if (parsed.projects.length === 0 && parsed.pipelines.length === 0 && parsed.agents.length === 1) singleTarget = { kind: "agent", index: 0 };
     else {
       planLevelBlocking.push(
         issue(
           "name-not-applicable",
-          "a single name only applies to a file with exactly one Pipeline, or one Agent and no Pipelines",
+          "a single name only applies to a file with exactly one project, one Pipeline and no projects, or one Agent and neither",
         ),
       );
     }
@@ -632,6 +655,29 @@ export function planBundleImport(
     p.renamed = pipelineNameables[i]!.renamed;
   });
 
+  // ── Projects ─────────────────────────────────────────────────────────────
+  const projects: PlannedProject[] = parsed.projects.map((p, index) => ({
+    index,
+    sourceName: p.name,
+    name: p.name,
+    renamed: false,
+    instructions: p.instructions,
+    skills: [...p.skills],
+    pipelines: p.pipelines.map((x) => ({ ...x, name: pipelines[x.pipeline]!.name })),
+    agents: p.agents.map((x) => ({ ...x, name: agentByKey.get(x.agent)!.name })),
+    errors: [],
+  }));
+  const projectNameables: Nameable[] = projects.map((p, i) => {
+    const typed = singleTarget?.kind === "project" ? singleName : projectNames.get(String(i));
+    const explicit = typed !== undefined && typed.trim() !== "" ? typed.trim() : null;
+    return { sourceName: p.sourceName, explicit, name: p.sourceName, renamed: false, errors: p.errors };
+  });
+  assignNames(projectNameables, [...local.projectNames, EARLIER_TASKS_NAME], CREW_LIMITS.name, "Project");
+  projects.forEach((p, i) => {
+    p.name = projectNameables[i]!.name;
+    p.renamed = projectNameables[i]!.renamed;
+  });
+
   // ── Harnesses the Agents land on ─────────────────────────────────────────
   const harnessOrder: string[] = [];
   for (const a of agents) {
@@ -663,12 +709,13 @@ export function planBundleImport(
     ...pipelines.flatMap((p) => p.warnings),
     ...harnesses.flatMap((h) => h.warnings),
   ];
-  const blocking = [...planLevelBlocking, ...agents.flatMap((a) => a.errors), ...pipelines.flatMap((p) => p.errors)];
+  const blocking = [...planLevelBlocking, ...agents.flatMap((a) => a.errors), ...pipelines.flatMap((p) => p.errors), ...projects.flatMap((p) => p.errors)];
 
   const plan: Omit<BundleImportPlan, "fingerprint"> = {
     legacy: parsed.legacy,
     agents,
     pipelines,
+    ...(projects.length > 0 ? { projects } : {}),
     harnesses,
     localHarnesses: local.harnesses.map((h) => ({ ...h })),
     warnings,
@@ -681,11 +728,11 @@ export function planBundleImport(
 /**
  * A short hash of everything a plan would write: each Agent's final name,
  * harness and launch settings, each Pipeline's final name and step-to-Agent
- * bindings, and which of its harnesses the user asked to enable. Two plans
+ * bindings, each project's final name and lists, and which of its harnesses the user asked to enable. Two plans
  * of the same file with the same fingerprint create the same things. Not a security boundary —
  * just a check that the commit still matches the confirmed preview.
  */
-export function planFingerprint(plan: Pick<BundleImportPlan, "agents" | "pipelines" | "harnesses">): string {
+export function planFingerprint(plan: Pick<BundleImportPlan, "agents" | "pipelines" | "projects" | "harnesses">): string {
   const content = JSON.stringify([
     plan.agents.map((a) => [a.key, a.name, a.harnessId, a.model, a.effort, a.mode, a.speed, a.maxMode, a.opencodeServer]),
     plan.pipelines.map((p) => [
@@ -698,6 +745,7 @@ export function planFingerprint(plan: Pick<BundleImportPlan, "agents" | "pipelin
       // reference into a dangling one.
       p.steps.map((s) => [s.legacy, s.delegationLegacy ?? []]),
     ]),
+    (plan.projects ?? []).map((p) => [p.name, p.skills, p.pipelines.map((x) => x.pipeline), p.agents.map((x) => x.agent)]),
     // The harnesses the user asked to enable — not their current state: a
     // harness enabled (or disabled) elsewhere between preview and Confirm
     // changes nothing the import writes, so it must not read as drift.

@@ -13877,6 +13877,9 @@ export interface CreateTaskInternal {
    * and `agentProfileId`.
    */
   customPipeline?: { name: string; graph: PipelineGraph; maxSteps?: number };
+  /** The project an imported session goes to, whose folders already hold the session's (`crew/import-place.ts`). The task keeps
+   *  its folder as it is. */
+  placedIn?: string;
   /** The project this task is the orchestrator of (`crew/lead.ts`). Not reachable from a route. */
   leadOf?: string;
   /** Made by the orchestrator of its project (`crew/start.ts`): the name it gave this piece of work, and why it chose what
@@ -13926,10 +13929,10 @@ export async function createTask(
   if (typeof input.prompt === "string" && isHiddenContinuationUserText(input.prompt)) {
     return { error: HIDDEN_CONTINUATION_REFUSAL };
   }
-  let crewId = typeof input.crewId === "string" ? input.crewId.trim() || null : null;
+  let crewId = internal.placedIn ?? (typeof input.crewId === "string" ? input.crewId.trim() || null : null);
   // Earlier tasks takes any folder from a person, as 1.x did. Its orchestrator stays within what is selected.
   if (crewId === EARLIER_TASKS_ID && !internal.fromLead) crewId = null;
-  if (crewId) {
+  if (crewId && !internal.placedIn) {
     const crew = await crews.get(crewId);
     if (!crew) return { error: "unknown project" };
     const folders = await resolveCrewFolders(crew, input, async (path) => (await repoRoot(path)) !== null);

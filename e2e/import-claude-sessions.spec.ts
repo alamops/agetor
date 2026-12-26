@@ -85,6 +85,27 @@ test("header import lands the session in Review with history and no Run", async 
   await expect(page.getByText("please fix the login").first()).toBeVisible();
 });
 
+test("a session is imported into the project the user picks, which gets its folder", async ({ page, freshBackend, request }) => {
+  const headers = { authorization: `Bearer ${freshBackend.apiToken}` };
+  const made = await request.post(`${freshBackend.apiBase}/crews`, { headers, data: { name: "Storefront", folders: [], leadOff: false } });
+  expect(made.ok()).toBeTruthy();
+  await gotoApp(page, freshBackend.bootBase);
+  await page.getByRole("button", { name: "Import Claude Code sessions" }).click();
+  const dialog = page.getByTestId("import-claude-sessions-dialog");
+  await dialog.getByRole("button", { name: "Re-check" }).click();
+  await expect(dialog.getByLabel("Import into")).toContainText("The project with its folder");
+  await dialog.getByLabel("Import into").click();
+  await page.getByRole("option", { name: "Storefront" }).click();
+  const row = dialog.locator("li", { hasText: "repo" }).first();
+  await row.getByRole("button", { name: "Import", exact: true }).click();
+  await expect(dialog.getByText("please fix the login")).toHaveCount(0);
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("heading", { name: "Storefront" })).toBeVisible();
+  await expect(page.locator("[data-task-id]").filter({ hasText: "please fix the login" })).toBeVisible();
+  const crews = (await (await request.get(`${freshBackend.apiBase}/crews`, { headers })).json()) as { name: string; folders: { path: string }[] }[];
+  expect(crews.map((c) => [c.name, c.folders.map((f) => f.path)])).toEqual([["Storefront", [cwd]]]);
+});
+
 test("a live registry session cannot be imported", async ({ page, freshBackend }) => {
   await gotoApp(page, freshBackend.bootBase);
   await page.getByRole("button", { name: "Import Claude Code sessions" }).click();

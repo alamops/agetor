@@ -118,6 +118,7 @@ The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of
 
 ### The parts
 
+- **Export and import:** Settings has Export project, and the New project dialog has "Import from a file…". What the file holds is in [bundle.md](bundle.md#projects).
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out. A pipeline with human steps has a switch that hands them to the orchestrator.
 - **New task** opens the New Task form inside the Tasks panel ([task-launch-ui.md](task-launch-ui.md)): only the project's folders, each from its own branch, with the project's skills, pipelines and Agents listed first. An archived project offers none. The form closes when the task is sent, and keeps what was in it when it is closed before that.

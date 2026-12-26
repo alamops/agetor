@@ -29,6 +29,7 @@ function localState(overrides: Partial<BundleLocalState> = {}): BundleLocalState
     harnesses: [harness("claude-code", "claude-code"), harness("codex", "codex", { enabled: false })],
     knownKinds: ["claude-code", "codex", "cursor", "gemini", "fx"],
     agentNames: [],
+    projectNames: [],
     pipelineNames: [],
     profiles: [],
     knownModels: {},

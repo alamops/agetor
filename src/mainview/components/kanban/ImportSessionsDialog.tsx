@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { api, ApiError, type ClaudeSessionList, type ClaudeSessionListItem } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { Field, FieldLabel } from "@/components/ui/field";
+import { Picker } from "@/components/ui/picker";
+import { useCrews } from "@/lib/crews";
 import {
   claudeRowKey,
   groupOpencodeImports,
@@ -13,6 +17,7 @@ import {
   opencodeWarningCopy,
 } from "@/lib/import-sessions";
 import { LONG_PATH_IMPORT_ERROR, MISSING_FOLDER_IMPORT_ERROR } from "../../../shared/claude-session-meta.ts";
+import { EARLIER_TASKS_ID } from "../../../shared/crew.ts";
 import { claudeIdFromCliModel } from "../../../shared/claude-model-id.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import {
@@ -48,6 +53,8 @@ function blockedCopy(session: ClaudeSessionListItem): string | null {
 
 const rowBlockedCopy = (row: Row): string | null =>
   row.kind === "claude-code" ? blockedCopy(row.session) : opencodeBlockedCopy(row.session);
+
+const BY_FOLDER = "by-folder";
 
 const basename = (p: string) => p.replace(/\/+$/, "").split("/").pop() || p;
 const sameDir = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
@@ -92,6 +99,11 @@ export function ImportSessionsDialog({ open, onClose, onImported }: Props) {
   /** One error line per kind, so a failing kind never hides the other's rows. */
   const [claudeError, setClaudeError] = useState<string | null>(null);
   const [opencodeError, setOpencodeError] = useState<string | null>(null);
+  const { crews } = useCrews();
+  const places = useMemo(() => crews.filter((c) => c.archivedAt === null), [crews]);
+  /** The project the tasks go to, or `BY_FOLDER`. */
+  const [place, setPlace] = useState(BY_FOLDER);
+  const crewId = places.some((c) => c.id === place) ? place : undefined;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [rowError, setRowError] = useState<Record<string, string>>({});
   const [accounts, setAccounts] = useState<DiscoveredAccount[]>([]);
@@ -234,7 +246,7 @@ export function ImportSessionsDialog({ open, onClose, onImported }: Props) {
   };
 
   const importClaude = async (ids: string[]): Promise<boolean> => {
-    const res = await api.importClaudeSessions(ids);
+    const res = await api.importClaudeSessions(ids, crewId);
     const missing = ids.filter((id) => !res.results.some((r) => r.id === id));
     return applyImportResults(
       [...res.results, ...missing.map((id) => ({ id, error: "Import failed" }))],
@@ -243,7 +255,7 @@ export function ImportSessionsDialog({ open, onClose, onImported }: Props) {
   };
 
   const importOpencode = async (harnessId: string, ids: string[]): Promise<boolean> => {
-    const res = await api.importOpencodeSessions(ids, harnessId);
+    const res = await api.importOpencodeSessions(ids, harnessId, crewId);
     const missing = ids.filter((id) => !res.results.some((r) => r.id === id));
     const imported = applyImportResults(
       [...res.results, ...missing.map((id) => ({ id, error: "Import failed" }))],
@@ -556,7 +568,24 @@ export function ImportSessionsDialog({ open, onClose, onImported }: Props) {
             })}
           </ul>
         </div>
-        <footer className="flex items-center justify-between border-t border-border/60 px-4 py-3">
+        {places.some((c) => c.id !== EARLIER_TASKS_ID) && (
+          <Field className="border-t border-border/60 px-4 pt-3">
+            <FieldLabel htmlFor="import-sessions-project">Import into</FieldLabel>
+            <Picker
+              id="import-sessions-project"
+              testId="import-sessions-project"
+              value={crewId ?? BY_FOLDER}
+              onChange={setPlace}
+              disabled={busy}
+              prefer="above"
+              items={[
+                { value: BY_FOLDER, label: "The project with its folder", hint: "or Earlier tasks" },
+                ...places.map((c) => ({ value: c.id, label: c.name, hint: c.id === EARLIER_TASKS_ID ? undefined : "gets its folder too" })),
+              ]}
+            />
+          </Field>
+        )}
+        <footer className={cn("flex items-center justify-between px-4 py-3", !places.some((c) => c.id !== EARLIER_TASKS_ID) && "border-t border-border/60")}>
           <Button
             size="sm"
             data-testid="import-claude-sessions-import-selected"

@@ -20,6 +20,7 @@ import {
 } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { createTask, emitRunEvent } from "./orchestrator.ts";
+import { placeImport } from "./crew/import-place.ts";
 import { claudeModelIdFromArg } from "./agents.ts";
 import { coreSpawn } from "./core-spawn.ts";
 import { replayJsonlLines } from "./claude-session-tailer.ts";
@@ -89,6 +90,8 @@ export interface ImportClaudeSessionsOptions {
    * Omitted = no gate.
    */
   gateCwd?: (cwd: string) => Promise<string | null>;
+  /** The project the tasks go to. Without one, see `placeImport`. */
+  crewId?: string | null;
   /** The CLI token asked for the import (`CreateTaskInternal.createdByCli`). */
   createdByCli?: boolean;
 }
@@ -682,6 +685,8 @@ async function bindImportedSession(
   const prompt = importedTaskPrompt(record.firstHumanPrompt, record.title);
   const model = record.model ? claudeModelIdFromArg(record.model) : null;
   await projects.upsert(record.cwd, path.basename(record.cwd) || record.cwd);
+  const place = await placeImport(opts?.crewId ?? null, record.cwd);
+  if ("error" in place) return { id, error: place.error };
   const created = await createTask({
     title: record.title,
     prompt,
@@ -691,7 +696,7 @@ async function bindImportedSession(
     agent: record.harnessId!,
     mode: agetorModeForClaudePermission(record.permissionMode),
     ...(model ? { model } : {}),
-  }, { createdByCli: opts?.createdByCli === true });
+  }, { createdByCli: opts?.createdByCli === true, ...place });
   if ("error" in created) return { id, error: created.error };
 
   const taskId = created.task.id;

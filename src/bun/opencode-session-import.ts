@@ -28,6 +28,7 @@ import {
 } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { createTask, emitRunEvent } from "./orchestrator.ts";
+import { placeImport } from "./crew/import-place.ts";
 import { harnessEnv, resolveBin } from "./agents.ts";
 import { cachedCliVersion } from "./agent-status.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
@@ -79,6 +80,8 @@ export interface ImportOpencodeSessionsOptions {
    * and a refusal is reported in that session's result. Omitted = no gate.
    */
   gateCwd?: (cwd: string) => Promise<string | null>;
+  /** The project the tasks go to. Without one, see `placeImport`. */
+  crewId?: string | null;
   /** The CLI token asked for the import (`CreateTaskInternal.createdByCli`). */
   createdByCli?: boolean;
   /** Test seam: the backfill waits here before writing events. */
@@ -552,6 +555,8 @@ async function bindImportedSession(
   const prompt = capPrompt(summary.firstUserText ?? title);
   const launch = opencodeImportLaunch(summary);
   await projects.upsert(record.directory, path.basename(record.directory) || record.directory);
+  const place = await placeImport(opts?.crewId ?? null, record.directory);
+  if ("error" in place) return { id, error: place.error };
   const created = await createTask({
     title,
     prompt,
@@ -563,7 +568,7 @@ async function bindImportedSession(
     model: launch.model,
     effort: launch.effort,
     opencodeServer: "shared",
-  }, { createdByCli: opts?.createdByCli === true });
+  }, { createdByCli: opts?.createdByCli === true, ...place });
   if ("error" in created) return { id, error: created.error };
 
   const taskId = created.task.id;

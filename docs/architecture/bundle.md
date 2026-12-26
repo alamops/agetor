@@ -1,8 +1,8 @@
-# Agents + Pipelines bundle (export/import)
+# Bundle: Agents, Pipelines and projects (export/import)
 
 > Moved from `CLAUDE.md`, where this was orchestration-flow item 20. Index of all subsystem docs: the [Topic map in CLAUDE.md](../../CLAUDE.md#topic-map).
 
-**Agents + Pipelines bundle** (export/import; `docs/plans/agents-pipelines-import-export.md`, grill `docs/plans/agents-pipelines-import-export-grill.md`): one versioned, pretty-printed JSON file — `{format: "agetor-bundle", version: 1, exportedAt, agetorVersion, agents[], pipelines[]}`, 2-space indent + trailing newline (`serializeBundle`) — carries any selection of Agents and Pipelines.
+**Agents + Pipelines bundle** (export/import; `docs/plans/agents-pipelines-import-export.md`, grill `docs/plans/agents-pipelines-import-export-grill.md`): one versioned, pretty-printed JSON file — `{format: "agetor-bundle", version: 1, exportedAt, agetorVersion, agents[], pipelines[]}`, 2-space indent + trailing newline (`serializeBundle`) — carries any selection of Agents and Pipelines, and in 2.0 [projects](#projects).
 
 **Format** (`src/shared/bundle.ts`, zero runtime imports outside `src/shared/`): each Agent carries `key` (file-local, slugged from its name, `agent-<n>` fallback, `-2`/`-3` on a clash — never stored), `name`, `harness: {id, kind, label}` (`kind` is the built-in harness an additional-account harness such as `secondary-claude-code` wraps
 — the "original harness" an import falls back to; harness `home`/`bin`/`env` are never written and never read), `model/effort/mode/speed/fast/maxMode/instructions/skills` (`speed` is the tier; `fast` is written as `speed !== "off"` so an older agetor still imports the Agent — Ultrafast as Fast; the parser accepts `speed` (a strict enum
@@ -118,6 +118,18 @@ Only synthetic harness ids (`secondary-claude-code`, `claude-2`) may appear in c
 **Human steps: conditional version 2.** A bundle that carries no human step is still written as `version: 1` and is byte-identical to a pre-human-step export (no `type` key anywhere). A bundle containing a human step is written as `version: 2`, with `type: "human"` on that step only (agent steps still omit `type`). `parseBundleText` accepts versions 1 to 3, refuses a `type: "human"` step in a version 1 file ("a human step needs bundle version 2 — update agetor to import this file"), refuses any other `type` value, and refuses a version it does not know with the existing "update agetor to import this file" copy. Old readers therefore reject a human bundle instead of running the step agent-lessly. The import planner marks a human step `type: "human"`, shows "→ Human review" in the preview, and never raises the "step has no Agent" warning for it.
 
 **Several start steps: conditional version 3.** Only a bundle with a pipeline that starts several steps side by side (`graph.startWith`, [pipelines.md](pipelines.md#several-start-steps-and-joins)) is written as `version: 3`. An older agetor refuses it instead of running one of the starts alone, and `parseBundleText` refuses `startWith` in a file of version 1 or 2.
+
+## Projects
+
+A project ([crews.md](crews.md)) goes into the file as `projects[]`: `{name, instructions, skills, pipelines: [{pipeline, purpose?}], agents: [{agent, purpose?}]}`. `pipeline` is a place in the file's `pipelines`, `agent` an Agent's `key`; a wrong one, or one named twice, is refused by the parser. Exporting a project brings its Pipelines and Agents, and the Agents of those Pipelines.
+
+- **What stays behind:** its folders (their paths mean nothing elsewhere), its notes, its limits and its board or orchestrator switch, what its agents may do on a Git host, and which human steps it hands over. The first four belong to one machine or one person; the last two are a trust nobody should receive from a file. `Earlier tasks` can't be exported.
+- **Version 4** is written only for a file with projects. An older Agetor would otherwise read the rest and drop the projects without a word, or say that the file is empty. The key is ignored in a file of version 1 to 3.
+- **Import** plans them after the Pipelines (`plan.projects`, only there when the file has any, so a CLI of 2.0 and an older core still understand each other). A taken name becomes `Name (imported)`; "Earlier tasks" always counts as taken. The commit makes them in the same transaction with `insertCrew`, the function behind `POST /crews`: with no folder, and otherwise as a new project starts (`NEW_PROJECT_LEAD_PREF` decides about the orchestrator). The route then announces each one.
+- `--name` (`singleName`) goes to the file's only project first, then to its only Pipeline, then to its only Agent. `projectNames` maps a place in `projects` to a name.
+- **Where:** `agetor export --project <ref>`; in the app Settings → Export project on the project screen, and "Import from a file…" in the New project dialog, which then opens the new project. The import dialogs of the Agents and Pipelines lists take such a file too. "Export all" there, and `--all`, still mean every Agent and every Pipeline, so their files keep working in 1.x.
+
+Tests: `src/bun/bundle-projects.test.ts`, and "a project" in `e2e/bundle-export-import.spec.ts`.
 
 ## Harness stacks
 

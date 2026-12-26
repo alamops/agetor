@@ -181,6 +181,7 @@ export function ExportBundleDialog({
               <p className="mt-1 text-xs text-muted-foreground">
                 A portable JSON file. Each Agent keeps its harness and the built-in harness it wraps, so it
                 still imports on a machine without that account.
+                {selection.projectIds && " Folders, notes, limits and permissions of a project are not in it."}
               </p>
             </div>
             <Button

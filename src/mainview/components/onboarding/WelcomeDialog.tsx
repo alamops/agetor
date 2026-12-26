@@ -5,11 +5,11 @@ import {
   Check,
   CheckCircle2,
   Columns3,
-  FolderGit2,
+  FolderKanban,
   GitBranch,
   GitPullRequest,
   Eye,
-  Layers,
+  MessagesSquare,
   Sparkles,
   SquareTerminal,
   StickyNote,
@@ -110,12 +110,16 @@ function slides(readyHarnessLabels: string[]): Slide[] {
     {
       id: "welcome",
       title: "Welcome to Agetor",
-      lead: "Run the coding agents you already use, like Claude Code, Codex and Cursor, side by side from one place.",
+      lead: "Tell one orchestrator what you want. It runs the coding agents you already use, like Claude Code, Codex and Cursor, side by side.",
       body: (
         <div className="space-y-4">
-          <Highlight icon={<GitBranch className="size-3.5" />} title="Many agents at once, safely">
-            With Isolate on (the default), every task runs in its own worktree and branch, so agents never step on
-            each other or on your checkout.
+          <Highlight icon={<MessagesSquare className="size-3.5" />} title="One conversation, many agents">
+            The orchestrator splits the work into tasks, picks a pipeline or an Agent for each one, and tells you how it
+            goes. You can also start and steer every task yourself.
+          </Highlight>
+          <Highlight icon={<GitBranch className="size-3.5" />} title="Each in its own worktree">
+            Every task gets its own copy of the repository and its own branch, so agents never step on each other or on
+            your checkout.
           </Highlight>
           <Highlight icon={<Eye className="size-3.5" />} title="Follow every run live">
             Watch the conversation as it happens, answer the agent's questions, approve its plans and review what it
@@ -129,32 +133,28 @@ function slides(readyHarnessLabels: string[]): Slide[] {
     },
     {
       id: "concepts",
-      title: "Five ideas to know",
+      title: "Six ideas to know",
       lead: "Everything in Agetor is built from these. The setup guide walks you through each one.",
       body: (
         <div className="grid gap-2 sm:grid-cols-2">
           <Concept icon={<SquareTerminal className="size-4" />} name="Harness" tone="bg-info/10 text-info">
             A coding CLI and its account, like Claude Code or Codex. Agetor drives it for you.
           </Concept>
-          <Concept icon={<FolderGit2 className="size-4" />} name="Repository or folder" tone="bg-success/10 text-success">
-            Where agents do the work. Usually a git repository.
+          <Concept icon={<FolderKanban className="size-4" />} name="Project" tone="bg-success/10 text-success">
+            What you work on: one or more repositories, with the pipelines, Agents and skills for them.
+          </Concept>
+          <Concept icon={<MessagesSquare className="size-4" />} name="Orchestrator" tone="bg-primary/10 text-primary">
+            Who you talk to in a project. It makes the tasks, follows them and reports back.
+          </Concept>
+          <Concept icon={<StickyNote className="size-4" />} name="Task" tone="bg-warning/10 text-warning">
+            One piece of work, in a worktree of its own. It has a card with its status.
           </Concept>
           <Concept icon={<Bot className="size-4" />} name="Agent" tone="bg-primary/10 text-primary">
             A reusable teammate: a harness, a model and standing instructions, like "Reviewer".
           </Concept>
-          <Concept icon={<StickyNote className="size-4" />} name="Task" tone="bg-warning/10 text-warning">
-            One piece of work: what to do, in which repository, run by which agent.
-          </Concept>
           <Concept icon={<Workflow className="size-4" />} name="Pipeline" tone="bg-danger/10 text-danger">
             Agents in sequence, each handing its result to the next: plan, build, review.
           </Concept>
-          <div className="flex items-center gap-2 rounded-lg border border-dashed border-border/70 p-3 text-xs text-muted-foreground">
-            <Layers className="size-4 shrink-0" />
-            <span>
-              Harness <ArrowRight className="inline size-3" /> Agent <ArrowRight className="inline size-3" /> Task{" "}
-              <ArrowRight className="inline size-3" /> Pipeline
-            </span>
-          </div>
         </div>
       ),
     },
@@ -198,9 +198,9 @@ function slides(readyHarnessLabels: string[]): Slide[] {
                   : "Install or sign in to Claude Code, Codex, Cursor…",
               done: readyHarnessLabels.length > 0,
             },
-            { label: "Add a repository or folder", note: "Pick a folder or clone a repository" },
+            { label: "Create your first project", note: "Pick its folders or clone a repository" },
+            { label: "Say what you want done", note: "And watch the first task work" },
             { label: "Create an agent", note: "Start from an idea like Reviewer or Planner" },
-            { label: "Run your first task", note: "And watch it work" },
             { label: "Build a pipeline", note: "Chain your agents into one flow" },
           ].map((item, i) => (
             <li key={item.label} className="flex items-center gap-3 rounded-lg border border-border/70 px-3 py-2">
@@ -226,8 +226,8 @@ function slides(readyHarnessLabels: string[]): Slide[] {
 }
 
 /**
- * First-run welcome tour: four short slides (what Agetor is, the five
- * concepts, the board, the setup ahead) before the setup guide takes over.
+ * First-run welcome tour: four short slides (what Agetor is, the six
+ * concepts, the tasks, the setup ahead) before the setup guide takes over.
  * Shown once for a brand-new user (see `resolveOnboardingVisibility` in
  * `lib/onboarding.ts`) and again from the guide's "Take the tour".
  */

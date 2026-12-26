@@ -271,13 +271,16 @@ export const USAGE: Record<string, string> = {
   Run 'agetor profile add --help' / 'edit --help' / 'duplicate --help' for their flags, and
   'export --help' / 'import --help' for moving profiles between machines.`,
 
-  export: `usage: agetor export [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]
+  export: `usage: agetor export [--project <ref>]… [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]
 
-  Write Agents (agent profiles) and/or Pipelines to one portable JSON bundle
-  ("agetor-bundle", version 1). A Pipeline brings every Agent its steps use.
+  Write projects, Agents (agent profiles) and Pipelines to one portable JSON
+  bundle. A project brings its Pipelines and Agents, and a Pipeline every
+  Agent its steps use. A project's folders, notes, limits and permissions
+  stay out of the file.
   Each Agent records its harness id and the harness kind it wraps, so an
   import on a machine without that account falls back to the built-in
   harness of the same kind.
+    --project <ref>   a project (id or name); repeatable
     --profile <ref>   an Agent (id or unique name); repeatable ('--agent' is an alias)
     --pipeline <ref>  a Pipeline (id or unique name); repeatable
     --all             every Agent and every Pipeline
@@ -295,14 +298,16 @@ export const USAGE: Record<string, string> = {
   importing (No or Esc imports nothing; Ctrl+C exits 130). Everything is
   created in one step, or nothing is.
   New ids are always assigned; a name that's already taken becomes
-  "Name (imported)". An Agent whose harness isn't on this machine binds to
+  "Name (imported)". A project comes without folders: pick them afterwards.
+  An Agent whose harness isn't on this machine binds to
   the built-in harness of the same kind, with a warning.
     --dry-run              show what would be created, renamed and bound
     --harness-map <a>=<b>  bind Agents on file harness <a> to local harness <b>
                            (repeatable; required for a harness kind this
                            version doesn't know)
-    --name <n>             name for the file's only Pipeline (or its only
-                           Agent when it has no Pipelines) — must be free
+    --name <n>             name for the file's only project (or, without
+                           projects, its only Pipeline, or its only Agent)
+                           — must be free
     --enable-harnesses     enable a disabled harness the Agents land on
     --yes, -y              import without asking (scripts, stdin and --json
                            never ask)`,
@@ -969,7 +974,8 @@ export const USAGE: Record<string, string> = {
   by a background pass ('agetor compact' then returns the freed space to disk).
   0, false, no, none and disabled also mean off; any other value is refused.`,
 
-  sessions: `usage: agetor sessions [ls | import [id…]] [--kind claude|opencode] [--harness <id>] [--dry-run] [--yes]
+  sessions: `usage: agetor sessions [ls | import [id…]] [--kind claude|opencode] [--harness <id>]
+                       [--project <id|name>] [--dry-run] [--yes]
 
   List Claude Code and OpenCode sessions started outside Agetor, or import
   them as tasks. With no subcommand, lists. --kind limits both to one kind.
@@ -977,7 +983,9 @@ export const USAGE: Record<string, string> = {
   OpenCode import, any other id to the Claude import; with no ids it imports
   every importable session (of --kind, when given). --harness <id> imports
   OpenCode sessions under that OpenCode harness instead of the one that
-  listed them. import asks in a terminal; --yes skips the question and is
+  listed them. The tasks go to the project that has a session's folder, else to
+  Earlier tasks; --project names another, which gets the folder too. import
+  asks in a terminal; --yes skips the question and is
   required when not in a terminal. --dry-run prints the rows and imports
   nothing. A folder whose path is too long to import prints
   "${"Folder path is too long to import yet"}" and is not imported.`,

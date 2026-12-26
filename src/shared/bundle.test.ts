@@ -1672,7 +1672,7 @@ describe("parseBundleText", () => {
     expectError(bundleJson({ version: "1" }), "invalid", "version");
     expectError(bundleJson({ version: 1.5 }), "invalid", "version");
     expectError(bundleJson({ version: 0 }), "invalid", "version");
-    expectError(bundleJson({ version: 4 }), "unsupported-version", "update agetor to import this file");
+    expectError(bundleJson({ version: 5 }), "unsupported-version", "update agetor to import this file");
   });
 
   test("rejects empty files and over-count files", () => {

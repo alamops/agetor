@@ -57,7 +57,7 @@ test("ONBOARDING_DISMISSED_PREF is the pinned preference key", () => {
 
 // --- deriveOnboardingSteps ---------------------------------------------------
 
-test("returns every step in the fixed order: harness, project, agent, task, run, pipeline", () => {
+test("returns every step in the fixed order: harness, project, task, run, agent, pipeline", () => {
   const out = deriveOnboardingSteps({
     statuses: [],
     enabledHarnessIds: null,
@@ -66,7 +66,7 @@ test("returns every step in the fixed order: harness, project, agent, task, run,
     agentCount: 1,
     pipelineCount: 1,
   });
-  expect(out.map((s) => s.id)).toEqual(["harness", "project", "agent", "task", "run", "pipeline"]);
+  expect(out.map((s) => s.id)).toEqual(["harness", "project", "task", "run", "agent", "pipeline"]);
 });
 
 test("the core steps are harness, project, task and run", () => {
@@ -130,7 +130,7 @@ test("run step is done once a task is running, in review or done; backlog, ready
 
 test("nextOnboardingStep is the first step not done, or null", () => {
   expect(nextOnboardingStep(steps({}))).toBe("harness");
-  expect(nextOnboardingStep(steps({ harness: true, project: true }))).toBe("agent");
+  expect(nextOnboardingStep(steps({ harness: true, project: true }))).toBe("task");
   expect(nextOnboardingStep(CORE_DONE)).toBe("agent");
   expect(nextOnboardingStep(ALL_DONE)).toBeNull();
 });

@@ -8,6 +8,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ResizeHandle } from "@/components/ui/resize-handle";
 import { TabPanel, Tabs } from "@/components/ui/tabs";
 import { BrowserButton } from "@/components/browser/BrowserButton";
+import { ExportBundleDialog } from "@/components/bundle";
 import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { setBrowserOpen, useBrowserOpen, useBrowserPlace } from "@/lib/browser";
 import { deleteCrew, useCrewEditor } from "@/lib/crews";
@@ -15,6 +16,7 @@ import { isImeKey } from "@/lib/ime-key";
 import { CHAT_BESIDE_BROWSER, readChatWidth, writeChatWidth } from "@/lib/panel-width";
 import { cn } from "@/lib/utils";
 import type { BrowserOwner } from "../../../shared/browser.ts";
+import type { BundleSelection } from "../../../shared/bundle.ts";
 import { CREW_LIMITS, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew, type CrewAutonomy, type CrewCustomPipelines, type CrewPatch } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { ProjectConversation, type ProjectConversationProps } from "./ProjectConversation";
@@ -211,6 +213,7 @@ const CUSTOM_SAYS: Record<CrewCustomPipelines, string> = {
 function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (patch: CrewPatch) => void; onGone: () => void }) {
   const confirm = useConfirm();
   const [failed, setFailed] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<BundleSelection | null>(null);
   const remove = async () => {
     const ok = await confirm({
       title: `Delete "${crew.name}"?`,
@@ -304,7 +307,13 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
         />
       )}
       {failed && <Notice tone="danger">{failed}</Notice>}
+      <ExportBundleDialog open={exporting !== null} selection={exporting} onClose={() => setExporting(null)} />
       <div className="space-y-3 border-t border-border/60 pt-4">
+        {crew.id !== EARLIER_TASKS_ID && (
+          <Action title="Export project" detail="Its instructions, skills, pipelines and Agents as one file, for another computer or another person.">
+            <Button size="sm" variant="outline" onClick={() => setExporting({ agentIds: [], pipelineIds: [], projectIds: [crew.id], all: false })} data-testid="export-project">Export…</Button>
+          </Action>
+        )}
         {crew.archivedAt === null ? (
           <Action title="Archive project" detail="Moves it to Archived, with its tasks. No new task can start in it.">
             <Button size="sm" variant="outline" onClick={() => onChange({ archived: true })}>Archive</Button>

@@ -34,11 +34,13 @@ function render(over: Partial<Parameters<typeof OnboardingChecklist>[0]> = {}) {
       complete={false}
       statuses={[]}
       harnessRows={null}
-      projects={[]}
+      crews={[]}
       agentNames={[]}
       compact={false}
       onOpenSettingsHarnesses={noop}
       onOpenSettingsAgents={noop}
+      onNewProject={() => {}}
+      onWriteToLead={null}
       onFocusNewTask={noop}
       onOpenTerminal={noop}
       onCheckHarnesses={noop}
@@ -74,7 +76,7 @@ describe("OnboardingChecklist (setup guide)", () => {
     expect(html).toContain("Learn the workflow");
     expect(html).toContain("Go further");
     expect(html).toContain('data-testid="onboarding-detail-project"');
-    expect(html).toContain("Choose a repo or folder…");
+    expect(html).toContain("Create your first project…");
     expect(html).toContain("1 of 6 done");
   });
 
@@ -101,8 +103,19 @@ describe("OnboardingChecklist (setup guide)", () => {
     expect(html).toContain("Not installed");
   });
 
+  test("the task step leads to the orchestrator, and only to New task while there is none to write to", () => {
+    const at = { steps: steps({ harness: true, project: true }) };
+    const html = render({ ...at, onWriteToLead: noop });
+    expect(html).toContain('data-testid="onboarding-detail-task"');
+    expect(html).toContain("Write to the orchestrator</button>");
+    expect(html).toContain("New task</button>");
+    const without = render({ ...at, onWriteToLead: null });
+    expect(without).not.toContain("Write to the orchestrator</button>");
+    expect(without).toContain("New task</button>");
+  });
+
   test("the agent step offers every starter", () => {
-    const html = render({ steps: steps({ harness: true, project: true }) });
+    const html = render({ steps: steps({ harness: true, project: true, task: true, run: true }) });
     expect(html).toContain('data-testid="onboarding-detail-agent"');
     for (const s of AGENT_STARTERS) expect(html).toContain(`onboarding-agent-starter-${s.name.toLowerCase()}`);
     expect(html).toContain("Recommended");
@@ -129,7 +142,7 @@ describe("OnboardingChecklist (setup guide)", () => {
     const html = render({ compact: true, steps: steps({ harness: true, project: true, task: true }) });
     expect(html).toContain('data-compact="true"');
     expect(html).toContain("3 of 6");
-    expect(html).toContain("Create an agent");
+    expect(html).toContain("Watch it and review");
     expect(html).toContain("Continue setup");
     expect(html).not.toContain("onboarding-detail-");
   });

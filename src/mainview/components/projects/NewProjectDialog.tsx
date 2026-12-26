@@ -10,12 +10,14 @@ import { type Crew, NEW_PROJECT_LEAD_PREF } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { EMPTY_SELECTION, ProjectFields, type ProjectSelection } from "./ProjectFields";
 
-export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, onCreated }: {
+export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, onCreated, onImport }: {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
   onClose: () => void;
   onCreated: (crew: Crew) => void;
+  /** Take one from a file instead. */
+  onImport: () => void;
 }) {
   const uid = useId();
   const [value, setValue] = useState<ProjectSelection>(EMPTY_SELECTION);
@@ -65,6 +67,7 @@ export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, o
       </DialogBody>
       {error && <div className="px-4 pb-3"><Notice tone="danger">{error}</Notice></div>}
       <DialogFooter>
+        <Button variant="ghost" className="mr-auto" onClick={onImport} data-testid="import-project">Import from a file…</Button>
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button onClick={() => void create()} disabled={saving || !value.name.trim()} data-testid="create-project">Create project</Button>
       </DialogFooter>

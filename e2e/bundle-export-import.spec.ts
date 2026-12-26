@@ -4,6 +4,7 @@ import path from "node:path";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import { DEFAULT_MODEL } from "../src/shared/types.ts";
+import { BUNDLE_VERSION } from "../src/shared/bundle.ts";
 
 /**
  * E2e coverage for exporting and importing Agents and Pipelines as an agetor
@@ -1642,6 +1643,48 @@ test.describe("bundle export / import", () => {
     expect(profiles.map((p) => p.name).sort()).toEqual(["Reviewer", "Reviewer 2"]);
   });
 
+  test("(14) a project: Export project writes it, and Import from a file makes it again and opens it", async ({ page, request, backend }) => {
+    for (const c of await rest<{ id: string }[]>(request, backend, "GET", "/crews")) {
+      if (c.id !== "earlier-tasks") await rest(request, backend, "DELETE", `/crews/${c.id}`);
+    }
+    const reviewer = await createProfile(request, backend, "Reviewer");
+    const pipeline = await createPipeline(request, backend, "Feature", reviewer.id, reviewer.id);
+    await rest(request, backend, "POST", "/crews", {
+      name: "Storefront",
+      instructions: "Small steps.",
+      skills: ["release"],
+      pipelines: [{ pipelineId: pipeline.id, purpose: "What a buyer sees" }],
+      agents: [{ profileId: reviewer.id }],
+    });
+    await gotoApp(page, backend.bootBase);
+    await page.getByRole("navigation", { name: "Projects" }).getByRole("button", { name: "Storefront", exact: false }).first().click();
+    await page.getByRole("tab", { name: "Settings" }).click();
+    await page.getByTestId("export-project").click();
+    const exp = exportDialog(page);
+    await expect(exp.getByTestId("bundle-export-summary")).toContainText("1 project, 1 Agent, 1 Pipeline");
+    await expect(exp).toContainText("Folders, notes, limits and permissions of a project are not in it");
+    await exp.getByTestId("bundle-export-downloads").click();
+    await expect(exp).toBeHidden();
+    const text = await readFile(path.join(backend.downloadsDir, "storefront.agetor.json"), "utf8");
+
+    await page.getByRole("button", { name: "New project" }).first().click();
+    await page.getByTestId("import-project").click();
+    const dialog = page.getByTestId("bundle-import-dialog");
+    await dialog.getByTestId("bundle-import-paste").fill(text);
+    await dialog.getByTestId("bundle-import-paste-preview").click();
+    const row = dialog.getByTestId("bundle-import-project-row");
+    await expect(row).toContainText("Pipelines: Feature (imported)");
+    await row.getByTestId("bundle-import-project-name").fill("Second shop");
+    await expect(row.getByText('was "Storefront"')).toHaveCount(0);
+    await expect(dialog.getByTestId("bundle-import-confirm")).toHaveText("Import 1 project, 1 Agent, 1 Pipeline");
+    await expect(dialog.getByTestId("bundle-import-confirm")).toBeEnabled();
+    await dialog.getByTestId("bundle-import-confirm").click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("heading", { name: "Second shop" })).toBeVisible();
+    await page.getByRole("tab", { name: "Setup" }).click();
+    await expect(page.getByLabel("Instructions", { exact: false }).first()).toHaveValue("Small steps.");
+  });
+
   test("(13) invalid JSON and a newer format version show an error", async ({ page, backend }) => {
     await gotoApp(page, backend.bootBase);
     const section = await openSettingsAgents(page);
@@ -1650,11 +1693,8 @@ test.describe("bundle export / import", () => {
     await expect(dialog.getByTestId("bundle-import-confirm")).toBeDisabled();
 
     await dialog.getByTestId("bundle-import-back").click();
-    // One past the current format version (2, bumped by human steps in
-    // src/shared/bundle.ts). A file at the CURRENT version is valid, so this
-    // must stay > BUNDLE_VERSION to exercise the "newer than this agetor"
-    // branch — pinned to 3 like src/shared/bundle.test.ts.
-    await dialog.getByTestId("bundle-import-paste").fill(JSON.stringify({ format: "agetor-bundle", version: 3, agents: [] }));
+    // A file at the current version is valid, so this is one past it.
+    await dialog.getByTestId("bundle-import-paste").fill(JSON.stringify({ format: "agetor-bundle", version: BUNDLE_VERSION + 1, agents: [] }));
     await dialog.getByTestId("bundle-import-paste-preview").click();
     await expect(dialog.getByTestId("bundle-import-error")).toContainText("update agetor to import this file");
   });

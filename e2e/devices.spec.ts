@@ -41,7 +41,7 @@ async function openTask(page: Page, freshBackend: E2EBackend, started = false): 
   await gotoApp(page, freshBackend.bootBase);
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
   await page.locator(`[data-task-id="${id}"]`).first().click();
-  await page.getByTestId("browser-toggle").click();
+  await page.getByTestId("task-panel-header").getByTestId("browser-toggle").click();
 }
 
 const shot = (page: Page, name: string) => (process.env.SHOT_DIR ? page.screenshot({ path: `${process.env.SHOT_DIR}/devices-${name}.png` }) : undefined);
@@ -93,7 +93,7 @@ test.describe("A phone in the app", () => {
     await page.waitForTimeout(700);
     await page.reload();
     await page.getByText("Build the app").first().click();
-    await page.getByTestId("browser-toggle").click();
+    await page.getByTestId("task-panel-header").getByTestId("browser-toggle").click();
     await expect(tabs(page)).toHaveText(["Broken Phone"]);
   });
 

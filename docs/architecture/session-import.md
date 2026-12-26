@@ -21,6 +21,14 @@ A home-less claude-code harness launches with this process's `CLAUDE_CONFIG_DIR`
 `agetor sessions import --json` lists requested ids that are blocked or missing in `results` with their reason, and the task panel hides Commit & push while send is refused.
 `tasks.imported_claude`/`imported_claude_session_id` are skipped by the generic `tasks.update` SET clause and written only by `tasks.setImportedClaude`, in one UPDATE.
 
+## Projects
+
+An imported session becomes a task in a [project](crews.md). Both import routes take a `crewId`, the dialog has **Import into**, and the CLI `agetor sessions import --project <id|name>` (`placeImport`, `src/bun/crew/import-place.ts`).
+
+- **Without one** it is the project that has the session's folder, or a folder above it. When several have it, or none, it is [Earlier tasks](crews.md#earlier-tasks).
+- **A named project gets the folder too**, when none of its own holds it (`crew.selectFolder`). An unknown, archived or full one is the error of that session, and the others go on.
+- **The task keeps its folder** as it is (`CreateTaskInternal.placedIn`): it works where the session did, in no worktree, and not from the project's folder above.
+
 ## OpenCode sessions
 
 Same product surface as the Claude import above (one dialog, `ImportSessionsDialog`, reached from the Select repos and folders dialog's "Import sessions…", the header import button, and `agetor sessions [ls | import [id…]] [--kind claude|opencode] [--harness <id>]`), but every part is OpenCode's own (`docs/plans/add-opencode-harness.md` D-13, amendments A7/A8).

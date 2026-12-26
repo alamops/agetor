@@ -2,20 +2,20 @@
 
 > First-run onboarding: the welcome tour and the setup guide. Index of all subsystem docs: the [Topic map in CLAUDE.md](../../CLAUDE.md#topic-map). Design history: `docs/plans/onboarding-first-run.md` (the first version, a welcome dialog and a four-step checklist).
 
-Onboarding is webview-only: no route, no migration. It reads state the app already loads (harness statuses and rows, projects, tasks with archived ones, agent profiles, pipelines) and one string preference.
+Onboarding is webview-only: no route, no migration. It reads state the app already loads (harness statuses and rows, the projects of [crews.md](crews.md), tasks with archived ones, agent profiles, pipelines) and one string preference.
 
 ## The pieces
 
-- **Welcome tour** (`components/onboarding/WelcomeDialog.tsx`): four slides in one dialog. *Welcome* (what Agetor is: many agents in their own worktrees, live runs, shipping from here), *Five ideas to know* (harness, project, agent, task, pipeline), *Your tasks* (the statuses a task moves through, drawn: Backlog, Running, Review, Done) and *Let's get you set up* (the steps ahead, with the harnesses already found marked ready). Next, Back, the dots and the Left/Right arrow keys move between slides. The first run offers **Skip — I know my way around**; the last slide's **Get started** (or Escape) starts the guide. The guide's **Take the tour** opens it again with no Skip, ending on **Back to the guide**.
+- **Welcome tour** (`components/onboarding/WelcomeDialog.tsx`): four slides in one dialog. *Welcome* (what Agetor is: one orchestrator to talk to, many agents in their own worktrees, live runs, shipping from here), *Six ideas to know* (harness, project, orchestrator, task, agent, pipeline), *Your tasks* (the statuses a task moves through, drawn: Backlog, Running, Review, Done) and *Let's get you set up* (the steps ahead, with the harnesses already found marked ready). Next, Back, the dots and the Left/Right arrow keys move between slides. The first run offers **Skip — I know my way around**; the last slide's **Get started** (or Escape) starts the guide. The guide's **Take the tour** opens it again with no Skip, ending on **Back to the guide**.
 - **Setup guide** (`components/onboarding/OnboardingChecklist.tsx`): six steps under three headings, in this order:
 
   | Group | Step | Done when | Actions |
   |---|---|---|---|
   | Set up | Connect a coding agent (`harness`) | an enabled harness is available and not logged out | per-harness rows sorted ready → sign in → off → not installed, with the login or install command (Copy, Open Terminal), Turn on…, Check again (asks `GET /harnesses?fresh=1`, which re-probes sign-in past the cache; fresh requests run one sweep at a time, and one arriving mid-sweep gets the next sweep), Manage harnesses… |
-  | Set up | Add a repository or folder (`project`) | a project is registered | Choose a repo or folder… (New task opens, with its Select repos and folders, which also clones) |
-  | Learn the workflow | Create an agent (`agent`, Recommended) | an agent profile exists | three starters (Implementer, Reviewer, Planner) or Start from scratch, each opening the New agent dialog |
-  | Learn the workflow | Create your first task (`task`) | a task exists | Create your first task (focuses Title) |
-  | Learn the workflow | Run it and review (`run`) | a task is running, in review or done (Blocked does not count: a task can be put there without running) | the card's path and the task panel's tabs, explained |
+  | Set up | Create your first project (`project`) | a [project](crews.md) exists, [Earlier tasks](crews.md#earlier-tasks) of a 1.x user included | Create your first project… (the New project dialog, whose Select repos and folders also clones) |
+  | Learn the workflow | Say what you want done (`task`) | a task exists; the hidden one of an orchestrator does not count | Write to the orchestrator (the project's chat with the keyboard in its message box; the guide folds up; left out while the open project has its orchestrator off), New task (focuses Title) |
+  | Learn the workflow | Watch it and review (`run`) | a task is running, in review or done (Blocked does not count: a task can be put there without running) | the card's path and the task panel's tabs, explained |
+  | Go further | Create an agent (`agent`, Recommended) | an agent profile exists | three starters (Implementer, Reviewer, Planner) or Start from scratch, each opening the New agent dialog |
   | Go further | Build a pipeline (`pipeline`, Optional) | a pipeline exists | Build a pipeline (the editor, new), Open pipelines; asks for an agent first when there is none |
 
   With no tasks and no project open, the full guide (a step rail and the selected step's detail) fills the middle of the window. Otherwise it is a strip above the project (progress, a dot per step, the next step) that **Continue setup** expands in place. The guide opens on the first step not done; any step can be picked from the rail, and a done or optional step offers **Next** / **Skip for now**. When every step is done it shows **You're all set** with pointers to the Git workspace, account stacks and pipelines, and **Finish**.

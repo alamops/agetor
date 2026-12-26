@@ -7,10 +7,11 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  FolderGit2,
+  FolderKanban,
   GitPullRequest,
   Layers,
   ListChecks,
+  MessagesSquare,
   Play,
   Plus,
   RefreshCw,
@@ -36,7 +37,8 @@ import {
   type OnboardingStep,
   type OnboardingStepId,
 } from "@/lib/onboarding";
-import type { AgentKind, Harness, HarnessStatus, Project } from "../../../shared/types.ts";
+import type { Crew } from "../../../shared/crew.ts";
+import type { AgentKind, Harness, HarnessStatus } from "../../../shared/types.ts";
 import type { AgentProfileStarter } from "@/components/kanban/AgentProfileFormDialog";
 import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInField";
 
@@ -48,13 +50,16 @@ interface Props {
   /** Harness rows (carries `enabled` and labels), or `null` while that fetch
    *  hasn't landed yet — the enabled check is then skipped, not guessed. */
   harnessRows: Harness[] | null;
-  projects: Project[];
+  crews: Crew[];
   agentNames: string[];
   /** `false` renders the full guide (zero-task state); `true` renders a slim
    *  strip above the project once tasks exist, which expands to the guide. */
   compact: boolean;
   onOpenSettingsHarnesses: () => void;
   onOpenSettingsAgents: () => void;
+  onNewProject: () => void;
+  /** Goes to the open project's chat; null while its orchestrator is off, or no project is open. */
+  onWriteToLead: (() => void) | null;
   onFocusNewTask: (target: "project" | "title") => void;
   /** Best-effort — failures (e.g. the 501 a headless build returns) are the
    *  caller's to surface (toast), not this component's. */
@@ -71,18 +76,18 @@ interface Props {
 
 const STEP_LABEL: Record<OnboardingStepId, string> = {
   harness: "Connect a coding agent",
-  project: "Add a repository or folder",
+  project: "Create your first project",
   agent: "Create an agent",
-  task: "Create your first task",
-  run: "Run it and review",
+  task: "Say what you want done",
+  run: "Watch it and review",
   pipeline: "Build a pipeline",
 };
 
 const STEP_ICON: Record<OnboardingStepId, ReactNode> = {
   harness: <SquareTerminal className="size-4" />,
-  project: <FolderGit2 className="size-4" />,
+  project: <FolderKanban className="size-4" />,
   agent: <Bot className="size-4" />,
-  task: <StickyNote className="size-4" />,
+  task: <MessagesSquare className="size-4" />,
   run: <Play className="size-4" />,
   pipeline: <Workflow className="size-4" />,
 };
@@ -373,44 +378,41 @@ function HarnessDetail({
   );
 }
 
-function ProjectDetail({
-  projects,
-  done,
-  onFocusNewTask,
-}: {
-  projects: Project[];
-  done: boolean;
-  onFocusNewTask: Props["onFocusNewTask"];
-}) {
+function ProjectDetail({ crews, done, onNewProject }: { crews: Crew[]; done: boolean; onNewProject: () => void }) {
   return (
     <div className="space-y-3">
       {done && (
         <DoneNote>
           <ul className="space-y-0.5">
-            {projects.slice(0, 4).map((p) => (
-              <li key={p.path} className="flex min-w-0 items-baseline gap-2">
-                <span className="font-medium">{p.name}</span>
-                <span className="truncate text-2xs text-muted-foreground">{p.path}</span>
+            {crews.slice(0, 4).map((c) => (
+              <li key={c.id} className="flex min-w-0 items-baseline gap-2">
+                <span className="font-medium">{c.name}</span>
+                <span className="truncate text-2xs text-muted-foreground">{c.folders.map((f) => f.path).join(", ") || "no folders yet"}</span>
               </li>
             ))}
-            {projects.length > 4 && <li className="text-2xs text-muted-foreground">and {projects.length - 4} more</li>}
+            {crews.length > 4 && <li className="text-2xs text-muted-foreground">and {crews.length - 4} more</li>}
           </ul>
         </DoneNote>
       )}
       <ul className="space-y-1.5 text-xs text-muted-foreground">
         <li className="flex gap-2">
           <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
-          With Isolate on (the default), each task gets its own worktree and branch, so your checkout stays untouched while agents work.
+          Give it a name and the repositories it is about, one or several. A folder without Git works too.
         </li>
         <li className="flex gap-2">
           <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
-          No local copy yet? Clone a repository from GitHub, GitLab or Bitbucket in the same picker.
+          Each task gets its own worktree and branch, so your checkout stays untouched while agents work.
+        </li>
+        <li className="flex gap-2">
+          <Check className="mt-0.5 size-3.5 shrink-0 text-success" />
+          No local copy yet? Clone a repository from GitHub, GitLab or Bitbucket where you pick the folders.
         </li>
       </ul>
-      <Button size="sm" variant={done ? "outline" : "default"} onClick={() => onFocusNewTask("project")}>
-        {done ? <Plus className="size-3.5" /> : <FolderGit2 className="size-3.5" />}
-        {done ? "Add another repo or folder…" : "Choose a repo or folder…"}
+      <Button size="sm" variant={done ? "outline" : "default"} onClick={onNewProject}>
+        {done ? <Plus className="size-3.5" /> : <FolderKanban className="size-3.5" />}
+        {done ? "Create another project…" : "Create your first project…"}
       </Button>
+      <Tip>Pipelines, Agents and skills can be attached any time later, in the project's Setup.</Tip>
     </div>
   );
 }
@@ -431,7 +433,7 @@ function AgentDetail({
       {done && (
         <DoneNote>
           Your agents: <span className="font-medium">{agentNames.slice(0, 5).join(", ")}</span>
-          {agentNames.length > 5 ? ` and ${agentNames.length - 5} more` : ""}. Pick one in New task's Agent field.
+          {agentNames.length > 5 ? ` and ${agentNames.length - 5} more` : ""}. Attach them to a project in its Setup, or pick one in New task.
         </DoneNote>
       )}
       <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Start from an idea</p>
@@ -469,17 +471,28 @@ function AgentDetail({
   );
 }
 
-function TaskDetail({ done, onFocusNewTask }: { done: boolean; onFocusNewTask: Props["onFocusNewTask"] }) {
+function TaskDetail({ done, onWriteToLead, onFocusNewTask }: {
+  done: boolean;
+  onWriteToLead: Props["onWriteToLead"];
+  onFocusNewTask: Props["onFocusNewTask"];
+}) {
   return (
     <div className="space-y-3">
-      {done && <DoneNote>Your first task is in Tasks, on the right.</DoneNote>}
-      <ol className="space-y-1.5 text-xs text-muted-foreground">
-        <li><span className="font-medium text-foreground">Title and prompt</span>: what you want done, as you'd ask a colleague.</li>
-        <li><span className="font-medium text-foreground">Repos and folders</span>: where the agent works.</li>
-        <li><span className="font-medium text-foreground">Agent or harness</span>: who does it, with which model.</li>
-      </ol>
+      {done && <DoneNote>Your first task is in the project's tasks.</DoneNote>}
+      <ul className="space-y-1.5 text-xs text-muted-foreground">
+        {onWriteToLead && (
+          <li>
+            <span className="font-medium text-foreground">Write to the orchestrator</span>: say what you want done. It splits the
+            work into tasks, picks who does each one and starts them.
+          </li>
+        )}
+        <li>
+          <span className="font-medium text-foreground">New task</span>: write one yourself, and choose the repositories, the Agent or
+          harness and the model.
+        </li>
+      </ul>
       <div className="space-y-1.5">
-        <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Ideas for a first task</p>
+        <p className="text-2xs font-medium uppercase tracking-wide text-muted-foreground">Ideas for a start</p>
         <ul className="space-y-1">
           {TASK_IDEAS.map((idea) => (
             <li key={idea} className="rounded-md border border-dashed border-border/70 px-2.5 py-1.5 text-xs text-foreground">
@@ -488,11 +501,19 @@ function TaskDetail({ done, onFocusNewTask }: { done: boolean; onFocusNewTask: P
           ))}
         </ul>
       </div>
-      <Button size="sm" variant={done ? "outline" : "default"} onClick={() => onFocusNewTask("title")}>
-        <StickyNote className="size-3.5" />
-        {done ? "Write another task" : "Create your first task"}
-      </Button>
-      <Tip>Run task starts it right away; Add to backlog saves it for later. Type @ in the prompt to reference files, / for commands.</Tip>
+      <div className="flex flex-wrap items-center gap-2">
+        {onWriteToLead && (
+          <Button size="sm" variant={done ? "outline" : "default"} onClick={onWriteToLead}>
+            <MessagesSquare className="size-3.5" />
+            Write to the orchestrator
+          </Button>
+        )}
+        <Button size="sm" variant={done || onWriteToLead ? "outline" : "default"} onClick={() => onFocusNewTask("title")}>
+          <StickyNote className="size-3.5" />
+          New task
+        </Button>
+      </div>
+      <Tip>Type @ to reference files. The orchestrator can also just answer a question: not everything becomes a task.</Tip>
     </div>
   );
 }
@@ -507,7 +528,7 @@ function RunDetail({ done, hasTask }: { done: boolean; hasTask: boolean }) {
   return (
     <div className="space-y-3">
       {done && <DoneNote>Your first run is in Tasks. Open its card any time to pick it back up.</DoneNote>}
-      {!hasTask && !done && <Tip>Create a task first, then press Run on its card.</Tip>}
+      {!hasTask && !done && <Tip>First there has to be a task. The orchestrator makes one, or you do.</Tip>}
       <div className="flex flex-wrap items-center gap-1.5" aria-label="How a card moves">
         {RUN_FLOW.map((c, i) => (
           <span key={c.name} className="flex items-center gap-1.5">
@@ -522,7 +543,7 @@ function RunDetail({ done, hasTask }: { done: boolean; hasTask: boolean }) {
       <ul className="space-y-1.5 text-xs text-muted-foreground">
         <li className="flex gap-2">
           <Play className="mt-0.5 size-3.5 shrink-0" />
-          <span>Press <span className="text-foreground">Run</span> on a card. It moves to Running and the agent's work streams live.</span>
+          <span>A task the orchestrator makes starts by itself. One of yours starts when you press <span className="text-foreground">Run</span>. The agent's work streams live.</span>
         </li>
         <li className="flex gap-2">
           <ListChecks className="mt-0.5 size-3.5 shrink-0" />
@@ -538,7 +559,7 @@ function RunDetail({ done, hasTask }: { done: boolean; hasTask: boolean }) {
         </li>
         <li className="flex gap-2">
           <GitPullRequest className="mt-0.5 size-3.5 shrink-0" />
-          <span>In Review, check the diff, then open a pull request or mark it Done.</span>
+          <span>In Review, check the diff, then open a pull request or mark it Done. The orchestrator tells you how each task went.</span>
         </li>
       </ul>
     </div>
@@ -560,7 +581,7 @@ function PipelineDetail({
 }) {
   return (
     <div className="space-y-3">
-      {done && <DoneNote>Start it from New task: pick it in the Pipeline field.</DoneNote>}
+      {done && <DoneNote>Attach it to a project in its Setup, and the orchestrator uses it when it fits. Or pick it in New task.</DoneNote>}
       <div className="flex flex-wrap items-center gap-1.5" aria-hidden>
         {["Planner", "Implementer", "Reviewer"].map((name, i, all) => (
           <span key={name} className="flex items-center gap-1.5">
@@ -575,6 +596,7 @@ function PipelineDetail({
       <ul className="space-y-1.5 text-xs text-muted-foreground">
         <li>Each step is one of your agents. When a step finishes, its handoff goes to the next.</li>
         <li>Branch out, run steps side by side, and stop for your approval between steps.</li>
+        <li>Say what it is for: that is what the orchestrator chooses by.</li>
       </ul>
       {!hasAgent && (
         <div className="flex items-center gap-2 rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs text-foreground">
@@ -641,7 +663,7 @@ function CompleteDetail({
         <div>
           <h3 className="text-base font-semibold text-foreground">You're all set</h3>
           <p className="text-xs text-muted-foreground">
-            Your agents, repositories and pipeline are ready. Here is what else Agetor can do.
+            Your project, Agents and pipeline are ready. Here is what else Agetor can do.
           </p>
         </div>
       </div>
@@ -668,10 +690,10 @@ function CompleteDetail({
 
 const STEP_LEAD: Record<OnboardingStepId, string> = {
   harness: "Agetor drives the coding CLIs you already use. You need at least one installed and signed in.",
-  project: "Your agents work in a folder, usually a git repository. A task can use more than one.",
-  agent: "An agent is a reusable teammate: a harness, a model and standing instructions. Pick it for any task, or chain several in a pipeline.",
-  task: "A task is a card in Tasks, on the right. New task opens the form there.",
-  run: "Run a task and follow its card while the agent works.",
+  project: "A project is what you work on: a few repositories or folders, and one orchestrator you talk to about them.",
+  agent: "An agent is a reusable teammate: a harness, a model and standing instructions. Pick it for any task, or chain several in a pipeline. The orchestrator picks from those you attach to its project.",
+  task: "You talk to the project's orchestrator, and it makes the tasks. You can also make one yourself.",
+  run: "Follow a task's card while its agent works, and look at what it changed.",
   pipeline: "A pipeline chains your agents so one task flows from planning to building to review.",
 };
 
@@ -686,10 +708,12 @@ function Guide(props: Props & { onCollapse?: () => void }) {
     complete,
     statuses,
     harnessRows,
-    projects,
+    crews,
     agentNames,
     onOpenSettingsHarnesses,
     onOpenSettingsAgents,
+    onNewProject,
+    onWriteToLead,
     onFocusNewTask,
     onOpenTerminal,
     onCheckHarnesses,
@@ -723,13 +747,13 @@ function Guide(props: Props & { onCollapse?: () => void }) {
           />
         );
       case "project":
-        return <ProjectDetail projects={projects} done={done} onFocusNewTask={onFocusNewTask} />;
+        return <ProjectDetail crews={crews} done={done} onNewProject={onNewProject} />;
       case "agent":
         return (
           <AgentDetail agentNames={agentNames} done={done} onCreateAgent={onCreateAgent} onOpenSettingsAgents={onOpenSettingsAgents} />
         );
       case "task":
-        return <TaskDetail done={done} onFocusNewTask={onFocusNewTask} />;
+        return <TaskDetail done={done} onWriteToLead={onWriteToLead} onFocusNewTask={onFocusNewTask} />;
       case "run":
         return <RunDetail done={done} hasTask={doneById.get("task") ?? false} />;
       case "pipeline":
@@ -887,7 +911,7 @@ function Guide(props: Props & { onCollapse?: () => void }) {
  * a slim strip above the project once tasks exist, which expands in place.
  */
 export function OnboardingChecklist(props: Props) {
-  const { steps, compact, complete, onDismiss } = props;
+  const { steps, compact, complete, onDismiss, onWriteToLead } = props;
   const [expanded, setExpanded] = useState(false);
 
   if (compact && !expanded) {
@@ -897,19 +921,19 @@ export function OnboardingChecklist(props: Props) {
       <div
         data-testid="onboarding-checklist"
         data-compact="true"
-        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border bg-card px-4 py-2.5 shadow-sm"
+        className="flex items-center gap-x-4 rounded-lg border border-border bg-card px-4 py-2.5 shadow-sm"
       >
-        <span className="flex items-center gap-2 text-xs font-medium text-foreground">
+        <span className="flex shrink-0 items-center gap-2 text-xs font-medium text-foreground">
           <Rocket className="size-3.5 text-primary" />
           {complete ? "You're all set" : "Getting started"}
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <ProgressBar done={doneCount} total={steps.length} className="w-24" />
           <span className="text-2xs text-muted-foreground">
             {doneCount} of {steps.length}
           </span>
         </div>
-        <div className="hidden items-center gap-1 md:flex" aria-label="Steps">
+        <div className="hidden shrink-0 items-center gap-1 lg:flex" aria-label="Steps">
           {steps.map((step, i) => (
             <span
               key={step.id}
@@ -926,7 +950,7 @@ export function OnboardingChecklist(props: Props) {
             Next: <span className="text-foreground">{STEP_LABEL[next]}</span>
           </span>
         )}
-        <div className="ml-auto flex items-center gap-1">
+        <div className="ml-auto flex shrink-0 items-center gap-1">
           <Button size="sm" variant={complete ? "outline" : "default"} onClick={() => setExpanded(true)}>
             {complete ? "See what's next" : "Continue setup"}
             <ChevronDown className="size-3.5" />
@@ -955,7 +979,12 @@ export function OnboardingChecklist(props: Props) {
         compact ? "max-h-[70vh]" : "mx-auto max-h-full max-w-4xl",
       )}
     >
-      <Guide {...props} onCollapse={compact ? () => setExpanded(false) : undefined} />
+      <Guide
+        {...props}
+        // Opened over the project, the guide would hide the chat it sends the user to.
+        onWriteToLead={onWriteToLead && (() => { setExpanded(false); onWriteToLead(); })}
+        onCollapse={compact ? () => setExpanded(false) : undefined}
+      />
     </div>
   );
 }
