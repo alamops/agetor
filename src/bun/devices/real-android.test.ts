@@ -93,7 +93,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   for (const end = Date.now() + 240_000; Date.now() < end && !((await load()) < 3); await Bun.sleep(5000)) await on(/^$/);
   say("its load", await load());
 
-  tap(await until("the settings", async () => (await openSettings().catch(() => "")) && on(/^Connected devices$/), 120_000));
+  tap(await until("the settings", async () => ((await openSettings().catch(() => "")) ? on(/^Connected devices$/) : null), 120_000));
   await until("what a tap opens", () => on(/^Pair new device$/));
   say("a tap works");
   screen.input({ t: "key", down: true, key: "Escape", code: "", keyCode: 0, text: "", modifiers: 0, location: 0, repeat: false });
