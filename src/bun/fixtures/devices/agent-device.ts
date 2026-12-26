@@ -78,7 +78,11 @@ switch (command) {
     done();
     break;
   case "logs":
-    if (rest[0] === "read") answer({ entries: shop.log.map((raw) => ({ raw })) });
+    if (rest[0] === "path") {
+      const log = path.join(folder, `${session}.app.log`);
+      writeFileSync(log, shop.log.map((l) => `${l}\n`).join(""));
+      answer({ path: log });
+    }
     if (rest[0] === "clear") shop.log = [];
     save();
     answer({});

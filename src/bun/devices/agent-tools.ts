@@ -17,6 +17,7 @@ import { clipLines } from "../browser/outline.ts";
 import { type AgentDevice, agentDevices, commentsChanged } from "../browser/tabs.ts";
 import { op } from "../db-async.ts";
 import { DeviceError, type Hand, handOf, type Json, readyFor } from "./agent-device.ts";
+import { appLines, endOfLog } from "./app-log.ts";
 import { linesOf, readScreen, type ScreenRead, spotOf, targetOf } from "./agent-screen.ts";
 import { deviceToOpen, isIn, isNamed, whenOn } from "./pick.ts";
 import type { RunningDevice } from "./running.ts";
@@ -34,9 +35,6 @@ const MAX_WAIT_MS = 30_000;
 const PICTURE_EDGE = 1600;
 /** Android's own recorder ends after three minutes. */
 const LONGEST_VIDEO_MS = 170_000;
-const LOG_LINES = 100;
-/** The emulator writes this to the log of every app, each second. */
-const EMULATOR_SAYS = /EGL_emulation\b.*app_time_stats/;
 
 // ── slow things ─────────────────────────────────────────────────────────────
 
@@ -333,9 +331,17 @@ async function pictureOf(agent: BrowserAgent, { device, running, screen, hand }:
   return { shot: { path: file, as: "", ...pngSize(png) }, png };
 }
 
-async function logOf({ hand }: Used): Promise<string> {
-  const { entries } = await hand.do(["logs", "read", String(5 * LOG_LINES)]).catch((e: Error): Json => refuse(`the log could not be read: ${e.message}`));
-  const lines = (Array.isArray(entries) ? (entries as Json[]) : []).map((e) => str(e.raw).slice(0, 500)).filter((l) => l && !EMULATOR_SAYS.test(l)).slice(-LOG_LINES);
+async function logOf({ device, hand }: Used): Promise<string> {
+  const not = (e: Error) => refuse(`the log could not be read: ${e.message}`);
+  const file = str((await hand.do(["logs", "path"]).catch(not)).path);
+  let log = "";
+  try {
+    log = file && endOfLog(file);
+  } catch (e) {
+    // There is no file before the first line.
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") not(e as Error);
+  }
+  const lines = appLines(log, platformOf(device.device.id));
   return lines.length ? fenced(clipLines(lines), "screen") : "The app wrote nothing to its log since you opened it.";
 }
 

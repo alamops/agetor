@@ -91,6 +91,7 @@ export function handOf(device: RunningDevice, platform: DevicePlatform): Hand {
           // The process behind it ended, as it does when nobody needs it for some minutes. What is on the device is still there.
           if (!(e instanceof DeviceError) || e.code !== "SESSION_NOT_FOUND" || command === "open") throw e;
           await run(["open", ...at, ...(app ? [app] : []), "--no-snapshot"]);
+          if (app) await run(["logs", ...at, "start"]).catch(() => {});
           return run([command, ...at, ...args], more);
         }
       },
