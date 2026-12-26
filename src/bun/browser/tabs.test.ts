@@ -1,7 +1,7 @@
 // Agetor's own browser over a real Chrome, on whichever system this runs.
 
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { closeSync, fstatSync, mkdtempSync, openSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, openSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserPicked, type BrowserProfile, type BrowserSpot, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
@@ -324,6 +324,30 @@ test("without a browser the tab says so, and works when there is one", async () 
     await s.until("the page", () => s.tab?.title === "Shop");
   }
   s.panel.close();
+}, 40_000);
+
+test.skipIf(findBrowser() === null || process.platform === "win32")("a page asked for while its Chrome ends gets the next one", async () => {
+  await browsers.stopBrowser();
+  const was = process.env.AGETOR_BROWSER_BIN;
+  // Its program stays for a while after it closed its pipes, as Chrome's does on a busy Windows.
+  const slow = path.join(DATA_DIR, "slow-chrome");
+  writeFileSync(slow, `#!/bin/sh\n"${findBrowser()!.bin}" "$@" &\nexec 3>&- 4>&-\nwait\nsleep 4\n`, { mode: 0o755 });
+  process.env.AGETOR_BROWSER_BIN = slow;
+  const s = await Screen.open();
+  try {
+    s.show(null);
+    s.say({ t: "open", url: at("/") });
+    await s.until("the page", () => s.tab?.title === "Shop");
+    await browsers.stopBrowser();
+    s.say({ t: "open", url: at("/cart") });
+    await s.until("the next page", () => s.tab?.title === "Cart");
+    // The tab that was open is still there.
+    expect(s.tabs.map((t) => t.title)).toEqual(["Shop", "Cart"]);
+  } finally {
+    if (was === undefined) delete process.env.AGETOR_BROWSER_BIN;
+    else process.env.AGETOR_BROWSER_BIN = was;
+    s.panel.close();
+  }
 }, 40_000);
 
 withChrome("each profile has its own accounts, and incognito tabs share none and keep none", async () => {
