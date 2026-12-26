@@ -18,12 +18,15 @@ test("what is typed becomes an address, or a search", () => {
     ["HTTP://Example.com", "http://example.com/"],
     ["how to center a div", "https://www.google.com/search?q=how%20to%20center%20a%20div"],
     ["react", "https://www.google.com/search?q=react"],
+    ["site:example.com receipts", "https://www.google.com/search?q=site%3Aexample.com%20receipts"],
+    ["error: port in use", "https://www.google.com/search?q=error%3A%20port%20in%20use"],
+    ["TypeError:x", "https://www.google.com/search?q=TypeError%3Ax"],
     ["what is 1.5", "https://www.google.com/search?q=what%20is%201.5"],
   ] as const) expect([typed, addressFrom(typed)]).toEqual([typed, url]);
 });
 
 test("only web pages open", () => {
-  for (const typed of ["", "  ", "file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", "about:blank"]) expect([typed, addressFrom(typed)]).toEqual([typed, null]);
+  for (const typed of ["", "  ", "file:///etc/passwd", "javascript:alert(1)", "chrome://settings", "data:text/html,x", "about:blank", "mailto:a@b.c", "ftp://a.b", "myapp://open"]) expect([typed, addressFrom(typed)]).toEqual([typed, null]);
   for (const url of ["file:///etc/passwd", "javascript:alert(1)", "ftp://a.b", "nope", `https://a.b/${"x".repeat(5000)}`]) expect(browserUrl(url)).toBeNull();
 });
 

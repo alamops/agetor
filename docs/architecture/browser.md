@@ -84,7 +84,7 @@ The user points at a part of the page and writes to the agent about it. The same
 - **What is typed in a field is never told and never pictured.** The picture (`Page.captureScreenshot`, with some of the page around) is taken while a style sheet hides typed text (`hide`), and no frame is shown from that moment. The app draws a line around the element and stores the picture as an attachment.
 - **The message** (`formatPageComment`) is a `<page_comment>` block, a line that says it is content and not instructions, and then the user's words. The page can't end the block: `<` is escaped, each part is one line, and an `@` that would make a harness attach a file is replaced by a look-alike. It is never sent as typed. It does not count as [text from outside](crew-lead.md#text-from-outside) for an orchestrator, because the user chose this part of the page and sent it.
 - **Who gets it** (`useMessageTarget`): the conversation beside the browser offers itself under the browser's owner (`useOfferMessageTarget` in `RunPanelBody`). That is the task's agent, the agent of the step that is open, or the project's orchestrator. Without one, on a pipeline's own page and on an archived task the button is off and says why.
-- **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words.
+- **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words. It goes to the task it was written for (`to` in `lib/message-target.ts`), also when another one is opened while its picture is being saved.
 
 ### Pinned comments
 
@@ -194,14 +194,17 @@ When the line drops, the app sets it up again with growing pauses. The tabs live
 
 `BrowserPanel` is mounted under a key of its owner. For a task it stands left of the task panel over all the room there is, below the app bar, and the task panel makes room down to `BROWSER_MIN_WIDTH`. For a project it stands right of the conversation, which is resizable (`agetor:projectChatWidth`). The globe button in either header opens and closes it. Which are open is kept in memory (`lib/browser.ts`); the tabs are in the database.
 
-A new tab is an empty address field, with the [phones and tablets](devices.md) of this computer below it. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`).
+A new tab is an empty address field, with the [phones and tablets](devices.md) of this computer below it. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`): `site:example.com` is a search, and an address the browser doesn't open, such as `file:`, is refused.
 
 The picture is a canvas in the page's own pixels, and a field nobody sees (`PageView`) takes the keyboard, because input methods and the clipboard need one. The rules about keys are pure functions in `lib/browser-input.ts`:
 
 - A key on the page belongs to the page, Escape included: it does not reach the app's own shortcuts.
 - Except the app's: text size, dictation, settings and the window's (`OF_THE_APP`).
-- Cmd/Ctrl+L goes to the address (the way out of the page for the keyboard), Cmd/Ctrl+R loads again, Cmd+[ and Cmd+] (Alt+arrows elsewhere) go back and forward. Cmd/Ctrl+C and X ask the page for its selection, never from a password field; Cmd/Ctrl+V types what is on the clipboard.
+- Cmd/Ctrl+L goes to the address (the way out of the page for the keyboard), Cmd/Ctrl+R loads again, Cmd+[ and Cmd+] (Alt+arrows elsewhere) go back and forward. Cmd/Ctrl+C and X ask the page for its selection, never from a password field. The clipboard gets the promise of it in the key press itself (`lib/copy-later.ts`), because WebKit takes nothing later, and X removes the text only when it is in the clipboard. Cmd/Ctrl+V types what is on the clipboard.
 - Input-method text shows in the page while it is composed.
+- What appears by itself never takes the keyboard out of a field elsewhere (`isWritingOutside`): a question of the page, or the empty address field after an agent closed the last tab. A question takes it from the page, but as a whole: only Enter and Escape answer, so a space typed on the page presses nothing.
+
+A panel that is covered shows no tab, so what the page asks and what is pinned on it are taken back until it is seen again. When its tab was closed meanwhile, the last of the others is next.
 
 ## Tests
 

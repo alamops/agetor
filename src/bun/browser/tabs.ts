@@ -507,9 +507,10 @@ export class Panel {
         before.device?.screen?.show(null);
       }
     }
-    if (!tab) return;
-    this.line.send({ t: "ask", ask: tab.page?.ask ?? null });
+    // What the one before asked, and what is pinned on it, is not about the one that comes.
+    this.line.send({ t: "ask", ask: tab?.page?.ask ?? null });
     this.pins();
+    if (!tab) return;
     if (tab.picture) this.picture(tab.picture);
     const view = this.#view;
     if (view && tab.device) {
@@ -583,7 +584,7 @@ export class Panel {
       case "trust":
         return done(find(m.tab)?.page?.trustCertificate());
       case "copy":
-        return done(page?.selectedText(m.cut).then((text) => text && this.line.send({ t: "copied", text })));
+        return void (page?.selectedText(m.cut) ?? Promise.resolve("")).catch(() => "").then((text) => this.line.send({ t: "copied", text }));
       case "answer":
         return done(page?.answer(m));
       case "point":
@@ -632,7 +633,7 @@ export class Panel {
         if (tab.problem?.kind === "tool") void getTool(tab.problem.tool);
         return true;
       case "copy":
-        done(screen?.copy(m.cut).then((text) => text && this.line.send({ t: "copied", text })));
+        void (screen?.copy(m.cut) ?? Promise.resolve("")).catch(() => "").then((text) => this.line.send({ t: "copied", text }));
         return true;
       default:
         return true;
@@ -688,9 +689,9 @@ export class Panel {
   }
 
   close(): void {
-    if (this.#pinning) clearTimeout(this.#pinning);
     this.#owner.panels.delete(this);
     this.#put(null);
+    if (this.#pinning) clearTimeout(this.#pinning);
   }
 }
 

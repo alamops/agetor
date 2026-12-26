@@ -10,7 +10,7 @@ import type { RepoSelection } from "./repo-selection";
 import { taskActionFlags } from "./task-card-actions";
 import { defaultModeForHarness, type AgentProfile, type ColumnId, type Harness, type Pipeline, type Task } from "../../shared/types.ts";
 import { heldFor } from "../../shared/crew-lead.ts";
-import { crewForFolders, EARLIER_TASKS_ID, type Crew, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
+import { crewForFolders, EARLIER_TASKS_ID, leadRests, type Crew, type CrewAction, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
 
 // ---------------------------------------------------------------------------
 // The list
@@ -42,8 +42,10 @@ export async function refreshCrews(): Promise<void> {
   } catch (err) {
     if (seq !== readSeq) return;
     publish({ error: err instanceof Error ? err.message : String(err) });
-    // Nothing on the screen works without the first read.
-    if (!state.loaded && subscribers.size > 0) setTimeout(() => void refreshCrews(), RETRY_MS);
+    // Nothing on the screen works without the first read, and a later one was asked for because something changed.
+    if (subscribers.size > 0) setTimeout(() => {
+      if (seq === readSeq) void refreshCrews();
+    }, RETRY_MS);
   }
 }
 
@@ -120,7 +122,8 @@ export function writeLastProject(id: string | undefined): void {
 }
 
 /** The project to show for the one that was asked for: the first when none was,
- *  or when it is gone. Null: there is none yet. */
+ *  or when it is gone. Null: there is none yet. App remembers the answer, so the
+ *  screen doesn't move when another project becomes the first. */
 export function crewToOpen(crews: readonly Crew[], wanted: string | undefined): Crew | null {
   return crews.find((c) => c.id === wanted) ?? crews.find((c) => c.archivedAt === null) ?? null;
 }
@@ -211,6 +214,18 @@ export function useCrewEditor(crew: Crew): {
 // What a project's tasks say
 // ---------------------------------------------------------------------------
 
+/** What waits in a project for an OK that can be given there: while its orchestrator is off, only what its tasks want to
+ *  do in Git and what strangers wrote to them. */
+export const openActions = (crew: Crew): CrewAction[] =>
+  crew.leadOff ? crew.actions.filter((a) => (a.git || a.comments) && !a.byLead) : crew.actions;
+
+/** Whether the orchestrator decides the reviews of this task's pipeline now, as `leadReviews` in `db-core/crews.ts` says it:
+ *  not while it rests, was never spoken to, or the person has to trust something first. */
+export const leadDecides = (crew: Crew, lead: Task | null | undefined, task: Task): boolean =>
+  !leadRests(crew) && crew.pausedAt === null && crew.outside.length === 0
+  && crew.pipelines.some((p) => p.pipelineId === task.pipelineId && p.leadReviews)
+  && lead?.hasOpenableRun === true;
+
 /** The groups of the Tasks panel: what may need the person first. */
 export const TASK_GROUPS: readonly ColumnId[] = ["blocked", "review", "running", "ready", "backlog", "done"];
 
@@ -224,8 +239,8 @@ export interface CrewActivity {
 
 /** The activity of every project, keyed by its id. Hidden pipeline steps speak through their parent. The
  *  orchestrator is no task: it can wait for the person, but isn't counted.
- *  `shownLead` is the one whose chat is on the screen: its replies are seen. */
-export function crewActivity(tasks: readonly Task[], shownLead: string | null = null): Map<string, CrewActivity> {
+ *  `shownLead` is the one whose chat is on the screen: its replies are seen. A review its orchestrator decides, by `crews`, waits for nobody. */
+export function crewActivity(tasks: readonly Task[], shownLead: string | null = null, crews: readonly Crew[] = []): Map<string, CrewActivity> {
   const out = new Map<string, CrewActivity>();
   for (const task of tasks) {
     if (task.pipelineParentId != null || task.archivedAt != null) continue;
@@ -236,7 +251,8 @@ export function crewActivity(tasks: readonly Task[], shownLead: string | null = 
     const flags = taskActionFlags(task);
     if (task.column === "running" && !lead) entry.running += 1;
     if (lead && task.unread && task.id !== shownLead) entry.reply = true;
-    if (flags.awaiting || flags.gatePending || heldFor(task)) entry.attention = true;
+    const crew = flags.gatePending ? crews.find((c) => c.id === key) : undefined;
+    if (flags.awaiting || heldFor(task) || (flags.gatePending && !(crew && leadDecides(crew, tasks.find((t) => t.crewLeadOf === key), task)))) entry.attention = true;
     out.set(key, entry);
   }
   return out;

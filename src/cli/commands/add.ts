@@ -269,7 +269,7 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
 
   const client = await getClient(flags);
 
-  let crew = o.project ? await resolveCrew(client, o.project) : null;
+  let crew = typeof o.project === "string" ? await resolveCrew(client, o.project) : null;
   // The project decides the folder when the command doesn't. In a terminal the
   // wizard asks instead, unless there is nothing to choose.
   if (crew && !o.workdir?.trim() && o.repos.length === 0) {

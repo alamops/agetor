@@ -4969,6 +4969,7 @@ function RunPanelBody({
   const sendReplyNow = async (reply: QuotedReply): Promise<boolean> => (modalPending || backlogBusy ? false : sendAside(appendReferences(withReplies([reply], ""), replyPictures([reply]))));
 
   useOfferMessageTarget(browserOwnerKey(chat ? { kind: "crew", id: chat.crew.id } : browserOwnerOf(task)), {
+    to: task.id,
     blocked: task.pipelineId ? "Open the step whose agent should get the comment" : archived && !canSend ? "This task is archived" : null,
     canSendNow: canSend && !modalPending,
     disabled: sending || backlogBusy,
@@ -4986,8 +4987,11 @@ function RunPanelBody({
     let delivered = false;
     // Captured before the first await — see `currentTaskIdRef`'s doc comment.
     const sentTaskId = task.id;
-    setSending(true);
-    setSendHint(null);
+    // A comment on a page can come here after another task was opened: its box is not this one's.
+    if (currentTaskIdRef.current === sentTaskId) {
+      setSending(true);
+      setSendHint(null);
+    }
     try {
       const res = await deliver(message);
       delivered = res.delivered;

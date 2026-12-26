@@ -263,7 +263,7 @@ What the lead does with a task that exists. Each tool plans first what the call 
 A human step is the user's. `CrewPipeline.leadReviews`, the switch in the pipeline's dialog in Setup, hands those of one attached pipeline to the lead, for the tasks of this project. Only the app may turn it on.
 
 - **The lead is told** that a review waits for it, reads the task, and decides with `decide_review`. A return starts the step before afresh. Its comment reaches the next agent under `## Review feedback`, as the word of another agent ([pipelines.md](pipelines.md#11-human-steps-pause--review-gates)), and the history says who decided (`PipelineHumanDecision.by`).
-- **Nobody is alerted** then: the event `pipeline` carries `leadReviews` (`crews.leadReviews`). While the lead rests, or has read a text nobody trusted, it does not, and the user is asked as always. They can decide first at any time.
+- **Nobody is alerted** then: the event `pipeline` carries `leadReviews` (`crews.leadReviews`). While the lead rests, was never spoken to, or has read a text nobody trusted, it does not, and the user is asked as always. `leadDecides` in `lib/crews.ts` is the same rule for the screen. They can decide first at any time.
 - **The other reviews stand above the chat**, with what the step before handed over, Accept, and Review for the whole of it.
 
 ## Text from outside
@@ -306,7 +306,7 @@ The lead is told what happened without asking: a task finished, failed, was stop
 
 What later work has to know: a decision, a preference, a pitfall. `Crew.notes` holds them, oldest first. The lead writes them with `write_note`, and the user in the Setup tab or with `agetor projects notes <ref> [add | edit | rm]`.
 
-- **Each note is written by itself** (`crew.writeNote`), never the list as a whole, so the user and the lead can write at the same time. `byLead` says who wrote it last.
+- **Each note is written by itself** (`crew.writeNote`), never the list as a whole, so the user and the lead can write at the same time. `byLead` says who wrote it last. In Setup several can be open to be written, and saving or removing one leaves the others as they are.
 - **Who reads them:** the lead, in its brief and in `list_setup`, and every task it prepares. A task keeps the notes it was made with. The orchestrator is not told when the user changes one.
 - **Limits:** 2,000 characters for one, 100 notes and 20,000 characters for a project (`CREW_LIMITS`), because every task carries them all. Over a limit the write is refused, and the lead is told to shorten. It writes none while it has read a [text from outside](#text-from-outside) that nobody trusted.
 - **In the chat** a note it writes leaves the status line "New project note: …" or "Changed a project note: …", so the user sees what it keeps.

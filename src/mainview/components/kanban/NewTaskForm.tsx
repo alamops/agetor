@@ -44,6 +44,7 @@ export interface NewTaskFocusRequest {
 }
 
 export interface NewTaskFormProps {
+  /** Answers whether the task was created. */
   onSubmit: (
     input: {
       title: string;
@@ -82,7 +83,7 @@ export interface NewTaskFormProps {
       crewId?: string;
     },
     options: { start: boolean },
-  ) => void;
+  ) => Promise<boolean>;
   agents: AgentStatus[];
   /** Registered harnesses — built-ins plus user aliases. The agent picker
    *  renders one row per harness. */
@@ -152,6 +153,12 @@ const afterSubmit = (d: Draft, codeMode: string | undefined): Draft => ({
   worktree: { isolate: d.worktree.isolate, branch: null },
   picks: d.picks && { ...d.picks, mode: codeMode ?? d.picks.mode, agentProfileId: null, pipelineId: null },
 });
+
+/** A task that was not created goes back into the form, unless something else was written there meanwhile. */
+export function keepRefused(draftKey: string, written: Draft): void {
+  const left = drafts.get(draftKey);
+  if (!left?.title && !left?.prompt) drafts.set(draftKey, written);
+}
 
 /** `registerSink` id of one of the form's two dictated fields, per project, so
  *  late words never land in another project's draft. */
@@ -363,7 +370,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       picks: { mode: launch.mode, model: launch.model, effort: launch.effort, speed: launch.speed, maxMode: launch.maxMode },
       profile: launch.selectedProfile,
     });
-    onSubmit(
+    const answered = onSubmit(
       {
         title: title.trim(),
         prompt: prompt.trim(),
@@ -402,6 +409,10 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     // those aren't the user's manual picks, and there's no "last used profile"
     // or "last used pipeline" preference (plan D12).
     launch.rememberPicks();
+    const written = draft.current;
+    if (written) void answered.then((created) => {
+      if (created === false) keepRefused(draftKey, written);
+    });
     if (draft.current) draft.current = afterSubmit(draft.current, modeForPrimary(launch.kind, launch.mode, "code", launch.codeMode) ?? undefined);
     sent.current = true;
     onClose();

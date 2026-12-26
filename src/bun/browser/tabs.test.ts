@@ -338,6 +338,12 @@ withChrome("what a page can't show by itself is asked in the panel: a list, a qu
   await s.visit(at("/cart"), "Cart");
   s.click(40, 110);
   await s.until("the list", () => s.ask?.kind === "choose");
+  // It is the page's: without the page there is no list, and with it there is again.
+  const { shown } = s;
+  s.show(null);
+  await s.until("no list", () => s.ask === null);
+  s.show(shown);
+  await s.until("the list again", () => s.ask?.kind === "choose");
   expect(s.ask).toMatchObject({
     rect: { x: 20, y: 100, width: 100, height: 30 },
     options: [{ label: "S", group: "Small", selected: true, disabled: false }, { label: "M", group: "Small", disabled: true }, { label: "L", group: null, selected: false }],

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import { crewTasks, decideAction, trustOutside } from "@/lib/crews";
+import { crewTasks, decideAction, leadDecides, openActions, trustOutside } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
@@ -19,6 +19,8 @@ const LISTED = 5;
 
 interface Props {
   crew: Crew;
+  /** Its orchestrator, once there is one. */
+  lead: Task | null;
   tasks: readonly Task[];
   /** Open the review of a task's pipeline. */
   onReview: (task: Task) => void;
@@ -31,19 +33,17 @@ const byKind = (crewId: string) => (a: CrewAction) =>
 
 /** Above the board of a project whose orchestrator is off: what its tasks want to do in Git, and what strangers wrote to them. */
 export function TaskHolds({ crew }: { crew: Crew }) {
-  const actions = crew.actions.filter((a) => (a.git || a.comments) && !a.byLead);
+  const actions = openActions(crew);
   return actions.length === 0 ? null : <div className={HOLDS} data-testid="task-holds">{actions.map(byKind(crew.id))}</div>;
 }
 
 const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto px-5 pt-3";
 
 /** Above the chat: what waits for the person, and why the orchestrator starts nothing by itself now. */
-export function LeadHolds({ crew, tasks, onReview }: Props) {
+export function LeadHolds({ crew, lead, tasks, onReview }: Props) {
   // A review handed over waits for the person only while the orchestrator can't decide.
-  const decides = (t: Task) =>
-    crew.pausedAt === null && crew.outside.length === 0 && crew.pipelines.some((p) => p.pipelineId === t.pipelineId && p.leadReviews);
   const reviews = crewTasks(tasks, crew.id).flatMap((task) => {
-    if (task.archivedAt != null || decides(task)) return [];
+    if (task.archivedAt != null || leadDecides(crew, lead, task)) return [];
     return (task.pipelineRun?.humanSteps ?? []).filter((g) => !crew.actions.some((a) => a.kind === "review" && a.taskId === task.id && a.seq === g.seq)).map((gate) => ({ task, gate }));
   });
   if (crew.pausedAt === null && crew.outside.length === 0 && crew.actions.length === 0 && reviews.length === 0) return null;
@@ -146,18 +146,28 @@ const GIT_YES: Partial<Record<GitAct, string>> = {
   merge: "Merge", close_pull: "Close it", release: "Publish", delete_branch: "Delete", delete_comment: "Delete",
 };
 
+/** What the person made of an action's text, kept while its card is not on the screen. */
+const ownTexts = new Map<string, string>();
+
 /** Something an agent wants to do on a Git host, word for word. The person can change its text first. */
 function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction; git: GitCall }) {
   const { saving, failed, save } = useSaving();
   /** The person's own version; null while it stands as the agent wrote it. */
-  const [text, setText] = useState<string | null>(null);
+  const [text, setText] = useState<string | null>(() => ownTexts.get(action.id) ?? null);
+  const change = (next: string) => {
+    ownTexts.set(action.id, next);
+    setText(next);
+  };
   const submitScope = useSubmitScope();
   const textRef = useRef(text);
   textRef.current = text;
   const yes = GIT_YES[git.act] ?? "Post";
   const decide = (allow: boolean, always = false): Promise<void> => submitScope.track(async () => {
     const own = textRef.current;
-    save(() => decideAction(crewId, action.id, { allow, ...(allow && own !== null ? { text: own } : {}), ...(always ? { always } : {}) }));
+    save(async () => {
+      await decideAction(crewId, action.id, { allow, ...(allow && own !== null ? { text: own } : {}), ...(always ? { always } : {}) });
+      ownTexts.delete(action.id);
+    });
   });
   const empty = text !== null && text.trim() === "";
   return (
@@ -167,14 +177,14 @@ function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction
         {git.about && <p className="line-clamp-3 [overflow-wrap:anywhere]">{git.about.url ? <ExternalLink href={git.about.url}>{git.about.title}</ExternalLink> : git.about.title}</p>}
         {gitDetails(git).map((line, i) => <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</p>)}
         {text !== null ? (
-          <Textarea aria-label="What is posted" autoFocus rows={6} className="bg-background text-sm" value={text} onChange={(e) => setText(e.target.value)} dictate="prose" data-testid="git-action-edit" />
+          <Textarea aria-label="What is posted" autoFocus rows={6} className="bg-background text-sm" value={text} onChange={(e) => change(e.target.value)} dictate="prose" data-testid="git-action-edit" />
         ) : git.text && (
           <p className="max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 [overflow-wrap:anywhere]" tabIndex={0} data-testid="git-action-text">{git.text}</p>
         )}
         <p className="text-muted-foreground">It asks because {heldText(action)}. It is done under your account.</p>
         {failed}
         <div className="flex flex-wrap justify-end gap-1.5">
-          {git.text !== undefined && text === null && <Button size="sm" variant="ghost" className={BTN} onClick={() => setText(git.text!)} data-testid="git-action-change">Edit</Button>}
+          {git.text !== undefined && text === null && <Button size="sm" variant="ghost" className={BTN} onClick={() => change(git.text!)} data-testid="git-action-change">Edit</Button>}
           <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => void decide(false)} data-testid="git-action-no">Don't</Button>
           {action.held !== "outside" && (
             <Button size="sm" variant="ghost" className={BTN} blocked={saving || empty} onClick={() => void decide(true, true)} data-testid="git-action-always">{yes} and don't ask again</Button>

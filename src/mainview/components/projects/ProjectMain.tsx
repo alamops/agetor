@@ -162,7 +162,9 @@ interface LimitProps {
 
 /** A number, or nothing for no limit. Saved when the field is left. */
 function LimitField({ id, label, says, unit, max, value, onSave }: LimitProps) {
-  const [draft, setDraft] = useState(value === null ? "" : String(value));
+  /** What is being typed; null shows what is saved, whoever saved it. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const draft = typed ?? (value === null ? "" : String(value));
   const parsed = draft.trim() === "" ? null : Number(draft);
   const valid = parsed === null || (Number.isInteger(parsed) && parsed >= 1 && parsed <= max);
   return (
@@ -178,9 +180,11 @@ function LimitField({ id, label, says, unit, max, value, onSave }: LimitProps) {
           placeholder="No limit"
           aria-invalid={!valid}
           aria-describedby={fieldDescriptionId(id)}
-          onChange={(e) => setDraft(e.target.value)}
+          onChange={(e) => setTyped(e.target.value)}
           onBlur={() => {
-            if (valid && parsed !== value) onSave(parsed);
+            if (!valid) return;
+            if (parsed !== value) onSave(parsed);
+            setTyped(null);
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !isImeKey(e)) e.currentTarget.blur();

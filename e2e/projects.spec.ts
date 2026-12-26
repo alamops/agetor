@@ -131,7 +131,7 @@ test.describe("The project screen", () => {
   test("a project with a limit: the second task waits in line, and leaves it", async ({ page, freshBackend }) => {
     const shop = await folder(freshBackend, "storefront");
     const other = await folder(freshBackend, "unrelated");
-    await call(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
     await gotoApp(page, freshBackend.bootBase);
 
     const run = async (title: string) => {
@@ -182,11 +182,64 @@ test.describe("The project screen", () => {
     await expect(waiting.getByRole("button", { name: "Run" })).toBeVisible();
     await expect(card(page, "Update packages").getByTestId("task-card-waiting")).toHaveText("Waiting · #1 in line");
 
-    // No limit any more: what waits starts at once.
+    // No limit any more: what waits starts at once. The field follows a limit that was set elsewhere.
     await page.getByRole("tab", { name: "Settings" }).click();
+    await call(freshBackend, "PATCH", `/crews/${crew.id}`, { maxParallel: 1, instructions: "x" });
+    await expect(page.getByTestId("project-limit")).toHaveValue("1");
     await page.getByTestId("project-limit").fill("");
     await page.getByTestId("project-limit").press("Enter");
     await expect(card(page, "Update packages").getByRole("button", { name: /Answer/ })).toBeVisible({ timeout: 20_000 });
+  });
+
+  test("a task that is refused is still in the form", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    await call(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });
+    await gotoApp(page, freshBackend.bootBase);
+    await tasksPanel(page).getByTestId("tasks-new").click();
+    await fillNewTask(page, { title: "Add gift cards", prompt: "With a message for whoever gets it" });
+    await page.route((url) => url.pathname === "/tasks", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 400, headers: { "access-control-allow-origin": "*" }, json: { error: "The folder is gone." } })
+        : route.fallback());
+    await runTaskButton(newTaskPanel(page)).click();
+    await expect(page.getByText("The folder is gone. What you wrote is still in New task.")).toBeVisible();
+    await tasksPanel(page).getByTestId("tasks-new").click();
+    await expect(newTaskPanel(page).getByPlaceholder("Short description")).toHaveValue("Add gift cards");
+    await expect(newTaskPanel(page).getByTestId("prompt-textarea")).toHaveValue("With a message for whoever gets it");
+  });
+
+  test("the project on the screen stays when another becomes the first", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });
+    await gotoApp(page, freshBackend.bootBase);
+    await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
+    await call(freshBackend, "POST", "/crews", { leadOff: false, name: "Accounts", folders: [{ path: shop }] });
+    await expect(projectRow(page, "Accounts")).toBeVisible();
+    await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
+    await call(freshBackend, "PATCH", `/crews/${crew.id}`, { archived: true });
+    await expect(page.getByRole("heading", { name: "Storefront" })).toContainText("Archived");
+  });
+
+  test("the Git dialog keeps its repository and what is written there when a task is made meanwhile", async ({ page, freshBackend }) => {
+    const [shop, other] = [await folder(freshBackend, "storefront"), await folder(freshBackend, "unrelated")];
+    for (const dir of [shop, other]) execFileSync("git", ["remote", "add", "origin", `https://github.com/e2e-org/${path.basename(dir)}.git`], { cwd: dir });
+    await call(freshBackend, "POST", "/tasks", { title: "The newest", prompt: "p", workdir: shop });
+    await gotoApp(page, freshBackend.bootBase);
+    await expect(page.getByText("The newest").first()).toBeVisible();
+    await page.getByRole("button", { name: "Git", exact: true }).click();
+    const git = page.getByRole("dialog");
+    const repository = git.getByRole("combobox", { name: "Repository" });
+    await expect(repository).toHaveValue(shop);
+    const listed = page.waitForResponse((r) => r.url().includes("/tasks?") && r.url().includes("delta"));
+    await call(freshBackend, "POST", "/tasks", { title: "Newer still", prompt: "p", workdir: other });
+    await listed;
+    await expect(page.getByText("Newer still").first()).toBeAttached();
+    await expect(repository).toHaveValue(shop);
+    // Opened again, it starts where the work is.
+    await page.keyboard.press("Escape");
+    await expect(git).toHaveCount(0);
+    await page.getByRole("button", { name: "Git", exact: true }).click();
+    await expect(repository).toHaveValue(other);
   });
 
   test("tasks without a project are under Earlier tasks, and a pipeline's run view leads back", async ({ page, freshBackend }) => {

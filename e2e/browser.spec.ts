@@ -31,6 +31,8 @@ const PAGES: Record<string, string> = {
       size.onchange = () => { document.title = "Size " + size.value };
       pay.onclick = () => { document.title = confirm("Pay now?") ? "Paid" : "Not paid" };
     </script>`,
+  // It asks by itself, some time after it was opened.
+  "/asks": `<title>Asks</title><h1>Asks</h1><script>onmousedown = () => setTimeout(() => { document.title = confirm("Still there?") ? "Yes" : "No" }, 1500)</script>`,
   "/receipt": "<title>Receipt</title><h1>Receipt</h1>",
   // `?as=` signs in.
   "/account": `<script>
@@ -233,6 +235,97 @@ test.describe("The browser in the app", () => {
     await page.getByRole("button", { name: "Delete profile" }).click();
     await expect(tabs(page)).toHaveText(["Hi Ann", "Hi Ann"]);
     await expect(profile).toHaveAccessibleName("Profile: Main");
+  });
+
+  test("what is selected is copied, and cut", async ({ page, context, freshBackend }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openTask(page, freshBackend);
+    await page.keyboard.type(site);
+    await page.keyboard.press("Enter");
+    await expect(picture(page)).toBeVisible();
+    await picture(page).click({ position: { x: 60, y: 96 } });
+    await page.keyboard.type("Ada");
+    await expect(tabs(page)).toHaveText(["Hello Ada"]);
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    await page.evaluate(() => navigator.clipboard.writeText("before"));
+
+    // Nothing is selected: the clipboard keeps what it has.
+    await page.keyboard.press("ControlOrMeta+c");
+    await page.waitForTimeout(300);
+    expect(await clipboard()).toBe("before");
+    await picture(page).click({ position: { x: 60, y: 96 }, clickCount: 3 });
+    await expect.poll(async () => {
+      await page.keyboard.press("ControlOrMeta+c");
+      return clipboard();
+    }).toBe("Ada");
+    await page.evaluate(() => navigator.clipboard.writeText("before"));
+    await page.keyboard.press("ControlOrMeta+x");
+    await expect(tabs(page)).toHaveText(["Hello"]);
+    expect(await clipboard()).toBe("Ada");
+  });
+
+  test("a question of the page takes no key that was meant for something else", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend, true);
+    await page.keyboard.type(`${site}/asks`);
+    await page.keyboard.press("Enter");
+    await expect(picture(page)).toBeVisible();
+    const question = page.getByTestId("browser-dialog");
+    const message = page.getByPlaceholder(/message|follow/i).last();
+
+    // While the user writes to the agent.
+    await picture(page).click({ position: { x: 60, y: 96 } });
+    await message.click();
+    await expect(question).toBeVisible();
+    await page.keyboard.type("one more thing");
+    await expect(message).toHaveValue("one more thing");
+    await expect(question).toBeVisible();
+    await question.getByRole("button", { name: "Cancel" }).click();
+    await expect(tabs(page)).toHaveText(["No"]);
+
+    // While they use the page: a space answers nothing, Enter does.
+    await picture(page).click({ position: { x: 60, y: 96 } });
+    await expect(question).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(question).toBeVisible();
+    await page.keyboard.press("Enter");
+    await expect(tabs(page)).toHaveText(["Yes"]);
+  });
+
+  test("a comment goes to the task it was written for, also when another is opened before its picture is saved", async ({ page, freshBackend }) => {
+    const workdir = path.join(freshBackend.dataDir, "e2e-folders", "other");
+    mkdirSync(workdir, { recursive: true });
+    const other = await call<{ id: string }>(freshBackend, "POST", "/tasks", { title: "Another task", prompt: "other", workdir, isolation: "none" });
+    await call(freshBackend, "POST", `/tasks/${other.id}/start`);
+    await openTask(page, freshBackend, true);
+    await page.keyboard.type(site);
+    await page.keyboard.press("Enter");
+    await expect(picture(page)).toBeVisible();
+    let save = () => {};
+    const held = new Promise<void>((resolve) => (save = resolve));
+    await page.route(/\/attachments/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await page.getByTestId("page-comment-button").click();
+    await page.getByTestId("page-comment").click({ position: { x: 60, y: 196 } });
+    await page.getByTestId("reply-input").fill("Make it green");
+    const upload = page.waitForRequest(/\/attachments/);
+    await page.keyboard.press("Enter");
+    await upload;
+    // Its card is under the panel.
+    await page.locator(`[data-task-id="${other.id}"]`).first().press("Enter");
+    await expect(page.getByTestId("task-panel-header")).toContainText("Another task");
+    const sent = page.waitForResponse((r) => /\/runs\/[^/]+\/input/.test(r.url()) && r.request().method() === "POST");
+    save();
+    expect((await sent).ok()).toBe(true);
+    // Nothing of it is here, and this task takes messages.
+    await expect(page.getByTestId("page-comment-block")).toHaveCount(0);
+    const message = page.getByPlaceholder(/message|follow/i).last();
+    await message.fill("hello other");
+    await message.press("Enter");
+    await expect(page.getByText(/fake response to:\s*hello other/)).toBeVisible();
+    await page.locator("[data-task-id]").filter({ hasText: "Fix the checkout" }).first().press("Enter");
+    await expect(page.getByTestId("page-comment-block")).toContainText('On button "Pay $54.00"');
   });
 
   test("a comment on a part of the page goes to the agent, or waits above the message box", async ({ page, freshBackend }) => {

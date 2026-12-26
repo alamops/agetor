@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Crew, CrewPatch } from "../../shared/crew.ts";
 import type { AgentProfile, Harness, Pipeline, Task } from "../../shared/types.ts";
-import { agentStops, crewActivity, crewFolderChoices, crewToOpen, listedFirst, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
+import { agentStops, crewActivity, crewFolderChoices, crewToOpen, leadDecides, listedFirst, openActions, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
 
 const task = (over: Partial<Task>): Task => ({ id: "t", column: "ready", pendingInteractionCount: 0, archivedAt: null, ...over }) as Task;
 const harness = (over: Partial<Harness> = {}): Harness => ({ id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true, ...over }) as Harness;
@@ -53,12 +53,42 @@ describe("crewActivity", () => {
     expect(crewActivity([task({ ...lead, pendingInteractionCount: 1 })]).get("c")).toEqual({ running: 0, attention: true, reply: false });
   });
 
+  test("a review marks its project, unless its orchestrator decides it", () => {
+    const waits = task({ crewId: "c", column: "review", pipelineId: "p", pipelineRun: { history: [], humanSteps: [{ stepId: "s", seq: 1 }] } as unknown as Task["pipelineRun"] });
+    const lead = task({ id: "lead", crewLeadOf: "c", hasOpenableRun: true });
+    const crew = { id: "c", archivedAt: null, leadOff: false, pausedAt: null, outside: [], pipelines: [{ pipelineId: "p", leadReviews: true }] } as unknown as Crew;
+    expect(crewActivity([lead, waits], null, [crew]).get("c")?.attention).toBe(false);
+    expect(crewActivity([lead, waits], null, [{ ...crew, leadOff: true }]).get("c")?.attention).toBe(true);
+    expect(crewActivity([lead, { ...waits, pendingInteractionCount: 1 }], null, [crew]).get("c")?.attention).toBe(true);
+  });
+
   test("an unread reply marks its project, but not while its chat is on the screen", () => {
     const lead = task({ id: "lead", crewLeadOf: "c", unread: true });
     expect(crewActivity([lead]).get("c")?.reply).toBe(true);
     expect(crewActivity([lead], "lead").get("c")?.reply).toBe(false);
     expect(crewActivity([task({ crewId: "c", unread: true })]).get("c")?.reply).toBe(false);
   });
+});
+
+test("while the orchestrator is off, only what its tasks ask in Git waits for an OK", () => {
+  const actions = [
+    { id: "lead's", byLead: true, git: {} }, { id: "message", byLead: true }, { id: "task's", byLead: false, git: {} }, { id: "comments", byLead: false, comments: [] },
+  ];
+  const ids = (leadOff: boolean) => openActions({ leadOff, actions } as unknown as Crew).map((a) => a.id);
+  expect(ids(false)).toEqual(["lead's", "message", "task's", "comments"]);
+  expect(ids(true)).toEqual(["task's", "comments"]);
+});
+
+test("a review that was handed over is the orchestrator's only while it can decide", () => {
+  const crew = { id: "c", archivedAt: null, leadOff: false, pausedAt: null, outside: [], pipelines: [{ pipelineId: "p", leadReviews: true }, { pipelineId: "mine", leadReviews: false }] } as unknown as Crew;
+  const lead = task({ id: "lead", crewLeadOf: "c", hasOpenableRun: true });
+  const waits = task({ pipelineId: "p" });
+  expect(leadDecides(crew, lead, waits)).toBe(true);
+  expect(leadDecides(crew, lead, task({ pipelineId: "mine" }))).toBe(false);
+  // Nobody has written to it yet, so it hears of nothing.
+  expect(leadDecides(crew, { ...lead, hasOpenableRun: false }, waits)).toBe(false);
+  expect(leadDecides(crew, null, waits)).toBe(false);
+  for (const over of [{ archivedAt: 1 }, { leadOff: true }, { pausedAt: 1 }, { outside: [{}] }] as Partial<Crew>[]) expect(leadDecides({ ...crew, ...over } as Crew, lead, waits)).toBe(false);
 });
 
 test("queuePlaces numbers each project's line on its own, in the core's order", () => {

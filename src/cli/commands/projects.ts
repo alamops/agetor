@@ -74,7 +74,11 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       const crew = await client.createCrew({ name: ref, ...(await applyChange(client, null, change)) });
       if (flags.json) return printJson(crew);
       out(`${c.green("✓")} created project ${c.bold(safe(crew.name))} ${c.dim(crew.id.slice(0, 8))}`);
-      if (crew.folders.length === 0) out(c.dim(`  give it a folder: agetor projects edit ${crew.id.slice(0, 8)} --folder <path>`));
+      if (crew.folders.length === 0) {
+        // Before v2 this added a folder, which was often named without a path.
+        const here = existsSync(path.resolve(ref)) ? escapeControlChars(`.${path.sep}${ref}`) : "<path>";
+        out(c.dim(`  give it a folder: agetor projects edit ${crew.id.slice(0, 8)} --folder ${/\s/.test(here) ? `"${here}"` : here}`));
+      }
       return;
     }
     case "edit": {

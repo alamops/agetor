@@ -6417,7 +6417,11 @@ export function startApiServer(
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
           if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
-          if (before && result.ok) await followCrewChange(before, result.crew);
+          if (before && result.ok) {
+            await followCrewChange(before, result.crew);
+            // Its orchestrator going to rest closes what it asked.
+            result.crew = (await crews.get(req.params.id)) ?? result.crew;
+          }
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
           if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens || (before !== null && leadRests(before) && !leadRests(result.crew)))) await limitsChanged(req.params.id);

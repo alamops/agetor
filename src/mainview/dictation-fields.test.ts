@@ -1168,7 +1168,7 @@ describe("dictation submits: a form that clears after an await holds the words (
   const NO_SUBMIT_AFTER_AWAIT: Record<string, { awaits: number; why: string }> = {
     "kanban/CreatePrsDialog.tsx": { awaits: 5, why: "the title boxes are locked while the batch runs, and nothing is cleared or closed after it: the dialog shows the results" },
     "kanban/KanbanFilters.tsx": { awaits: 0, why: "a search box, no submit" },
-    "kanban/NewTaskForm.tsx": { awaits: 1, why: "its create handler clears the prompt synchronously; the sink keeps words while the panel is collapsed (docs/architecture/dictation.md)" },
+    "kanban/NewTaskForm.tsx": { awaits: 2, why: "its create handler clears the prompt synchronously, and what waits for the answer puts a refused draft back only where nothing was written meanwhile; the sink keeps words while the panel is collapsed (docs/architecture/dictation.md)" },
     "kanban/PromptComposer.tsx": { awaits: 9, why: "the shared composer holds no submit of its own: every caller is a row above, and its awaits read files and paste data" },
     "kanban/ReplyField.tsx": { awaits: 1, why: "an action of the menu waits for the last dictated words before it reads the field; the boxes around it (QuoteSelectionButton, PageComment) make it read-only until what they send went, so nothing can be dictated into it meanwhile" },
     "kanban/SelectProjectsDialog.tsx": { awaits: 5, why: "a search box, no submit" },
