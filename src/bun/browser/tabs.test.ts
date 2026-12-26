@@ -54,7 +54,12 @@ const OWNER: BrowserOwner = { kind: "crew", id: null };
 /** What a Chrome was asked and has not answered: said when a test waits in vain. */
 const unanswered = new Set<{ method: string }>();
 const realSend = CdpConnection.prototype.send;
+/** Whether the page that was opened last was drawn. */
+let isDrawn = async () => true;
 CdpConnection.prototype.send = function <T>(this: CdpConnection, method: string, params?: Record<string, unknown>, sessionId?: string): Promise<T> {
+  if (method === "Page.navigate") {
+    isDrawn = async () => (await realSend.call(this, "Runtime.evaluate", { expression: "performance.getEntriesByType('paint').length > 0" }, sessionId) as { result: { value?: unknown } }).result.value === true;
+  }
   const question = { method };
   unanswered.add(question);
   const answer = realSend.call(this, method, params, sessionId) as Promise<T>;
@@ -126,6 +131,8 @@ class Screen {
   async visit(url: string, title: string): Promise<void> {
     this.say({ t: "open", url });
     await this.until(title, () => this.tab?.title === title && !this.tab.loading);
+    // Chrome drops the clicks and keys that a page gets before it was drawn for the first time.
+    for (const end = Date.now() + 15_000; !(await isDrawn()); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`${url} was not drawn`);
   }
 }
 
