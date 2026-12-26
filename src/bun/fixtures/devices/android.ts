@@ -54,6 +54,7 @@ function picture(asked: Message): number[] {
 
 const token = crypto.randomUUID();
 const says: Record<string, (m: Message) => number[]> = {
+  getScreenshot: picture,
   getStatus: () => int(3, Date.now() - started > 300 ? 1 : 0),
   sendTouch: (m) => {
     const t = m.message(1);
@@ -74,7 +75,7 @@ const says: Record<string, (m: Message) => number[]> = {
   },
   getClipboard: () => text(1, clipboard),
   setPhysicalModel: (m) => {
-    turned = m.message(3).bytes(1).toString() !== new Uint8Array(new Float32Array([0, 0, 0]).buffer).toString();
+    turned = m.message(3).bytes(1).some((b) => b !== 0);
     note(turned ? "turned" : "upright");
     changed();
     return [];

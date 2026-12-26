@@ -314,7 +314,7 @@ What later work has to know: a decision, a preference, a pitfall. `Crew.notes` h
 
 ## Looking at pages
 
-While its agents may use the [browser](browser.md#agents), the lead has `browser_open` and `browser_look` (`crew/lead-browser.ts`), on the tabs of the project. It can look at a preview, a page somebody named or an app a task runs, with pictures. It can't click or type: trying something out is work for a task. The brief names the tools only while they are there.
+While its agents may use the [browser](browser.md#agents), the lead has `browser_open` and `browser_look` (`crew/lead-browser.ts`), on the tabs of the project. It can look at a preview, a page somebody named or an app a task runs, with pictures. It can't click or type: trying something out is work for a task. The brief names the tools only while they are there, and says that tasks can run phone apps while this computer has [devices](devices.md#agents) for it. The lead has no tools for those itself.
 
 What stands on the internet is [text from outside](#text-from-outside), one for each site, whatever its pages say today. An address can also carry away what the lead knows. So while any such text waits for the user's trust, it opens only pages on this computer or in this network, and sites the user trusts. A task is not held for pages it opens, because Agetor can't see what its shell reads either.
 

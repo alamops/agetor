@@ -11917,7 +11917,9 @@ function FxPermissionCard({
               : req.harness === "rovo"
                 ? "Rovo is requesting permission"
                 : browser
-                  ? "The agent asks for your accounts"
+                  ? req.toolCall.toolCallId.startsWith("browser-profile:")
+                    ? "The agent asks for your accounts"
+                    : "The agent asks for a program"
                   : "Fx is requesting permission"}
         </span>
         {/* The agetor mode (`auto`/`ask`) that caused this to surface as a

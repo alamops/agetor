@@ -21,9 +21,13 @@ env:
 
 jobs:
   android:
-    name: Android
+    name: Android, ${{ matrix.who }}
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [the panel, an agent]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,14 +55,28 @@ jobs:
           echo no | "$tools/avdmanager" create avd -n Trial -k "system-images;android-35;google_apis;x86_64" -d pixel_7
 
       - name: Use it in the panel
+        if: matrix.who == 'the panel'
         run: |
           unset XDG_CONFIG_HOME
           AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/real-android.test.ts --timeout 900000
 
+      - name: Let an agent use it
+        if: matrix.who == 'an agent'
+        run: |
+          unset XDG_CONFIG_HOME
+          # The end-to-end tests need this one.
+          PATH="$(ls -d "$RUNNER_TOOL_CACHE"/node/24.*/*/bin | tail -1):$PATH"
+          src/bun/fixtures/devices/app/build.sh android /tmp/app
+          AGETOR_REAL_AGENT=Trial AGETOR_REAL_APP=/tmp/app/shop.apk bun test src/bun/devices/real-agent.test.ts --timeout 1500000
+
   ios:
-    name: iOS
+    name: iOS, ${{ matrix.who }}
     runs-on: macos-26
     timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        who: [the panel, an agent]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -79,4 +97,13 @@ jobs:
           xcrun simctl shutdown "$id"
 
       - name: Use one in the panel
+        if: matrix.who == 'the panel'
         run: AGETOR_REAL_IOS="iPhone 17" bun test src/bun/devices/real-ios.test.ts --timeout 900000
+
+      - name: Let an agent use it
+        if: matrix.who == 'an agent'
+        run: |
+          # The end-to-end tests need this one.
+          PATH="$(ls -d "$RUNNER_TOOL_CACHE"/node/24.*/*/bin | tail -1):$PATH"
+          src/bun/fixtures/devices/app/build.sh ios /tmp/app
+          AGETOR_REAL_AGENT="iPhone 17" AGETOR_REAL_APP=/tmp/app/Shop.app bun test src/bun/devices/real-agent.test.ts --timeout 1500000

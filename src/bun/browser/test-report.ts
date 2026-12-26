@@ -11,6 +11,10 @@ export interface Reported {
   result: Omit<WebTestResult, "config" | "picture" | "video">;
   /** Its picture, below the folder of the run's results. */
   picture: string | null;
+  /** The video e2e made of it, in the same place. */
+  video: string | null;
+  /** Of its target: `web`, `ios`. */
+  platform: string;
   /** When its last try began and ended. */
   from: number;
   to: number;
@@ -60,11 +64,14 @@ export function readReport(stdout: string, inFolder: (file: string) => string): 
     const ms = number(did?.durationMs);
     const { error, failure } = did ?? {};
     const picture = artifacts.find((a) => a.id === failure?.screenshot) ?? artifacts.findLast((a) => a.kind === "screenshot");
+    const video = artifacts.find((a) => a.kind === "video");
     const viewport = failure?.viewport;
     return [{
       from: at,
       to: at + ms,
       picture: picture?.mediaType === "image/png" && typeof picture.path === "string" ? picture.path : null,
+      video: video?.mediaType === "video/mp4" && typeof video.path === "string" ? video.path : null,
+      platform: text(list(run.targets).find((t) => t.id === r.targetId)?.platform, 100),
       result: {
         id: r.id, file: inFolder(r.file), line: number(r.source?.line), title, target: text(r.targetId, 100), status: r.status, at, ms,
         steps: list(did?.steps).slice(0, LIMITS.steps).map((s) => ({ label: stepLabel(s), ok: s.status === "passed", ms: number(s.durationMs) })),

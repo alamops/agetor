@@ -26,9 +26,10 @@ export const TOOL_PACKS: Record<DeviceTool, Pack[]> = {
     { name: "serve-sim", version: "0.1.50", sha512: "TOfpfTcXsyZ8BIZHK+2PTSQkKdrDXxl/M59wdrxszCks/APZx+5bccnoWlNfmZOqI4mqSNAXBgTv7e3lORBFWg==", into: "." },
     { name: "ws", version: "8.21.0", sha512: "Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==", into: "node_modules/ws" },
   ],
+  "agent-device": [{ name: "agent-device", version: "0.22.15", sha512: "Vi2lGi+HyRDiAHTahiWcoq1V9lomf9pR2QpupVIOGMb7kZksFf63FnKiY2ORv1SUPtpZXEQLqY9g+lYn+MYyzQ==", into: "." }],
 };
 
-const MAIN: Record<DeviceTool, string> = { "serve-sim": "dist/serve-sim.js" };
+const MAIN: Record<DeviceTool, string> = { "serve-sim": "dist/serve-sim.js", "agent-device": "bin/agent-device.mjs" };
 
 const REGISTRY = "https://registry.npmjs.org";
 /** Nothing came for this long. */

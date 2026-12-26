@@ -92,3 +92,12 @@ export function plantIos(folder: string, bun = process.execPath): PlantedIos {
     },
   };
 }
+
+/** Put a stand-in for agent-device where Agetor has it after its download. What is said to it is written down in `folder`. */
+export function plantAgentDevice(folder: string, dataDir: string): { done(): string[] } {
+  mkdirSync(folder, { recursive: true });
+  const file = path.join(dataDir, "devices", "tools", "agent-device-0.22.15", "bin", "agent-device.mjs");
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `process.argv.splice(2, 0, ${JSON.stringify(folder)});\nawait import(${JSON.stringify(path.join(FIXTURES, "agent-device.ts"))});\n`);
+  return { done: () => linesOf(path.join(folder, "done.log")) };
+}

@@ -2,9 +2,10 @@
 // Stands in for the `e2e` command in tests: it reads the config and drives the
 // page its two tests need over the address the config's `web()` gives, and it
 // reports like e2e 0.26. `__SLOW__` in the config's folder keeps it going until
-// it is stopped.
+// it is stopped. With an engine from `mobile()` it says which phone it was
+// given, and has a video it made there.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -21,6 +22,27 @@ const TESTS = [
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 process.on("SIGINT", () => process.exit(130));
+if (engine.platform) {
+  while (existsSync("__SLOW__")) await wait(100);
+  mkdirSync(results, { recursive: true });
+  const run = TESTS.map((t, i) => {
+    const ok = i === 0;
+    const file = `video-${i}.mp4`;
+    if (value("--video") === "on") copyFileSync("node_modules/phone.mp4", path.join(results, file));
+    console.error(`  ${ok ? "✓" : "×"} |phone| ${FILE} > cart > ${t.title} 20ms`);
+    return {
+      id: `test-${t.line}`, testId: `test-${t.line}`, file: FILE, titlePath: ["cart", t.title], targetId: "phone", status: ok ? "passed" : "failed", source: { file: FILE, line: t.line },
+      attempts: [{
+        startedAt: new Date().toISOString(), durationMs: 20, steps: [{ kind: "action", api: "app.open", label: `on ${engine.device}`, status: ok ? "passed" : "failed", durationMs: 20 }],
+        artifacts: [{ id: "v", kind: "video", mediaType: "video/mp4", path: file }],
+        ...(ok ? {} : { error: { message: "Not found" }, failure: { url: "com.acme.shop / Cart", viewport: { width: 360, height: 800 } } }),
+      }],
+    };
+  });
+  await wait(300);
+  console.log(JSON.stringify({ run: { targets: [{ id: "phone", platform: engine.platform }], results: run, errors: [] } }));
+  process.exit(1);
+}
 if (!engine.connect) {
   console.error("There is no browser to connect to.");
   process.exit(1);

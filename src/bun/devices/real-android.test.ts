@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PartPointer } from "./parts.ts";
 import type { ScreenHooks } from "./screen.ts";
+import { settled } from "../fixtures/devices/settled.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 
 const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR"]);
@@ -88,10 +89,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   };
   const openSettings = () => shell.run("am start -W -a android.settings.SETTINGS --activity-clear-task");
 
-  // A new device sets itself up behind its first screen, and its apps answer too slowly for as long.
-  const load = async () => Number.parseFloat(await shell.run("cat /proc/loadavg"));
-  for (const end = Date.now() + 240_000; Date.now() < end && !((await load()) < 3); await Bun.sleep(5000)) await on(/^$/);
-  say("its load", await load());
+  say("its load", await settled(shell, () => on(/^$/)));
 
   tap(await until("the settings", async () => ((await openSettings().catch(() => "")) ? on(/^Connected devices$/) : null), 120_000));
   await until("what a tap opens", () => on(/^Pair new device$/));

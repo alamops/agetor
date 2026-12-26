@@ -157,6 +157,9 @@ export class IosScreen implements DeviceScreen {
     });
   }
 
+  /** It is always told. */
+  async refresh(): Promise<void> {}
+
   async parts(): Promise<Parts> {
     const { url } = this.#sim.server;
     const ask = async (what: string): Promise<unknown> => {

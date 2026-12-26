@@ -427,10 +427,10 @@ function AgentProfileFormBody({
             checked={!form.browserOff}
             onCheckedChange={(on) => setForm({ ...form, browserOff: !on })}
           />
-          <FieldLabel>May use the browser</FieldLabel>
+          <FieldLabel>May use the browser and simulators</FieldLabel>
         </div>
         <FieldDescription>
-          Its tasks can open pages, take pictures and make videos, while Settings lets agents use the browser.
+          Its tasks can open pages and phone apps, take pictures and make videos, while Settings lets agents do that.
         </FieldDescription>
       </Field>
 

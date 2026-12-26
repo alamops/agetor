@@ -9,7 +9,7 @@ import { GIT_GRANT_TEXT, GIT_GRANTS, type GitLevel } from "../../shared/crew-git
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, TOOL_BLOCK_TAG } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { agentProfiles, pipelines } from "../db-async.ts";
-import { agentsMayBrowse } from "../browser/agent-access.ts";
+import { agentsMayBrowse, agentsMayUseDevices } from "../browser/agent-access.ts";
 import { composeHandover } from "./handover.ts";
 
 /** Longest "what it's for" text quoted for one pipeline or Agent. */
@@ -85,7 +85,7 @@ export const LEAD_MCP_INSTRUCTIONS =
 
 /** What the first message of a session of the orchestrator `lead` begins with, the chat until then included. */
 export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
-  const [handover, browses] = [await composeHandover(crew, lead), await agentsMayBrowse()];
+  const [handover, browses, devices] = await Promise.all([composeHandover(crew, lead), agentsMayBrowse(), agentsMayUseDevices()]);
   return [
     `You coordinate the project "${crew.name}" for the user, who talks to you in this chat. The work itself is done by tasks: `
       + "agents that each work in a checkout of their own.",
@@ -106,6 +106,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + (browses
         ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")
+      + (devices ? "- Tasks can run phone apps in the iOS simulators and Android emulators of this computer, take pictures of them and make videos.\n" : "")
       + "- You are told when a task has finished, is blocked or waits, and what the user answered. Don't wait for it and don't look again and again: end your turn.\n"
       + `- Your tools are ${listOf([...Object.values(LEAD_TOOLS), ...(browses ? [BROWSER_TOOLS.open, BROWSER_TOOLS.look] : [])])}, of the MCP server \`${LEAD_MCP_SERVER_NAME}\`. If they are not in your tool list, search your tools for that name. `
       + `If they are not there either, end your reply with <${TOOL_BLOCK_TAG}></${TOOL_BLOCK_TAG}>, and you are told how to use them without.\n`

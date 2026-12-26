@@ -1,6 +1,9 @@
 // An iPhone or iPad that runs: started, set and ended
 // (docs/architecture/devices.md#ios).
 
+import { readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { DeviceSettings, TextSize } from "../../shared/device.ts";
 import { IosScreen } from "./ios-screen.ts";
 import { NOT_HERE, type RunningDevice } from "./running.ts";
@@ -28,6 +31,7 @@ export async function startIos(id: string, fresh: boolean): Promise<RunningDevic
     const ui = (...args: string[]) => simctl(["ui", udid, ...args]);
     return {
       name: udid,
+      perPoint: 1,
       open: (hooks) => new IosScreen(sim, hooks),
       async settings() {
         const [look, size] = await Promise.all([ui("appearance"), ui("content_size")].map((said) => said.then((s) => s.trim(), () => "")));
@@ -40,6 +44,15 @@ export async function startIos(id: string, fresh: boolean): Promise<RunningDevic
         if (to.place === undefined) return;
         await simctl(["location", udid, ...(to.place ? ["set", `${to.place.latitude},${to.place.longitude}`] : ["clear"])]);
         place = to.place;
+      },
+      async still() {
+        const file = path.join(tmpdir(), `agetor-${crypto.randomUUID()}.png`);
+        try {
+          await simctl(["io", udid, "screenshot", "--type=png", file]);
+          return await readFile(file);
+        } finally {
+          await rm(file, { force: true });
+        }
       },
       gone: server.closed,
       end: () => {

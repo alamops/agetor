@@ -33,7 +33,7 @@ export interface DevicesFound {
 }
 
 /** The programs a device needs besides those of its maker, which Agetor can get. */
-export type DeviceTool = "serve-sim";
+export type DeviceTool = "serve-sim" | "agent-device";
 
 /** One on its way. */
 export interface ToolDownload {

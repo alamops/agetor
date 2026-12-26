@@ -6,7 +6,7 @@ import { AndroidScreen } from "./android-screen.ts";
 import { listAvds } from "./android-sdk.ts";
 import { emulatorOf, endEmulator } from "./emulator.ts";
 import { deleteFreshAvd, makeFreshAvd } from "./fresh-avd.ts";
-import { double } from "./grpc.ts";
+import { double, int } from "./grpc.ts";
 import { NOT_HERE, type RunningDevice } from "./running.ts";
 
 const TEXT: Record<TextSize, number> = { small: 0.85, normal: 1, large: 1.3, largest: 2 };
@@ -25,6 +25,7 @@ export async function startAndroid(name: string, fresh: boolean): Promise<Runnin
   let place: DeviceSettings["place"] = null;
   return {
     name: emulator.serial,
+    perPoint: avd.density / 160,
     open: (hooks) => new AndroidScreen(emulator, avd, hooks),
     async settings() {
       const [night, size] = await Promise.all([shell.run("cmd uimode night"), shell.run("settings get system font_scale")].map((said) => said.catch(() => "")));
@@ -47,6 +48,7 @@ export async function startAndroid(name: string, fresh: boolean): Promise<Runnin
       await grpc.call("setGps", [...double(2, latitude), ...double(3, longitude)]);
       place = to.place;
     },
+    still: async () => Buffer.from((await grpc.call("getScreenshot", [...int(3, 1080), ...int(4, 1600)])).bytes(4)),
     gone: grpc.closed,
     end: () => endEmulator(emulator),
   };

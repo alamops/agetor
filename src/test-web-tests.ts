@@ -4,6 +4,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { mp4 } from "./bun/browser/mp4.ts";
+import type { DevicePlatform } from "./shared/device.ts";
 
 /** What the tests open: a click on the button of the first page changes its title. */
 export const SHOP: Record<string, string> = {
@@ -23,13 +25,18 @@ const nodeForTests = (): string | null =>
   }) ?? null));
 export const canRunTests = (): boolean => nodeForTests() !== null;
 
-/** A repository in `dir` with two end-to-end tests of `site`: one passes, the other fails. */
-export function plantTests(dir: string, site: string): void {
+/** A repository in `dir` with two end-to-end tests of `site`, or of an app on a `phone`: one passes, the other fails. */
+export function plantTests(dir: string, site: string, phone?: DevicePlatform): void {
   const write = (file: string, text: string) => {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), text);
   };
-  write("e2e.config.mjs", `import { web } from "@e2e-dev/web";\nexport default { site: ${JSON.stringify(site)}, engine: web() };\n`);
+  if (phone) {
+    write("e2e.config.mjs", `import { mobile } from "@e2e-dev/mobile";\nexport default { engine: mobile({ platform: "${phone}" }) };\n`);
+    write("node_modules/@e2e-dev/mobile/package.json", `{"name":"@e2e-dev/mobile","type":"module","exports":"./index.js"}`);
+    write("node_modules/@e2e-dev/mobile/index.js", "export const mobile = (options = {}) => options;\n");
+    writeFileSync(path.join(dir, "node_modules/phone.mp4"), mp4({ codec: "vp09.0.31.8", setup: new Uint8Array(), width: 720, height: 1600, pictures: [{ key: true, at: 0, data: new Uint8Array(8) }], end: 2_000_000 }));
+  } else write("e2e.config.mjs", `import { web } from "@e2e-dev/web";\nexport default { site: ${JSON.stringify(site)}, engine: web() };\n`);
   write(
     "tests/cart.e2e.mjs",
     `import { test } from "e2e";\ntest.describe("cart", () => {\n  test("adds an item", async () => {\n\n  });\n  test("shows the discount", async () => {\n  });\n});\n`,

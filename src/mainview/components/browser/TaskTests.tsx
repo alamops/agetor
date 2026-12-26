@@ -197,7 +197,7 @@ function Came({ result: r, named, owner }: { result: WebTestResult; named: boole
   const shots = [...(r.picture ? [{ ...r.picture, as: "Picture" }] : []), ...(r.video ? [{ ...r.video, as: "Video" }] : [])];
   return (
     <div className="space-y-2.5 pb-3 pl-[2.625rem] pr-4 text-xs" data-testid="task-test-result">
-      {named && <p className="font-medium">{r.title.at(-1)} <span className="font-normal text-muted-foreground">on {r.target}, {SAYS[r.status]}</span></p>}
+      {named && <p className="font-medium">{r.title.at(-1)} <span className="font-normal text-muted-foreground">on {r.device ?? r.target}, {SAYS[r.status]}</span></p>}
       {r.steps.length > 0 && (
         <ol className="space-y-0.5" aria-label="Steps">
           {r.steps.map((s, i) => (
@@ -217,7 +217,7 @@ function Came({ result: r, named, owner }: { result: WebTestResult; named: boole
       )}
       {bad && r.picture && target && <Marking result={r} marked={marked} onMark={setMarked} />}
       <Shots label={label} shots={bad && r.picture && target ? shots.filter((s) => s.as === "Video") : shots} />
-      {bad && target && r.url && <Tell result={r} target={target} marked={marked} onSent={() => setMarked(null)} />}
+      {bad && target && (r.url || r.device) && <Tell result={r} target={target} marked={marked} onSent={() => setMarked(null)} />}
     </div>
   );
 }
@@ -247,7 +247,7 @@ function Marking({ result: { picture, title }, marked, onMark }: { result: WebTe
         onPointerUp={() => (from.current = null)}
         onPointerCancel={() => (from.current = null)}
       >
-        <AuthedImg url={api.filePreviewUrl(path)} alt={`The page when “${title.join(" > ")}” failed`} className="pointer-events-none block h-auto max-h-72 max-w-full" style={{ aspectRatio: `${width} / ${height}` }} />
+        <AuthedImg url={api.filePreviewUrl(path)} alt={`The screen when “${title.join(" > ")}” failed`} className="pointer-events-none block h-auto max-h-72 max-w-full" style={{ aspectRatio: `${width} / ${height}` }} />
         {marked && <div aria-hidden className="pointer-events-none absolute rounded-sm bg-info/15 outline outline-2 outline-info" style={{ left: `${(marked.x / width) * 100}%`, top: `${(marked.y / height) * 100}%`, width: `${(marked.width / width) * 100}%`, height: `${(marked.height / height) * 100}%` }} />}
       </div>
       <figcaption className="text-2xs text-muted-foreground">Draw a box on the picture to show the agent what you mean.</figcaption>
