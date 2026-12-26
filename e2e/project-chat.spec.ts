@@ -243,7 +243,11 @@ test.describe("A project's chat", () => {
 
   test("another harness takes the conversation over, at once or when the turn has ended", async ({ page, freshBackend }) => {
     const { crew } = await project(freshBackend, "Storefront");
-    const work = await call<{ id: string }>(freshBackend, "POST", "/harnesses", { id: "claude-work", kind: "claude-code", label: "Claude work", home: path.join(freshBackend.dataDir, "claude-work") });
+    const home = path.join(freshBackend.dataDir, "claude-work");
+    mkdirSync(home);
+    // An account that is signed in.
+    writeFileSync(path.join(home, ".credentials.json"), "{}");
+    const work = await call<{ id: string }>(freshBackend, "POST", "/harnesses", { id: "claude-work", kind: "claude-code", label: "Claude work", home });
     await gotoApp(page, freshBackend.bootBase);
     await box(page).fill("Prices are in cents.");
     await box(page).press("Enter");

@@ -199,6 +199,8 @@ export function SlashAutocomplete({ commands, savedPrompts, value, onChange, onT
     onChange(next);
     // Restore caret right after the inserted text + space.
     const newCaret = before.length + text.length + 1;
+    // With the text, not a frame later: an Enter in between would pick again instead of sending.
+    setCaret(newCaret);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;

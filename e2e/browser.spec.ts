@@ -348,8 +348,10 @@ test("an agent makes a video, and shows a later one beside it", async ({ page, f
     [uses("record", { do: "start", label, before }), uses("act", { steps: [{ do: "type", on: "#name", text: label }] }), uses("record", { do: "stop" })].join("\n");
   await openTask(page, freshBackend, true, `${uses("open", { url: `http://${site}/` })}\n${film("The bug")}`);
   const videos = page.getByTestId("browser-shots");
+  // What the tool answered says why, if there is none.
+  await expect(page.getByTestId("transcript-log")).toContainText(/The video is \d+ s long/, { timeout: 30_000 });
   await expect(videos).toHaveCount(1);
-  const [, first] = /in (\/\S+\.mp4)\. The user/.exec((await page.getByText(/The video is \d+ s long/).last().textContent())!)!;
+  const [, first] = /in ((?:\/|[A-Z]:\\)\S+\.mp4)\. The user/.exec((await page.getByText(/The video is \d+ s long/).last().textContent())!)!;
   await page.getByPlaceholder(/message|follow/i).last().fill(film("The fix", first));
   await page.getByPlaceholder(/message|follow/i).last().press("Enter");
   await expect(videos).toHaveCount(2);
@@ -554,6 +556,8 @@ test("what a review step pins on the page is seen there, can be taken away, and 
 
 test("the project's end-to-end tests run beside the task, and a comment on the picture of a failure goes to the agent", async ({ page, freshBackend: b }) => {
   test.skip(!canRunTests(), "Node is too old to put the hook in front of the command");
+  // It runs the project's tests twice.
+  test.setTimeout(120_000);
   const workdir = path.join(b.dataDir, "e2e-folders", "shop");
   mkdirSync(workdir, { recursive: true });
   plantTests(workdir, `http://${site}/shop`);
@@ -611,6 +615,6 @@ test("the project's end-to-end tests run beside the task, and a comment on the p
   await page.getByTestId("task-panel-tab-tests").click();
   const { last } = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`);
   await pane.getByTestId("task-tests-run-failed").click();
-  await expect.poll(async () => { const now = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`); return now.running === null && now.last!.at > last!.at; }, { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => { const now = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`); return now.running === null && now.last!.at > last!.at; }, { timeout: 60_000 }).toBe(true);
   await expect(pane.getByTestId("task-tests-summary")).toHaveText("1 passed1 failed");
 });

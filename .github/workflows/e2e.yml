@@ -59,7 +59,8 @@ jobs:
         run: |
           find test-results -name error-context.md | head -n 12 | while read -r file; do
             echo "::group::$file"
-            head -c 12000 "$file"
+            # Without the test's source, which is in the repository.
+            sed '/^# Test source/,$d' "$file" | head -c 20000
             echo
             echo "::endgroup::"
           done
