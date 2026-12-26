@@ -95,12 +95,14 @@ export interface BrowserLine {
   close(): void;
 }
 
-/** It stays up until it is closed. What is sent while it is down is lost: it is all about a page nobody saw then. */
+/** It stays up until it is closed. An address that is sent while it is down goes out once it stands. The rest is
+ *  lost: it is all about a page nobody saw then. */
 export function openBrowserLine(owner: BrowserOwner, { onMessage, onFrame, onReady }: BrowserLineEvents): BrowserLine {
   let socket: WebSocket | null = null;
   let closed = false;
   let tries = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let waiting: BrowserClientMessage[] = [];
   const again = () => {
     if (!closed) timer = setTimeout(() => void connect(), AGAIN_MS[Math.min(tries++, AGAIN_MS.length - 1)]);
   };
@@ -114,7 +116,15 @@ export function openBrowserLine(owner: BrowserOwner, { onMessage, onFrame, onRea
       tries = 0;
       onReady(true);
     };
-    ws.onmessage = ({ data }) => (typeof data === "string" ? onMessage(JSON.parse(data) as BrowserServerMessage) : onFrame(data as ArrayBuffer));
+    ws.onmessage = ({ data }) => {
+      if (typeof data !== "string") return onFrame(data as ArrayBuffer);
+      const message = JSON.parse(data) as BrowserServerMessage;
+      onMessage(message);
+      // Not before the tabs are known: the last one shown would come over the new one.
+      if (message.t !== "tabs") return;
+      for (const late of waiting) ws.send(JSON.stringify(late));
+      waiting = [];
+    };
     ws.onclose = () => {
       if (closed) return;
       onReady(false);
@@ -125,6 +135,7 @@ export function openBrowserLine(owner: BrowserOwner, { onMessage, onFrame, onRea
   return {
     send(message) {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+      else if (message.t === "open" || message.t === "go") waiting.push(message);
     },
     close() {
       closed = true;

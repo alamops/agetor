@@ -18,7 +18,7 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-pipeline-mcp-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 const { MAX_BODY_BYTES } = await import("./agent-mcp.ts");
-const { handlePipelineMcp, stepTokenFor, verifyStepToken } = await import("./pipeline-mcp.ts");
+const { handlePipelineMcp, keyFileModeOk, stepTokenFor, verifyStepToken } = await import("./pipeline-mcp.ts");
 const { dataDir } = await import("./db-path.ts");
 const { redactLogText } = await import("./core-log.ts");
 const { API_TOKEN, CLI_TOKEN } = await import("./api-config.ts");
@@ -102,6 +102,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("step tokens", () => {
       expect(statSync(KEY).size, label).toBe(32);
       expect(statSync(KEY).mode & 0o777, label).toBe(0o600);
     }
+  });
+
+  test("the mode of the key's file says nothing on Windows, which has 0666 for every file", () => {
+    expect(keyFileModeOk(0o100666, "win32")).toBe(true);
+    expect(keyFileModeOk(0o100666, "darwin")).toBe(false);
+    expect(keyFileModeOk(0o100600, "linux")).toBe(true);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a minted token and a verified one are redacted from the log; a failed verification registers nothing", () => {

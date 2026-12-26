@@ -319,6 +319,8 @@ export function AtFileAutocomplete({ entries, truncated, value, onChange, textar
     const next = before + token + after;
     onChange(next);
     const newCaret = before.length + token.length;
+    // With the text, not a frame later: an Enter in between would pick again instead of sending.
+    setCaret(newCaret);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -349,6 +351,8 @@ export function AtFileAutocomplete({ entries, truncated, value, onChange, textar
     const next = before + token + after;
     onChange(next);
     const newCaret = before.length + token.length;
+    // With the text, not a frame later: an Enter in between would pick again instead of sending.
+    setCaret(newCaret);
     requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;

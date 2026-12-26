@@ -1,4 +1,5 @@
 import { tmpdir } from "node:os";
+import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
 import { createRunTmpdir, removeRunTmpdir } from "./src/test-run-tmpdir.ts";
 
@@ -97,6 +98,14 @@ export const E2E_VITE_PORT = assertBrowserSafePort(
 );
 export const E2E_BASE_URL = `http://localhost:${E2E_VITE_PORT}`;
 
+/** The `PATH` for Vite, without the `node` that `bun --bun` puts in front of it, which is Bun. Under Bun, a request that
+ *  comes while Vite starts is often never answered, and Playwright's first one waits for that answer until it gives up. */
+function withoutBunsNode(env: NodeJS.ProcessEnv): Record<string, string> {
+  const name = Object.keys(env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+  const dirs = (env[name] ?? "").split(path.delimiter);
+  return { [name]: dirs.filter((dir) => !path.basename(dir).startsWith("bun-node-")).join(path.delimiter) };
+}
+
 export default defineConfig({
   testDir: "e2e",
   globalTeardown: "./e2e/global-teardown.ts",
@@ -108,6 +117,9 @@ export default defineConfig({
   // let the old `workers: 1` cap (needed when every worker hit one shared
   // backend) go away.
   retries: 0,
+  // A runner on GitHub starts its first Chrome, core and worktree several times
+  // slower than a computer someone works on.
+  ...(process.env.CI ? { timeout: 60_000, expect: { timeout: 15_000 } } : {}),
   reporter: process.env.CI ? [["list"]] : [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: E2E_BASE_URL,
@@ -132,6 +144,7 @@ export default defineConfig({
     command: E2E_VITE_PORT === 5173 ? "bun run hmr" : `bunx vite --port ${E2E_VITE_PORT}`,
     url: E2E_BASE_URL,
     timeout: 60_000,
+    env: withoutBunsNode(process.env),
     reuseExistingServer: !process.env.CI,
   },
 });

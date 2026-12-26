@@ -2,7 +2,7 @@
 
 Every v2 project ([crews.md](crews.md)) has one agent the user talks to about all of its work. On screen it is the project's **orchestrator**. In code it is the project's **lead**, because `orchestrator.ts` is the core's run engine. The plans are [crew-stage-3-build.md](../plans/crew-stage-3-build.md) and [crew-stage-4-build.md](../plans/crew-stage-4-build.md).
 
-**What exists so far:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, pipelines it puts together for one task, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, what it and its tasks do on a Git host within the user's permissions, how its tasks follow their pull requests, and a change of its harness at any time.
+**What this doc covers:** its session, its brief, its chat in the app and on the command line, the tools it reads with, tasks it makes and starts within the user's limits, pipelines it puts together for one task, the rule for text from outside, Stop all, questions to the user, the news it is sent, the project's notes, a search in its own chat, reading issues and pull requests, what it and its tasks do on a Git host within the user's permissions, how its tasks follow their pull requests, and a change of its harness at any time.
 
 | File | What it holds |
 |---|---|
@@ -81,7 +81,7 @@ The Conversation tab of a project is the lead's transcript and send box. `Projec
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
 - **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
 
-On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it). `agetor projects lead <ref>` says who leads, and changes it with `--agent`, `--model` and `--effort`.
+On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it). `agetor projects lead <ref>` says who leads, and changes it with `--agent`, `--model` and `--effort`. The terminal app has the conversation too ([crews.md](crews.md#the-terminal-app)).
 
 ## Who leads it
 

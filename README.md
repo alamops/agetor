@@ -359,7 +359,9 @@ agetor config [key] [value]  # view or set preferences
 
 Every command accepts `--json` for scripting. Short id prefixes (the 8 characters `agetor ls` shows) work anywhere an `<id>` is expected. In the CLI, `--agent` always means the **harness**, and a saved Agent is called a **profile**.
 
-**Dashboard keys:** `↑/↓` or `j/k` select · `s` run · `x` stop · `m` message · `c` commit and push · `g` answer · `r` resume · `p` show a pipeline's steps · `q` quit.
+**Dashboard:** `agetor` alone shows one project at a time, with its orchestrator above its tasks.
+
+**Dashboard keys:** `tab` next project · `o` write to the orchestrator · `↑/↓` or `j/k` select · `s` run · `x` stop · `m` message · `c` commit and push · `g` answer · `r` resume · `p` show a pipeline's steps · `q` quit.
 
 ---
 

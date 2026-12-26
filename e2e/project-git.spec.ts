@@ -92,7 +92,7 @@ test.describe("A project that works on GitHub", () => {
     await edit.fill("Fixed, thank you!");
     await card.getByTestId("git-action-yes").click();
     await expect(card).toHaveCount(0);
-    expect(posted(stub)).toEqual(["Fixed, thank you!"]);
+    await expect.poll(() => posted(stub)).toEqual(["Fixed, thank you!"]);
     await expect(chat(page).getByTestId("git-notice").getByRole("link")).toHaveAttribute("href", "https://github.com/acme/shop/issues/7#c5");
 
     await say(page, comment("Second."));
@@ -153,7 +153,7 @@ test.describe("A project that works on GitHub", () => {
     await expect(card).toContainText("“Fix the prices” wants to comment on issue 7 of acme/shop");
     await card.getByTestId("git-action-yes").click();
     await expect(page.getByTestId("task-holds")).toHaveCount(0);
-    expect(posted(stub)).toEqual(["Fixed."]);
+    await expect.poll(() => posted(stub)).toEqual(["Fixed."]);
   });
 });
 

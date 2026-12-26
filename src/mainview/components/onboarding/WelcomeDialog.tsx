@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   Bot,
@@ -238,12 +238,12 @@ export function WelcomeDialog({ open, onAcknowledge, onSkip, variant = "first-ru
   const slide = all[Math.min(index, all.length - 1)]!;
   const last = index >= all.length - 1;
 
-  // Every opening starts on the first slide.
-  useEffect(() => {
+  // Every opening starts on the first slide. Both before it shows, so that no key is lost or undone.
+  useLayoutEffect(() => {
     if (open) setIndex(0);
   }, [open]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;

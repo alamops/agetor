@@ -504,6 +504,19 @@ function writeCopilotStubBin(dataDir: string): string {
   return binPath;
 }
 
+/** A program that prints what it is given: enough for the availability probe of a harness whose driver is fake. Not the
+ *  system's own `echo`: on Linux that one can answer `--version`, and Agetor would take it for the CLI's. */
+function echoBin(dataDir: string): string {
+  if (process.platform !== "win32") {
+    const file = path.join(dataDir, "echo.sh");
+    writeFileSync(file, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n", { mode: 0o755 });
+    return file;
+  }
+  const file = path.join(dataDir, "echo.cmd");
+  writeFileSync(file, "@echo off\r\necho %*\r\n");
+  return file;
+}
+
 async function tailFile(filePath: string, maxBytes = 4_000): Promise<string> {
   if (!existsSync(filePath)) return `<${filePath} not found>`;
   try {
@@ -795,6 +808,7 @@ async function provisionBackend(
   const missingAntigravityBinPath = path.join(dataDir, "not-installed", "agy");
   const antigravityStubBinPath = writeAntigravityStubBin(dataDir);
   const dictationStub = writeDictationStubBin(dataDir);
+  const echo = echoBin(dataDir);
   // The fake Hugging Face (`fakeHuggingFace` below) listens here, one port per backend, disjoint from every
   // other range (API 4600+, fresh API 4700+, GitHub stubs 4800+/4900+) and from macOS's own 5000 and 7000.
   const dictationModelPort = apiPort + DICTATION_MODEL_PORT_OFFSET;
@@ -849,7 +863,7 @@ async function provisionBackend(
     // shell override. Required by quote.spec.ts; inert for the other
     // specs, which never start a run.
     AGETOR_CLAUDE_DRIVER: "fake",
-    AGETOR_CLAUDE_BIN: extraEnv.AGETOR_E2E_CLAUDE_STUB === "1" ? claudeStubBinPath : "/bin/echo",
+    AGETOR_CLAUDE_BIN: extraEnv.AGETOR_E2E_CLAUDE_STUB === "1" ? claudeStubBinPath : echo,
     AGETOR_CLAUDE_ARGS: "",
     // fx routes through the in-process fake driver (spawnAgent's fx
     // branch) exactly like claude-code above, and e2e/fx-interactions
@@ -875,7 +889,7 @@ async function provisionBackend(
     // the curated list whether or not a real cursor-agent is installed on
     // the machine running the suite.
     AGETOR_CURSOR_DRIVER: "fake",
-    AGETOR_CURSOR_BIN: "/bin/echo",
+    AGETOR_CURSOR_BIN: echo,
     AGETOR_CURSOR_ARGS: "",
     // OpenCode turns run through its in-process fake driver (canned v2
     // NDJSON fed through the real mapper, src/bun/agents.ts D-18); the
@@ -907,7 +921,7 @@ async function provisionBackend(
     // change what every other spec sees in its pickers.
     AGETOR_CODEX_DRIVER: "fake",
     AGETOR_CODEX_ARGS: "",
-    ...(extraEnv.AGETOR_E2E_CODEX_STUB === "1" ? { AGETOR_CODEX_BIN: "/bin/echo" } : {}),
+    ...(extraEnv.AGETOR_E2E_CODEX_STUB === "1" ? { AGETOR_CODEX_BIN: echo } : {}),
     // GitHub Copilot routes through its in-process fake driver for every
     // worker (`src/bun/copilot-fake.ts`, e2e/copilot-harness.spec.ts). Copilot
     // is seeded enabled, so unlike fx the BIN is opt-in: it points at the

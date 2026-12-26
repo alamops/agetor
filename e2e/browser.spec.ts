@@ -154,6 +154,11 @@ test.describe("The browser in the app", () => {
   test("a project has a browser of its own beside the conversation", async ({ page, freshBackend }) => {
     const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);
+    // An address can be entered before the line to the browser stands.
+    await page.route("**/browser/ticket", async (route) => {
+      await new Promise((r) => setTimeout(r, 1000));
+      await route.continue();
+    });
     await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     await page.getByTestId("browser-toggle").click();
     await address(page).fill(site);
@@ -296,7 +301,7 @@ test.describe("The browser in the app", () => {
     await page.getByPlaceholder(/message|follow/i).last().press("Enter");
     await expect(cards).toHaveCount(0);
     await expect(messages).toHaveCount(3);
-    await expect(page.getByText(/fake response to:[\s\S]*\/page-comment-\w+\.png[\s\S]*\/page-comment-\w+\.png/)).toBeVisible();
+    await expect(page.getByText(/fake response to:[\s\S]*[\\/]page-comment-\w+\.png[\s\S]*[\\/]page-comment-\w+\.png/)).toBeVisible();
   });
 });
 
@@ -348,8 +353,10 @@ test("an agent makes a video, and shows a later one beside it", async ({ page, f
     [uses("record", { do: "start", label, before }), uses("act", { steps: [{ do: "type", on: "#name", text: label }] }), uses("record", { do: "stop" })].join("\n");
   await openTask(page, freshBackend, true, `${uses("open", { url: `http://${site}/` })}\n${film("The bug")}`);
   const videos = page.getByTestId("browser-shots");
+  // What the tool answered says why, if there is none.
+  await expect(page.getByTestId("transcript-log")).toContainText(/The video is \d+ s long/, { timeout: 30_000 });
   await expect(videos).toHaveCount(1);
-  const [, first] = /in (\/\S+\.mp4)\. The user/.exec((await page.getByText(/The video is \d+ s long/).last().textContent())!)!;
+  const [, first] = /in ((?:\/|[A-Z]:\\)\S+\.mp4)\. The user/.exec((await page.getByText(/The video is \d+ s long/).last().textContent())!)!;
   await page.getByPlaceholder(/message|follow/i).last().fill(film("The fix", first));
   await page.getByPlaceholder(/message|follow/i).last().press("Enter");
   await expect(videos).toHaveCount(2);
@@ -406,7 +413,7 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   await page.getByTestId("terminal-open").first().click();
   await waitForTerminalReady(page.locator("body"));
   await page.locator(".xterm").click();
-  await page.keyboard.type(`clear; echo http://${site}/account`);
+  await page.keyboard.type(process.platform === "win32" ? `cls & echo http://${site}/account` : `clear; echo http://${site}/account`);
   await page.keyboard.press("Enter");
   // xterm looks for a link where the pointer is, on a layer over the text.
   const written = page.locator(".xterm-rows").getByText(new RegExp(`^http://${site}/account`));
@@ -554,6 +561,8 @@ test("what a review step pins on the page is seen there, can be taken away, and 
 
 test("the project's end-to-end tests run beside the task, and a comment on the picture of a failure goes to the agent", async ({ page, freshBackend: b }) => {
   test.skip(!canRunTests(), "Node is too old to put the hook in front of the command");
+  // It runs the project's tests twice.
+  test.setTimeout(120_000);
   const workdir = path.join(b.dataDir, "e2e-folders", "shop");
   mkdirSync(workdir, { recursive: true });
   plantTests(workdir, `http://${site}/shop`);
@@ -611,6 +620,6 @@ test("the project's end-to-end tests run beside the task, and a comment on the p
   await page.getByTestId("task-panel-tab-tests").click();
   const { last } = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`);
   await pane.getByTestId("task-tests-run-failed").click();
-  await expect.poll(async () => { const now = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`); return now.running === null && now.last!.at > last!.at; }, { timeout: 30_000 }).toBe(true);
+  await expect.poll(async () => { const now = await call<TaskWebTests>(b, "GET", `/tasks/${id}/tests`); return now.running === null && now.last!.at > last!.at; }, { timeout: 60_000 }).toBe(true);
   await expect(pane.getByTestId("task-tests-summary")).toHaveText("1 passed1 failed");
 });

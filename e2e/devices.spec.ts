@@ -65,7 +65,7 @@ test.describe("A phone in the app", () => {
     await expect.poll(() => colorAt(page, 100, 150)).toBe(RED);
     await shot(page, "phone");
     const scale = await glass(page).evaluate((c: HTMLCanvasElement) => c.getBoundingClientRect().width / parseFloat(c.style.width));
-    await glass(page).click({ position: { x: 100, y: 150 } , force: true });
+    await glass(page).click({ position: { x: 100 * scale, y: 150 * scale }, force: true });
     await expect.poll(() => colorAt(page, 100, 150)).toBe(GREEN);
     await page.keyboard.type("hi");
     await page.keyboard.press("Escape");

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { streamSse } from "../sse.ts";
 import type { GlobalEvent } from "../../shared/types.ts";
 import { eventPipelineParentId } from "../notify.ts";
+import { LEAD_FAILED, LEAD_REPLIED } from "../../shared/crew-lead.ts";
 import { escapeFreeText } from "../../shared/terminal-text.ts";
 
 export interface Toast {
@@ -30,6 +31,8 @@ export function useGlobalEvents(
   /** Every event, before toast filtering: the dashboard's one stream also
    *  carries `tasks-changed`, which `useTasks` answers with an early fetch. */
   onEvent?: (e: GlobalEvent) => void,
+  /** The task of each project's orchestrator, with the project's name. */
+  leadNames?: ReadonlyMap<string, string>,
 ): Toast | null {
   const [toast, setToast] = useState<Toast | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -38,6 +41,8 @@ export function useGlobalEvents(
   // re-establish the SSE connection.
   const hiddenRef = useRef(hiddenTaskIds);
   hiddenRef.current = hiddenTaskIds;
+  const leadsRef = useRef(leadNames);
+  leadsRef.current = leadNames;
   const onEventRef = useRef(onEvent);
   onEventRef.current = onEvent;
 
@@ -46,7 +51,7 @@ export function useGlobalEvents(
       "/events",
       (e) => {
         onEventRef.current?.(e);
-        const t = toastFor(e, hiddenRef.current);
+        const t = toastFor(e, hiddenRef.current, leadsRef.current);
         if (!t) return;
         setToast(t);
         if (timer.current) clearTimeout(timer.current);
@@ -63,7 +68,17 @@ export function useGlobalEvents(
   return toast;
 }
 
-export function toastFor(e: GlobalEvent, hiddenTaskIds?: ReadonlySet<string>): Toast | null {
+export function toastFor(e: GlobalEvent, hiddenTaskIds?: ReadonlySet<string>, leadNames?: ReadonlyMap<string, string>): Toast | null {
+  // An orchestrator's turn is a reply, not a task that succeeded.
+  const project = "taskId" in e && e.taskId ? leadNames?.get(e.taskId) : undefined;
+  if (project !== undefined) {
+    if (e.kind === "run-status" && e.reason !== "harness-swap" && e.reason !== "harness-exhausted" && e.reason !== "held") {
+      if (e.status === "succeeded") return { text: `◆ ${LEAD_REPLIED} · ${project}`, color: "green" };
+      if (e.status === "failed") return { text: `✗ ${LEAD_FAILED} · ${project}`, color: "red" };
+    }
+    if (e.kind === "column" && e.column === "blocked") return { text: `! the orchestrator needs you · ${project}`, color: "yellow" };
+    return null;
+  }
   const short = (id: string) => id.slice(0, 8);
   // Hidden pipeline step task — the parent's own events cover it. The
   // event's own `pipelineParentId` stamp is consulted FIRST so a step that
