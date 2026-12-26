@@ -156,6 +156,8 @@ export const web = (options = {}) => {
 });
 `;
 
+const noVideo = (e: Error): null => (console.warn(`[agetor:tests] a video could not be made: ${e.message}`), null);
+
 /** The video of one page of a test. */
 class Film {
   readonly from = Date.now();
@@ -172,7 +174,7 @@ class Film {
       r.always();
       r.frame(...this.#newest!);
       return (this.#recorder = r);
-    }).catch(() => null);
+    }).catch(noVideo);
   };
 
   mouse({ type, x, y }: { type: string; x: number; y: number }): void {
@@ -182,7 +184,7 @@ class Film {
 
   #over: Promise<Video | null> | null = null;
   end(): Promise<Video | null> {
-    return (this.#over ??= (async () => (await this.#making)?.stop().catch(() => null) ?? null)());
+    return (this.#over ??= (async () => (await this.#making)?.stop().catch(noVideo) ?? null)());
   }
 }
 

@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Device } from "../../shared/device.ts";
-import { coreSpawn } from "../core-spawn.ts";
+import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { readTextNoFollow } from "../no-follow.ts";
 
@@ -18,7 +18,8 @@ const xcrun = (): string => (process.env.NODE_ENV === "test" || process.env.AGET
 export const isMac = (): boolean => process.platform === "darwin" || xcrun() !== "/usr/bin/xcrun";
 
 export async function runTool(args: string[], input?: string): Promise<string> {
-  const proc = coreSpawn(args, { stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"] });
+  // An app that was opened from the Finder has no language, and text would come as another one's letters.
+  const proc = coreSpawn(args, { env: childEnv({ LC_ALL: "en_US.UTF-8" }), stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"] });
   const [out, err, code] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), new Response(proc.stderr as ReadableStream).text(), proc.exited]);
   if (code !== 0) throw new SimctlError((err || out).trim().split("\n").at(-1)?.slice(0, 500) || `${args[1] ?? args[0]} ended with ${code}`);
   return out;
@@ -26,11 +27,30 @@ export async function runTool(args: string[], input?: string): Promise<string> {
 
 export const simctl = (args: string[], input?: string): Promise<string> => runTool([xcrun(), "simctl", ...args], input);
 
-/** Apple's way to its clipboard since iOS 27, where `simctl` says yes and does nothing. An older Xcode doesn't know it. */
-const pasteboard = (verb: "copy" | "paste", udid: string, input?: string): Promise<string> => runTool([xcrun(), "devicectl", "device", "pasteboard", verb, "--device", udid, "--timeout", "10", "--quiet"], input);
+// ── its clipboard ───────────────────────────────────────────────────────────
 
-export const setClipboard = (udid: string, text: string): Promise<unknown> => pasteboard("copy", udid, text).catch(() => simctl(["pbcopy", udid], text));
-export const clipboardOf = (udid: string): Promise<string> => pasteboard("paste", udid).catch(() => simctl(["pbpaste", udid]));
+/** Since iOS 27 `simctl` says yes and does nothing, and an older Xcode's `devicectl` can't do it. */
+const CLIPBOARDS: ((verb: "copy" | "paste", udid: string, input?: string) => Promise<string>)[] = [
+  (verb, udid, input) => runTool([xcrun(), "devicectl", "device", "pasteboard", verb, "--device", udid, "--timeout", "10", "--quiet"], input),
+  (verb, udid, input) => simctl([verb === "copy" ? "pbcopy" : "pbpaste", udid], input),
+];
+
+export async function setClipboard(udid: string, text: string): Promise<void> {
+  for (const clipboard of CLIPBOARDS) {
+    // Only what can be read again is there.
+    const got = await clipboard("copy", udid, text).then(() => clipboard("paste", udid), () => null);
+    if (got === text) return;
+  }
+  throw new SimctlError("its clipboard did not take the text");
+}
+
+export async function clipboardOf(udid: string): Promise<string> {
+  for (const clipboard of CLIPBOARDS) {
+    const got = await clipboard("paste", udid).catch(() => "");
+    if (got) return got;
+  }
+  return "";
+}
 
 export interface Simulator extends Device {
   udid: string;

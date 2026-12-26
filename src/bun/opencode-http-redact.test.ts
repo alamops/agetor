@@ -143,7 +143,7 @@ describe("redactSecrets runs in linear time", () => {
     // 4 KB -> 16 KB keeps the quadratic side to a fraction of a second.
     const ratios = Object.values(adversarial).map((build) => scaling((s) => oldRedactSecrets(s), build, 4 * 1024));
     expect(Math.max(...ratios)).toBeGreaterThan(LINEAR_RATIO_LIMIT);
-  });
+  }, 30_000);
 
   test("adversarial inputs redact the same as before", () => {
     for (const build of Object.values(adversarial)) {

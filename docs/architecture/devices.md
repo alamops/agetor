@@ -90,7 +90,7 @@ Only on a Mac (`isMac`). The devices are the simulators Xcode has (`simctl list`
 - **It speaks once the system of the simulator runs**, so the first picture of an iPhone comes later than that of an Android device. The first start of one takes a minute or two on a slow Mac. serve-sim itself gives up after two and a half, and is then started again until five have gone by (`serveSimulator`).
 - **The picture is MJPEG** (`partReader`) and always as if the device stood upright. How it is held comes over its other line, and the frame says how far the panel has to turn it (`BrowserFrame.turn`). A touch is counted on the upright glass, too (`onUprightGlass`).
 - **A finger that starts at the lower edge** takes the bar there, and with it leaves the app (`HOME_BAR`).
-- **Keys are those of an American keyboard** (`hid.ts`). What it lacks, and long text, goes over the clipboard and is pasted with Cmd+V. The clipboard is reached with `devicectl`, and with `simctl` on an Xcode that has no such command: since iOS 27 `simctl pbcopy` says yes and does nothing.
+- **Keys are those of an American keyboard** (`hid.ts`). What it lacks, and long text, goes over the clipboard and is pasted with Cmd+V. The clipboard is reached with `devicectl`, and with `simctl` where that can't do it: since iOS 27 `simctl pbcopy` says yes and does nothing, so what was put there is read again before it is pasted (`setClipboard`).
 - **A point** is what the model's own profile in Xcode says (`scaleOf`).
 - **None is left behind.** A simulator goes on without the program that started it, so those Agetor starts are written down in `<dataDir>/devices/simulators.json`, and the next core ends what a crash left (`endLeftDevices`). It ends them by their id, through Xcode, and no others.
 

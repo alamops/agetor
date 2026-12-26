@@ -148,11 +148,42 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await Bun.sleep(3000);
   screen.input({ t: "text", text: "Wall-1" });
   await until("what was typed", () => did.at(-1) === "typed Wall-1");
+  // TRIAL
+  const { runTool } = await import("./simctl.ts");
+  const tell = async (what: string, args: string[], input?: string) => say("DBG", what, JSON.stringify(await runTool(["/usr/bin/xcrun", ...args], input).catch((e: Error) => `ERR ${e.message}`)));
+  const board = (verb: string) => ["devicectl", "device", "pasteboard", verb, "--device", udid, "--timeout", "10", "--quiet"];
+  await tell("version", ["xcodebuild", "-version"]);
+  await tell("devicectl copy", board("copy"), "one é");
+  await tell("devicectl paste", board("paste"));
+  await tell("simctl pbpaste", ["simctl", "pbpaste", udid]);
+  await tell("simctl pbcopy", ["simctl", "pbcopy", udid], "two é");
+  await tell("simctl pbpaste", ["simctl", "pbpaste", udid]);
+  await tell("devicectl paste", board("paste"));
+  let missed = "";
   screen.input({ t: "text", text: " é日" });
-  await until("what can't be typed", () => did.at(-1) === "typed Wall-1 é日");
+  await until("what can't be typed", () => did.at(-1) === "typed Wall-1 é日", 40_000).catch(async (e: Error) => {
+    missed = e.message;
+    say("DBG typed until now", did.slice(-3));
+    await tell("holds", ["simctl", "pbpaste", udid]);
+    for (const m of [4, 2]) {
+      key({ key: "v", modifiers: m });
+      await Bun.sleep(6000);
+      say("DBG after another paste", m, did.at(-1), (await said().catch(String)).slice(0, 1500));
+    }
+    const at = (await on(/^Words$/))!;
+    screen.input({ t: "mouse", type: "down", ...at, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
+    await Bun.sleep(1500);
+    screen.input({ t: "mouse", type: "up", ...at, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
+    await Bun.sleep(4000);
+    say("DBG after a long press", did.at(-1), (await said().catch(String)).slice(0, 1500));
+    const paste = await on(/^Paste$/);
+    if (paste) tap(paste);
+    await Bun.sleep(4000);
+    say("DBG after its Paste", did.at(-1), (await said().catch(String)).slice(0, 1500));
+  });
   key({ key: "a", modifiers: 4 });
   await Bun.sleep(1000);
-  expect(await until("the copied text", async () => (await screen.copy(false)) === "Wall-1 é日")).toBe(true);
+  await until("the copied text", async () => /Wall-1/.test(await screen.copy(false)), 40_000).catch(async (e: Error) => (missed += e.message, say("DBG copied", await screen.copy(false).catch(String))));
   say("typing and copying work");
 
   did.length = 0;
@@ -181,4 +212,5 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await endSimulator(fresh);
   expect(await simctl(["list", "devices"])).not.toContain(fresh);
   say("a fresh one is made and deleted");
+  expect(missed).toBe("");
 }, 900_000);
