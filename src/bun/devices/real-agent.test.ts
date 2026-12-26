@@ -67,12 +67,18 @@ test.skipIf(!device)("an agent installs an app, uses it, and shows pictures and 
       if (!said.startsWith("Not done yet")) return said;
     }
   };
+  /** All of them, also where the device is too slow for one call: what was not begun is asked for again, as the answer says. */
+  const act = async (steps: { do: string; [more: string]: unknown }[]): Promise<string> => {
+    const said = await use("act", { steps });
+    const next = Number(/so steps (\d+) to \d+ were not begun/.exec(said)?.[1] ?? 0);
+    return next > 1 ? `${said}\n${await act(steps.slice(next - 1))}` : said;
+  };
 
   expect(await use("open", { device, app })).toContain("com.acme.shop");
   const avd = (await import("./android-sdk.ts")).listAvds().find((a) => a.name === device);
   if (avd) say("its load", await settled((await (await import("./emulator.ts")).emulatorOf(avd)).shell));
-  const paid = await use("act", { steps: [{ do: "type", on: "Name", text: "Ana é" }, { do: "key", key: app!.endsWith(".apk") ? "hide" : "enter" }, { do: "tap", on: "Pay $54.00" }, { do: "wait", text: "Paid by Ana é" }] });
-  expect(paid).toContain("4. wait: done");
+  const paid = await act([{ do: "type", on: "Name", text: "Ana é" }, { do: "key", key: app!.endsWith(".apk") ? "hide" : "enter" }, { do: "tap", on: "Pay $54.00" }, { do: "wait", text: "Paid by Ana é" }]);
+  expect(paid).toContain(". wait: done");
   expect(paid).toMatch(/"Paid by Ana é"/);
   // Something that isn't there is said.
   expect(await use("act", { steps: [{ do: "tap", on: "Refund" }] })).toMatch(/^ERROR 1\. tap Refund: failed/);
@@ -83,16 +89,16 @@ test.skipIf(!device)("an agent installs an app, uses it, and shows pictures and 
   // The process that holds the device ends when nobody needs it for some minutes.
   await (await import("./agent-device.ts")).stopAgentDevice();
   await use("record", { do: "start", label: "Paying" });
-  const again = await use("act", { steps: [{ do: "restart" }, { do: "wait", text: "Nothing paid yet" }, { do: "tap", on: "Pay $54.00" }] });
-  expect(again).toContain("3. tap Pay $54.00: done");
+  expect(await act([{ do: "restart" }, { do: "wait", text: "Nothing paid yet" }, { do: "tap", on: "Pay $54.00" }])).toContain(". tap Pay $54.00: done");
   expect(await use("record", { do: "stop" })).toContain("The video is");
   const statuses = db.db.query(`SELECT e.data FROM run_events e JOIN runs r ON r.id = e.run_id WHERE r.task_id = ? AND e.stream = 'status' ORDER BY e.id`).all(task.id) as { data: string }[];
   const shown = statuses.flatMap((s) => parseBrowserShots(s.data) ?? []);
   say(shown);
   expect(shown.map((s) => [s.label, s.shots.length])).toEqual([["The shop", 2], ["Paying", 1]]);
 
-  const rest = await use("act", { steps: [{ do: "home" }, { do: "restart" }, { do: "turn" }, { do: "tap", on: "Pay $54.00" }, { do: "turn" }, { do: "swipe", at: [50, 80], to: [50, 40] }, { do: "tap", at: [50, 50] }, { do: "set", size: "large" }, { do: "scroll", to: "down" }] });
+  const rest = await act([{ do: "home" }, { do: "restart" }, { do: "turn" }, { do: "tap", on: "Pay $54.00" }, { do: "turn" }, { do: "swipe", at: [50, 80], to: [50, 40] }, { do: "tap", at: [50, 50] }, { do: "set", size: "large" }, { do: "scroll", to: "down" }]);
   expect(rest).not.toContain("failed");
+  expect(rest).toContain(". scroll to down: done");
   expect(await use("act", { steps: [{ do: "close" }] })).toContain("close: done");
 }, 1_500_000);
 

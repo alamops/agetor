@@ -1,8 +1,9 @@
 // Apple's simulators on this Mac, through Xcode's own `simctl`
 // (docs/architecture/devices.md#ios).
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import type { Device } from "../../shared/device.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
@@ -16,6 +17,15 @@ const xcrun = (): string => (process.env.NODE_ENV === "test" || process.env.AGET
 
 /** Whether this computer can have iPhones at all. */
 export const isMac = (): boolean => process.platform === "darwin" || xcrun() !== "/usr/bin/xcrun";
+
+/** Whether any was made on this Mac: each has a folder. Xcode makes some when it is first used. */
+export function hasSimulators(folder = path.join(homedir(), "Library", "Developer", "CoreSimulator", "Devices")): boolean {
+  try {
+    return readdirSync(folder).some((name) => UDID.test(name));
+  } catch {
+    return false;
+  }
+}
 
 export async function runTool(args: string[], input?: string): Promise<string> {
   // An app that was opened from the Finder has no language, and text would come as another one's letters.

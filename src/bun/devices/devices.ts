@@ -11,7 +11,7 @@ import { deleteLeftAvds } from "./fresh-avd.ts";
 import { startIos } from "./ios-device.ts";
 import type { RunningDevice } from "./running.ts";
 import type { DeviceScreen, ScreenHooks } from "./screen.ts";
-import { endLeftSimulators, isMac, listSimulators } from "./simctl.ts";
+import { endLeftSimulators, hasSimulators, isMac, listSimulators } from "./simctl.ts";
 
 // ── which there are ─────────────────────────────────────────────────────────
 
@@ -158,14 +158,5 @@ export async function stopDevices(): Promise<void> {
   await Promise.race([Promise.all([stopAgentDevice(), ...[...uses].map(([key, use]) => end(key, use))]), Bun.sleep(1500)]);
 }
 
-/** Asking Xcode takes a moment, and what it has seldom changes. */
-let simulators: { at: number; any: Promise<boolean> } | null = null;
-const SIMULATORS_MS = 10 * 60_000;
-
-/** Whether this computer has any, for those who only want to know that. */
-export async function hasDevices(): Promise<boolean> {
-  if (findAndroidSdk() && listAvds().length > 0) return true;
-  if (!isMac()) return false;
-  if (!simulators || Date.now() - simulators.at > SIMULATORS_MS) simulators = { at: Date.now(), any: listSimulators().then((all) => all.length > 0, () => false) };
-  return simulators.any;
-}
+/** Whether this computer has any, for those who only want to know that. Each start of a task does, so it only looks at files: Xcode's own answer can take a minute. */
+export const hasDevices = (): boolean => (findAndroidSdk() !== null && listAvds().length > 0) || (isMac() && hasSimulators());

@@ -115,7 +115,7 @@ The user points at a part of an app and writes to the agent about it, as [on a p
 
 ## Agents
 
-Tasks with [the browser's tools](browser.md#agents) have those of devices too, while this computer has any (`agentsMayUseDevices`, `hasDevices`): on the same server, with the same switch in the settings, on an Agent and on a step. They are `device_open`, `device_look`, `device_act` and `device_record`, and for the steps of a pipeline `device_comment` (`DEVICE_TOOLS`).
+Tasks with [the browser's tools](browser.md#agents) have those of devices too, while this computer has any (`agentsMayUseDevices`, `hasDevices`): on the same server, with the same switch in the settings, on an Agent and on a step. Every start of a task asks for that, so `hasDevices` only looks at the files of the devices and never asks Xcode, whose first answer can take a minute. They are `device_open`, `device_look`, `device_act` and `device_record`, and for the steps of a pipeline `device_comment` (`DEVICE_TOOLS`).
 
 **The work is done by agent-device**, an open source program (MIT) that reads a screen as text and taps by name. Agetor runs its command line for each step (`agent-device.ts`); a process it leaves behind holds the devices, ends by itself after some minutes, and is told to end with the app.
 

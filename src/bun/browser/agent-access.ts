@@ -29,5 +29,5 @@ export async function agentsMayBrowse(): Promise<boolean> {
 /** The same for phones and tablets, with the same switch. A test plants its own. */
 export async function agentsMayUseDevices(): Promise<boolean> {
   if (process.env.NODE_ENV === "test" && !process.env.AGETOR_XCRUN_BIN && !process.env.ANDROID_USER_HOME) return false;
-  return (await isAllowed()) && (await hasDevices());
+  return (await isAllowed()) && hasDevices();
 }

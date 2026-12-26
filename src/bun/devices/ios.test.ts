@@ -240,3 +240,14 @@ test("text is typed as an American keyboard has it, and what that lacks is not",
   expect(strokesOf("e\u0301")).toEqual(strokesOf("é"));
   for (const none of ["日", "é日", "ẽ", "ệ", "🙂"]) expect(strokesOf(none)).toBeNull();
 });
+
+test("whether there are any is read from their folders", async () => {
+  const { hasSimulators } = await import("./simctl.ts");
+  const folder = path.join(DATA_DIR, "made");
+  expect(hasSimulators(folder)).toBe(false);
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, "device_set.plist"), "");
+  expect(hasSimulators(folder)).toBe(false);
+  mkdirSync(path.join(folder, TEST_IPHONE));
+  expect(hasSimulators(folder)).toBe(true);
+});

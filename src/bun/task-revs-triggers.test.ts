@@ -310,8 +310,9 @@ describe("rev ordering", () => {
   });
 
   test("the rev index serves a since-cursor query without a scan", () => {
-    const plan = dbm.db
-      .query<{ detail: string }, [number]>(`EXPLAIN QUERY PLAN SELECT task_id, rev, deleted FROM task_revs WHERE rev > ? ORDER BY rev`)
+    // Finalized: an EXPLAIN stays "in progress" until then, and a VACUUM of a later file on this connection fails.
+    using explain = dbm.db.prepare<{ detail: string }, [number]>(`EXPLAIN QUERY PLAN SELECT task_id, rev, deleted FROM task_revs WHERE rev > ? ORDER BY rev`);
+    const plan = explain
       .all(0)
       .map((r) => r.detail)
       .join("\n");
