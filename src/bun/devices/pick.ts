@@ -17,7 +17,7 @@ export const isIn = (device: ChosenDevice): string => `${titleOfDevice(device)},
 /** One that is open already, or the one the project uses, or the first there is. */
 export async function deviceToOpen(owner: BrowserOwner, name: string | undefined, fresh: boolean): Promise<{ device: AgentDevice; note: string }> {
   const open = await agentDevices(owner);
-  const there = open.findLast((d) => (name === undefined || isNamed(d.device, name)) && (!fresh || d.device.fresh === true));
+  const there = open.findLast((d) => !d.isLost && (name === undefined || isNamed(d.device, name)) && (!fresh || d.device.fresh === true));
   if (there) return { device: there, note: "" };
   const [found, { devices: standard }] = await Promise.all([findDevices(), saved.standardOf(owner)]);
   const all = found.flatMap((f) => f.devices);

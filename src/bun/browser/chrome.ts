@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import { coreSpawn } from "../core-spawn.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
-import { findBrowser } from "./find.ts";
+import { findBrowser, keepsDownloadsOut } from "./find.ts";
 
 export class BrowserStartError extends Error {
   /** It ended at once, as it does while another one still has its folder. */
@@ -95,6 +95,9 @@ const END_MS = 10_000;
  */
 const kept: Bun.Subprocess[] = [];
 
+/** Whether any still runs, that of a test too. */
+export const chromeRuns = (): boolean => kept.some((proc) => proc.exitCode === null && proc.signalCode === null);
+
 /** The two pipes that carry the protocol. As sockets, because on Windows they are named pipes, which open no other way. */
 function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
   return [3, 4].map((i) => {
@@ -107,7 +110,7 @@ function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
 
 export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chrome> {
   const found = findBrowser();
-  if (!found) throw new BrowserStartError("No Chrome or Edge was found on this computer.");
+  if (!found) throw new BrowserStartError(`No Chrome or Edge was found on this computer.${keepsDownloadsOut() ? " Install one from its maker's site: this Linux lets no other one start, and the one of the Snap store can't be used." : ""}`);
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   let proc: Bun.Subprocess;
   try {

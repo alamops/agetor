@@ -68,7 +68,7 @@ test("unzip keeps folders, executables and links, and stays in its folder", asyn
     expect(lstatSync(path.join(to, "a", "run")).mode & 0o777).toBe(0o755);
     expect(readlinkSync(path.join(to, "a", "link"))).toBe("run");
   }
-  for (const [name, body, mode] of [["../out", "x"], ["b/link", "../../out", LINK]] as File[]) {
+  for (const [name, body, mode] of [["../out", "x"], ["b/link", "../../out", LINK], ["b/link", "/etc", LINK]] as File[]) {
     writeFileSync(file, zip([[name, body, mode]]));
     await expect(unzip(file, path.join(SCRATCH, "b"))).rejects.toThrow("out of its folder");
   }
@@ -126,4 +126,26 @@ test("a download is checked, noted and offered again when it is old", async () =
     void server.stop(true);
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("a system that lets no downloaded Chrome start gets none", async () => {
+  const { keepsDownloadsOut } = await import("./find.ts");
+  const setting = path.join(SCRATCH, "restricted");
+  expect(keepsDownloadsOut(setting)).toBe(false);
+  writeFileSync(setting, "0\n");
+  expect(keepsDownloadsOut(setting)).toBe(false);
+  writeFileSync(setting, "1\n");
+  // Root may do it anyway.
+  expect(keepsDownloadsOut(setting)).toBe(process.getuid?.() !== 0);
+});
+
+test("a video that was still being made when its task was deleted is gone too", async () => {
+  const { dropShots, shotsFolder, unlessGone } = await import("./agent-access.ts");
+  const film = Promise.withResolvers<string>();
+  const made = unlessGone("deleted", film.promise);
+  await dropShots("deleted");
+  mkdirSync(shotsFolder("deleted"), { recursive: true });
+  film.resolve("clip.mp4");
+  expect(await made).toBe("clip.mp4");
+  expect(existsSync(shotsFolder("deleted"))).toBe(false);
 });

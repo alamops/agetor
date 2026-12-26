@@ -51,11 +51,11 @@ function logSize(dd: string, id: string): number {
 }
 
 describe("a host as a real process", () => {
-  test("20 MB of output with no reader keeps the host under 100 MB, and every line is in the log", async () => {
+  test("40 MB of output with no reader adds less than 60 MB to the host, and every line is in the log", async () => {
     const dd = makeDataDir("ahm-");
     dirs.push(dd);
     const id = newId();
-    const TOTAL = 20 * 1024 * 1024;
+    const TOTAL = 40 * 1024 * 1024;
     // The agent writes nothing until `go` exists and stays until `may-exit` does, so the sampler runs from before the first byte to
     // after the last, however long it takes to start (a PowerShell on a Windows runner) or the output takes to flow. The gate also
     // keeps the host's start-up out of the measure: on Windows the host reads the agent's identity through a PowerShell (about
@@ -86,18 +86,18 @@ describe("a host as a real process", () => {
     await new Promise((r) => setTimeout(r, 400));
     const idle = sampler.now();
     writeFileSync(go, "");
-    // 20 MB of 99-character lines makes a log bigger than 20 MB (each record wraps its line in JSON).
+    // 40 MB of 99-character lines makes a log bigger than 40 MB (each record wraps its line in JSON).
     await waitUntil(() => logSize(dd, id) > TOTAL, 60_000, "the output in the log");
     await waitUntil(() => sampler.now().samples - idle.samples > 5, 30_000, "six samples after the start");
     writeFileSync(mayExit, "");
     await host.exited;
     const { peakMb: peak, samples } = await sampler.done;
-    console.log(`[measure] host on ${process.platform}: idle ${idle.peakMb} MB, peak ${peak} MB`);
     expect(samples - idle.samples).toBeGreaterThan(5); // the sampler really sampled while output was flowing
     expect(idle.peakMb).toBeGreaterThan(10);
-    // measured: idle about 31 MB on Linux and 45 MB on a Windows runner, peak about 46 MB and 60 MB
-    expect(peak).toBeLessThan(100);
-    // nothing was lost: 20 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
+    // What it grew by, not what it is: the runtime alone is 47 MB on Linux and Windows and up to 80 MB on a Mac. It grows by about
+    // 15 MB, and one that held all the output by more than that output.
+    expect({ grewBelow60: peak - idle.peakMb < 60, idle: idle.peakMb, peak }).toMatchObject({ grewBelow60: true });
+    // nothing was lost: 40 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
     let bytes = 0;
     let lines = 0;
     let last = "";
@@ -116,8 +116,7 @@ describe("a host as a real process", () => {
   }, 120_000);
 
   test("a claude-sdk host carries the Agent SDK and has its own bound: it is the only kind that does", async () => {
-    // acp, oneshot and server hosts never load the SDK (the test above holds them under 100 MB with the same
-    // bound as ever); this one loads it at start and is measured with a turn through the Claude stub.
+    // acp, oneshot and server hosts never load the SDK (the test above holds what they grow by); this one loads it at start and is measured with a turn through the Claude stub.
     const { buildClaudeLaunch } = await import("../claude-sdk-options.ts");
     const { claudeStubEnv, claudeStubPath } = await import("../fixtures/claude/index.ts");
     const { makeStubDirs } = await import("../fixtures/claude/claude-stub-test-util.ts");

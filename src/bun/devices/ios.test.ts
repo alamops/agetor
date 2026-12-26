@@ -84,7 +84,7 @@ test.skipIf(!phone)("an iPhone starts in a tab, shows its picture, takes what is
   await until("a picture", () => s.frames.at(-1)?.width === 400);
   expect(s.frames.at(-1)).toMatchObject({ width: 400, height: 800, turn: 0 });
   expect(done().slice(0, 1)).toEqual([`boot ${TEST_IPHONE}`]);
-  expect(JSON.parse(readFileSync(NOTE, "utf8"))).toEqual([{ udid: TEST_IPHONE, fresh: false }]);
+  expect(JSON.parse(readFileSync(NOTE, "utf8"))).toMatchObject([{ udid: TEST_IPHONE, fresh: false }]);
 
   const since = async (work: () => void, lines: number) => {
     const before = done().length;
@@ -158,7 +158,7 @@ test.skipIf(!phone)("without its live picture an iPhone is still seen, and can b
   await until("that it is gone", () => s.tab?.problem);
   expect(s.tab?.problem).toEqual({ kind: "device", text: "It was closed, or it crashed." });
   await until("that nobody has to end it later", () => readFileSync(NOTE, "utf8") === "[]");
-  writeFileSync(file, readFileSync(file, "utf8").replace(LEFT, TEST_IPHONE).replace('"appearance":"dark"', '"appearance":"light"'));
+  writeFileSync(file, readFileSync(file, "utf8").replace(LEFT, TEST_IPHONE).replace("Booted", "Shutdown").replace('"appearance":"dark"', '"appearance":"light"'));
   s.say({ t: "close", tab: s.shown! });
   s.panel.close();
   await devices.stopDevices();
@@ -176,7 +176,7 @@ test.skipIf(!phone)("a fresh iPhone is made for its tab, is set as the user want
   expect(made).toBe("create Fresh Test iPhone com.apple.CoreSimulator.SimDeviceType.iPhone-17 com.apple.CoreSimulator.SimRuntime.iOS-26-5");
   const udid = boot!.slice("boot ".length);
   expect(udid).not.toBe(TEST_IPHONE);
-  expect(JSON.parse(readFileSync(NOTE, "utf8"))).toEqual([{ udid, fresh: true }]);
+  expect(JSON.parse(readFileSync(NOTE, "utf8"))).toMatchObject([{ udid, fresh: true }]);
   // It isn't one more to choose.
   s.say({ t: "devices" });
   expect((await until("the devices", () => s.found)).find((f) => f.platform === "ios")!.devices).toHaveLength(2);
@@ -200,12 +200,56 @@ test.skipIf(!phone)("a fresh iPhone is made for its tab, is set as the user want
 
 test.skipIf(!phone)("what a crashed core left running is ended, and nothing else", async () => {
   mkdirSync(path.dirname(NOTE), { recursive: true });
-  writeFileSync(NOTE, JSON.stringify([{ udid: BROKEN_IPHONE, fresh: false }, { udid: LEFT, fresh: true }, { udid: "booted" }, 3]));
+  await simctl.simctl(["boot", TEST_IPHONE]);
+  // The user started that one again since.
+  writeFileSync(NOTE, JSON.stringify([{ udid: TEST_IPHONE, fresh: false, booted: "2026-01-01T00:00:00Z" }, { udid: BROKEN_IPHONE, fresh: false }, { udid: LEFT, fresh: true }, { udid: "booted" }, 3]));
   const before = phone!.done().length;
   await devices.endLeftDevices();
   expect(phone!.done().slice(before)).toEqual([`shutdown ${BROKEN_IPHONE}`, `shutdown ${LEFT}`, `delete ${LEFT}`]);
   expect(readFileSync(NOTE, "utf8")).toBe("[]");
+
+  // Started by them in the moment Agetor wanted to: it stays theirs too.
+  await simctl.bootSimulator(TEST_IPHONE);
+  await simctl.endSimulator(TEST_IPHONE);
+  expect(phone!.done().slice(before)).not.toContain(`shutdown ${TEST_IPHONE}`);
+  const { booted } = (await simctl.listSimulators()).find((d) => d.udid === TEST_IPHONE)!;
+  writeFileSync(NOTE, JSON.stringify([{ udid: TEST_IPHONE, fresh: false, booted }]));
+  await devices.endLeftDevices();
+  expect(phone!.done().at(-1)).toBe(`shutdown ${TEST_IPHONE}`);
+
+  // Several that start and end at once are all written down.
+  const made = Array.from({ length: 8 }, () => crypto.randomUUID().toUpperCase());
+  await Promise.all(made.map((udid) => simctl.bootSimulator(udid).catch(() => {})));
+  expect(readFileSync(NOTE, "utf8")).toBe("[]");
 });
+
+test.skipIf(!phone)("a task that was archived while its fresh phone starts keeps none running, and nobody takes a phone from another task", async () => {
+  phone!.plantTool(dataDir);
+  const { done } = phone!;
+  const [one, two] = [{ kind: "task", id: "one" }, { kind: "task", id: "two" }] as const;
+  const { deviceToOpen, whenOn } = await import("./pick.ts");
+  const { device } = await deviceToOpen(one, "Test iPhone", true);
+  const starts = device.open();
+  await tabs.closeBrowserOf(one, { forget: false });
+  await expect(starts).rejects.toThrow("the tab was closed");
+  await devices.stopDevices();
+  const [udid] = done().findLast((l) => l.startsWith("shown "))!.split(" ").slice(1);
+  await until("it to be deleted", () => done().includes(`delete ${udid}`));
+
+  // The first task had the phone, its tab sleeps, and the second one has it now.
+  await tabs.closeBrowserOf(one, { forget: true });
+  const mine = (await deviceToOpen(one, "Test iPhone", false)).device;
+  await whenOn(mine);
+  await tabs.closeBrowserOf(one, { forget: false });
+  const theirs = await deviceToOpen(two, "Test iPhone", false);
+  expect(theirs.note).toBe("");
+  await whenOn(theirs.device);
+  await expect(mine.open()).rejects.toThrow();
+  const next = await deviceToOpen(one, "Test iPhone", false);
+  expect(next).toMatchObject({ device: { device: { fresh: true } }, note: expect.stringContaining("Another task uses the Test iPhone") });
+  for (const owner of [one, two]) await tabs.closeBrowserOf(owner, { forget: true });
+  await devices.stopDevices();
+}, 60_000);
 
 test("a simulator is what Xcode says it is", () => {
   const one = (name: string, state: string, isAvailable = true) => ({ udid: name, name, state, isAvailable, deviceTypeIdentifier: "x" });

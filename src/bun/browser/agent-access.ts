@@ -14,9 +14,16 @@ export const shotsFolder = (taskId: string): string => path.join(dataDir, "brows
 export const isBrowserVideo = (file: string): boolean =>
   file.endsWith(".mp4") && path.normalize(file) === file && path.dirname(path.dirname(file)) === path.join(dataDir, "browser", "pictures");
 
+const gone = new Set<string>();
+
 /** The pictures go with the task. */
-export const dropShots = (taskId: string): Promise<void> =>
-  rm(shotsFolder(taskId), { recursive: true, force: true }).catch((err: unknown) => console.warn(`[agetor] could not delete the pictures of task ${taskId}:`, err));
+export const dropShots = (taskId: string): Promise<void> => {
+  gone.add(taskId);
+  return rm(shotsFolder(taskId), { recursive: true, force: true }).catch((err: unknown) => console.warn(`[agetor] could not delete the pictures of task ${taskId}:`, err));
+};
+
+/** A video that was still being made when its task went leaves nothing either. */
+export const unlessGone = <T>(taskId: string, make: Promise<T>): Promise<T> => make.finally(() => (gone.has(taskId) ? dropShots(taskId) : undefined));
 
 const isAllowed = async (): Promise<boolean> => (await preferences.get(AGENT_BROWSER_PREF)) !== "off";
 

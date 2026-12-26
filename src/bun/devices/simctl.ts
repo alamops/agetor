@@ -74,10 +74,12 @@ export interface Simulator extends Device {
   type: string;
   /** And for its system. */
   runtime: string;
+  /** When it was started last. */
+  booted: string | null;
 }
 
 interface Listed {
-  devices: Record<string, { udid: string; name: string; state: string; isAvailable?: boolean; deviceTypeIdentifier?: string }[]>;
+  devices: Record<string, { udid: string; name: string; state: string; isAvailable?: boolean; deviceTypeIdentifier?: string; lastBootedAt?: string }[]>;
 }
 
 /** The iPhones and iPads of `simctl list devices -j`, those that run first and then the newest system first. */
@@ -88,7 +90,7 @@ export function simulatorsIn(listed: Listed): Simulator[] {
       if (!version) return [];
       return devices
         .filter((d) => d.isAvailable !== false)
-        .map((d): Simulator => ({ id: `ios:${d.udid}`, udid: d.udid, name: d.name, os: `iOS ${version}`, running: d.state !== "Shutdown", type: d.deviceTypeIdentifier ?? "", runtime }));
+        .map((d): Simulator => ({ id: `ios:${d.udid}`, udid: d.udid, name: d.name, os: `iOS ${version}`, running: d.state !== "Shutdown", type: d.deviceTypeIdentifier ?? "", runtime, booted: d.lastBootedAt ?? null }));
     })
     .sort((a, b) => Number(b.running) - Number(a.running) || b.os.localeCompare(a.os, "en", { numeric: true }));
 }
@@ -114,15 +116,20 @@ export async function scaleOf(type: string): Promise<number> {
 // running is ended by the next core.
 
 const note = path.join(dataDir, "devices", "simulators.json");
-const ours = new Set<string>();
+/** Each with when Xcode says it was started, which tells it from one the user started since. */
+const ours = new Map<string, string | null>();
 /** Of those, the ones that are deleted afterwards. */
 const fresh = new Set<string>();
 
-async function remember(): Promise<void> {
-  mkdirSync(path.dirname(note), { recursive: true, mode: 0o700 });
-  await writeFile(`${note}.new`, JSON.stringify([...ours].map((udid) => ({ udid, fresh: fresh.has(udid) }))), { mode: 0o600 });
-  await rename(`${note}.new`, note);
-}
+let writing: Promise<void> = Promise.resolve();
+
+/** One after the other: two can start or end at the same moment. */
+const remember = (): Promise<void> =>
+  (writing = writing.then(async () => {
+    mkdirSync(path.dirname(note), { recursive: true, mode: 0o700 });
+    await writeFile(`${note}.new`, JSON.stringify([...ours].map(([udid, booted]) => ({ udid, fresh: fresh.has(udid), booted }))), { mode: 0o600 });
+    await rename(`${note}.new`, note);
+  }).catch((e: Error) => console.warn(`[agetor:devices] which simulators run was not written down: ${e.message}`)));
 
 const UDID = /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i;
 
@@ -133,13 +140,19 @@ async function shutDown(udid: string, andDelete: boolean): Promise<void> {
 
 /** End what an earlier core started and could not end. */
 export async function endLeftSimulators(): Promise<void> {
-  let left: { udid: string; fresh: boolean }[];
+  let left: { udid: string; fresh: boolean; booted: unknown }[];
   try {
-    left = (JSON.parse(readTextNoFollow(note, { maxBytes: 64 * 1024 })) as { udid: unknown; fresh: unknown }[]).flatMap(({ udid, fresh }) => (typeof udid === "string" && UDID.test(udid) ? [{ udid, fresh: fresh === true }] : []));
+    left = (JSON.parse(readTextNoFollow(note, { maxBytes: 64 * 1024 })) as { udid: unknown; fresh: unknown; booted?: unknown }[]).flatMap(({ udid, fresh, booted }) => (typeof udid === "string" && UDID.test(udid) ? [{ udid, fresh: fresh === true, booted }] : []));
   } catch {
     return;
   }
-  for (const { udid, fresh } of left) if (!ours.has(udid)) await shutDown(udid, fresh);
+  const now = left.length ? await listSimulators().catch(() => []) : [];
+  for (const { udid, fresh, booted } of left) {
+    if (ours.has(udid)) continue;
+    // Started again since, by the user: it is theirs.
+    const isTheirs = !fresh && typeof booted === "string" && now.some((d) => d.udid === udid && d.running && d.booted !== null && d.booted !== booted);
+    if (!isTheirs) await shutDown(udid, fresh);
+  }
   await remember();
 }
 
@@ -147,7 +160,7 @@ export async function endLeftSimulators(): Promise<void> {
 export async function createSimulator({ name, type, runtime }: Simulator): Promise<string> {
   const udid = (await simctl(["create", `Fresh ${name}`, type, runtime])).trim().split("\n").at(-1)!;
   if (!UDID.test(udid)) throw new SimctlError(`Xcode did not make a new ${name}.`);
-  ours.add(udid);
+  ours.set(udid, null);
   fresh.add(udid);
   await remember();
   return udid;
@@ -155,14 +168,24 @@ export async function createSimulator({ name, type, runtime }: Simulator): Promi
 
 /** Start it. Resolves when it can be seen, long before its system has started. */
 export async function bootSimulator(udid: string): Promise<void> {
-  ours.add(udid);
+  ours.set(udid, null);
   await remember();
   try {
     await simctl(["boot", udid]);
   } catch (e) {
+    // Somebody was faster, and it is theirs.
+    if (/current state: Boot/i.test((e as Error).message)) {
+      ours.delete(udid);
+      return remember();
+    }
     await endSimulator(udid);
     throw e;
   }
+  const { devices } = JSON.parse(await simctl(["list", "devices", "available", "-j"]).catch(() => `{"devices":{}}`)) as Listed;
+  const booted = Object.values(devices).flat().find((d) => d.udid === udid)?.lastBootedAt;
+  if (!booted || !ours.has(udid)) return;
+  ours.set(udid, booted);
+  await remember();
 }
 
 export const hasStarted = (udid: string): Promise<unknown> => simctl(["bootstatus", udid]);

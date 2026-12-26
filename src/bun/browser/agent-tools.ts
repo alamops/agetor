@@ -13,6 +13,7 @@ import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import { countResults, failedStep, isFailed, type WebTestAsk, type WebTestResult } from "../../shared/web-tests.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browser as saved, op } from "../db-async.ts";
+import { unlessGone } from "./agent-access.ts";
 import { ANSWER_MS, askUser, beforeOf, type BrowserAgent, fenced, inTurn, isRecord, listOf, nameFor, newFile, pngSize, refuse, safely, tell, text, whenTurnEnds } from "./agent-common.ts";
 import { doStep, MAX_WAIT_MS, type Step, StepError } from "./hand.ts";
 import { clipLines, OUTLINE_CHARS, readOutline } from "./outline.ts";
@@ -101,7 +102,8 @@ function headOf(tab: AgentTab, page: LivePage): string[] {
     `Tab ${nameOf(tab)}: ${inlineText(title, nonce) || "(no title)"}`,
     `Address: ${inlineText(url, nonce, 1000)}`,
     ...(problem ? [`${PROBLEMS[problem.kind]}${"code" in problem ? `: ${problem.code}` : ""}.`] : []),
-    ...(ask?.kind === "dialog" ? [`The page asks (${ask.type}) and does nothing else until it is answered with the step answer: ${JSON.stringify(ask.message.slice(0, 1000))}`] : []),
+    ...(page.loadedNothing ? [`${inlineText(page.loadedNothing, nonce, 1000)} led to no page: it may be a download, which this browser refuses.`] : []),
+    ...(ask?.kind === "dialog" ? [`The page asks (${ask.type}) and does nothing else until it is answered with the step answer. ${fenced(ask.message.slice(0, 1000))}`] : []),
     ...(ask?.kind === "files" ? ["The page asks for a file: use the step files, without on."] : []),
   ];
 }
@@ -111,11 +113,12 @@ const noteOf = async (agent: BrowserAgent, page: LivePage): Promise<string | nul
   agent.outside && page.state.url && !isLocalAddress(page.state.url) ? agent.outside.read(page.state.url) : null;
 
 async function describe(agent: BrowserAgent, tab: AgentTab, page: LivePage, element: number | null = null): Promise<string> {
-  const head = headOf(tab, page);
-  if (page.isAsking || page.state.problem) return head.join("\n");
+  if (page.state.problem) return headOf(tab, page).join("\n");
+  // Before any of its words are handed out, those of its title and of what it asks too.
   const note = await noteOf(agent, page);
-  const lines = await page.unlessAsking(readOutline(page, element));
-  if (!lines) return headOf(tab, page).join("\n");
+  const lines = page.isAsking ? null : await page.unlessAsking(readOutline(page, element));
+  const head = headOf(tab, page);
+  if (!lines) return [note, ...head].filter(Boolean).join("\n");
   const wrong = page.problems.filter((p) => p.kind !== "warning").length;
   return [
     ...(note ? [note] : []),
@@ -240,7 +243,7 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
   lastTab.set(agent.speaker.id, tab.id);
   return inTurn(tab.id, async () => {
     const page = await tab.page();
-    if (size !== undefined) await page.setSize(SIZES[size] ?? null);
+    if (size !== undefined) await page.unlessAsking(page.setSize(SIZES[size] ?? null));
     if (named !== undefined) await filmed(page, async () => {
       await page.unlessAsking(page.go(url));
       await page.settled();
@@ -262,8 +265,8 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
     const name = text(args.on, "on");
     let element: number | null = null;
     if (name !== undefined) {
-      element = await page.find(name).catch(() => null);
-      if (element === null) refuse(`there is no ${name} on the page now`);
+      element = await page.unlessAsking(page.find(name).catch(() => null));
+      if (element === null && !page.isAsking) refuse(`there is no ${name} on the page now`);
     }
     const content: ToolAnswer["content"] = [];
     const say = (t: string) => content.push({ type: "text", text: t });
@@ -355,7 +358,7 @@ async function record(args: Record<string, unknown>, agent: BrowserAgent): Promi
       return `The video is ${video.seconds} s long, in ${file}. The user sees it in this conversation.`;
     };
     let made: Promise<string> | null = null;
-    const end = () => (made ??= make());
+    const end = () => (made ??= unlessGone(agent.who.id, make()));
     const byItself = () => void end().catch((e: Error) => console.warn(`[agetor:browser] a video was lost: ${e.message}`));
     recorder.onOver = byItself;
     // An agent that forgot it: the video ends with its turn.
@@ -377,8 +380,9 @@ async function comment(args: Record<string, unknown>, agent: BrowserAgent): Prom
     await page.settled();
     if (page.isAsking || page.state.problem) refuse("there is no page to comment on now");
     const name = text(args.on, "on");
-    const node = name === undefined ? null : ((await page.find(name).catch(() => null)) ?? refuse(`there is no ${name} on the page now`));
-    const marked = await page.mark(node).catch(() => refuse(`${name} can't be commented on. Take what is around it`));
+    const asks = () => refuse("the page asks something: answer it first");
+    const node = name === undefined ? null : ((await page.unlessAsking(page.find(name).catch(() => null))) ?? (page.isAsking ? asks() : refuse(`there is no ${name} on the page now`)));
+    const marked = (await page.unlessAsking(page.mark(node).catch(() => refuse(`${name} can't be commented on. Take what is around it`)))) ?? asks();
     const { spot, selector, png } = marked;
     const picture = png ? await newFile(agent, "png") : null;
     if (picture) await Bun.write(picture, Buffer.from(png!, "base64"));
@@ -393,16 +397,20 @@ async function comment(args: Record<string, unknown>, agent: BrowserAgent): Prom
 
 // ── the project's tests ─────────────────────────────────────────────────────
 
-/** Runs that were still going when the agent was answered: the next call is about them. */
-const owed = new Map<string, number>();
+/** Runs that were still going when the agent was answered: the next call is about them, unless it asks for another one after they ended. */
+const owed = new Map<string, { since: number; asked: string }>();
 const MAX_FAILED = 10;
 
 async function runTests(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
   const { speaker, who } = agent;
   const by = nameFor(agent);
+  const asked = JSON.stringify([args.config, args.file, args.line, args.failed]);
+  const wanted = owed.get(speaker.id);
   let run = runningTests(who.id);
-  if (run && owed.get(speaker.id) !== run.run.startedAt) refuse(`${run.run.by === null ? "the user" : "another agent"} is running tests here now. Try again when that is over`);
-  if (!run && !owed.has(speaker.id)) {
+  if (run && wanted?.since !== run.run.startedAt) refuse(`${run.run.by === null ? "the user" : "another agent"} is running tests here now. Try again when that is over`);
+  const isLate = !run && wanted !== undefined && (wanted.asked === asked || asked === "[null,null,null,null]");
+  if (!run && !isLate) {
+    owed.delete(speaker.id);
     try {
       await startTests(who, await askFor(args, agent), { by, at: speaker });
     } catch (e) {
@@ -410,15 +418,17 @@ async function runTests(args: Record<string, unknown>, agent: BrowserAgent): Pro
       throw e;
     }
     run = runningTests(who.id);
-    if (run) owed.set(speaker.id, run.run.startedAt);
+    if (run) owed.set(speaker.id, { since: run.run.startedAt, asked });
   }
   if (run && (await Promise.race([run.over.then(() => true), Bun.sleep(ANSWER_MS).then(() => false)])) === false) {
     const { done, says } = run.run;
     return toolText(`The tests are still running: ${done.length} done, ${done.filter((d) => !d.ok).length} failed so far.${says ? ` It says: ${says}` : ""}\nCall ${BROWSER_TOOLS.test.name} again to wait for the rest.`);
   }
-  const since = owed.get(speaker.id) ?? 0;
+  const since = owed.get(speaker.id)?.since ?? 0;
   owed.delete(speaker.id);
-  return reportTests(agent, since);
+  const report = await reportTests(agent, since);
+  // The project can have changed since.
+  return isLate ? { ...report, content: [{ type: "text", text: `Of the run that was still going when you asked last. It has ended. Call ${BROWSER_TOOLS.test.name} again to run them now.` }, ...report.content] } : report;
 }
 
 async function askFor(args: Record<string, unknown>, { who, speaker }: BrowserAgent): Promise<WebTestAsk> {
@@ -468,15 +478,13 @@ async function reportTests(agent: BrowserAgent, since: number): Promise<ToolAnsw
 async function shotsOf(agent: BrowserAgent, { title, picture, video }: WebTestResult): Promise<BrowserShot[]> {
   const as = title.at(-1)!.slice(0, 80);
   const copied: BrowserShot[] = [];
-  if (picture) {
-    const file = await newFile(agent, "png");
-    copied.push({ ...picture, path: file, as });
-    await copyFile(picture.path, file);
-  }
-  if (video) {
-    const file = await newFile(agent, "mp4");
-    copied.push({ ...video, path: file, as });
-    await Promise.all([copyFile(video.path, file), copyFile(posterOf(video.path), posterOf(file))]);
+  for (const [kind, shot] of [["png", picture], ["mp4", video]] as const) {
+    if (!shot) continue;
+    const file = await newFile(agent, kind);
+    // Gone when the user runs them again meanwhile. Not every video has a picture that stands for it.
+    if (!(await copyFile(shot.path, file).then(() => true, () => false))) continue;
+    if (kind === "mp4") await copyFile(posterOf(shot.path), posterOf(file)).catch(() => {});
+    copied.push({ ...shot, path: file, as });
   }
   return copied;
 }
@@ -508,7 +516,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
         done.push(`${i + 1}. ${wordsOf(step)}: done`);
       } catch (e) {
         failed = true;
-        done.push(`${i + 1}. ${wordsOf(step)}: failed, ${e instanceof StepError ? e.message : `the page refused (${(e as Error).message})`}.`);
+        done.push(`${i + 1}. ${wordsOf(step)}: failed, ${inlineText(e instanceof StepError ? e.message : `the page refused (${(e as Error).message})`, randomHandoffNonce(), 2000)}.`);
         if (i < steps.length - 1) done.push(`Steps ${i + 2} to ${steps.length} were not done.`);
         break;
       }
@@ -517,7 +525,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
     const opened = (await visibleTabs(agent)).filter((t) => !before.has(t.id));
     const gone = !(await agentTabs(agent.owner)).some((t) => t.id === tab.id);
     if (gone) return toolText([...done, `Tab ${nameOf(tab)} closed itself.`].join("\n"), failed);
-    return toolText([...done, ...opened.map((t) => `It opened tab ${nameOf(t)}: ${t.url}`), "", await describe(agent, tab, page)].join("\n"), failed);
+    return toolText([...done, ...opened.map((t) => `It opened tab ${nameOf(t)}: ${inlineText(t.url, randomHandoffNonce(), 1000)}`), "", await describe(agent, tab, page)].join("\n"), failed);
   });
 }
 

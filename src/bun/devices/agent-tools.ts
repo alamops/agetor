@@ -11,6 +11,7 @@ import { DEVICE_TOOLS } from "../../shared/device-tools.ts";
 import { MAX_PINNED, PINNED_LENGTH } from "../../shared/page-comment.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
+import { unlessGone } from "../browser/agent-access.ts";
 import { ANSWER_MS, askUser, beforeOf, type BrowserAgent, fenced, inTurn, isRecord, listOf, nameFor, newFile, pngSize, refuse, safely, tell, text, whenTurnEnds } from "../browser/agent-common.ts";
 import { mp4Facts } from "../browser/mp4.ts";
 import { clipLines } from "../browser/outline.ts";
@@ -538,7 +539,7 @@ async function record(args: Record<string, unknown>, agent: BrowserAgent): Promi
       }
     };
     let made: Promise<string> | null = null;
-    const end = () => (made ??= make());
+    const end = () => (made ??= unlessGone(agent.who.id, make()));
     const byItself = () => void end().catch((e: Error) => console.warn(`[agetor:devices] a video was lost: ${e.message}`));
     const full = setTimeout(byItself, LONGEST_VIDEO_MS);
     // An agent that forgot it: the video ends with its turn.

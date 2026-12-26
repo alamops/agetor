@@ -19,7 +19,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 
 ## The Chrome behind it
 
-`findBrowser` takes the first of Google Chrome, Microsoft Edge, Chromium and Brave that is installed. On Linux a browser from a snap is left out: it can't write to a folder that starts with a dot, which Agetor's is. With none of them it takes the one it downloaded (below). `AGETOR_BROWSER_BIN` names another one; set to a file that isn't there, it counts as none installed (a test's way to have no browser).
+`findBrowser` takes the first of Google Chrome, Microsoft Edge, Chromium and Brave that is installed. On Linux a browser from a snap is left out: it can't write to a folder that starts with a dot, which Agetor's is. With none of them it takes the one it downloaded (below), but not on an Ubuntu that lets no downloaded program make the sandbox Chrome needs (`keepsDownloadsOut`): there the panel asks for an installed one. `AGETOR_BROWSER_BIN` names another one; set to a file that isn't there, it counts as none installed (a test's way to have no browser).
 
 - **No port.** Chrome's debugging protocol runs over two pipes (`--remote-debugging-pipe`, file descriptors 3 and 4) that only the core and that Chrome hold. A port, even on the loopback, would let every program of the user drive the pages they are signed in to. Never add `--remote-debugging-port`.
 - **It ends with the core.** When the pipe closes, however the core ended, Chrome exits by itself. No process id is written down or signalled later. `stopBrowser` asks it to close first on a quit (inside the dictation step's bound, `quit-budget.ts`), so that cookies are on disk.
@@ -31,9 +31,9 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 
 ### A Chrome of its own
 
-On a computer without one, the panel offers **Download Chrome** in the page's place. Nothing is fetched before the user presses it. It is Google's Chrome for Testing: `download.ts` asks for the newest stable version, takes the file only from Google's own storage address, checks it against the checksum that storage gives, unpacks it (`unzip.ts` refuses an entry or a link that leads out of the folder) and puts it into place whole, under `<dataDir>/browser/chrome/<version>`. A download that stops coming for a minute, or doesn't match, leaves nothing behind but its reason in the panel.
+On a computer without one, the panel offers **Download Chrome** in the page's place. Nothing is fetched before the user presses it. It is Google's Chrome for Testing: `download.ts` asks for the newest stable version, takes the file only from Google's own storage address, checks it against the checksum that storage gives, unpacks it (`unzip.ts` refuses an entry or a link that leads out of the folder, and every absolute one) and puts it into place whole, under `<dataDir>/browser/chrome/<version>`. A download that stops coming for a minute, or doesn't match, leaves nothing behind but its reason in the panel.
 
-It doesn't update itself. After 45 days a bar above the page offers a new one. The old copy can be running, so it is deleted only while no Chrome runs (`clearOldDownloads`). A Chrome or Edge that somebody installs later is taken instead.
+It doesn't update itself. After 45 days a bar above the page offers a new one. The old copy can be running, so it is deleted only while no Chrome runs, that of a test included (`clearOldDownloads`, `chromeRuns`). A Chrome or Edge that somebody installs later is taken instead.
 
 ## Tabs
 
@@ -68,7 +68,10 @@ A page without a window can't show some things. A small script runs beside every
 | the mouse pointer | the pointer over the picture |
 | a title a script changed | the tab's title |
 
-What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. A certificate that isn't trusted shows as a problem with "Open it anyway", which counts for that host in that tab only, for as long as its page lives: any other address there, a request of the page included, is refused as before.
+What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. 
+**A certificate that isn't trusted** shows as a problem with "Open it anyway", which counts for that host in that tab, for as long as its page lives: any other address there, a request of the page included, is refused as before. From the first yes on, Chrome asks about every certificate of the tab (`Security.setOverrideCertificateErrors`) and `LivePage` answers (`#judge`). A page it refuses is not loaded at all: the tab keeps what it showed and says what is wrong with the other address (`#refused`), and neither the mouse nor an agent's step reaches the old page below that. Chrome shares an open connection between the tabs of a profile, so another tab can get to the same host without a question while that lasts.
+
+An address that brings no page, such as a download, leaves the tab at the page it had, with that page's address (`loadedNothing`).
 
 On a Mac the system turns keys like Cmd+Left into editing commands, and there is no system between the panel and this page, so `editingCommands` names the command itself.
 
@@ -124,6 +127,8 @@ Phones and tablets have tools of their own, which come and go with these: [devic
 - **Switched off for one.** `browserOff` on an Agent ("May use the browser and simulators" in its form, `agetor profile edit <ref> --browser off`, migration 124) keeps the browser from the tasks that use it: they go by the snapshot of the Agent they carry. The same switch on a pipeline step is part of the pipeline's graph, and counts for the helpers of that step too. Both travel in an exported file, which has the key only when it is off. Nothing can switch it on against Settings. A switch counts from the next turn for the list of tools, and at once for the route.
 - **An orchestrator** has `browser_open` and `browser_look`, on the tabs of its project ([crew-lead.md](crew-lead.md#looking-at-pages)).
 - **Steps are done like a person does them.** An element is scrolled into view and then clicked where it is. When something lies over it, the step fails and says what (`IN_THE_WAY`). The first step that fails ends the list, and the answer always shows the page afterwards.
+- **A question of the page stops everything on it.** Chrome answers nothing about a page while its `alert` or `confirm` is open, so what is under way when one comes is given up at once (`AskedMeanwhile`), and the answer tells the question. Its words are the page's, marked and counted like all others.
+- **A frame of another site** is a program of its own in Chrome, and the outline doesn't have what is in it. It says that such a frame is there, and that a picture shows it.
 - **One thing at a time on a page**, also when an agent asks for several at once (`inTurn`). Agents of different tasks don't wait for each other. No step is begun after 25 seconds, because some harnesses give up on a tool after a minute.
 - **What a page says is information.** It stands between two markers with a random token, as everything somebody else wrote does. A task that reads a page is not held for it: Agetor can't see what its shell reads either.
 - **A page of its own size** is drawn smaller in the panel, as a whole, under a bar that says so with **Fit to panel** (`PageFit`). The mouse still works on it. A comment needs the panel's size.
@@ -171,7 +176,9 @@ The page of the test is a tab of the task's browser (`openTestTab`, profile `TES
 
 **The tab** (`TaskTestsPane`) runs all tests, those that failed, a file or one test, shows how far a run is and stops it. A test that failed is open, with its steps, the error, the picture and the video. The user can draw a box on the picture and tell the agent about it: a [comment on a page](#comments) that has the test, the step and the error in it, and a copy of the picture with the box. `useTaskTests` asks every 15 s while the panel is open, every second during a run.
 
-**An agent** runs them with `browser_test`, or a step of a pipeline does, which has the results of the task it works for. It gets the failures with the paths of the pictures and videos, and its conversation a card with them (`BrowserShots.tests`). The call answers after a while even if the run isn't over, and the next call waits on. An agent can't run tests while the user does, and is told when the user stopped them.
+**An agent** runs them with `browser_test`, or a step of a pipeline does, which has the results of the task it works for. It gets the failures with the paths of the pictures and videos, and its conversation a card with them (`BrowserShots.tests`). The call answers after a while even if the run isn't over, and the next call waits on. An agent that asks for other tests meanwhile gets the results of the run it asked for before, and is told so. An agent can't run tests while the user does, and is told when the user stopped them.
+
+**It ends when the program ends**, two seconds later at most (`LAST_WORDS_MS`), even when something the tests started still holds its output open. **Stop** is Ctrl+C for it, and once more after 12 seconds, because e2e gives its own clean-up 10; after 17 it is ended by force.
 
 What stays outside: an app that is a file on disk (`app.url`) opens in the Chrome like any page, tests of a serial group share the video of the page they share.
 

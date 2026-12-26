@@ -39,6 +39,25 @@ export interface PageTrouble {
   text: string;
 }
 
+/** The page asked something of its own before it answered. */
+export class AskedMeanwhile extends Error {}
+
+type PageHistory = { currentIndex: number; entries: { id: number; url: string; title: string }[] };
+
+export interface PictureOf {
+  view?: PageView;
+  theme?: "light" | "dark";
+  element?: number;
+  whole?: boolean;
+  longest?: number;
+}
+export interface PagePicture {
+  png: Buffer;
+  small: Buffer;
+  width: number;
+  height: number;
+}
+
 /** The newest that are kept. */
 const TROUBLES = 100;
 
@@ -143,10 +162,17 @@ export class LivePage {
   #waiting = new Set<() => void>();
   /** The hosts the user opens although their certificate isn't trusted. */
   readonly #trusted = new Set<string>();
-  /** Chrome asks about each certificate that isn't trusted. */
-  #judging = false;
-  /** The address the page itself is loaded from. */
-  #document = "";
+  /** What the page itself is loaded from, and which entry of the history that is; null when it makes a new one. */
+  #document: { id: string; url: string; entry: number | null } = { id: "", url: "", entry: null };
+  /** The entry that was asked for and has not begun to load. */
+  #wanted: number | null = null;
+  /** Its certificate was refused here, over the page before, which is still there. */
+  #refused: { url: string; entry: number | null } | null = null;
+  /** What is wrong with the page Chrome has there. */
+  #failure: BrowserProblem | null = null;
+  #visits = 0;
+  /** An address that led to no page, such as that of a download. */
+  loadedNothing: string | null = null;
   /** Makes a video of it. */
   #recorder: Recorder | null = null;
 
@@ -168,10 +194,18 @@ export class LivePage {
 
   /** What it already shows, for a page another page opened. */
   async begin(): Promise<void> {
-    const { frameTree } = await this.send<{ frameTree: { frame: { id: string; url: string; urlFragment?: string } } }>("Page.getFrameTree");
-    this.#mainFrame = frameTree.frame.id;
-    this.#took(fullUrl(frameTree.frame));
+    const failed = await this.#reread();
+    // Why, it says when it is asked again.
+    if (failed) await this.go(failed);
+  }
+
+  /** What it shows now. Answers the address when that is Chrome's own page about one that failed. */
+  async #reread(): Promise<string | null> {
+    const { frame } = (await this.send<{ frameTree: { frame: { id: string; url: string; urlFragment?: string; unreachableUrl?: string } } }>("Page.getFrameTree")).frameTree;
+    this.#mainFrame = frame.id;
+    this.#took(frame.unreachableUrl ?? fullUrl(frame));
     await this.#history();
+    return frame.unreachableUrl ?? null;
   }
 
   handle({ method, params }: CdpEvent): void {
@@ -191,11 +225,13 @@ export class LivePage {
         const { frame } = params as { frame: { id: string; parentId?: string; url: string; urlFragment?: string; unreachableUrl?: string; loaderId: string } };
         if (frame.parentId) return;
         this.#mainFrame = frame.id;
+        this.#refused = null;
+        this.loadedNothing = null;
         this.#pointer = null;
         this.#refs.clear();
         this.#refOf.clear();
         const lost = frame.unreachableUrl;
-        this.state.problem = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
+        this.state.problem = this.#failure = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
         this.#took(lost ?? fullUrl(frame));
         this.#setAsk(null);
@@ -204,7 +240,7 @@ export class LivePage {
       }
       case "Page.navigatedWithinDocument": {
         const { frameId, url } = params as { frameId: string; url: string };
-        if (frameId !== this.#mainFrame) return;
+        if (frameId !== this.#mainFrame || this.#refused) return;
         this.#took(url);
         void this.#history();
         return;
@@ -233,7 +269,12 @@ export class LivePage {
       }
       case "Network.requestWillBeSent": {
         const { requestId, request, type, frameId } = params as { requestId: string; request: { method: string; url: string; urlFragment?: string }; type?: string; frameId?: string };
-        if (type === "Document" && frameId === this.#mainFrame) this.#document = fullUrl(request);
+        if (type === "Document" && frameId === this.#mainFrame) {
+          // One that is sent on elsewhere keeps its id.
+          const entry = requestId === this.#document.id ? this.#document.entry : this.#wanted;
+          this.#wanted = null;
+          this.#document = { id: requestId, url: fullUrl(request), entry };
+        }
         if (/^https?:/.test(request.url)) this.#requests.set(requestId, `${request.method} ${request.url.slice(0, 500)}`);
         return;
       }
@@ -247,8 +288,8 @@ export class LivePage {
         this.#requests.delete(params.requestId as string);
         return this.#poke();
       case "Security.certificateError": {
-        const { eventId, requestURL } = params as { eventId: number; requestURL: string };
-        if (this.#judging) void this.#judge(eventId, requestURL).catch(() => {});
+        const { eventId, errorType, requestURL } = params as { eventId: number; errorType: string; requestURL: string };
+        if (this.#trusted.size > 0) this.#judge(eventId, errorType, requestURL);
         return;
       }
       case "Runtime.exceptionThrown": {
@@ -287,7 +328,7 @@ export class LivePage {
   }
 
   #setTitle(title: string): void {
-    if (title === this.state.title) return;
+    if (title === this.state.title || this.#refused) return;
     this.state.title = title;
     this.#hooks.onState();
   }
@@ -298,14 +339,22 @@ export class LivePage {
   }
 
   async #history(): Promise<void> {
-    const got = await this.send<{ currentIndex: number; entries: { url: string; title: string }[] }>("Page.getNavigationHistory").catch(() => null);
+    const got = await this.send<PageHistory>("Page.getNavigationHistory").catch(() => null);
     if (!got) return;
     // The empty page every tab begins with is nothing to go back to.
     const first = isEmpty(got.entries[0]?.url ?? "") ? 1 : 0;
-    this.state.canGoBack = got.currentIndex > first;
-    this.state.canGoForward = got.currentIndex < got.entries.length - 1;
-    this.state.title = got.entries[got.currentIndex]?.title ?? "";
+    const at = this.#placeIn(got);
+    this.state.canGoBack = at > first;
+    this.state.canGoForward = at < got.entries.length - 1;
+    this.state.title = this.#refused ? "" : got.entries[at]?.title ?? "";
     this.#hooks.onState();
+  }
+
+  /** Where in the history the user is: one that was refused is not in it yet, or Chrome is still at another entry. */
+  #placeIn({ currentIndex, entries }: PageHistory): number {
+    if (!this.#refused) return currentIndex;
+    // The same address again makes no new entry.
+    return this.#refused.entry ?? (entries[currentIndex]?.url === this.#refused.url ? currentIndex : currentIndex + 1);
   }
 
   #setAsk(ask: BrowserAsk | null): void {
@@ -410,15 +459,24 @@ export class LivePage {
   async go(url: string): Promise<void> {
     const to = browserUrl(url);
     if (!to) return;
+    const visit = ++this.#visits;
+    this.#wanted = null;
+    this.#refused = null;
+    this.loadedNothing = null;
     this.state.loading = true;
     this.state.url = to;
     this.state.problem = null;
     this.#hooks.onState();
     const { errorText } = await this.send<{ errorText?: string }>("Page.navigate", { url: to });
-    if (!errorText) return;
-    // ERR_ABORTED: something else was opened meanwhile, or it is a download. After any other, Chrome still loads its own page about it.
-    if (errorText === "net::ERR_ABORTED") this.state.loading = false;
-    else this.state.problem = problemOf(errorText.replace(/^net::/, ""));
+    if (!errorText || visit !== this.#visits) return;
+    if (errorText === "net::ERR_ABORTED") {
+      this.state.loading = false;
+      // A download, an answer without a page, or the user stayed on a page with changes: what was there still is.
+      if (!this.#refused) {
+        await this.#reread();
+        this.loadedNothing = to;
+      }
+    } else this.state.problem = this.#failure = problemOf(errorText.replace(/^net::/, "")); // Chrome still loads its own page about it.
     this.#poke();
     this.#hooks.onState();
   }
@@ -429,9 +487,17 @@ export class LivePage {
       // The page that says what is wrong would only load itself again.
       return this.state.problem ? this.go(this.state.url) : void (await this.send("Page.reload"));
     }
-    const { currentIndex, entries } = await this.send<{ currentIndex: number; entries: { id: number; url: string }[] }>("Page.getNavigationHistory");
-    const entry = entries[currentIndex + (to === "back" ? -1 : 1)];
-    if (entry && !isEmpty(entry.url)) await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
+    const history = await this.send<PageHistory>("Page.getNavigationHistory");
+    const next = this.#placeIn(history) + (to === "back" ? -1 : 1);
+    const entry = history.entries[next];
+    if (!entry || isEmpty(entry.url)) return;
+    if (this.#refused && next === history.currentIndex) {
+      this.#refused = null;
+      this.state.problem = this.#failure;
+      return void (await this.#reread());
+    }
+    this.#wanted = next;
+    await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
   }
 
   /** Open the page although its certificate isn't trusted. That counts for its host alone, for as long as this page lives. */
@@ -439,27 +505,23 @@ export class LivePage {
     if (this.state.problem?.kind !== "certificate") return;
     this.#trusted.add(new URL(this.state.url).hostname);
     await this.send("Security.enable");
-    await this.#askAboutCertificates(true);
+    // From here on Chrome asks about each one that isn't trusted.
+    await this.send("Security.setOverrideCertificateErrors", { override: true });
     await this.go(this.state.url);
   }
 
-  async #askAboutCertificates(on: boolean): Promise<void> {
-    this.#judging = on;
-    await this.send("Security.setOverrideCertificateErrors", { override: on });
-  }
-
-  async #judge(eventId: number, url: string): Promise<void> {
+  #judge(eventId: number, code: string, url: string): void {
     const trusted = this.#trusted.has(new URL(url).hostname);
-    const page = this.#document;
-    if (trusted || withoutHash(url) !== withoutHash(page)) return void (await this.send("Security.handleCertificateError", { eventId, action: trusted ? "continue" : "cancel" }));
-    // Refused here, it leaves the page before on the screen. Without the question Chrome says itself what is wrong,
-    // but it takes no second try while the first is under way.
-    await this.#askAboutCertificates(false);
-    try {
-      if ((await this.#until(() => !this.state.loading, 5000)) && this.#document === page) await this.go(page);
-    } finally {
-      await this.#askAboutCertificates(true);
-    }
+    void this.send("Security.handleCertificateError", { eventId, action: trusted ? "continue" : "cancel" }).catch(() => {});
+    if (trusted || withoutHash(url) !== withoutHash(this.#document.url)) return;
+    // Chrome leaves the page before on the screen, and says nothing.
+    this.#refused = this.#document;
+    this.state.problem = problemOf(code);
+    this.state.loading = false;
+    this.#setAsk(null);
+    this.#took(this.#document.url);
+    void this.#history();
+    this.#poke();
   }
 
   async close(): Promise<void> {
@@ -519,39 +581,63 @@ export class LivePage {
     if (now) recorder.frame(now.data, this.view);
   }
 
-  /** What it looks like at another size, in light or dark, or as a whole, while the screen keeps what it shows. */
-  async picture(as: { view?: PageView; theme?: "light" | "dark"; element?: number; whole?: boolean; longest?: number }): Promise<{ png: Buffer; small: Buffer; width: number; height: number } | null> {
+  /** For an agent, whose call may not wait for an answer that only its next call gives. */
+  async sendUnlessAsking<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
+    const got = await this.unlessAsking(this.send<T>(method, params));
+    if (got === null) throw new AskedMeanwhile();
+    return got;
+  }
+
+  /** What it looks like at another size, in light or dark, or as a whole, while the screen keeps what it shows.
+   *  Null when it asks something. */
+  async picture(as: PictureOf): Promise<PagePicture | null> {
+    try {
+      return await this.#shoot(as);
+    } catch (e) {
+      if (e instanceof AskedMeanwhile) return null;
+      throw e;
+    }
+  }
+
+  async #shoot(as: PictureOf): Promise<PagePicture | null> {
     const view = as.view ?? this.view;
     this.#hiding = true;
     try {
-      if (as.view) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
-      if (as.theme) await this.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: as.theme }] });
-      if (as.element !== undefined) await this.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: as.element });
+      if (as.view) await this.sendUnlessAsking("Emulation.setDeviceMetricsOverride", metrics(view));
+      if (as.theme) await this.sendUnlessAsking("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: as.theme }] });
+      if (as.element !== undefined) await this.sendUnlessAsking("DOM.scrollIntoViewIfNeeded", { backendNodeId: as.element });
       await this.settled();
       if (this.isAsking) return null;
-      const { cssVisualViewport: v, cssContentSize: all } = await this.send<{ cssVisualViewport: { pageX: number; pageY: number }; cssContentSize: { width: number; height: number } }>("Page.getLayoutMetrics");
+      const { cssVisualViewport: v, cssContentSize: all } = await this.sendUnlessAsking<{ cssVisualViewport: { pageX: number; pageY: number }; cssContentSize: { width: number; height: number } }>("Page.getLayoutMetrics");
       let clip = { x: v.pageX, y: v.pageY, width: view.width, height: view.height };
       if (as.whole) clip = { x: 0, y: 0, width: Math.min(all.width, 4000), height: Math.min(all.height, WHOLE_HEIGHT) };
       if (as.element !== undefined) {
-        const { model } = await this.send<{ model: { border: number[] } }>("DOM.getBoxModel", { backendNodeId: as.element });
+        const { model } = await this.sendUnlessAsking<{ model: { border: number[] } }>("DOM.getBoxModel", { backendNodeId: as.element });
         const xs = model.border.filter((_, i) => i % 2 === 0), ys = model.border.filter((_, i) => i % 2 === 1);
         const [x, y] = [Math.min(...xs), Math.min(...ys)];
         clip = { x: x + v.pageX, y: y + v.pageY, width: Math.max(1, Math.max(...xs) - x), height: Math.max(1, Math.min(WHOLE_HEIGHT, Math.max(...ys) - y)) };
       }
       const shoot = async (format: "png" | "jpeg", scale: number) => {
-        const { data } = await this.send<{ data: string }>("Page.captureScreenshot", { format, ...(format === "jpeg" ? { quality: 80 } : {}), clip: { ...clip, scale }, captureBeyondViewport: as.whole === true || as.element !== undefined });
+        const { data } = await this.sendUnlessAsking<{ data: string }>("Page.captureScreenshot", { format, ...(format === "jpeg" ? { quality: 80 } : {}), clip: { ...clip, scale }, captureBeyondViewport: as.whole === true || as.element !== undefined });
         return Buffer.from(data, "base64");
       };
       const longest = Math.max(clip.width, clip.height) * view.scale;
       return { png: await shoot("png", 1), small: await shoot("jpeg", Math.min(1, (as.longest ?? longest) / longest)), width: Math.round(clip.width), height: Math.round(clip.height) };
     } finally {
-      if (as.theme) await this.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {});
-      if (as.view) await this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).catch(() => {});
-      this.#hiding = false;
+      // Not waited for while it asks something: that is answered first.
+      const back = Promise.all([
+        as.theme && this.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {}),
+        as.view && this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).catch(() => {}),
+      ]).then(() => {
+        this.#hiding = false;
+      });
+      await this.unlessAsking(back);
     }
   }
 
   async input(m: Input): Promise<void> {
+    // The page beneath isn't on the screen.
+    if (this.#refused) return;
     switch (m.t) {
       case "mouse":
         this.#recorder?.moveTo(m.x, m.y);

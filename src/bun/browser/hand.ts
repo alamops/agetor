@@ -4,7 +4,7 @@
 
 import type { BrowserMouseButton } from "../../shared/browser.ts";
 import { BROWSER_MODIFIER } from "../../shared/browser.ts";
-import type { LivePage } from "./page.ts";
+import { AskedMeanwhile, type LivePage } from "./page.ts";
 
 export type Step =
   | { do: "click"; on: string; button?: "left" | "right"; times?: number; keys?: string }
@@ -58,18 +58,25 @@ export function parseChord(chord: string): { key: string; code: string; keyCode:
   return { key, code: letter ? `Key${last.toUpperCase()}` : digit ? `Digit${last}` : "", keyCode: letter || digit ? last.toUpperCase().charCodeAt(0) : 0, text: command ? "" : key, modifiers };
 }
 
+/** What went wrong, in words for the agent. */
+const or = (why: string) => (e: unknown): never => {
+  throw e instanceof AskedMeanwhile ? e : new StepError(why);
+};
+/** Something that may fail, but not because the page asks. */
+const ifItCan = (e: unknown): void => {
+  if (e instanceof AskedMeanwhile) throw e;
+};
+
 async function elementOf(page: LivePage, on: string): Promise<number> {
-  const node = await page.find(on).catch(() => {
-    throw new StepError(`"${on}" is neither the name of an element, such as e12, nor a CSS selector`);
-  });
+  const node = await page.find(on).catch(or(`"${on}" is neither the name of an element, such as e12, nor a CSS selector`));
   if (node === null) throw new StepError(`there is no ${on} on the page now. Names change when the page does: look at it again`);
   return node;
 }
 
 /** Run in the page, with an element as `this`. */
 async function on<T>(page: LivePage, node: number, fn: string, ...args: unknown[]): Promise<T> {
-  const { object } = await page.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node });
-  const { result, exceptionDetails } = await page.send<{ result: { value?: unknown }; exceptionDetails?: { exception?: { description?: string } } }>("Runtime.callFunctionOn", {
+  const { object } = await page.sendUnlessAsking<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId: node });
+  const { result, exceptionDetails } = await page.sendUnlessAsking<{ result: { value?: unknown }; exceptionDetails?: { exception?: { description?: string } } }>("Runtime.callFunctionOn", {
     objectId: object.objectId, functionDeclaration: fn, arguments: args.map((value) => ({ value })), returnByValue: true, userGesture: true,
   });
   if (exceptionDetails) throw new StepError(exceptionDetails.exception?.description?.split("\n")[0] ?? "the page refused");
@@ -93,8 +100,8 @@ const IN_THE_WAY = `function (x, y) {
 
 /** Where it can be clicked, scrolled there. In the pixels of the page's view. */
 async function placeOf(page: LivePage, name: string, node: number): Promise<{ x: number; y: number }> {
-  await page.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(() => {});
-  const { quads } = await page.send<{ quads: number[][] }>("DOM.getContentQuads", { backendNodeId: node }).catch(() => ({ quads: [] as number[][] }));
+  await page.sendUnlessAsking("DOM.scrollIntoViewIfNeeded", { backendNodeId: node }).catch(ifItCan);
+  const { quads } = await page.sendUnlessAsking<{ quads: number[][] }>("DOM.getContentQuads", { backendNodeId: node }).catch((e) => (ifItCan(e), { quads: [] as number[][] }));
   const { width, height } = page.view;
   for (const q of quads) {
     const xs = [q[0]!, q[2]!, q[4]!, q[6]!].map((v) => Math.min(width - 1, Math.max(0, v)));
@@ -148,8 +155,15 @@ function piecesOf(text: string, most: number): string[] {
 }
 
 /** Do one step. A `StepError` says why it could not be done. */
-export async function doStep(page: LivePage, step: Step): Promise<void> {
+export const doStep = (page: LivePage, step: Step): Promise<void> => {
   if (page.isAsking && step.do !== "answer") throw new StepError("the page asks something and does nothing else until it is answered: use the step answer");
+  if (page.state.problem && !["wait", "back", "forward", "reload"].includes(step.do)) throw new StepError("the page did not load");
+  return tryStep(page, step).catch((e) => {
+    throw e instanceof AskedMeanwhile ? new StepError("the page asked something in the middle of it. Use the step answer, and then do this one again") : e;
+  });
+};
+
+async function tryStep(page: LivePage, step: Step): Promise<void> {
   switch (step.do) {
     case "click": {
       const { at } = await reach(page, step.on);
@@ -178,12 +192,10 @@ export async function doStep(page: LivePage, step: Step): Promise<void> {
     case "type":
       if (step.on !== undefined) {
         const node = await elementOf(page, step.on);
-        await page.send("DOM.focus", { backendNodeId: node }).catch(() => {
-          throw new StepError(`${step.on} takes no text`);
-        });
+        await page.sendUnlessAsking("DOM.focus", { backendNodeId: node }).catch(or(`${step.on} takes no text`));
       }
       if (!step.add) {
-        await page.input({ t: "key", down: true, key: "", code: "", keyCode: 0, text: "", modifiers: 0, location: 0, repeat: false, commands: ["selectAll"] });
+        await page.unlessAsking(page.input({ t: "key", down: true, key: "", code: "", keyCode: 0, text: "", modifiers: 0, location: 0, repeat: false, commands: ["selectAll"] }));
         if (!step.text) await press(page, "Delete");
       }
       // In a video one sees it written.
@@ -193,7 +205,7 @@ export async function doStep(page: LivePage, step: Step): Promise<void> {
       }
       break;
     case "press":
-      if (step.on !== undefined) await page.send("DOM.focus", { backendNodeId: await elementOf(page, step.on) }).catch(() => {});
+      if (step.on !== undefined) await page.sendUnlessAsking("DOM.focus", { backendNodeId: await elementOf(page, step.on) }).catch(ifItCan);
       await press(page, step.key);
       break;
     case "choose": {
@@ -204,17 +216,15 @@ export async function doStep(page: LivePage, step: Step): Promise<void> {
     }
     case "scroll":
       if (step.on !== undefined && step.by === undefined) {
-        await page.send("DOM.scrollIntoViewIfNeeded", { backendNodeId: await elementOf(page, step.on) });
+        await page.sendUnlessAsking("DOM.scrollIntoViewIfNeeded", { backendNodeId: await elementOf(page, step.on) });
         break;
       }
-      await page.input({ t: "wheel", ...(step.on === undefined ? { x: Math.round(page.view.width / 2), y: Math.round(page.view.height / 2) } : (await reach(page, step.on)).at), dx: 0, dy: step.by ?? Math.round(page.view.height * 0.8), modifiers: 0 });
+      await page.unlessAsking(page.input({ t: "wheel", ...(step.on === undefined ? { x: Math.round(page.view.width / 2), y: Math.round(page.view.height / 2) } : (await reach(page, step.on)).at), dx: 0, dy: step.by ?? Math.round(page.view.height * 0.8), modifiers: 0 }));
       break;
     case "files": {
       const { ask } = page;
       if (step.on !== undefined) {
-        await page.send("DOM.setFileInputFiles", { files: step.paths, backendNodeId: await elementOf(page, step.on) }).catch(() => {
-          throw new StepError(`${step.on} takes no files, or one of these can't be read`);
-        });
+        await page.sendUnlessAsking("DOM.setFileInputFiles", { files: step.paths, backendNodeId: await elementOf(page, step.on) }).catch(or(`${step.on} takes no files, or one of these can't be read`));
       } else if (ask?.kind === "files") await page.answer({ t: "answer", ask: ask.id, paths: step.paths });
       else throw new StepError("the page asks for no file now: name its file field in on");
       break;

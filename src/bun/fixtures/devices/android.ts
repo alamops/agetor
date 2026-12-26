@@ -4,7 +4,7 @@
 //
 //   bun android.ts -avd <name> …
 
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http2 from "node:http2";
 import path from "node:path";
 import { bytes, int, Message, messageReader, text } from "../../devices/grpc.ts";
@@ -121,10 +121,14 @@ function end(): void {
   rmSync(announcement, { force: true });
   process.exit(0);
 }
-server.listen(0, "127.0.0.1", () => {
+/** A slow computer: it says only then that it is there. */
+const slow = path.join(process.env.ANDROID_AVD_HOME ?? path.join(HOME, "avd"), `${avd}.avd`, "slow");
+async function announce(): Promise<void> {
+  while (existsSync(slow)) await Bun.sleep(50);
   mkdirSync(folder, { recursive: true });
   writeFileSync(announcement, `avd.id=${avd}\navd.name=${avd}\nport.serial=5554\ngrpc.port=${(server.address() as { port: number }).port}\ngrpc.token=${token}\n`);
   note(`started ${args.join(" ")}`);
-});
+}
+server.listen(0, "127.0.0.1", () => void announce());
 // Not longer than the test that wanted it.
 setTimeout(end, 120_000);
