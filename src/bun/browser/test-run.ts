@@ -184,7 +184,8 @@ class Film {
 
   #over: Promise<Video | null> | null = null;
   end(): Promise<Video | null> {
-    return (this.#over ??= (async () => (await this.#making)?.stop().catch(noVideo) ?? null)());
+    const making = this.#making;
+    return (this.#over ??= (async () => (making ? ((await making)?.stop().catch(noVideo) ?? null) : noVideo(new Error("the page showed nothing"))))());
   }
 }
 

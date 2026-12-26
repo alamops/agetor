@@ -29,8 +29,11 @@ function script(file: string, line: string): void {
 /** They are shell scripts, so there are none for Windows. */
 export const canPlantDevices = process.platform !== "win32";
 
-export function plantAndroid(folder: string, bun = process.execPath): Planted<{ ANDROID_HOME: string; ANDROID_USER_HOME: string }> {
-  const env = { ANDROID_HOME: path.join(folder, "sdk"), ANDROID_USER_HOME: path.join(folder, "android") };
+export function plantAndroid(folder: string, bun = process.execPath): Planted<{ ANDROID_HOME: string; ANDROID_USER_HOME: string; AGETOR_XCRUN_BIN?: string }> {
+  // A Mac's own simulators are none of the test's either, and to ask for them can take it half a minute the first time.
+  const none = path.join(folder, "xcrun");
+  if (process.platform === "darwin") script(none, `echo '{"devices":{},"devicetypes":[]}'`);
+  const env = { ANDROID_HOME: path.join(folder, "sdk"), ANDROID_USER_HOME: path.join(folder, "android"), ...(process.platform === "darwin" && { AGETOR_XCRUN_BIN: none }) };
   const bin = path.join(env.ANDROID_USER_HOME, "bin");
   script(path.join(env.ANDROID_HOME, "emulator", "emulator"), `exec "${bun}" "${path.join(FIXTURES, "android.ts")}" "$@"`);
   // The shell of the phone is this computer's, with an `input` that writes down what it was to do.

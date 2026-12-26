@@ -12,7 +12,7 @@ import { bytes, double, floats, int, Message, messageReader, text } from "./grpc
 import { Looker, until } from "../../test-device-looker.ts";
 import { InTurn, pixelsFor, WheelFinger } from "./screen.ts";
 
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_USER_HOME", "ANDROID_AVD_HOME"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "AGETOR_XCRUN_BIN", "ANDROID_HOME", "ANDROID_SDK_ROOT", "ANDROID_USER_HOME", "ANDROID_AVD_HOME"]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-android-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 delete process.env.ANDROID_AVD_HOME;
