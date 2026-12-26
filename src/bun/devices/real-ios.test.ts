@@ -5,7 +5,7 @@
 //   AGETOR_REAL_IOS=<the name of a simulator, like "iPhone 17">
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
@@ -45,7 +45,10 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
     throw new Error(`never: ${what}`);
   };
 
+  const older = path.join(DATA_DIR, "devices", "tools", "serve-sim-0.0.1");
+  mkdirSync(older, { recursive: true });
   expect([await downloadTool("serve-sim", () => {}), toolDownload().failed]).toEqual([true, null]);
+  expect(existsSync(older)).toBe(false);
   const found = (await findDevices()).find((f) => f.platform === "ios")!;
   say(`${found.devices.length} simulators`, found.missing);
   const device = found.devices.find((d) => d.name === name)!;

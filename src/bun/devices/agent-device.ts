@@ -3,7 +3,7 @@
 // test system (docs/architecture/devices.md#agents). Agetor runs its command
 // line; a process of its own stays behind that and holds the devices.
 
-import { mkdirSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { DevicePlatform } from "../../shared/device.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
@@ -25,7 +25,7 @@ export class DeviceError extends Error {
 export type Json = Record<string, unknown>;
 const isRecord = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
-function env(): ReturnType<typeof childEnv> {
+function env(script: string): ReturnType<typeof childEnv> {
   const sdk = findAndroidSdk();
   return childEnv({
     AGENT_DEVICE_HOME: home,
@@ -33,7 +33,8 @@ function env(): ReturnType<typeof childEnv> {
     AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
     AGENT_DEVICE_NO_CLOUD_RECEIPTS: "1",
     // With a folder that was chosen for it, Xcode makes the app that taps. Else a finished one would be fetched.
-    AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(home, "runner"),
+    // Only in this folder of its own does agent-device make it again when something is wrong with it.
+    AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(path.dirname(path.dirname(realpathSync(script))), ".tmp", "runner"),
     ...(sdk && { ANDROID_HOME: sdk.home, PATH: [path.dirname(sdk.adb), process.env.PATH].filter(Boolean).join(path.delimiter) }),
   });
 }
@@ -44,7 +45,7 @@ async function run([command, ...args]: [string, ...string[]], { input, ms }: { i
   if (!script) throw new ToolMissing("agent-device");
   mkdirSync(home, { recursive: true, mode: 0o700 });
   // It reads `agent-device.json` of the folder it is started in. A repository's is not for this one.
-  const proc = coreSpawn([process.execPath, script, command, "--json", ...args], { cwd: home, env: env(), stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], ...(ms && { timeout: ms }) });
+  const proc = coreSpawn([process.execPath, script, command, "--json", ...args], { cwd: home, env: env(script), stdio: [input === undefined ? "ignore" : new Blob([input]), "pipe", "pipe"], ...(ms && { timeout: ms }) });
   const [out, err] = await Promise.all([new Response(proc.stdout as ReadableStream).text(), new Response(proc.stderr as ReadableStream).text(), proc.exited]);
   let said: unknown;
   try {

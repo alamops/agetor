@@ -3,7 +3,7 @@
 // Agetor was tested with (docs/architecture/devices.md#the-tools).
 
 import { mkdirSync, statSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
@@ -72,6 +72,8 @@ export async function downloadTool(tool: DeviceTool, onChange: () => void, regis
     for (const pack of TOOL_PACKS[tool]) await unpack(await fetchPack(pack, registry, onChange), path.join(making, pack.into));
     await rm(folderOf(tool), { recursive: true, force: true });
     await rename(making, folderOf(tool));
+    // An older version, with what was built with it, is of no use any more.
+    for (const name of await readdir(home)) if (name.startsWith(`${tool}-`) && path.join(home, name) !== folderOf(tool)) await rm(path.join(home, name), { recursive: true, force: true }).catch(() => {});
     return true;
   } catch (e) {
     failed = `${tool} could not be downloaded: ${(e as Error).message}`;
