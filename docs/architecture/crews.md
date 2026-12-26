@@ -72,6 +72,7 @@ The project of the tasks that name none (`EARLIER_TASKS_ID`, a fixed id): every 
 - **The upgrade** is `adoptTasksWithoutProject`. It runs each time the database is opened, after the migrations, and moves every task that has no project in one transaction. So it also finds the tasks that a 1.x made which opened this database again. No task changes otherwise: status, history, branch and worktree stay, and `updated_at` too. Before the first migration of 2.0 a [copy of the 1.x database](persistence.md#the-copy-of-1x) is kept.
 - **Its folders** are all that its tasks use, those of the newest task first. A person may start a task from any folder in it, as in 1.x, and that folder is selected then. Its orchestrator stays within what is selected.
 - **It costs nothing by itself.** Its orchestrator starts when the user writes to it, like every one. `follow` is `off` at the start, because following old pull requests would wake old tasks. The user can turn it on.
+- **Its tasks start as they did in 1.x**, without the tools for [Git hosts](crew-lead.md#acting-in-git) that the tasks of other projects have. Those that its orchestrator makes have them.
 - **As 1.x was:** turn the orchestrator off in its Setup, and [the board](#the-board) takes its place.
 
 ## The queue

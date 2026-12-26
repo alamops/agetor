@@ -305,6 +305,12 @@ test("the agent of a task gets the tools of its project, and a step acts for the
   expect((await taskServerOf(step))!.git!.who.id).toBe(task.id);
   for (const none of [null, lead, { ...step, helperOfTaskId: "step" }]) expect(await taskServerOf(none)).toBeNull();
 
+  // One that names no project starts as it did in 1.x. One that the orchestrator of Earlier tasks made has them.
+  const old = await make();
+  expect(old.crewId).toBe("earlier-tasks");
+  expect(await taskServerOf(old)).toBeNull();
+  expect((await taskServerOf({ ...old, crewReason: "You asked for it" }))!.server.tools).toEqual(["git_read", "git_act"]);
+
   const { tools } = await taskTools(task.id);
   const read = tools.find((t) => t.name === "git_read")!;
   host({ match: /\/issues\?/, json: [item(7)] });

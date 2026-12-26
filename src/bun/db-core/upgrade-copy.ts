@@ -2,7 +2,7 @@
 // user can go back (docs/architecture/persistence.md#the-copy-of-1x).
 
 import type { Database } from "bun:sqlite";
-import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 
 /** The first migration of 2.0. */
@@ -28,15 +28,17 @@ export function copy1xDatabase(conn: Database, dbPath: string): string | null {
   const partial = path.join(dir, `${COPY_NAME}.partial`);
   try {
     rmSync(partial, { force: true, recursive: true });
-    // SQLite writes into an empty file that is there, so nobody else can read it at any moment.
-    writeFileSync(partial, "", { mode: 0o600 });
-    chmodSync(partial, 0o600);
-    conn.query(`VACUUM INTO ?`).run(partial);
+    // In a folder of its own, so nobody else can read it at any moment: the SQLite of macOS refuses a file that is there.
+    mkdirSync(partial, { mode: 0o700 });
+    const made = path.join(partial, "copy.sqlite");
+    conn.query(`VACUUM INTO ?`).run(made);
+    chmodSync(made, 0o600);
     // An earlier copy stays: the user may have gone back and is upgrading again.
     let n = 1;
     const target = (): string => path.join(dir, `${COPY_NAME}${n === 1 ? "" : `-${n}`}.sqlite`);
     while (existsSync(target())) n += 1;
-    renameSync(partial, target());
+    renameSync(made, target());
+    rmSync(partial, { force: true, recursive: true });
     console.log(`[agetor] kept a copy of the 1.x database: ${target()}`);
     return target();
   } catch (err) {
