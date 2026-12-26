@@ -88,8 +88,12 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   };
   const openSettings = () => shell.run("am start -W -a android.settings.SETTINGS --activity-clear-task");
 
-  await until("the settings", async () => (await openSettings().catch(() => "")) && on(/^Connected devices$/), 120_000);
-  tap((await on(/^Connected devices$/))!);
+  // A new device sets itself up behind its first screen, and its apps answer too slowly for as long.
+  const load = async () => Number.parseFloat(await shell.run("cat /proc/loadavg"));
+  for (const end = Date.now() + 240_000; Date.now() < end && !((await load()) < 3); await Bun.sleep(5000)) await on(/^$/);
+  say("its load", await load());
+
+  tap(await until("the settings", async () => (await openSettings().catch(() => "")) && on(/^Connected devices$/), 120_000));
   await until("what a tap opens", () => on(/^Pair new device$/));
   say("a tap works");
   screen.input({ t: "key", down: true, key: "Escape", code: "", keyCode: 0, text: "", modifiers: 0, location: 0, repeat: false });
