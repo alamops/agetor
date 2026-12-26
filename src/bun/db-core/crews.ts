@@ -71,6 +71,7 @@ type CrewRow = {
   max_rounds: number | null;
   trusted_authors: string;
   browser_profile: string | null;
+  devices: string;
 };
 
 const authorsOf = (saved: string): GitAuthor[] => JSON.parse(saved) as GitAuthor[];
@@ -125,6 +126,7 @@ export function makeCrews(conn: Database) {
     maxRounds: r.max_rounds,
     trustedAuthors: authorsOf(r.trusted_authors),
     browserProfile: r.browser_profile,
+    devices: JSON.parse(r.devices) as Crew["devices"],
     createdAt: r.created_at,
     updatedAt: r.updated_at,
     archivedAt: r.archived_at,

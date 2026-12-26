@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { type BrowserOwner, type BrowserProfile, MAIN_PROFILE } from "../../shared/browser.ts";
+import type { ChosenDevice, DefaultDevices } from "../../shared/device.ts";
 import type { PageCommentPlace, PinnedComment } from "../../shared/page-comment.ts";
 
 export interface SavedBrowserTab {
@@ -7,6 +8,13 @@ export interface SavedBrowserTab {
   url: string;
   title: string;
   profile: string;
+  /** A phone or tablet in place of a page. */
+  device: ChosenDevice | null;
+}
+
+export interface BrowserStandard {
+  profile: string;
+  devices: DefaultDevices;
 }
 
 export interface SavedPageComment extends PinnedComment {
@@ -21,7 +29,11 @@ export const ownerColumns = (o: BrowserOwner): [taskId: string | null, crewId: s
 export function makeBrowser(conn: Database) {
   return {
     tabsOf(owner: BrowserOwner): SavedBrowserTab[] {
-      const read = (where: string, ...args: string[]) => conn.query<SavedBrowserTab, string[]>(`SELECT id, url, title, profile_id AS profile FROM browser_tabs WHERE ${where} ORDER BY pos`).all(...args);
+      const read = (where: string, ...args: string[]) =>
+        conn
+          .query<Omit<SavedBrowserTab, "device"> & { device: string | null }, string[]>(`SELECT id, url, title, profile_id AS profile, device FROM browser_tabs WHERE ${where} ORDER BY pos`)
+          .all(...args)
+          .map((t) => ({ ...t, device: t.device === null ? null : (JSON.parse(t.device) as ChosenDevice) }));
       if (owner.kind === "task") return read(`task_id = ?`, owner.id);
       return owner.id === null ? read(`task_id IS NULL AND crew_id IS NULL`) : read(`task_id IS NULL AND crew_id = ?`, owner.id);
     },
@@ -42,10 +54,11 @@ export function makeBrowser(conn: Database) {
         .all(taskId, since)
         .map((c) => ({ ...c, place: JSON.parse(c.place) as PageCommentPlace }));
     },
-    /** What a new tab of this owner starts with: a task follows its project. */
-    standardOf(owner: BrowserOwner): string {
-      const crew = owner.kind === "crew" ? `SELECT browser_profile AS p FROM crews WHERE id = ?` : `SELECT c.browser_profile AS p FROM tasks t JOIN crews c ON c.id = t.crew_id WHERE t.id = ?`;
-      return (owner.id !== null && conn.query<{ p: string | null }, [string]>(crew).get(owner.id)?.p) || MAIN_PROFILE;
+    /** What a new tab of this owner starts with, and which devices it uses: a task follows its project. */
+    standardOf(owner: BrowserOwner): BrowserStandard {
+      const crew = owner.kind === "crew" ? `SELECT browser_profile AS profile, devices FROM crews WHERE id = ?` : `SELECT c.browser_profile AS profile, c.devices FROM tasks t JOIN crews c ON c.id = t.crew_id WHERE t.id = ?`;
+      const set = owner.id === null ? null : conn.query<{ profile: string | null; devices: string }, [string]>(crew).get(owner.id);
+      return { profile: set?.profile || MAIN_PROFILE, devices: set ? (JSON.parse(set.devices) as DefaultDevices) : {} };
     },
   };
 }

@@ -1217,8 +1217,8 @@ function segmentPlainLines(segments: readonly MessageSegment[]): PlainLine[] {
       continue;
     }
     if (seg.name === PAGE_COMMENT_TAG) {
-      const { what, url } = readPageComment(seg.attrs, seg.body);
-      lines.push({ label: "page›", text: `${what} on ${url}`, tone: "tag" });
+      const { what, url, device } = readPageComment(seg.attrs, seg.body);
+      lines.push({ label: device ? "screen›" : "page›", text: `${what} on ${device || url}`, tone: "tag" });
       continue;
     }
     if (seg.name === PROJECT_NEWS_TAG) {

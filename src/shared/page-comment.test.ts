@@ -30,9 +30,18 @@ Styles: color: red
     const [tag, words] = parseMessageSegments(message);
     expect(tag).toMatchObject({ kind: "tag", name: "page_comment" });
     if (tag?.kind !== "tag") throw new Error();
-    expect(readPageComment(tag.attrs, tag.body)).toEqual({ url: PLACE.url, what: 'button "<b>"', lines: ["Title: Pay", "In: body > button", "Styles: color: red"] });
+    expect(readPageComment(tag.attrs, tag.body)).toEqual({ url: PLACE.url, device: "", what: 'button "<b>"', lines: ["Title: Pay", "In: body > button", "Styles: color: red"] });
     expect(words).toMatchObject({ kind: "text" });
     expect(userMessageLines(message).map((l) => `${l.label} ${l.text}`)).toEqual([`page› button "<b>" on ${PLACE.url}`, "you› Make it green"]);
+  });
+
+  test("one on a device says which device and app, and names no address", () => {
+    const place = { ...PLACE, url: "", title: "", device: 'Ann"s Pixel 9, Android 16', app: "com.acme.shop", lines: ["Name in the code: pay"] };
+    const text = formatPageComment(place);
+    expect(text.split("\n")[0]).toBe('<page_comment device="Ann s Pixel 9, Android 16" app="com.acme.shop" screen="800x600" picture="x-page-comment.png">');
+    expect(text).toContain("Copied from the screen");
+    expect(userMessageLines(`${text}\n\nLarger`).map((l) => `${l.label} ${l.text}`)).toEqual(['screen› button "Pay $54.00" on Ann s Pixel 9, Android 16', "you› Larger"]);
+    expect(parsePageCommentPlace(place)).toEqual(place);
   });
 
   test("a stored one that isn't one is dropped", () => {

@@ -34,6 +34,7 @@ import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { endLeftDevices, stopDevices } from "./devices/devices.ts";
 import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
@@ -305,7 +306,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // above, inside the same bound, before the process exits.
   const closingDictation = closeDictation().catch(() => undefined);
   stopAllTests();
-  const closingBrowser = stopBrowser();
+  const closingBrowser = Promise.all([stopBrowser(), stopDevices()]);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -624,6 +625,7 @@ export async function runDaemon(): Promise<void> {
 
   // The boot restore is done: let the routes through.
   markBootReady();
+  void endLeftDevices().catch((e: Error) => daemonLog(`a simulator was left running: ${e.message}`));
   // Every run of the last session is known by now, so the lines of the projects can move (crew/queue.ts).
   void initCrewQueue().catch((err) => daemonLog(`could not pick up the project queues: ${err instanceof Error ? err.message : String(err)}`));
   // Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).

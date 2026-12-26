@@ -35,8 +35,8 @@ test("an address is shown without what goes without saying", () => {
 
 test("a picture travels with its tab and size", () => {
   const image = new Uint8Array([1, 2, 3, 255]);
-  const packed = packBrowserFrame({ tab: "täb", width: 1440, height: 900, image });
-  expect(unpackBrowserFrame(packed.buffer)).toEqual({ tab: "täb", width: 1440, height: 900, image });
+  const packed = packBrowserFrame({ tab: "täb", width: 1440, height: 900, turn: 1, image });
+  expect(unpackBrowserFrame(packed.buffer)).toEqual({ tab: "täb", width: 1440, height: 900, turn: 1, image });
 });
 
 test("an owner is a task, a project, or the tasks without one", () => {

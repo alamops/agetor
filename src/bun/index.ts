@@ -16,6 +16,7 @@ import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { revealPath } from "./reveal-path.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { endLeftDevices, stopDevices } from "./devices/devices.ts";
 import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
@@ -658,6 +659,7 @@ startPeriodicDiscovery();
 
 // The boot restore above is done: let the routes through (boot-gate.ts).
 markBootReady();
+void endLeftDevices().catch((e: Error) => console.warn(`[agetor:devices] a simulator was left running: ${e.message}`));
 // Every run of the last session is known by now, so the lines of the projects can move (crew/queue.ts).
 void initCrewQueue().catch((err) => console.warn("[agetor] could not pick up the project queues:", err));
 // Their orchestrators hear what happened meanwhile, and their open questions are back on screen (crew/news.ts, crew/asks.ts).
@@ -827,7 +829,7 @@ const quitSequencer = createQuitSequencer({
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
         // Beside it Agetor's own browser, which writes down what its pages kept; it ends with this process in any case.
         stopAllTests();
-        await Promise.race([Promise.allSettled([closeDictation(), stopBrowser()]), Bun.sleep(QUIT_DICTATION_MS)]);
+        await Promise.race([Promise.allSettled([closeDictation(), stopBrowser(), stopDevices()]), Bun.sleep(QUIT_DICTATION_MS)]);
         await extSettled;
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request

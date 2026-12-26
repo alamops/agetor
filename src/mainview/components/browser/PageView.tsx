@@ -23,6 +23,13 @@ export function fitPage(page: { width: number; height: number }, panel: { width:
   return { left: Math.floor((panel.width - page.width * scale) / 2), top: 0, scale };
 }
 
+/** A device lies in the middle of the panel with some room around it. */
+export function fitDevice(device: { width: number; height: number }, panel: { width: number; height: number }): PageFit {
+  const { scale } = fitPage(device, { width: panel.width - 2 * AROUND_DEVICE, height: panel.height - 2 * AROUND_DEVICE });
+  return { left: Math.floor((panel.width - device.width * scale) / 2), top: Math.floor((panel.height - device.height * scale) / 2), scale };
+}
+const AROUND_DEVICE = 12;
+
 export const fitStyle = (fit: PageFit | null): React.CSSProperties | undefined =>
   fit ? { position: "absolute", left: fit.left, top: fit.top, transform: `scale(${fit.scale})`, transformOrigin: "0 0" } : undefined;
 
@@ -32,6 +39,8 @@ interface Props {
   hidden: boolean;
   /** Where the page is drawn when it has a size of its own; null: it fills the panel. */
   fit: PageFit | null;
+  /** With the round corners of a phone. */
+  round: boolean;
   send: (message: BrowserClientMessage) => void;
   onSize: (size: PageSize) => void;
   /** Return true for a key that was for something in front of the page. */
@@ -44,6 +53,8 @@ interface Props {
 export interface PageHandle {
   draw(frame: BrowserFrame): Promise<void>;
   clear(): void;
+  /** What it shows now. */
+  still(): Promise<ImageBitmap>;
   focus(): void;
 }
 
@@ -52,7 +63,7 @@ const MAC = isMacPlatform();
 const RESIZE_MS = 80;
 
 /** The picture of a page, and everything the user does on it. */
-export function PageView({ label, cursor, hidden, fit, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
+export function PageView({ label, cursor, hidden, fit, round, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
@@ -62,13 +73,18 @@ export function PageView({ label, cursor, hidden, fit, send, onSize, onKeyFirst,
 
   useLayoutEffect(() => {
     handle.current = {
-      async draw({ image, width, height }) {
-        const picture = await createImageBitmap(new Blob([image as Uint8Array<ArrayBuffer>], { type: "image/jpeg" }));
+      async draw({ image, width, height, turn }) {
+        const picture = await createImageBitmap(new Blob([image as Uint8Array<ArrayBuffer>], { type: image[0] === 0x89 ? "image/png" : "image/jpeg" }));
         const c = canvas.current;
         if (c) {
-          if (c.width !== picture.width || c.height !== picture.height) Object.assign(c, { width: picture.width, height: picture.height });
+          const [w, h] = turn % 2 ? [picture.height, picture.width] : [picture.width, picture.height];
+          if (c.width !== w || c.height !== h) Object.assign(c, { width: w, height: h });
           Object.assign(c.style, { width: `${width}px`, height: `${height}px` });
-          c.getContext("2d")!.drawImage(picture, 0, 0);
+          const on = c.getContext("2d")!;
+          on.setTransform(1, 0, 0, 1, w / 2, h / 2);
+          on.rotate((turn * Math.PI) / 2);
+          on.drawImage(picture, -picture.width / 2, -picture.height / 2);
+          on.resetTransform();
         }
         picture.close();
       },
@@ -76,6 +92,7 @@ export function PageView({ label, cursor, hidden, fit, send, onSize, onKeyFirst,
         const c = canvas.current;
         c?.getContext("2d")?.clearRect(0, 0, c.width, c.height);
       },
+      still: () => createImageBitmap(canvas.current!),
       focus: () => keys.current?.focus({ preventScroll: true }),
     };
   }, [handle]);
@@ -246,10 +263,10 @@ export function PageView({ label, cursor, hidden, fit, send, onSize, onKeyFirst,
 
   return (
     <div ref={box} className={cn("group absolute inset-0 overflow-hidden", fit && "bg-muted")}>
-      <canvas ref={canvas} data-testid="browser-page" className={cn("block bg-white", hidden && "invisible")} style={{ ...fitStyle(fit), cursor }} />
+      <canvas ref={canvas} data-testid="browser-page" className={cn("block bg-white", round && "rounded-[1.75rem]", hidden && "invisible")} style={{ ...fitStyle(fit), cursor }} />
       <textarea
         ref={keys}
-        aria-label={`${label}. Keys go to this page. Press ${MAC ? "Cmd" : "Ctrl"}+L to leave it.`}
+        aria-label={`${label}. Keys go there. Press ${MAC ? "Cmd" : "Ctrl"}+L to leave it.`}
         data-testid="browser-keys"
         autoCapitalize="off"
         autoComplete="off"

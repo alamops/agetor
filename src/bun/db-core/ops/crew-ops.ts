@@ -5,6 +5,7 @@
 import { INCOGNITO } from "../../../shared/browser.ts";
 import { randomUUID } from "node:crypto";
 import { CREW_LIMITS, crewNameKey, type Crew, type CrewLeadPick, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
+import type { DefaultDevices, DefaultDevicesPatch } from "../../../shared/device.ts";
 import { BOT_ROUNDS } from "../../../shared/crew-follow.ts";
 import type { ColumnId } from "../../../shared/types.ts";
 import { defineOp, type OpCtx } from "./define.ts";
@@ -43,6 +44,9 @@ function refusal({ conn }: OpCtx, patch: ParsedCrewPatch, current: Crew | null):
   }
   return null;
 }
+
+/** As it is saved: only those that are set. */
+const devicesWith = (current: DefaultDevices, patch: DefaultDevicesPatch = {}): string => JSON.stringify(Object.fromEntries(Object.entries({ ...current, ...patch }).filter(([, id]) => id)));
 
 /** Replace every list the patch carries. */
 function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
@@ -106,10 +110,10 @@ export const crewOps = {
       if (refused) return refused;
       const id = randomUUID();
       const now = Date.now();
-      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, git_permissions, follow, max_rounds, browser_profile, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, git_permissions, follow, max_rounds, browser_profile, devices, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
         id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, input.leadOff ? 1 : 0,
         input.autonomy ?? "run", input.maxStarts ?? null, input.maxRetries ?? null, input.quotaReserve ?? null,
-        input.customPipelines ?? "allowed", input.maxAgents ?? null, input.git ? JSON.stringify(input.git) : null, input.follow ?? "act", input.maxRounds === undefined ? BOT_ROUNDS : input.maxRounds, input.browserProfile ?? null, now, now,
+        input.customPipelines ?? "allowed", input.maxAgents ?? null, input.git ? JSON.stringify(input.git) : null, input.follow ?? "act", input.maxRounds === undefined ? BOT_ROUNDS : input.maxRounds, input.browserProfile ?? null, devicesWith({}, input.devices), now, now,
       ]);
       writeLists(ctx, id, input);
       return { ok: true, crew: ctx.modules.crews.get(id)! };
@@ -132,7 +136,7 @@ export const crewOps = {
       const now = Date.now();
       // Archiving again keeps the first date.
       const archivedAt = patch.archived === undefined ? current.archivedAt : patch.archived ? (current.archivedAt ?? now) : null;
-      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, max_retries = ?, quota_reserve = ?, custom_pipelines = ?, max_agents = ?, git_permissions = ?, follow = ?, max_rounds = ?, trusted_authors = ?, browser_profile = ?, updated_at = ? WHERE id = ?`, [
+      ctx.conn.run(`UPDATE crews SET name = ?, name_key = ?, instructions = ?, archived_at = ?, max_parallel = ?, lead_off = ?, autonomy = ?, max_starts = ?, max_retries = ?, quota_reserve = ?, custom_pipelines = ?, max_agents = ?, git_permissions = ?, follow = ?, max_rounds = ?, trusted_authors = ?, browser_profile = ?, devices = ?, updated_at = ? WHERE id = ?`, [
         name, crewNameKey(name), patch.instructions ?? current.instructions, archivedAt,
         patch.maxParallel === undefined ? current.maxParallel : patch.maxParallel, (patch.leadOff ?? current.leadOff) ? 1 : 0,
         patch.autonomy ?? current.autonomy, patch.maxStarts === undefined ? current.maxStarts : patch.maxStarts,
@@ -141,7 +145,7 @@ export const crewOps = {
         patch.customPipelines ?? current.customPipelines, patch.maxAgents === undefined ? current.maxAgents : patch.maxAgents,
         JSON.stringify({ ...current.git, ...patch.git }), patch.follow ?? current.follow, patch.maxRounds === undefined ? current.maxRounds : patch.maxRounds,
         JSON.stringify(current.trustedAuthors.filter((a) => patch.trustedAuthors?.includes(a.key) ?? true)),
-        patch.browserProfile === undefined ? current.browserProfile : patch.browserProfile, now, id,
+        patch.browserProfile === undefined ? current.browserProfile : patch.browserProfile, devicesWith(current.devices, patch.devices), now, id,
       ]);
       writeLists(ctx, id, patch);
       return { ok: true, crew: ctx.modules.crews.get(id)! };

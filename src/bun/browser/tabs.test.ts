@@ -95,7 +95,7 @@ class Screen {
         else if (m.t === "pointed") s.pointed = m.at;
         else if (m.t === "picked") s.picked = m.picked;
         else if (m.t === "pins") s.pins = m.pins;
-        else s.notices.push(m.text);
+        else if (m.t === "notice") s.notices.push(m.text);
       },
       sendFrame: (bytes) => {
         s.frames.push(unpackBrowserFrame(bytes.buffer));
@@ -402,11 +402,11 @@ test("the default of a project is what its tasks start with, and Main when that 
   const made = await op("crew.create", [{ name: "Browser test", browserProfile: added.profile.id }]);
   if (!made.ok) throw new Error(made.error);
   const owner: BrowserOwner = { kind: "crew", id: made.crew.id };
-  expect(await saved.standardOf(owner)).toBe(added.profile.id);
+  expect((await saved.standardOf(owner)).profile).toBe(added.profile.id);
   expect(await op("crew.update", [made.crew.id, { browserProfile: "nobody" }])).toMatchObject({ ok: false, code: "unknown-item" });
   expect(await browser.updateProfile(added.profile.id, { name: "QA" })).toMatchObject({ ok: true, profile: { name: "QA", color: "green" } });
   expect(await browser.removeProfile(added.profile.id)).toEqual([made.crew.id]);
-  expect(await saved.standardOf(owner)).toBe("main");
+  expect((await saved.standardOf(owner)).profile).toBe("main");
   await op("crew.delete", [made.crew.id]);
 });
 

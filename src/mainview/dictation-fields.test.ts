@@ -173,6 +173,7 @@ interface Exclusion {
 }
 const EXCLUSIONS: readonly Exclusion[] = [
   { file: "browser/BrowserPanel.tsx", tag: "Input", hint: 'data-testid="browser-address"', count: 1, reason: "the address of a page: exact syntax" },
+  { file: "browser/DeviceSettings.tsx", tag: "Input", hint: 'data-testid="device-place"', count: 1, reason: "latitude and longitude: exact syntax" },
   { file: "browser/PageAsk.tsx", tag: "Input", hint: 'aria-label="Answer"', count: 1, reason: "what a page asks for, which can be a secret" },
   { file: "browser/PageView.tsx", tag: "textarea", hint: 'data-testid="browser-keys"', count: 1, reason: "nobody sees it: it hands the keyboard to the page" },
   { file: "settings/SavedPromptsSection.tsx", tag: "Input", hint: 'placeholder="Bug repro checklist"', count: 1, reason: "a saved prompt's name: a label, not prose" },

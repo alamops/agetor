@@ -1,0 +1,82 @@
+# The simulators of the browser panel (docs/architecture/devices.md) against the real ones, for changes to that code.
+# The tests with stand-ins are part of CI.
+name: Devices
+
+on:
+  pull_request:
+    paths:
+      - "src/bun/devices/**"
+      - "src/shared/device.ts"
+      - ".github/workflows/devices.yml"
+
+concurrency:
+  group: devices-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI: "true"
+
+jobs:
+  android:
+    name: Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The version the app ships.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.13
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Let the emulator use the machine's virtualization
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Get the emulator and make a device
+        run: |
+          unset XDG_CONFIG_HOME
+          sudo apt-get install -y -qq libpulse0 libxkbfile1 libnss3 libxcursor1
+          tools=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1)
+          (yes || true) | "$tools/sdkmanager" --licenses > /dev/null
+          "$tools/sdkmanager" --install emulator platform-tools "system-images;android-35;google_apis;x86_64" > /dev/null
+          echo no | "$tools/avdmanager" create avd -n Trial -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+
+      - name: Use it in the panel
+        run: |
+          unset XDG_CONFIG_HOME
+          AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/real-android.test.ts --timeout 900000
+
+  ios:
+    name: iOS
+    runs-on: macos-26
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.13
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # Its first start moves a lot of files, and these machines are too slow to do anything else meanwhile.
+      - name: Start a simulator once
+        run: |
+          id=$(xcrun simctl list devices available | grep "iPhone 17 (" | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+          for i in $(seq 60); do uptime; sysctl -n vm.loadavg | awk '{exit !($2 < 4)}' && break; sleep 10; done
+          xcrun simctl shutdown "$id"
+
+      - name: Use one in the panel
+        run: AGETOR_REAL_IOS="iPhone 17" bun test src/bun/devices/real-ios.test.ts --timeout 900000

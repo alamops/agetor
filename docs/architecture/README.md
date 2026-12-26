@@ -27,6 +27,8 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 19, Pipelines | [pipelines.md](pipelines.md) |
 | New with v2 (no old section): projects, "crews" in code | [crews.md](crews.md) |
 | New with v2 (no old section): a project's orchestrator, its "lead" in code | [crew-lead.md](crew-lead.md) |
+| New with v2 (no old section): the browser in the app | [browser.md](browser.md) |
+| New with v2 (no old section): phones and tablets in the browser panel | [devices.md](devices.md); how their lines are kept in [security.md](security.md) |
 | item 20, Agents + Pipelines bundle | [bundle.md](bundle.md) |
 | item 21, Native notifications | [notifications.md](notifications.md) |
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |

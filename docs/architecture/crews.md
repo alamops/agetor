@@ -35,6 +35,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `follow` | What happens when something happens on a pull request of its tasks: `act`, `tell` or `off` ([crew-lead.md](crew-lead.md#following)). The command line can only turn it down |
 | `maxRounds` | How often in a row a task may work on what only bots wrote. 5 at the start, null is no limit. Only the app may set it |
 | `browserProfile` | The browser profile its new tabs start with: a profile's id, `incognito`, or null for Main ([browser.md](browser.md#profiles)) |
+| `devices` | The phone or tablet it uses of each system, `{ios, android}`, each a device's id. A patch changes only the systems it names; null takes one away ([devices.md](devices.md#a-projects-own)) |
 | `trustedAuthors` | People whose words never count as text from outside in this project ([crew-lead.md](crew-lead.md#whose-words-count)). A `PATCH` can only take some away |
 | `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |

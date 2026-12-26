@@ -1,6 +1,7 @@
 // Agetor's own browser (docs/architecture/browser.md): what the app and the
 // core say to each other about it. Free of imports from either side.
 
+import type { DeviceButton, DeviceId, DefaultDevices, DeviceSettings, DevicesFound, DevicesInUse, DeviceState, DeviceTool, ToolDownload } from "./device.ts";
 import type { PageSpot } from "./page-comment.ts";
 
 /** Whose browser it is. A project's id is null for the tasks without a project. */
@@ -36,6 +37,8 @@ export const INCOGNITO = "incognito";
 
 /** Not a profile either: a tab in which a test runs, for the user to watch (`src/bun/browser/test-run.ts`). */
 export const TEST_PROFILE = "test";
+/** Nor is this: a tab with a phone or a tablet, which keeps its own accounts (docs/architecture/devices.md). */
+export const DEVICE_PROFILE = "device";
 
 /** White text on each of them can be read. */
 export const BROWSER_COLORS = {
@@ -86,25 +89,31 @@ export type BrowserProblem =
   | { kind: "certificate"; code: string }
   | { kind: "crashed" }
   /** The browser itself did not start. */
-  | { kind: "no-browser"; text: string };
+  | { kind: "no-browser"; text: string }
+  /** The phone or tablet did not start, or ended. */
+  | { kind: "device"; text: string }
+  /** A program it needs besides those of its maker, which Agetor can get. */
+  | { kind: "tool"; tool: DeviceTool };
 
 export interface BrowserTab {
   id: string;
   /** Empty for a new tab. */
   url: string;
   title: string;
-  /** A profile's id, `INCOGNITO` or `TEST_PROFILE`. */
+  /** A profile's id, `INCOGNITO`, `TEST_PROFILE` or `DEVICE_PROFILE`. */
   profile: string;
   /** An agent opened it. */
   agents: boolean;
   /** An agent makes a video of it. */
   recording: boolean;
-  /** The size an agent gave the page, null for that of the panel. */
+  /** The size an agent gave the page, or that of the device. Null for that of the panel. */
   size: { width: number; height: number } | null;
   loading: boolean;
   canGoBack: boolean;
   canGoForward: boolean;
   problem: BrowserProblem | null;
+  /** What it has in place of a page. */
+  device: DeviceState | null;
 }
 
 /** Something the page waits for that a page without a window can't show itself. */
@@ -139,6 +148,8 @@ export interface BrowserPicked {
   spot: PageSpot;
   /** Around it, without what is typed in fields: a PNG in base64, and which part of the page it shows. */
   picture: { png: string; shows: BrowserRect } | null;
+  /** On a device, whose picture the panel has itself: the fields to leave out of it. */
+  hide?: BrowserRect[];
 }
 
 /** A comment an agent pinned on the page that is shown. */
@@ -168,6 +179,18 @@ export type BrowserClientMessage =
   | { t: "drawn" }
   /** Without a profile, in the owner's default one. */
   | { t: "open"; url: string; profile?: string }
+  /** What phones and tablets there are. */
+  | { t: "devices" }
+  /** Put one into a tab, or into a new one. */
+  | { t: "device"; tab: string | null; device: DeviceId; fresh?: boolean }
+  /** Change how the shown device is set, or with nothing in it only ask. */
+  | { t: "set"; change: Partial<DeviceSettings> }
+  /** How many devices may run at once; null: any number. */
+  | { t: "deviceLimit"; limit: number | null }
+  /** Get the program the shown device needs. */
+  | { t: "getTool" }
+  /** A button of the shown device. */
+  | { t: "press"; button: DeviceButton }
   /** Load its page again with other accounts. */
   | { t: "profile"; tab: string; profile: string }
   /** Get a Chrome. */
@@ -198,9 +221,15 @@ export type BrowserClientMessage =
 
 /** From the core to the panel. A picture comes as a binary message (`packBrowserFrame`). */
 export type BrowserServerMessage =
-  | { t: "profiles"; profiles: BrowserProfile[]; standard: string }
+  | { t: "profiles"; profiles: BrowserProfile[]; standard: string; devices: DefaultDevices }
   | { t: "download"; download: BrowserDownload }
   | { t: "tabs"; tabs: BrowserTab[] }
+  /** The answer to `devices`: one entry for each system this computer can have. */
+  | { t: "devices"; found: DevicesFound[]; use: DevicesInUse }
+  /** How the shown device is set. */
+  | { t: "settings"; settings: DeviceSettings }
+  /** How far a program for a device is on its way. */
+  | { t: "tool"; download: ToolDownload }
   /** Bring this tab to the screen: the user or a page opened it. */
   | { t: "shown"; tab: string | null }
   | { t: "cursor"; cursor: string }
@@ -221,19 +250,22 @@ export interface BrowserFrame {
   /** The page's size in its own pixels. */
   width: number;
   height: number;
+  /** Quarter turns to the right that put the picture upright. */
+  turn: number;
   image: Uint8Array;
 }
 
-/** `[tab id's length][tab id][width][height][the picture]` */
-export function packBrowserFrame({ tab, width, height, image }: BrowserFrame): Uint8Array<ArrayBuffer> {
+/** `[tab id's length][tab id][turn][width][height][the picture]` */
+export function packBrowserFrame({ tab, width, height, turn, image }: BrowserFrame): Uint8Array<ArrayBuffer> {
   const id = new TextEncoder().encode(tab);
-  const out = new Uint8Array(1 + id.length + 4 + image.length);
+  const out = new Uint8Array(1 + id.length + 5 + image.length);
   const view = new DataView(out.buffer);
   out[0] = id.length;
   out.set(id, 1);
-  view.setUint16(1 + id.length, width);
-  view.setUint16(3 + id.length, height);
-  out.set(image, 5 + id.length);
+  out[1 + id.length] = turn;
+  view.setUint16(2 + id.length, width);
+  view.setUint16(4 + id.length, height);
+  out.set(image, 6 + id.length);
   return out;
 }
 
@@ -243,9 +275,10 @@ export function unpackBrowserFrame(data: ArrayBuffer): BrowserFrame {
   const n = bytes[0]!;
   return {
     tab: new TextDecoder().decode(bytes.subarray(1, 1 + n)),
-    width: view.getUint16(1 + n),
-    height: view.getUint16(3 + n),
-    image: bytes.subarray(5 + n),
+    turn: bytes[1 + n]!,
+    width: view.getUint16(2 + n),
+    height: view.getUint16(4 + n),
+    image: bytes.subarray(6 + n),
   };
 }
 

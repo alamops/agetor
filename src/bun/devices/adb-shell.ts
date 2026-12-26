@@ -1,0 +1,74 @@
+// The shell of an Android device, over one `adb shell` that stays open: a
+// command takes some milliseconds in it, and a new one each time half a second.
+
+import { coreSpawn } from "../core-spawn.ts";
+
+export class ShellError extends Error {}
+
+/** In quotes, so that the shell takes it as it is. */
+export const quoted = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+
+interface Open {
+  write(line: string): void;
+  end(): void;
+}
+
+export class AdbShell {
+  #open: Open | null = null;
+  #waiting: { mark: string; done: (said: string, code: number) => void; lost: (e: Error) => void }[] = [];
+  #marks = 0;
+  #closed = false;
+
+  constructor(
+    private readonly adb: string,
+    private readonly serial: string,
+  ) {}
+
+  /** What it says, or an error with it. Those that are asked at the same time run one after the other. */
+  run(command: string): Promise<string> {
+    if (this.#closed) return Promise.reject(new ShellError("the device is gone"));
+    this.#open ??= this.#start();
+    const mark = `done-${++this.#marks}:`;
+    return new Promise((resolve, reject) => {
+      this.#waiting.push({ mark, done: (said, code) => (code === 0 ? resolve(said) : reject(new ShellError(said.trim().slice(0, 500) || `it ended with ${code}`))), lost: reject });
+      this.#open!.write(`{ ${command}\n} 2>&1 </dev/null; echo "${mark}$?"\n`);
+    });
+  }
+
+  #start(): Open {
+    const proc = coreSpawn([this.adb, "-s", this.serial, "shell"], { stdio: ["pipe", "pipe", "pipe"] });
+    const stdin = proc.stdin as Bun.FileSink;
+    const open: Open = {
+      write: (line) => {
+        void stdin.write(line);
+        void stdin.flush();
+      },
+      end: () => proc.kill(),
+    };
+    const listen = async () => {
+      const decoder = new TextDecoder();
+      let said = "";
+      for await (const part of proc.stdout as unknown as AsyncIterable<Uint8Array>) {
+        said += decoder.decode(part, { stream: true });
+        for (let next = this.#waiting[0]; next; next = this.#waiting[0]) {
+          const at = said.indexOf(next.mark);
+          const end = at < 0 ? -1 : said.indexOf("\n", at);
+          if (end < 0) break;
+          this.#waiting.shift();
+          next.done(said.slice(0, at), Number(said.slice(at + next.mark.length, end)));
+          said = said.slice(end + 1);
+        }
+      }
+    };
+    void Promise.all([listen().catch(() => {}), new Response(proc.stderr as ReadableStream).text().catch(() => "")]).then(([, problem]) => {
+      if (this.#open === open) this.#open = null;
+      for (const { lost } of this.#waiting.splice(0)) lost(new ShellError(problem.trim().slice(0, 500) || "the device is gone"));
+    });
+    return open;
+  }
+
+  close(): void {
+    this.#closed = true;
+    this.#open?.end();
+  }
+}

@@ -11,6 +11,7 @@ import type { MessageTarget } from "@/lib/message-target";
 import { areaBetween, savePicture, stepOf } from "@/lib/page-comment";
 import { placeReplyBox, REPLY_BOX_GAP } from "@/lib/quote-selection";
 import { pageCommentDefault, type ReplyAction } from "@/lib/reply-default";
+import type { PageFit } from "./PageView";
 import type { BrowserClientMessage, BrowserPicked, BrowserRect, BrowserServerMessage, BrowserSpot } from "../../../shared/browser.ts";
 
 const BOX_WIDTH = 340;
@@ -35,6 +36,10 @@ interface Props {
   target: MessageTarget;
   /** Changes with the size of the page. */
   size: { width: number; height: number };
+  /** Where the page is when it has a size of its own; null: it fills the panel. */
+  fit: PageFit | null;
+  /** On a device: gives its picture as it is now. */
+  still: (() => Promise<ImageBitmap>) | null;
   send: (message: BrowserClientMessage) => void;
   onLeave: () => void;
 }
@@ -45,7 +50,12 @@ interface Props {
  * dropped there opens a box to write in. The page gets none of it but the
  * wheel. Mount it for one page and one round of comments.
  */
-export function PageComment({ handle, target, size, send, onLeave }: Props) {
+export function PageComment({ handle, target, size, fit, still, send, onLeave }: Props) {
+  const scale = fit?.scale ?? 1;
+  const page = still ? "screen" : "page";
+  /** Its picture when it was picked. What is on a device can change while the user writes. */
+  const taken = useRef<Promise<ImageBitmap> | null>(null);
+  const [asked, setAsked] = useState(false);
   const layer = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const [pointed, setPointed] = useState<BrowserSpot | null>(null);
@@ -60,7 +70,7 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
 
   const at = (e: { clientX: number; clientY: number }): Point => {
     const r = layer.current!.getBoundingClientRect();
-    return { x: Math.round(e.clientX - r.left), y: Math.round(e.clientY - r.top) };
+    return { x: Math.round((e.clientX - r.left) / scale), y: Math.round((e.clientY - r.top) / scale) };
   };
   const inside = ({ x, y }: Point) => x >= 0 && y >= 0 && x < size.width && y < size.height;
   const point = (p: Point) => {
@@ -74,6 +84,7 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
     cancelAnimationFrame(frame.current);
     frame.current = 0;
     clearTimeout(settle.current);
+    setAsked(true);
     send({ t: "pick", on });
   };
   useEffect(() => () => {
@@ -84,9 +95,12 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
   useImperativeHandle(handle, () => ({
     receive(m) {
       if (m.t === "pointed") return setPointed(m.at);
+      setAsked(false);
       setPicked(m.picked);
       setPointed(null);
-      if (!m.picked) toast("That is gone from the page. Pick it again.");
+      taken.current = m.picked && still ? still() : null;
+      taken.current?.catch(() => {});
+      if (!m.picked) toast(`That is gone from the ${page}. Pick it again.`);
     },
     drag(e, end) {
       const p = at(e);
@@ -140,7 +154,7 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
     if (!picked || busy) return;
     setBusy(true);
     try {
-      const reply = { id: crypto.randomUUID(), quote: picked.spot.what, text: text.trim(), page: { ...picked.spot, picture: await savePicture(picked) } };
+      const reply = { id: crypto.randomUUID(), quote: picked.spot.what, text: text.trim(), page: { ...picked.spot, picture: await savePicture(picked, await taken.current?.catch(() => null)) } };
       if (action === "send" && target.canSendNow) {
         if (await target.send(reply)) onLeave();
         else toast.error("The comment was not sent. The conversation says why.");
@@ -157,15 +171,15 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
   };
 
   // The wheel still scrolls the page. React's own listener could not keep it from the app.
-  const now = useRef({ send, picked, point });
-  now.current = { send, picked, point };
+  const now = useRef({ send, picked, point, height: size.height });
+  now.current = { send, picked, point, height: size.height };
   useEffect(() => {
     const el = layer.current!;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (now.current.picked) return;
       const p = at(e);
-      now.current.send({ t: "wheel", ...p, ...wheelBy(e, el.clientHeight), modifiers: modifiersOf(e) });
+      now.current.send({ t: "wheel", ...p, ...wheelBy(e, now.current.height), modifiers: modifiersOf(e) });
       setPointed(null);
       clearTimeout(settle.current);
       settle.current = setTimeout(() => now.current.point(p), SETTLE_MS);
@@ -179,13 +193,15 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
   useLayoutEffect(() => {
     if (!picked) return setPlace(null);
     const over = layer.current!.getBoundingClientRect();
-    const { x, y, width: w, height: h } = picked.rect;
-    const width = Math.min(BOX_WIDTH, over.width - 2 * REPLY_BOX_GAP);
+    const { x, y, width: w, height: h } = scaled(picked.rect, scale);
+    // A phone can be narrower than the box.
+    const around = layer.current!.offsetParent!.getBoundingClientRect();
+    const width = Math.min(BOX_WIDTH, around.width - 2 * REPLY_BOX_GAP);
     const { left, ...rest } = placeReplyBox({
-      selection: { top: over.top + y, bottom: over.top + y + h, left: over.left + x, right: over.left + x + w }, container: over, width, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
+      selection: { top: over.top + y, bottom: over.top + y + h, left: over.left + x, right: over.left + x + w }, container: around, width, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
     });
-    setPlace({ ...rest, width, left: Math.max(over.left + REPLY_BOX_GAP, Math.min(left, over.right - width - REPLY_BOX_GAP)) });
-  }, [picked, size]);
+    setPlace({ ...rest, width, left: Math.max(around.left + REPLY_BOX_GAP, Math.min(left, around.right - width - REPLY_BOX_GAP)) });
+  }, [picked, size, scale]);
 
   const lit = drawing ? { rect: drawing, what: "" } : picked ? { rect: picked.rect, what: picked.spot.what } : pointed;
   return (
@@ -194,10 +210,11 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
         ref={layer}
         tabIndex={0}
         role="application"
-        aria-label="Comment on the page. The arrow keys move to the part around, inside or beside. Enter picks it. Escape leaves."
+        aria-label={`Comment on the ${page}. The arrow keys move to the part around, inside or beside. Enter picks it. Escape leaves.`}
         data-testid="page-comment"
         data-quote-open=""
-        className="absolute inset-0 cursor-crosshair touch-none select-none overflow-hidden outline-none ring-inset ring-info focus-visible:ring-1"
+        style={fit ? { left: fit.left, top: fit.top, width: size.width * scale, height: size.height * scale } : { inset: 0 }}
+        className="absolute cursor-crosshair touch-none select-none overflow-hidden outline-none ring-inset ring-info focus-visible:ring-1"
         onKeyDown={onKeyDown}
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
@@ -224,8 +241,8 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
           setDrawing(null);
         }}
       >
-        {lit && <Lit {...lit} below={picked !== null && !drawing && place?.bottom !== undefined} />}
-        {!lit && <p className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded-md border border-border bg-card px-2.5 py-1 text-xs text-card-foreground shadow-md">Click a part of the page, or draw a box around an area</p>}
+        {lit && <Lit what={lit.what} rect={scaled(lit.rect, scale)} below={picked !== null && !drawing && place?.bottom !== undefined} />}
+        {!lit && <p className="pointer-events-none absolute inset-x-0 bottom-3 mx-auto w-fit max-w-[90%] rounded-md border border-border bg-card px-2.5 py-1 text-xs text-card-foreground shadow-md">{asked ? "Reading the screen…" : `Click a part of the ${page}, or draw a box around an area`}</p>}
       </div>
       {picked && createPortal(
         <div data-quote-open="" data-dictation-scope="" data-testid="page-comment-box" className={`fixed z-50 ${REPLY_FIELD_CLASS}`} style={place ?? { opacity: 0, width: BOX_WIDTH }} onKeyDown={onKeyDown}>
@@ -248,6 +265,9 @@ export function PageComment({ handle, target, size, send, onLeave }: Props) {
   );
 }
 
+/** From the measure of the page to that of the panel. */
+const scaled = (r: BrowserRect, by: number): BrowserRect => ({ x: r.x * by, y: r.y * by, width: r.width * by, height: r.height * by });
+
 /** What is meant. `below`: the box to write in is above it, where its name would be. */
 function Lit({ rect, what, below }: { rect: BrowserRect; what: string; below: boolean }) {
   const label = below ? { top: "calc(100% + 4px)" } : rect.y > 24 ? { bottom: "calc(100% + 4px)" } : { top: Math.max(4, 4 - rect.y) };
@@ -263,7 +283,7 @@ function Lit({ rect, what, below }: { rect: BrowserRect; what: string; below: bo
 }
 
 /** Press it, or drag the bubble from it to the page. */
-export function CommentButton({ on, blocked, onToggle, onDrag }: { on: boolean; blocked: string | null; onToggle: () => void; onDrag: (e: PointerEvent, end: boolean) => void }) {
+export function CommentButton({ on, page, blocked, onToggle, onDrag }: { on: boolean; page: "page" | "screen"; blocked: string | null; onToggle: () => void; onDrag: (e: PointerEvent, end: boolean) => void }) {
   const [bubble, setBubble] = useState<Point | null>(null);
   const from = useRef<Point | null>(null);
   const dragged = useRef(false);
@@ -292,12 +312,12 @@ export function CommentButton({ on, blocked, onToggle, onDrag }: { on: boolean; 
   };
   return (
     <>
-      <Tooltip label={blocked ?? "Comment on the page. Press it, or drag it onto something."}>
+      <Tooltip label={blocked ?? `Comment on the ${page}. Press it, or drag it onto something.`}>
         <Button
           size="icon"
           variant={on ? "secondary" : "ghost"}
           className="size-7 shrink-0 touch-none"
-          aria-label="Comment on the page"
+          aria-label={`Comment on the ${page}`}
           aria-pressed={on}
           data-testid="page-comment-button"
           blocked={blocked !== null}
