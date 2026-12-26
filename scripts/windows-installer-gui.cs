@@ -135,12 +135,49 @@ internal static class Installer
                 + Path.Combine(local, identifier, channel));
             return;
         }
+        // The extractor points its two shortcuts at launcher.exe's icon, which
+        // does not exist. An in-app update never runs this installer, so the app
+        // repairs older ones itself (src/bun/windows-shortcuts.ts).
+        FixShortcutIcons(appRoot, launcher, Match(json, "name"));
+
         // Test seam: lets CI verify the install without opening a window.
         if (Environment.GetEnvironmentVariable("AGETOR_SETUP_NO_LAUNCH") == "1") return;
         var run = new ProcessStartInfo(launcher);
         run.WorkingDirectory = Path.GetDirectoryName(launcher);
         run.UseShellExecute = true;
         Process.Start(run);
+    }
+
+    private static void FixShortcutIcons(string appRoot, string launcher, string appName)
+    {
+        string icon = Path.Combine(appRoot, "Resources", "app.ico");
+        if (appName.Length == 0 || !File.Exists(icon)) return;
+        // The extractor writes to %USERPROFILE%\Desktop, also when the desktop is redirected.
+        string[] folders =
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Desktop"),
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+        };
+        foreach (string folder in folders)
+        {
+            try { FixShortcutIcon(Path.Combine(folder, appName + ".lnk"), launcher, icon); }
+            catch { } // an icon is never worth a failed install
+        }
+    }
+
+    private static void FixShortcutIcon(string file, string launcher, string icon)
+    {
+        if (!File.Exists(file)) return;
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType == null) return;
+        object shell = Activator.CreateInstance(shellType);
+        object shortcut = shellType.InvokeMember(
+            "CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { file });
+        Type type = shortcut.GetType();
+        string target = (string)type.InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null);
+        if (!string.Equals(target, launcher, StringComparison.OrdinalIgnoreCase)) return;
+        type.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { icon + ",0" });
+        type.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
     }
 
     private static byte[] ReadResource(string name)

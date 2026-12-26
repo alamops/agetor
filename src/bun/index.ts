@@ -14,6 +14,20 @@ import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Util
 import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
+import {
+  applyWindowsWindowChrome,
+  enableWindowsDpiAwareness,
+  resetWindowsMaximizeState,
+  resolveWindowsAppIconPath,
+  scaleWindowsDefaultFrame,
+  setWebviewBackground,
+  toggleWindowsMaximize,
+  windowsSystemPrefersDark,
+  windowsThemeIsDark,
+} from "./windows-desktop.ts";
+import { answerShowRequests, claimInstance, instanceName, openInstanceChannel } from "./windows-instance.ts";
+import { repairShortcutIcons } from "./windows-shortcuts.ts";
+import { warmWindowsCodexBin } from "./windows-codex.ts";
 import { revealPath } from "./reveal-path.ts";
 import { stopBrowser } from "./browser/browsers.ts";
 import { endLeftDevices, stopDevices } from "./devices/devices.ts";
@@ -85,7 +99,7 @@ import {
   requestQuitCompletely,
 } from "./quit-guard.ts";
 import { liveSupervisor, requestSupervisorStop } from "./login-daemon-state.ts";
-import { acquireApiPort } from "./app-takeover.ts";
+import { acquireApiPort, startOnFreePort } from "./app-takeover.ts";
 import { bootReadySignal } from "./boot-gate.ts";
 import { startTasksChangedPush } from "./task-change-push.ts";
 import { runPairPhone, runRemoteAccessBox } from "./remote-access-box.ts";
@@ -102,7 +116,7 @@ import {
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { startUpdaterLoop, applyUpdate, checkForUpdate, getUpdateSnapshot } from "./updater.ts";
 import { getMainWindow, setMainWindow } from "./window.ts";
-import { makeWindowLifecycle, type Frame } from "./window-lifecycle.ts";
+import { DEFAULT_FRAME, makeWindowLifecycle, type Frame } from "./window-lifecycle.ts";
 import { focusWindow } from "./window-focus.ts";
 import { repairFrame } from "./screen-frame.ts";
 import {
@@ -140,6 +154,23 @@ setTaskDecorations({
   terminalCountsByTask: () => terminalCountsByTask(),
 });
 
+// Windows starts a second process when the app is opened again (macOS brings the running one forward). That process asks the
+// running app to show its window and leaves, before it writes a file or opens the port or the database.
+const instanceChannel = openInstanceChannel(instanceName(dataDir));
+if (instanceChannel) {
+  const claim = await claimInstance(instanceChannel);
+  if (claim !== "first") {
+    console.log(
+      claim === "shown"
+        ? "[agetor] Agetor is already running: its window is in front now"
+        : "[agetor] Agetor is already running but did not answer; quit it from the tray icon and open it again",
+    );
+    process.exit(claim === "shown" ? 0 : 1);
+  }
+}
+/** Set once the window exists; a quit stops it, so a launch from then on waits for this process to end and starts the app. */
+let stopAnsweringLaunches: () => void = () => {};
+
 /** Drop a pid file in the data dir so out-of-process tools (notably
  *  `bun run wipe:dev`) can tell whether an agetor instance is using this
  *  data dir, independent of which API port we ended up on. Stale pid
@@ -147,8 +178,8 @@ setTaskDecorations({
  *  alive with `kill(pid, 0)` before trusting the file. Best-effort; a
  *  failed write doesn't block boot.
  *
- *  Single-instance enforcement at the application layer is intentionally
- *  absent: macOS Launch Services already dedupes packaged-app launches by
+ *  Single-instance enforcement at the application layer exists on Windows
+ *  only (windows-instance.ts, above): macOS Launch Services already dedupes packaged-app launches by
  *  bundle identifier (see `electrobun.config.ts:app.identifier`), so a
  *  double-click in Finder/Spotlight/Dock can't spawn a second process. In
  *  dev mode, dev and prod use different default ports (4318 vs 4317), so
@@ -289,6 +320,9 @@ function registerWindowsUrlScheme(): void {
   }
 }
 registerWindowsUrlScheme();
+if (IS_WINDOWS) {
+  enableWindowsDpiAwareness();
+}
 
 // Learn which tasks still have an entry from a previous run, so opening one
 // removes it without spawning the helper for every other task.
@@ -329,6 +363,18 @@ const native: ApiNative = {
   showNotification: (n) => taskNotifier.post(n),
   removeTaskNotification: (r) => taskNotifier.remove(r),
   focusWindow: () => focusMainWindow(),
+  ...(IS_WINDOWS
+    ? {
+        toggleWindowZoom: () => {
+          const win = getMainWindow();
+          if (!win) return null;
+          return {
+            ok: true as const,
+            maximized: toggleWindowsMaximize(win, () => Screen.getAllDisplays()),
+          };
+        },
+      }
+    : {}),
   quit: () => Utils.quit(),
   updates: {
     snapshot: () => getUpdateSnapshot(),
@@ -360,15 +406,18 @@ try {
   // defaults to 4317) — falls through to the loud message + exit so the user
   // sees the real problem rather than a wall of CORS errors in the renderer.
   apiServer = await acquireApiPort({
-    start: () =>
-      startApiServer({
-        native,
-        // Same post/remove pair `native` offers; the server prefers `native`
-        // when both are given (headless cores get only this).
-        notifications: { post: (n) => taskNotifier.post(n), remove: (r) => taskNotifier.remove(r) },
-        // Requests wait for the boot restore below (markBootReady).
-        ready: bootReady,
-      }),
+    start: () => {
+      const start = () =>
+        startApiServer({
+          native,
+          // Same post/remove pair `native` offers; the server prefers `native`
+          // when both are given (headless cores get only this).
+          notifications: { post: (n) => taskNotifier.post(n), remove: (r) => taskNotifier.remove(r) },
+          // Requests wait for the boot restore below (markBootReady).
+          ready: bootReady,
+        });
+      return IS_WINDOWS ? startOnFreePort(API_PORT, start) : start();
+    },
     readCreds: () => readCoreCreds(dataDir),
     probe: probeLiveCore,
     fetch,
@@ -377,6 +426,7 @@ try {
     now: () => Date.now(),
     isPidAlive,
     portListening: (port) => portAcceptsConnections(port),
+    checkOwnerFirst: IS_WINDOWS,
     log: (m) => console.log(m),
   });
 } catch (e) {
@@ -454,6 +504,7 @@ async function confirmKeepOff(): Promise<boolean> {
 // reconcileOrphans below). /health and /info answer meanwhile. A failure is
 // logged and retried with a capped backoff, never skipped.
 const dbBoot = awaitDbReady();
+const codexWarm = warmWindowsCodexBin();
 
 /** A boot restore that throws must not leave a bound server whose routes wait
  *  forever on a ready signal that never comes. */
@@ -484,6 +535,7 @@ try {
   // reconcile, whose reattach of a `server=agetor` run needs the adopted server.
   await adoptOpencodeServers();
   await dbBoot;
+  await codexWarm;
   // An edit of a server the last core left halfway (its entry taken out, not yet stored again) is finished beside the boot, now
   // that the accounts can be read: the reconcile below may start Claude, and a launch waits for it in the launch hold, so no
   // session starts without that server. The gate does not wait: it may start a `claude` command.
@@ -805,6 +857,7 @@ let quitSequenceRunning = false;
 const quitSequencer = createQuitSequencer({
   run: (wanted) => {
     quitSequenceRunning = true;
+    stopAnsweringLaunches();
     // The sequence acts on the decision of the pass that started it; a later pass (a second Cmd+Q) does not change it, except
     // that a "Stop all" it asks for is never lost: the sequencer keeps the strongest tasks choice, and the agents' step
     // applies it in the effects or, when it comes later, from the drain (S46).
@@ -990,6 +1043,8 @@ const windowLifecycle = makeWindowLifecycle({
     const url = await getMainViewUrl();
     const theme = await resolveThemePreference();
     const fontSize = await resolveFontSizePreference();
+    const isDarkWindow = windowsThemeIsDark(theme, windowsSystemPrefersDark());
+    if (IS_WINDOWS) setWebviewBackground(isDarkWindow);
     // The native views:// scheme handler refuses URLs that carry a fragment
     // or query — it treats the part after the scheme as a literal file path,
     // so `views://mainview/index.html#api=…` resolves to a non-existent file
@@ -1072,8 +1127,8 @@ const windowLifecycle = makeWindowLifecycle({
     const mainWindow = new BrowserWindow({
       title: "Agetor",
       // macOS uses hiddenInset so the traffic lights live in the React app bar;
-      // Windows uses a frameless window with native resize borders (Electrobun
-      // 1.18+), which the same app bar drag region moves. Linux keeps the
+      // Windows uses a frameless window (windows-desktop.ts), which the same
+      // app bar drag region moves. Linux keeps the
       // native title bar (the custom bar still renders below it).
       ...(IS_MAC
         ? { titleBarStyle: "hiddenInset" as const, trafficLightOffset: { x: 8, y: 8 } }
@@ -1087,6 +1142,13 @@ const windowLifecycle = makeWindowLifecycle({
       frame: safeFrame,
     });
     setMainWindow(mainWindow);
+    if (IS_WINDOWS) {
+      const applyChrome = () => applyWindowsWindowChrome({ dark: isDarkWindow });
+      applyChrome();
+      setTimeout(applyChrome, 80);
+      setTimeout(applyChrome, 350);
+      setTimeout(applyChrome, 1200);
+    }
     console.log("[agetor] main window ready");
   },
 });
@@ -1124,7 +1186,14 @@ Electrobun.events.on(
 // Window focus is authoritative for the notification policy once seen (src/bun/presence.ts): the webview of a backgrounded or
 // occluded window may not get to report. Filtered to our main window like move/resize above.
 Electrobun.events.on("focus", (e: { data: { id: number } }) => {
-  if (getMainWindow()?.id === e.data.id) setNativeWindowFocus(true);
+  if (getMainWindow()?.id === e.data.id) {
+    setNativeWindowFocus(true);
+    if (IS_WINDOWS) {
+      void resolveThemePreference()
+        .then((theme) => applyWindowsWindowChrome({ dark: windowsThemeIsDark(theme, windowsSystemPrefersDark()) }))
+        .catch(() => {});
+    }
+  }
 });
 Electrobun.events.on("blur", (e: { data: { id: number } }) => {
   if (getMainWindow()?.id === e.data.id) setNativeWindowFocus(false);
@@ -1140,6 +1209,7 @@ Electrobun.events.on("close", (e: { data: { id: number } }) => {
   if (getMainWindow()?.id === e.data.id) {
     setMainWindow(null);
     setNativeWindowFocus(false);
+    if (IS_WINDOWS) resetWindowsMaximizeState();
     // The closed window's last report named a selected task; with no webview left it would never be unselected.
     clearWebviewPresence();
   }
@@ -1161,12 +1231,12 @@ Electrobun.events.on("close", (e: { data: { id: number } }) => {
 // like "Dock click does nothing" to the user, with no diagnostic. The
 // boot-time await further below surfaces first-launch failures via the
 // top-level await; this catch covers every subsequent reopen.
+async function reopenMainWindow(): Promise<void> {
+  if (getMainWindow()) focusMainWindow();
+  else await windowLifecycle.createMainWindow();
+}
 Electrobun.events.on("reopen", () => {
-  if (getMainWindow()) {
-    focusMainWindow();
-    return;
-  }
-  windowLifecycle.createMainWindow().catch((err) => {
+  reopenMainWindow().catch((err) => {
     console.error("[agetor] failed to recreate window on reopen:", err);
   });
 });
@@ -1231,9 +1301,12 @@ Electrobun.events.on("open-url", (e: { data: { url: string } }) => {
 function installTray(): void {
   if (IS_MAC) return;
   try {
+    const trayImage = IS_WINDOWS
+      ? (resolveWindowsAppIconPath() ?? "views://mainview/splash-logo.png")
+      : "views://mainview/splash-logo.png";
     const tray = new Tray({
       title: "Agetor",
-      image: "views://mainview/splash-logo.png",
+      image: trayImage,
       width: 16,
       height: 16,
       template: false,
@@ -1265,5 +1338,15 @@ function installTray(): void {
   }
 }
 
+if (IS_WINDOWS) windowLifecycle.rememberFrame(scaleWindowsDefaultFrame(DEFAULT_FRAME, Screen.getAllDisplays()));
 await windowLifecycle.createMainWindow();
 installTray();
+if (instanceChannel) stopAnsweringLaunches = answerShowRequests(instanceChannel, reopenMainWindow);
+if (IS_WINDOWS) {
+  const icon = resolveWindowsAppIconPath();
+  if (icon) {
+    repairShortcutIcons({ launcher: path.join(path.dirname(process.execPath), "launcher.exe"), icon }).catch((err) => {
+      console.warn("[agetor] could not repair the shortcut icons:", err);
+    });
+  }
+}
