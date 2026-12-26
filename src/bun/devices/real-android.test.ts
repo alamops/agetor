@@ -108,8 +108,15 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("what was typed", () => on(/^wall$/));
   screen.input({ t: "text", text: "é日" });
   await until("what can't be typed", () => on(/^wallé日$/));
-  screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
-  expect(await until("the copied text", async () => (await screen.copy(false)) === "wallé日")).toBe(true);
+  let copied = "";
+  await until("the copied text", async () => {
+    screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
+    copied = await screen.copy(false);
+    return copied === "wallé日";
+  }).catch((e) => {
+    say("instead it copied", copied);
+    throw e;
+  });
   say("typing and copying work");
 
   await shell.run("settings put system accelerometer_rotation 1");

@@ -35,12 +35,18 @@ const CLIPBOARDS: ((verb: "copy" | "paste", udid: string, input?: string) => Pro
   (verb, udid, input) => simctl([verb === "copy" ? "pbcopy" : "pbpaste", udid], input),
 ];
 
+/** Neither its yes nor its no is to be believed: a slow Mac says it took too long, and has done it. What can be read again is there. */
 export async function setClipboard(udid: string, text: string): Promise<void> {
-  for (const clipboard of CLIPBOARDS) {
-    // Neither its yes nor its no is to be believed: a slow Mac says it took too long, and has done it.
-    const got = await clipboard("copy", udid, text).catch(() => {}).then(() => clipboard("paste", udid)).catch(() => null);
-    if (got === text) return;
+  let why = "";
+  for (let tries = 0; tries < 3; tries++) {
+    if (tries) await Bun.sleep(500);
+    for (const clipboard of CLIPBOARDS) {
+      const failed = (e: Error) => ((why = e.message), null);
+      await clipboard("copy", udid, text).catch(failed);
+      if ((await clipboard("paste", udid).catch(failed)) === text) return;
+    }
   }
+  console.warn(`[agetor:devices] the clipboard of a simulator did not take a text: ${why || "it held another one"}`);
   throw new SimctlError("its clipboard did not take the text");
 }
 
