@@ -68,7 +68,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
 
   // What is on it and where, from Android itself.
   const dump = () => shell.run("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml");
-  said = async () => `${await shell.run("logcat -b events -d | grep -E 'am_anr|am_kill|am_crash' | tail -5; dumpsys window | grep mCurrentFocus")}\n${(await dump()).replace(/ (?!text|content-desc|resource-id|bounds)[a-z-]+="[^"]*"/g, "")}`;
+  said = async () => `${await shell.run("logcat -b events -d | grep -E 'am_anr|am_kill|am_crash' | tail -5; dumpsys window | grep mCurrentFocus")}\n${(await dump()).replace(/ (?!text|content-desc|resource-id|focused|bounds)[a-z-]+="[^"]*"/g, "")}`;
   const tap = ({ x, y }: { x: number; y: number }) => {
     for (const type of ["down", "up"] as const) screen.input({ t: "mouse", type, x, y, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
   };
@@ -117,14 +117,17 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   expect(frames - before).toBeGreaterThan(8);
 
   await shell.run("am start -W -a android.settings.APP_SEARCH_SETTINGS");
-  await until("a field", () => on(/^Search settings$/));
+  // What is written before a field has the focus goes nowhere.
+  tap(await until("a field", () => on(/:id\/open_search_view_edit_text$/)));
+  await until("the field to have the focus", async () => /:id\/open_search_view_edit_text"[^>]* focused="true"/.test(await dump()));
   // By what is copied from it: this screen moves for so long on a slow machine that its parts are not always told.
   const isWritten = async (what: string) => {
     screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
     const copied = await screen.copy(false);
     if (copied === what) return true;
     say("copied until now", copied);
-    await on(/^Search settings$/);
+    // Another app may have asked for something over it.
+    await on(/^$/);
     return false;
   };
   screen.input({ t: "text", text: "wall" });
