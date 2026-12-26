@@ -2,6 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { BROWSER_LIMITS, type BrowserAgentUse, type BrowserColor, type BrowserOwner, type BrowserProfile, type BrowserProfilePatch, MAIN_PROFILE } from "../../../shared/browser.ts";
+import { MAX_PINNED, type PinnedComment } from "../../../shared/page-comment.ts";
 import { ownerColumns, type SavedBrowserTab } from "../browser.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
@@ -59,6 +60,31 @@ export const browserOps = {
     tx: true,
     run: ({ conn }, taskId: string, profile: string): void =>
       void conn.run(`INSERT OR IGNORE INTO browser_grants (task_id, profile_id) SELECT t.id, p.id FROM tasks t, browser_profiles p WHERE t.id = ? AND p.id = ?`, [taskId, profile]),
+  }),
+
+  /** Null when the task is gone, or its writer has too many that nobody took. */
+  "browser.pinComment": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string, byTaskId: string, c: Omit<PinnedComment, "id">): string | null => {
+      const open = conn.query<{ n: number }, [string, string]>(`SELECT count(*) AS n FROM page_comments WHERE task_id = ? AND by_task_id = ? AND taken_by IS NULL`).get(taskId, byTaskId)!.n;
+      if (open >= MAX_PINNED || !conn.query(`SELECT 1 FROM tasks WHERE id = ?`).get(taskId)) return null;
+      const id = randomUUID();
+      conn.run(`INSERT INTO page_comments (id, task_id, by_task_id, by_name, place, selector, body, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [id, taskId, byTaskId, c.by, JSON.stringify(c.place), c.selector, c.text, Date.now()]);
+      return id;
+    },
+  }),
+
+  /** They are in what this step was sent. */
+  "browser.takeComments": defineOp({
+    tx: true,
+    run: ({ conn }, ids: string[], stepTaskId: string): void => {
+      for (const id of ids) conn.run(`UPDATE page_comments SET taken_by = ? WHERE id = ?`, [stepTaskId, id]);
+    },
+  }),
+
+  "browser.unpinComment": defineOp({
+    tx: true,
+    run: ({ conn }, taskId: string, id: string): boolean => conn.run(`DELETE FROM page_comments WHERE id = ? AND task_id = ?`, [id, taskId]).changes > 0,
   }),
 
   /** Its tabs and the projects it was the default of go on with Main. Gives those projects, or null when there is no such profile. */

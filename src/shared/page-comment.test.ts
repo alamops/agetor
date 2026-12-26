@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { formatPageComment, PAGE_COMMENT_NOTE, type PageCommentPlace, parsePageCommentPlace, readPageComment } from "./page-comment.ts";
+import { formatPageComment, PAGE_COMMENT_NOTE, type PageCommentPlace, parsePageCommentPlace, readPageComment, samePage } from "./page-comment.ts";
 import { parseMessageSegments, userMessageLines } from "./user-message.ts";
 
 const PLACE: PageCommentPlace = {
@@ -40,4 +40,10 @@ Styles: color: red
     for (const wrong of [null, "x", {}, { ...PLACE, url: "" }, { ...PLACE, what: 1 }, { ...PLACE, lines: "x" }]) expect(parsePageCommentPlace(wrong)).toBeNull();
     expect(parsePageCommentPlace({ ...PLACE, picture: 3, lines: ["a", 2] })).toEqual({ ...PLACE, picture: null, lines: ["a"] });
   });
+});
+
+test("a place in a page is the same page, a page of the app behind # isn't", () => {
+  expect(samePage("http://a.test/x#top", "http://a.test/x")).toBe(true);
+  expect(samePage("http://a.test/x?y=1", "http://a.test/x")).toBe(false);
+  expect(samePage("http://a.test/#/cart", "http://a.test/#/pay")).toBe(false);
 });

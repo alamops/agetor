@@ -25,8 +25,10 @@ export interface PageCommentPlace extends PageSpot {
   picture: string | null;
 }
 
-/** On one line, without tags, and without an `@` that would make a harness attach a file the page names. */
-const inside = (text: string): string => text.replace(/\s+/g, " ").replaceAll("<", "&lt;").replace(/(^|[^\w.+-])@/g, "$1\uFF20");
+/** Without an `@` that would make a harness attach a file the page names. */
+export const withoutRefs = (text: string): string => text.replace(/(^|[^\w.+-])@/g, "$1\uFF20");
+/** On one line, and without tags. */
+const inside = (text: string): string => withoutRefs(text.replace(/\s+/g, " ").replaceAll("<", "&lt;"));
 
 export function formatPageComment({ url, title, width, height, what, lines, picture }: PageCommentPlace): string {
   // Agetor named it.
@@ -39,6 +41,27 @@ export function formatPageComment({ url, title, width, height, what, lines, pict
     ...lines.map(inside),
     `</${PAGE_COMMENT_TAG}>`,
   ].join("\n");
+}
+
+/** One an agent pinned on a page, for the agent that works on it next. */
+export interface PinnedComment {
+  id: string;
+  /** The step or helper that wrote it, as the user calls it. */
+  by: string;
+  text: string;
+  place: PageCommentPlace;
+  /** Finds its element again. Null: it is about the whole page. */
+  selector: string | null;
+}
+
+/** Open ones of one step or helper. */
+export const MAX_PINNED = 30;
+export const PINNED_LENGTH = 2000;
+
+/** Whether two addresses are one page: a place in it doesn't count, unless the app keeps its pages there. */
+export function samePage(a: string, b: string): boolean {
+  const page = (url: string) => url.replace(/#(?![!/]).*$/, "");
+  return page(a) === page(b);
 }
 
 /** What the conversation shows of one, from the tag's attributes and body. */

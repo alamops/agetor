@@ -480,3 +480,67 @@ test.describe("Without a browser on the computer", () => {
     await expect(problem.getByTestId("browser-download-progress")).toHaveCount(0);
   });
 });
+
+test("what a review step pins on the page is seen there, can be taken away, and goes to the step that works on it", async ({ page, freshBackend }) => {
+  const workdir = path.join(freshBackend.dataDir, "e2e-folders", "shop");
+  mkdirSync(workdir, { recursive: true });
+  const agent = await call<{ id: string }>(freshBackend, "POST", "/agent-profiles", { name: "Shop Agent", harness: "claude-code", model: "claude-opus-4-8", mode: "auto", instructions: "", skills: [] });
+  const step = (id: string, x: number, name: string, instructions: string, type = "agent") => ({
+    id, name, type, instructions, agentProfileId: type === "agent" ? agent.id : null, position: { x, y: 0 }, subagents: { profileIds: [], cap: null }, transition: "choose", join: "any",
+  });
+  const review = [
+    uses("open", { url: `http://${site}/` }),
+    uses("comment", { on: "#pay", text: "Say when it will be charged." }),
+    uses("comment", { on: "#name", text: "Fill it in for them." }),
+    // It hands off on the reminder.
+    "__agetor_fake_claude_handoff__:done",
+  ].join("\n");
+  const pipeline = await call<{ id: string }>(freshBackend, "POST", "/pipelines", {
+    name: "Checked", description: "", maxSteps: 9,
+    graph: {
+      steps: [step("review", 0, "Review", review), step("look", 300, "My look", "Look at it", "human"), step("build", 600, "Build", "__agetor_fake_helper_hang__")],
+      edges: [{ id: "a", from: "review", to: "look", label: "" }, { id: "b", from: "look", to: "build", label: "" }],
+      startStepId: "review",
+    },
+  });
+  const { id } = await call<{ id: string }>(freshBackend, "POST", "/tasks", { title: "Fix the checkout", prompt: "Fix it", workdir, isolation: "none", pipelineId: pipeline.id });
+  await call(freshBackend, "POST", `/tasks/${id}/start`);
+  await gotoApp(page, freshBackend.bootBase);
+  await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
+  await page.locator(`[data-task-id="${id}"]`).first().click();
+  await page.locator('[data-testid="pipeline-step-node"][data-step-id="review"]').click();
+
+  // In the conversation of the step.
+  const said = page.getByTestId("browser-shots");
+  await expect(said).toHaveCount(2);
+  await expect(said.first()).toContainText("Say when it will be charged.");
+  await said.first().scrollIntoViewIfNeeded();
+  await expect(said.first().locator("img")).toBeVisible();
+
+  await page.getByTestId("browser-toggle").click();
+  const pins = page.getByTestId("page-pin");
+  await expect(pins).toHaveCount(2);
+  const pay = pins.filter({ hasText: "1" });
+  await expect(pay).toHaveAccessibleName('Comment 1 by Review, on button "Pay $54.00"');
+  await pay.click();
+  const card = page.getByTestId("page-pin-card");
+  await expect(card).toContainText("Say when it will be charged.");
+  if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await expect(page.getByTestId("browser-panel")).toBeVisible();
+  await pins.filter({ hasText: "2" }).click();
+  await card.getByRole("button", { name: "Remove" }).click();
+  await expect(pins).toHaveCount(1);
+
+  const { task } = await call<{ task: { pipelineRun: { humanSteps: { seq: number }[] } } }>(freshBackend, "GET", `/tasks/${id}/pipeline`);
+  await call(freshBackend, "POST", `/tasks/${id}/pipeline/review`, { stepId: "look", seq: task.pipelineRun.humanSteps[0]!.seq, decision: "accept" });
+  await pins.click();
+  await expect(card).toContainText("Build is on it");
+  await expect(card.getByRole("button", { name: "Remove" })).toHaveCount(0);
+  const { steps } = await call<{ steps: { pipelineStepId: string; prompt: string }[] }>(freshBackend, "GET", `/tasks/${id}/pipeline`);
+  const { prompt } = steps.find((s) => s.pipelineStepId === "build")!;
+  expect(prompt).toContain('"Review" looked at the running app and pinned this comment on it.');
+  expect(prompt).toContain("Say when it will be charged.");
+  expect(prompt).not.toContain("Fill it in for them.");
+});

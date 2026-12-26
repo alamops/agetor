@@ -19,6 +19,12 @@ interface Pointer {
   describe(x?: number, y?: number): Described | null;
   area(rect: BrowserRect): Described;
   element(): Element | null;
+  /** The same of an element an agent named, and what finds it again. What the user points at stays. */
+  tell(e: Element): Described & { selector: string };
+  /** Where these are now; null for one that isn't there or can't be seen. */
+  rects(selectors: string[]): (BrowserRect | null)[];
+  /** A line around it, for a picture. */
+  frame(rect: BrowserRect | null): void;
   /** Hide what is typed in fields, for a picture. */
   hide(on: boolean): void;
 }
@@ -38,6 +44,9 @@ function makePointer(): void {
     return one.length > max ? `${one.slice(0, max - 1)}…` : one;
   };
 
+  /** Between the parts of a selector that goes into a shadow root or a frame. */
+  const THROUGH = " >>> ";
+  let framed: HTMLElement | null = null;
   let el: Element | null = null;
   /** The ones stepped out of, to step back into. */
   let inner: Element[] = [];
@@ -139,6 +148,21 @@ function makePointer(): void {
     }
     return out.join(" > ");
   };
+  /** Through the shadow roots and frames it is in. */
+  const selectorOf = (e: Element): string => {
+    const root = e.getRootNode() as Document | ShadowRoot;
+    const path: string[] = [];
+    for (let at: Element | null = e; at; at = at.parentElement) {
+      const id = at.id && `#${CSS.escape(at.id)}`;
+      if (id && root.querySelectorAll(id).length === 1) {
+        path.unshift(id);
+        break;
+      }
+      path.unshift(at.parentElement ? `${CSS.escape(at.localName)}:nth-child(${[...at.parentElement.children].indexOf(at) + 1})` : at.localName);
+    }
+    const holder = "host" in root ? root.host : frameOf(e);
+    return `${holder ? `${selectorOf(holder)}${THROUGH}` : ""}${path.join(" > ")}`;
+  };
   const stylesOf = (e: Element): string => {
     const s = getComputedStyle(e);
     const NOTHING = /^(0px|0px 0px|none|normal|auto|static|visible|rgba\(0, 0, 0, 0\)|0px none .*)$/;
@@ -232,6 +256,32 @@ function makePointer(): void {
       return { rect, what: "an area", lines: [boxOf(rect), ...(found.length ? [`Shows: ${found.join(", ")}`] : []), ...(el ? [`In: ${pathOf(el)}`] : [])] };
     },
     element: () => el,
+    tell(e) {
+      const [was, wasInner] = [el, inner];
+      el = e;
+      const got = this.describe()!;
+      [el, inner] = [was, wasInner];
+      return { ...got, selector: selectorOf(e) };
+    },
+    rects: (selectors) =>
+      selectors.map((s) => {
+        let at: Element | null = null;
+        for (const part of s.split(THROUGH)) {
+          const root: Document | ShadowRoot | null = at ? (insideOf(at) ?? at.shadowRoot) : document;
+          at = root?.querySelector(part) ?? null;
+          if (!at) return null;
+        }
+        return at && seen(at) ? rectOf(at) : null;
+      }),
+    frame(rect) {
+      framed?.remove();
+      framed = null;
+      if (!rect) return;
+      framed = document.createElement("div");
+      // The one color a page has least often, in both themes.
+      framed.style.cssText = `all: initial !important; position: fixed !important; z-index: 2147483647 !important; pointer-events: none !important; box-sizing: border-box !important; border: 2px solid #f0f !important; left: ${rect.x - 4}px !important; top: ${rect.y - 4}px !important; width: ${rect.width + 8}px !important; height: ${rect.height + 8}px !important`;
+      document.documentElement.append(framed);
+    },
     hide(on) {
       for (const [root, sheet] of hidden) root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
       hidden = [];

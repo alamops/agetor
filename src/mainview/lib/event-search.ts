@@ -119,7 +119,7 @@ export function searchableEventText(
       const git = parseGitNotice(data);
       if (git) return gitNoticeText(git);
       const shots = parseBrowserShots(data);
-      if (shots) return shots.label;
+      if (shots) return [shots.label, shots.comment].filter(Boolean).join("\n");
       // Claude's synthetic "[Image: source: <path>]" breadcrumbs are
       // suppressed by the log renderer (`renderEvent` in RunPanel returns no
       // block for them — the attachment shows as a thumbnail chip on the user

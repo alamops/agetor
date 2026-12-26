@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { closeSync, fstatSync, mkdtempSync, openSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserPicked, type BrowserProfile, type BrowserSpot, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
+import { type BrowserAsk, type BrowserClientMessage, type BrowserDownload, type BrowserFrame, type BrowserOwner, type BrowserPicked, type BrowserPin, type BrowserProfile, type BrowserSpot, type BrowserTab, INCOGNITO, unpackBrowserFrame } from "../../shared/browser.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 import { CdpConnection } from "./cdp.ts";
 import { findBrowser } from "./find.ts";
@@ -71,6 +71,7 @@ class Screen {
   copied = "";
   notices: string[] = [];
   pointed: BrowserSpot | null = null;
+  pins: BrowserPin[] = [];
   picked: BrowserPicked | null | undefined;
   profiles: BrowserProfile[] = [];
   standard = "";
@@ -93,6 +94,7 @@ class Screen {
         else if (m.t === "download") s.download = m.download;
         else if (m.t === "pointed") s.pointed = m.at;
         else if (m.t === "picked") s.picked = m.picked;
+        else if (m.t === "pins") s.pins = m.pins;
         else s.notices.push(m.text);
       },
       sendFrame: (bytes) => {

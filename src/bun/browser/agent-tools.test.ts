@@ -4,10 +4,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { MAIN_PROFILE } from "../../shared/browser.ts";
-import { BROWSER_TOOL_NAMES, parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
+import { type BrowserPin, MAIN_PROFILE } from "../../shared/browser.ts";
+import { browserToolNames, parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
 import { newStep } from "../../shared/pipeline.ts";
-import type { Task } from "../../shared/types.ts";
+import type { PipelineRunState, Task } from "../../shared/types.ts";
 import type { ToolAnswer } from "../agent-mcp.ts";
 import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "../test-data-dir.ts";
 
@@ -163,6 +163,68 @@ withChrome("a link that opens a tab, several tabs, and closing one", async () =>
   expect(words(await use("look", { tab: home }))).toContain("there is no tab");
 }, 60_000);
 
+withChrome("comments a step pins on a page are seen there, and go to the next step", async () => {
+  const review = newStep({ id: "review", name: "Review", agentProfileId: "p" });
+  const build = newStep({ id: "build", name: "Build", agentProfileId: "p" });
+  const parent = await newTask("Reviewed");
+  const step = { ...task, id: crypto.randomUUID(), runId: null, pipelineParentId: parent.id, pipelineStepId: "review" };
+  db.tasks.insert(step);
+  const run = (over: Partial<PipelineRunState>): PipelineRunState =>
+    ({ pipelineId: "x", pipelineName: "x", snapshot: { graph: { steps: [review, build], edges: [], startStepId: "review" }, maxSteps: 5, profiles: {}, capturedAt: 1 }, status: "running", active: [], joins: {}, blocked: [], history: [], stepCount: 1, startedAt: 1, endedAt: null, ...over }) as PipelineRunState;
+  const working = run({ active: [{ stepId: "review", taskId: step.id, seq: 1 }] });
+  db.tasks.setPipelineRun(parent.id, working);
+  const owner = { kind: "task", id: parent.id } as const;
+  const all = (speaker: Task) => tools.browserTools({ speaker, who: db.tasks.get(parent.id)!, owner });
+  expect(all(db.tasks.get(parent.id)!).map((t) => t.name)).not.toContain("browser_comment");
+  const say = async (name: string, args: Record<string, unknown>) => words(await all(db.tasks.get(step.id)!).find((t) => t.name === `browser_${name}`)!.call(args));
+
+  const order = await say("open", { url: at("/order") });
+  const ref = refIn(order, 'button "Send"');
+  expect(await say("comment", { on: ref })).toContain("text is missing");
+  expect(await say("comment", { on: "e999", text: "x" })).toContain("there is no e999");
+  expect(await say("comment", { on: ref, text: "Say what it costs." })).toMatch(/^Pinned on button "Send"/);
+  expect(await say("comment", { text: "The page jumps while it loads." })).toMatch(/^Pinned on the page/);
+
+  const { openPanel, commentsChanged } = await import("./tabs.ts");
+  let pins: BrowserPin[] = [];
+  const panel = await openPanel(owner, { send: (m) => void (m.t === "pins" && (pins = m.pins)), sendFrame: () => queueMicrotask(() => panel.receive({ t: "drawn" })) });
+  const { agentTabs } = await import("./tabs.ts");
+  panel.receive({ t: "show", tab: (await agentTabs(owner))[0]!.id, width: 900, height: 700, scale: 1 });
+  const until = async (what: string, is: () => boolean) => {
+    for (const end = Date.now() + 10_000; !is(); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`${what}: ${JSON.stringify(pins)}`);
+  };
+  await until("both pins", () => pins.length === 2);
+  expect(pins).toMatchObject([{ n: 1, by: "Review", what: 'button "Send"', text: "Say what it costs.", with: null }, { n: 2, what: "the page", rect: { x: 0, y: 0, width: 900, height: 700 } }]);
+  const { x } = pins[0]!.rect;
+  await say("act", { steps: [{ do: "type", on: "#name", text: "A" }] });
+  const page = await (await agentTabs(owner))[0]!.page();
+  await page.send("Runtime.evaluate", { expression: "document.querySelector('form').style.marginLeft = '100px'" });
+  await until("the pin to follow its element", () => pins[0]!.rect.x === x + 100);
+
+  // Not while its writer works. Then the next step has them, and steps beside it too.
+  const { commentsForStep, takeComments } = await import("./pins.ts");
+  expect(await commentsForStep(parent.id, working, [])).toEqual([]);
+  const given = await commentsForStep(parent.id, run({}), []);
+  expect(given.map((c) => c.text)).toEqual(["Say what it costs.", "The page jumps while it loads."]);
+  expect(given[0]!.place).toMatchObject({ url: at("/order"), what: 'button "Send"' });
+  expect(readFileSync(given[0]!.place.picture!).subarray(1, 4).toString()).toBe("PNG");
+  expect(await commentsForStep(parent.id, run({ startedAt: Date.now() + 1000 }), [])).toEqual([]);
+
+  panel.receive({ t: "unpin", id: pins[1]!.id });
+  await until("one pin", () => pins.length === 1);
+  await takeComments(given.slice(0, 1), "builder");
+  const building = run({ active: [{ stepId: "build", taskId: "builder", seq: 2 }] });
+  db.tasks.setPipelineRun(parent.id, building);
+  commentsChanged(parent.id);
+  await until("the step that has it", () => pins[0]!.with === "Build");
+  expect(await commentsForStep(parent.id, building, [])).toEqual([]);
+  expect((await commentsForStep(parent.id, building, ["build"])).map((c) => c.text)).toEqual(["Say what it costs."]);
+  db.tasks.setPipelineRun(parent.id, run({ status: "done" }));
+  commentsChanged(parent.id);
+  await until("no pins", () => pins.length === 0);
+  panel.close();
+}, 60_000);
+
 withChrome("a profile of the user is used only when they allow it", async () => {
   const card = async () => {
     for (const end = Date.now() + 5000; Date.now() < end; await Bun.sleep(10)) {
@@ -196,8 +258,8 @@ test("which tasks get the tools", async () => {
   const browserBin = process.env.AGETOR_BROWSER_BIN;
   process.env.AGETOR_BROWSER_BIN = process.execPath;
   try {
-    expect((await taskServerOf(task))?.server).toMatchObject({ name: "project_tools", tools: BROWSER_TOOL_NAMES });
-    expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual([...BROWSER_TOOL_NAMES]);
+    expect((await taskServerOf(task))?.server).toMatchObject({ name: "project_tools", tools: browserToolNames(false) });
+    expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual(browserToolNames(false));
     expect((await taskServerOf({ ...task, agent: "opencode" }))?.browser).toBe(true);
     expect(await taskServerOf({ ...task, agent: "gemini" })).toBeNull();
     // Switched off for the Agent, or for a step and with it for its helpers.
@@ -209,7 +271,7 @@ test("which tasks get the tools", async () => {
     db.tasks.setPipelineRun(parent.id, { pipelineId: "x", pipelineName: "x", snapshot: { graph, maxSteps: 5, profiles: {}, capturedAt: 1 }, status: "running", active: [], joins: {}, blocked: [], history: [] } as never);
     const asked = { ...task, id: crypto.randomUUID(), runId: null, pipelineParentId: parent.id, pipelineStepId: "blind" };
     db.tasks.insert(asked);
-    expect((await taskServerOf({ ...asked, pipelineStepId: "sees" }))?.browser).toBe(true);
+    expect((await taskServerOf({ ...asked, pipelineStepId: "sees" }))?.server.tools).toEqual(browserToolNames(true));
     for (const none of [asked, { ...asked, pipelineStepId: null, helperOfTaskId: asked.id }]) expect(await taskServerOf(none)).toBeNull();
     db.preferences.set("agentBrowser", "off");
     expect(await taskServerOf(task)).toBeNull();
