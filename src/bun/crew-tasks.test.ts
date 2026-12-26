@@ -187,7 +187,7 @@ test("no limit is the default, and then nothing waits", async () => {
 test("with a limit of one, tasks run one after another in the order they were started", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "120";
   const crew = await makeCrew({ maxParallel: 1 });
-  const made = [await makeTask(crew, { prompt: "a" }), await makeTask(crew, { prompt: "b" }), await makeTask(crew, { prompt: "c" })];
+  const made = [await makeTask(crew, { prompt: "a" }), await makeTask(crew, { prompt: "b" }), await makeTask(crew)];
   const order = [made[2]!, made[0]!, made[1]!];
   const answers = [];
   for (const t of order) answers.push(await start(t));
@@ -197,10 +197,12 @@ test("with a limit of one, tasks run one after another in the order they were st
   // Starting one that waits keeps its place.
   expect(await start(order[1]!)).toEqual({ queued: true, position: 1 });
 
+  // The first one works until it is stopped, however slow the starts are.
+  await stop(order[0]!);
   let most = 0;
-  await until("all three finished", () => {
+  await until("the others finished", () => {
     most = Math.max(most, running().length);
-    return order.every((t) => row(t).column === "review");
+    return order.slice(1).every((t) => row(t).column === "review");
   });
   expect(most).toBe(1);
   const runs = order.map((t) => mod.runs.listForTask(t.id));

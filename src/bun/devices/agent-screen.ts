@@ -90,11 +90,28 @@ export function targetOf(on: string, read: ScreenRead | undefined, isFirst: bool
 
 const refOf = (node: ScreenNode, { generation }: ScreenRead): string => `@${node.ref}${generation === null ? "" : `-s${generation}`}`;
 
-/** The part an agent means with what it was shown, when only one is called that. agent-device doesn't look for a name everywhere it is told from: an empty field's can be only its hint. */
+/** The part an agent means with what it was shown, when only one is called that. What holds it may have its name too. */
+function meant(on: string, before: ScreenRead | undefined, now: ScreenRead): ScreenNode | null {
+  const was = before?.nodes.find((n) => n.ref === on);
+  const id = on.startsWith("id=") ? on.slice(3) : was?.id;
+  const words = /^e\d+$/.test(on) ? was?.label : on;
+  for (const same of [(n: ScreenNode) => !!id && n.id === id, (n: ScreenNode) => !!words && n.label === words && !HOLDS.test(n.kind), (n: ScreenNode) => !!words && n.label === words]) {
+    const [node, another] = now.nodes.filter(same);
+    if (node && !another) return node;
+  }
+  return null;
+}
+
+/** agent-device doesn't look for a name everywhere it is told from: an empty field's can be only its hint. */
 export function shownAs(on: string, before: ScreenRead | undefined, now: ScreenRead): string | null {
-  const words = /^e\d+$/.test(on) ? before?.nodes.find((n) => n.ref === on)?.label : on;
-  const [node, another] = words ? now.nodes.filter((n) => isShown(n) && n.label === words) : [];
-  return node && !another ? refOf(node, now) : null;
+  const node = meant(on, before, now);
+  return node && refOf(node, now);
+}
+
+/** The middle of it, as agent-device takes a place. */
+export function middleOf(on: string, before: ScreenRead | undefined, now: ScreenRead): [string, string] | null {
+  const rect = meant(on, before, now)?.rect;
+  return rect ? [String(Math.round(rect.x + rect.width / 2)), String(Math.round(rect.y + rect.height / 2))] : null;
 }
 
 /** A part of the app as the place of a comment. */
