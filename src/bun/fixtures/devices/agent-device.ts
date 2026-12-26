@@ -31,6 +31,8 @@ interface Shop {
   log: string[];
   generation: number;
   film: string | null;
+  /** What is typed as "Slow" lies under something once. */
+  covered?: boolean;
 }
 const file = path.join(folder, `${session}.json`);
 const shop: Shop = (() => {
@@ -92,6 +94,11 @@ switch (command) {
     answer({ nodes: shop.open ? nodes() : [], refsGeneration: shop.generation, appBundleId: "com.acme.shop" });
     break;
   case "press": case "longpress":
+    if (shop.covered) {
+      shop.covered = false;
+      save();
+      fail("COMMAND_FAILED", `Ref ${rest[0]} is covered`, "target_covered");
+    }
     // Two numbers are a place, in pixels.
     press(/^\d+$/.test(rest[0]!) ? (Number(rest[0]) >= 100 && Number(rest[0]) < 500 && Number(rest[1]) >= 200 && Number(rest[1]) < 400 ? "e4" : "") : find(rest[0]!).ref);
     done();
@@ -99,6 +106,7 @@ switch (command) {
   case "fill":
     if (find(rest[0]!).ref !== "e3") fail("INVALID_ARGS", "That is no field.");
     shop.name = await Bun.stdin.text();
+    shop.covered = shop.name === "Slow";
     done();
     break;
   case "type":

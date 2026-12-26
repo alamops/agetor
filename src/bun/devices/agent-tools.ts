@@ -33,6 +33,9 @@ const WAIT_MS = 10_000;
 const MAX_WAIT_MS = 30_000;
 /** So long what is on a device may take to turn with it. */
 const TURN_MS = 3000;
+/** So long a part that something lies over may take to come free. Nothing was tapped until then. */
+const FREE_MS = 3000;
+const NOT_FREE = /^target_(receiver_unconfirmed|covered|not_hittable)$/;
 /** Longer sides cost an agent more and show it nothing more. */
 const PICTURE_EDGE = 1600;
 /** Android's own recorder ends after three minutes. */
@@ -383,10 +386,20 @@ async function doStep({ device, running, screen, hand }: Used, step: Step, isFir
   const placeOf = (v: unknown) => [width, height].map((side, i) => String(Math.round(((v as number[])[i]! / 100) * side * running.perPoint)));
   let at = on;
   const target = () => (at === null ? placeOf(step.at) : [at]);
+  /** What the step before moves may still be moving. */
+  const onceFree = async (args: [string, ...string[]], input?: string) => {
+    for (const end = Date.now() + FREE_MS; ; await Bun.sleep(400)) {
+      try {
+        return void (await hand.do(args, { input }));
+      } catch (e) {
+        if (!(e instanceof DeviceError) || !NOT_FREE.test(e.reason) || Date.now() > end) throw e;
+      }
+    }
+  };
   /** What the step before brings may not be there yet. */
   const onceThere = async (args: () => [string, ...string[]], input?: string) => {
     try {
-      await hand.do(args(), { input });
+      await onceFree(args(), input);
     } catch (e) {
       if (on === null || on.startsWith("@") || !(e instanceof DeviceError) || !/not.?found|no.?match|did not match/i.test(`${e.code} ${e.reason} ${e.message}`)) throw e;
       at = shownAs(step.on as string, read, readScreen(await hand.do(["snapshot"]))) ?? on;
@@ -395,7 +408,7 @@ async function doStep({ device, running, screen, hand }: Used, step: Step, isFir
           throw e;
         });
       }
-      await hand.do(args(), { input });
+      await onceFree(args(), input);
     }
   };
   switch (step.do) {
