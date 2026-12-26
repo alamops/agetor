@@ -20,7 +20,7 @@ import { SESSION_DIED_STATUS_PREFIX, type AgentKind } from "../shared/types.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { runs } from "./db-async.ts";
 import { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS } from "./launch-wait.ts";
-import { cleanupHostFiles, endHostLeftovers, hostAgentGone, hostLiveness, stopHost } from "./host/registry.ts";
+import { cleanupHostFiles, endHostLeftovers, hostAgentGone, hostLiveness, STARTING_GRACE_MS, stopHost } from "./host/registry.ts";
 import { cleanupHostFilesWhenDead } from "./claude-sdk-driver.ts";
 import { findHostsOfRun, OneshotHostLostError } from "./oneshot-host.ts";
 import { markDelivered, markUncertain } from "./queued-inputs.ts";
@@ -236,7 +236,7 @@ export function trackHostedRun(
   liveRunTasks.set(o.runId, o.taskId);
   const forget = (): void => forgetHostedRun(o.runId, agent);
   o.done.then(forget, forget);
-  const cleanUp = (): void => scheduleSettledHostCleanup(o.dataDir, o.runId, o.findHosts ?? findHostsOfRun);
+  const cleanUp = (): void => scheduleSettledHostCleanup(o.dataDir, o.runId, o.findHosts ?? findHostsOfRun, agent.hostId);
   o.done.then(cleanUp, cleanUp);
 }
 
@@ -258,9 +258,11 @@ export const SETTLED_CLEANUP_WAIT_MS = 60_000;
  * second pass. Giving up costs nothing: the log of a settled run is not read again by anything but that pass, which
  * deletes the files of every host whose run settled or whose task is gone (`reconcileOneshotHostFile`), so the only price
  * is a few small files until the next start, or the task's delete or archive, which clean the task's hosts themselves.
+ * `lastHostId` is the host the run was followed on: one ended by force has no `.json` left to be found by, and reads as
+ * starting until its files are `STARTING_GRACE_MS` old, so it is named here and asked for longer than that.
  * The wait is not a clock on work: the run settled, and no agent is cut short by it.
  */
-export function scheduleSettledHostCleanup(dataDir: string, runId: string, findHosts: (dataDir: string, runId: string) => Promise<string[]>): void {
+export function scheduleSettledHostCleanup(dataDir: string, runId: string, findHosts: (dataDir: string, runId: string) => Promise<string[]>, lastHostId = ""): void {
   void (async () => {
     const end = Date.now() + SETTLED_CLEANUP_WAIT_MS;
     for (;;) {
@@ -270,8 +272,8 @@ export function scheduleSettledHostCleanup(dataDir: string, runId: string, findH
       if (Date.now() >= end) return;
       await new Promise((r) => setTimeout(r, 250).unref?.());
     }
-    for (const id of await findHosts(dataDir, runId)) {
-      await cleanupHostFilesWhenDead(id, { withTask: false, allRunsSettled: true, waitMs: 30_000 });
+    for (const id of new Set([...(await findHosts(dataDir, runId)), ...(lastHostId === "" ? [] : [lastHostId])])) {
+      await cleanupHostFilesWhenDead(id, { withTask: false, allRunsSettled: true, waitMs: STARTING_GRACE_MS + 5000 });
     }
   })().catch((err: unknown) => console.warn(`[agetor] removing the host files of run ${runId} failed:`, err));
 }
