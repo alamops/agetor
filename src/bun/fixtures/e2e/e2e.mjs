@@ -45,8 +45,11 @@ for (const [i, t] of TESTS.entries()) {
   const { sessionId } = await ask("Target.attachToTarget", { targetId, flatten: true });
   await ask("Emulation.setDeviceMetricsOverride", { width: 800, height: 600, deviceScaleFactor: 1, mobile: false }, sessionId);
   await ask("Page.navigate", { url: site + t.page }, sessionId);
+  const read = async (expression) => (await ask("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId))?.result.value;
+  // A new Chrome can take seconds to draw its first page, and one that was never drawn has no video.
+  await wait(200);
+  await read("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(0))))");
   await wait(700);
-  const read = async (expression) => (await ask("Runtime.evaluate", { expression, returnByValue: true }, sessionId)).result.value;
   const steps = [{ kind: "action", api: "app.open", label: t.page, status: "passed", durationMs: 40 }];
   const [x, y] = [60, 40];
   await ask("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }, sessionId);

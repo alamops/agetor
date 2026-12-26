@@ -279,10 +279,10 @@ export function ProjectNewsBlock({ body }: { body: string }) {
   return <FoldedLines testId="project-news-block" title="Sent when something happened" lines={newsHeadlines(body)} body={body} />;
 }
 
-/** What a comment on a page in the browser is on, with what the agent was told of it behind a fold. The comment follows. */
+/** What a comment on a page or a device in the browser is on, with what the agent was told of it behind a fold. The comment follows. */
 export function PageCommentBlock({ attrs, body }: { attrs: string; body: string }) {
-  const { url, what, lines } = readPageComment(attrs, body);
-  return <FoldedLines testId="page-comment-block" title="A comment on a page" lines={[`On ${what}`, shownAddress(url)]} body={lines.join("\n")} />;
+  const { url, device, what, lines } = readPageComment(attrs, body);
+  return <FoldedLines testId="page-comment-block" title={device ? "A comment on a device" : "A comment on a page"} lines={[`On ${what}`, device || shownAddress(url)]} body={lines.join("\n")} />;
 }
 
 /** The end of a reply in which an orchestrator asks for its tools

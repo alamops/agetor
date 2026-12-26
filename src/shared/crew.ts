@@ -8,6 +8,7 @@
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "./agent-profile.ts";
 import { CREW_FOLLOW, type CrewFollow, type HeldComment } from "./crew-follow.ts";
 import { allowsMoreGit, type GitAuthor, type GitCall, type GitPermissions, parseGitPermissions } from "./crew-git.ts";
+import { type DefaultDevices, type DefaultDevicesPatch, parseDefaultDevices } from "./device.ts";
 import type { CrewHold } from "./types.ts";
 
 export const CREW_LIMITS = {
@@ -172,6 +173,8 @@ export interface Crew {
   trustedAuthors: GitAuthor[];
   /** What a new tab of its browser starts with (docs/architecture/browser.md#profiles): a profile's id or `incognito`; null: Main. */
   browserProfile: string | null;
+  /** The phone or tablet of each system it uses unless another is chosen (docs/architecture/devices.md#a-projects-own). */
+  devices: DefaultDevices;
   createdAt: number;
   updatedAt: number;
   archivedAt: number | null;
@@ -205,6 +208,8 @@ export interface CrewInput {
   /** Left out for a new project: `BOT_ROUNDS`. Only the app may set it. */
   maxRounds?: number | null;
   browserProfile?: string | null;
+  /** A system without a value keeps its default; null takes it away. */
+  devices?: DefaultDevicesPatch;
 }
 
 /** Body of `PATCH /crews/:id`. A list replaces the whole list. */
@@ -234,6 +239,7 @@ export interface ParsedCrewPatch {
   follow?: CrewFollow;
   maxRounds?: number | null;
   browserProfile?: string | null;
+  devices?: DefaultDevicesPatch;
   trustedAuthors?: string[];
   archived?: boolean;
 }
@@ -426,6 +432,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("follow", parseOneOf("follow", CREW_FOLLOW)) ??
     take("maxRounds", parseLimit("maxRounds", CREW_LIMITS.maxStarts)) ??
     take("browserProfile", (v) => (v === null || (typeof v === "string" && v.length > 0 && v.length <= 100) ? { value: v } : { error: "browserProfile must be a profile's id or null" })) ??
+    take("devices", parseDefaultDevices) ??
     take("trustedAuthors", (v) => (Array.isArray(v) && v.every((k) => typeof k === "string") ? { value: v } : { error: "trustedAuthors must be a list of keys" })) ??
     take("archived", parseFlag("archived"));
   return error ? { error } : { value: out };

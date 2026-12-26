@@ -66,6 +66,10 @@ export function problemText(problem: BrowserProblem, url: string): ProblemText {
       return { title: "This page stopped working", text: "Load it again to go on.", code: null };
     case "no-browser":
       return { title: "The browser did not start", text: problem.text, code: null };
+    case "device":
+      return { title: "This device isn't running", text: problem.text, code: null };
+    case "tool":
+      return { title: "This device can't be shown yet", text: `${problem.tool} is missing.`, code: null };
     case "certificate":
       return { title: `${host} could not prove who it is`, text: "Its certificate isn't trusted. That is common for a site on your own computer. Anywhere else, somebody may be reading along.", code: problem.code };
     case "load": {

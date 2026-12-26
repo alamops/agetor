@@ -24,7 +24,7 @@ export const browserOps = {
       if (owner.id !== null && !conn.query(`SELECT 1 FROM ${owner.kind === "task" ? "tasks" : "crews"} WHERE id = ?`).get(owner.id)) return false;
       conn.run(`DELETE FROM browser_tabs WHERE task_id IS ? AND crew_id IS ?`, [taskId, crewId]);
       for (const [pos, tab] of tabs.entries()) {
-        conn.run(`INSERT INTO browser_tabs (id, task_id, crew_id, url, title, profile_id, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`, [tab.id, taskId, crewId, tab.url, tab.title.slice(0, 500), tab.profile, pos]);
+        conn.run(`INSERT INTO browser_tabs (id, task_id, crew_id, url, title, profile_id, device, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [tab.id, taskId, crewId, tab.url, tab.title.slice(0, 500), tab.profile, tab.device && JSON.stringify(tab.device), pos]);
       }
       return true;
     },

@@ -6396,7 +6396,7 @@ export function startApiServer(
           if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens)) await limitsChanged(req.params.id);
           if (result.ok && (patch.value.follow !== undefined || patch.value.git?.read !== undefined)) void lookNow();
           if (result.ok && patch.value.maxRounds !== undefined) await judgeComments(req.params.id);
-          if (result.ok && patch.value.browserProfile !== undefined) await profilesChanged();
+          if (result.ok && (patch.value.browserProfile !== undefined || patch.value.devices !== undefined)) await profilesChanged();
           if (result.ok) void announceCrew(req.params.id);
           return crewWriteResponse(req, result, 200);
         }),

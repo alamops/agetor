@@ -1845,6 +1845,12 @@
             "type": "string"
           }
         },
+        "device": {
+          "type": "string"
+        },
+        "app": {
+          "type": "string"
+        },
         "picture": {
           "type": [
             "string",

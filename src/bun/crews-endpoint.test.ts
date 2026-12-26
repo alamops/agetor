@@ -246,3 +246,13 @@ test("browser profiles are made, changed and thrown away in the app, and a proje
   expect((await call("DELETE", `/browser/profiles/${owner.id}`)).status).toBe(404);
   expect(((await (await call("GET", `/crews/${crew.id}`)).json()) as Crew).browserProfile).toBeNull();
 });
+
+test("a project has a phone of its own for each system", async () => {
+  const crew = (await (await call("POST", "/crews", { name: "Phones", devices: { android: "android:Pixel_9" } })).json()) as Crew;
+  expect(crew.devices).toEqual({ android: "android:Pixel_9" });
+  const patch = async (devices: unknown) => call("PATCH", `/crews/${crew.id}`, { devices });
+  expect(((await (await patch({ ios: "ios:1234" })).json()) as Crew).devices).toEqual({ android: "android:Pixel_9", ios: "ios:1234" });
+  expect(((await (await patch({ android: null })).json()) as Crew).devices).toEqual({ ios: "ios:1234" });
+  for (const wrong of [{ ios: "android:Pixel_9" }, { tv: null }, { ios: "../x" }, [], "ios:1234"]) expect((await patch(wrong)).status).toBe(400);
+  expect(((await (await call("PATCH", `/crews/${crew.id}`, { name: "Phone apps" })).json()) as Crew).devices).toEqual({ ios: "ios:1234" });
+});

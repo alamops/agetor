@@ -3,9 +3,15 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserPin, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame, TEST_PROFILE,
+  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserPin, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, DEVICE_PROFILE, INCOGNITO, MAIN_PROFILE, packBrowserFrame, TEST_PROFILE,
 } from "../../shared/browser.ts";
-import { browser as saved, op } from "../db-async.ts";
+import { type ChosenDevice, chosenDevice, DEVICE_LIMIT_PREF, type DeviceSettings, type DeviceTool, parseDeviceId, parseDeviceLimit, parseDeviceSettings, titleOfDevice } from "../../shared/device.ts";
+import { browser as saved, op, preferences } from "../db-async.ts";
+import type { BrowserStandard } from "../db-core/browser.ts";
+import { closeScreen, devicesInUse, findDevice, findDevices, openScreen, settingsOf } from "../devices/devices.ts";
+import { PartPointer } from "../devices/parts.ts";
+import type { DeviceScreen } from "../devices/screen.ts";
+import { downloadTool, toolDownload, ToolMissing } from "../devices/tools.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { chromeOf, type ChromeHooks, closeUnused, emptyProfile } from "./browsers.ts";
 import type { Chrome, ChromePage } from "./chrome.ts";
@@ -36,6 +42,16 @@ interface Tab {
   agents: boolean;
   /** Of the page a test had last. */
   testSize: { width: number; height: number } | null;
+  /** A phone or tablet, which it then has in place of a page. */
+  device: TabDevice | null;
+}
+
+interface TabDevice extends ChosenDevice {
+  /** What the user points at on it. */
+  pointer: PartPointer | null;
+  /** Null while nobody uses it. */
+  screen: DeviceScreen | null;
+  opening: Promise<DeviceScreen> | null;
 }
 
 /** Where an incognito tab, and what it opened, keeps its sign-ins. It is gone with the last of them. */
@@ -90,7 +106,8 @@ const hooks: ChromeHooks = {
 /** Close the pages nobody used for long, and a Chrome that has none left. */
 const tidy = setInterval(() => {
   const before = Date.now() - ASLEEP_AFTER_MS;
-  for (const tab of [...byTarget.values()]) if (tab.usedAt < before && !onScreen(tab)) putToSleep(tab);
+  // A fresh device would lose what is on it.
+  for (const tab of allTabs()) if ((tab.page || (tab.device?.screen && !tab.device.fresh)) && tab.usedAt < before && !onScreen(tab)) putToSleep(tab);
   if (opening > 0) return;
   closeUnused(new Set(allTabs().filter((t) => t.page || t.context).map((t) => t.profile)));
 }, 60_000);
@@ -151,6 +168,7 @@ function losePage(tab: Tab, problem: BrowserProblem | null = null): void {
 }
 
 function putToSleep(tab: Tab): void {
+  if (tab.device?.screen) loseScreen(tab);
   const { page } = tab;
   if (!page) return;
   losePage(tab);
@@ -167,6 +185,61 @@ function wake(tab: Tab): Promise<LivePage> {
     tab.waking = null;
   });
   return tab.waking;
+}
+
+// ── a tab's device ──────────────────────────────────────────────────────────
+
+function loseScreen(tab: Tab, problem: BrowserProblem | null = null): void {
+  const { device } = tab;
+  if (device?.screen) closeScreen(device.screen);
+  if (device) device.screen = device.pointer = null;
+  tab.picture = null;
+  tab.problem = problem;
+  changed(tab.owner);
+}
+
+/** Its screen, with the device started when it doesn't run. */
+function wakeDevice(tab: Tab, device: TabDevice): Promise<DeviceScreen> {
+  tab.usedAt = Date.now();
+  if (device.screen) return Promise.resolve(device.screen);
+  tab.problem = null;
+  device.opening ??= openScreen({ device, user: tab.id }, {
+    onFrame: (image, width, height, turn) => {
+      if (tab.device !== device) return;
+      const bytes = (tab.picture = packBrowserFrame({ tab: tab.id, width, height, turn, image }));
+      for (const p of tab.owner.panels) if (p.shown === tab) p.picture(bytes);
+    },
+    onState: () => changed(tab.owner),
+    onGone: () => tab.device === device && loseScreen(tab, { kind: "device", text: "It was closed, or it crashed." }),
+  }).then((screen) => {
+    if (tab.device !== device || !tab.owner.tabs.includes(tab)) {
+      closeScreen(screen);
+      throw new Error("the tab was closed, or has another device");
+    }
+    device.pointer = new PartPointer(screen, `${titleOfDevice(device)}, ${device.os}`);
+    return (device.screen = screen);
+  }).catch((e: Error) => {
+    if (tab.device === device) loseScreen(tab, e instanceof ToolMissing ? { kind: "tool", tool: e.tool } : { kind: "device", text: e.message });
+    throw e;
+  }).finally(() => {
+    device.opening = null;
+    changed(tab.owner);
+  });
+  changed(tab.owner);
+  return device.opening;
+}
+
+const inTab = (device: ChosenDevice): TabDevice => ({ ...chosenDevice(device), screen: null, pointer: null, opening: null });
+
+function setDevice(tab: Tab, found: ChosenDevice): void {
+  if (tab.device?.id === found.id && tab.device.fresh === found.fresh && !tab.problem) return;
+  putToSleep(tab);
+  tab.device = inTab(found);
+  tab.title = titleOfDevice(found);
+  tab.problem = null;
+  save(tab.owner);
+  changed(tab.owner);
+  for (const p of tab.owner.panels) if (p.shown === tab) p.again();
 }
 
 function joinContext(tab: Tab, context: Context | null): void {
@@ -221,7 +294,7 @@ const hooksOf = (tab: Tab): PageHooks => ({
       tab.testSize = { width, height };
       changed(tab.owner);
     }
-    const bytes = (tab.picture = packBrowserFrame({ tab: tab.id, width, height, image }));
+    const bytes = (tab.picture = packBrowserFrame({ tab: tab.id, width, height, turn: 0, image }));
     for (const p of tab.owner.panels) if (p.shown === tab) {
       p.picture(bytes);
       p.pins();
@@ -239,7 +312,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
       const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, comments: [] };
-      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, testSize: null }));
+      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, testSize: null, device: t.device && inTab(t.device) }));
       loaded.add(o);
       return o;
     });
@@ -250,7 +323,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
 }
 
 function addTab(owner: Owner, url: string, profile: string, after?: Tab): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false, testSize: null };
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false, testSize: null, device: null };
   owner.tabs.splice(after ? owner.tabs.indexOf(after) + 1 : owner.tabs.length, 0, tab);
   save(owner);
   changed(owner);
@@ -273,24 +346,25 @@ function save(owner: Owner): void {
   owner.saving ??= setTimeout(() => {
     owner.saving = null;
     // Incognito leaves nothing on the disk.
-    const tabs = owner.tabs.filter((t) => t.profile !== INCOGNITO && t.profile !== TEST_PROFILE).map(({ id, url, title, profile }) => ({ id, url, title, profile }));
+    const tabs = owner.tabs.filter((t) => t.profile !== INCOGNITO && t.profile !== TEST_PROFILE).map(({ id, url, title, profile, device }) => ({ id, url, title, profile, device: device && chosenDevice(device) }));
     op("browser.saveTabs", [owner.owner, tabs]).catch((e: Error) => console.warn(`[agetor:browser] tabs were not saved: ${e.message}`));
   }, SAVE_MS);
 }
 
-const shape = ({ id, url, title, profile, page, waking, problem, agents, testSize }: Tab): BrowserTab => ({
+const shape = ({ id, url, title, profile, page, waking, problem, agents, testSize, device }: Tab): BrowserTab => ({
   id, url, title, profile, agents,
   recording: page?.recorder != null,
-  size: testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
-  loading: page ? page.state.loading : waking !== null && problem === null,
+  size: device ? device.screen?.size ?? null : testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
+  loading: page ? page.state.loading : (waking !== null || device?.opening != null || device?.screen?.ready === false) && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
   canGoForward: page?.state.canGoForward ?? false,
   problem: page ? page.state.problem : problem,
+  device: device && { ...chosenDevice(device), power: device.screen ? (device.screen.ready ? "on" : "starting") : device.opening ? "starting" : "off", landscape: device.screen?.landscape ?? false },
 });
 
 /** The same address with other accounts. */
 function setProfile(tab: Tab, profile: string): void {
-  if (tab.profile === profile || tab.profile === TEST_PROFILE) return;
+  if (tab.profile === profile || tab.profile === TEST_PROFILE || tab.device) return;
   putToSleep(tab);
   leaveContext(tab);
   tab.profile = profile;
@@ -343,10 +417,10 @@ export class Panel {
     this.downloads();
   }
 
-  setProfiles(profiles: BrowserProfile[], standard: string): void {
+  setProfiles(profiles: BrowserProfile[], { profile: standard, devices }: BrowserStandard): void {
     this.#profiles = profiles;
     this.#standard = standard;
-    this.line.send({ t: "profiles", profiles, standard });
+    this.line.send({ t: "profiles", profiles, standard, devices });
   }
 
   downloads(): void {
@@ -424,6 +498,7 @@ export class Panel {
       if (!onScreen(before)) {
         before.picture = null;
         void before.page?.show(null).catch(() => {});
+        before.device?.screen?.show(null);
       }
     }
     if (!tab) return;
@@ -431,7 +506,11 @@ export class Panel {
     this.pins();
     if (tab.picture) this.picture(tab.picture);
     const view = this.#view;
-    if (view) wake(tab).then((page) => (this.shown === tab ? page.show(view) : undefined)).catch(() => {});
+    if (view && tab.device) {
+      // One that failed waits for "Try again": a start takes long.
+      if (tab.problem) return this.refresh();
+      wakeDevice(tab, tab.device).then((screen) => this.shown === tab && screen.show(view)).catch(() => {});
+    } else if (view) wake(tab).then((page) => (this.shown === tab ? page.show(view) : undefined)).catch(() => {});
     this.refresh();
   }
 
@@ -441,7 +520,9 @@ export class Panel {
     const about = "tab" in m && m.tab !== null ? find(m.tab) : this.shown;
     // The page is the test's.
     if (about?.profile === TEST_PROFILE && !WHILE_TESTED.has(m.t)) return;
+    if (about?.device && this.#toDevice(m, about, about.device)) return;
     const page = this.shown?.page;
+    const pointer = page ?? this.shown?.device?.pointer;
     switch (m.t) {
       case "show": {
         this.#view = { width: m.width, height: m.height, scale: m.scale };
@@ -459,7 +540,7 @@ export class Panel {
         const url = m.url && browserUrl(m.url);
         const profile = this.#profile(m.profile);
         if (url === null || profile === null) return;
-        if (this.#owner.tabs.length >= BROWSER_LIMITS.tabs) return this.line.send({ t: "notice", text: `There can be ${BROWSER_LIMITS.tabs} tabs here. Close one first.`, url: null });
+        if (this.#isFull()) return;
         return this.bring(addTab(this.#owner, url, profile));
       }
       case "profile": {
@@ -467,6 +548,14 @@ export class Panel {
         const profile = this.#profile(m.profile);
         return tab && profile ? setProfile(tab, profile) : undefined;
       }
+      case "devices":
+        return done(this.#devices());
+      case "deviceLimit": {
+        const limit = parseDeviceLimit(m.limit);
+        return done((limit === null ? preferences.delete(DEVICE_LIMIT_PREF) : preferences.set(DEVICE_LIMIT_PREF, String(limit))).then(() => this.#devices()));
+      }
+      case "device":
+        return done(this.#device(m));
       case "download":
         return void download();
       case "close": {
@@ -495,18 +584,83 @@ export class Panel {
         this.#pointAt = m;
         return void this.#point();
       case "step":
-        return done(page?.step(m.to).then((at) => this.line.send({ t: "pointed", at })));
+        return done(pointer?.step(m.to).then((at) => this.line.send({ t: "pointed", at })));
       case "pick":
         this.#pointAt = null;
-        return void (page?.pick(m.on) ?? Promise.resolve(null)).catch(() => null).then((picked) => this.line.send({ t: "picked", picked }));
+        return void (pointer?.pick(m.on) ?? Promise.resolve(null)).catch(() => null).then((picked) => this.line.send({ t: "picked", picked }));
       case "unpin": {
         const { owner } = this.#owner;
         return done(owner.kind === "task" ? op("browser.unpinComment", [owner.id, m.id]).then(() => commentsChanged(owner.id)) : undefined);
       }
+      case "press": case "getTool": case "set":
+        return;
       default:
         if (this.shown) this.shown.usedAt = Date.now();
         return done(page?.input(m));
     }
+  }
+
+  /** What the user does in a tab with a device. False for what is about the tab and not about what is in it. */
+  #toDevice(m: BrowserClientMessage, tab: Tab, device: TabDevice): boolean {
+    const { screen } = device;
+    const done = (work: Promise<unknown> | undefined) => void work?.catch(() => {});
+    switch (m.t) {
+      case "show": case "drawn": case "open": case "close": case "download": case "devices": case "device": case "deviceLimit": case "point": case "step": case "pick":
+        return false;
+      case "history":
+        if (m.to === "reload" && !screen) this.#again(tab).catch(() => {});
+        return true;
+      case "mouse": case "wheel": case "key": case "text":
+        tab.usedAt = Date.now();
+        device.pointer?.forget();
+        screen?.input(m);
+        return true;
+      case "press":
+        device.pointer?.forget();
+        done(screen?.press(m.button));
+        return true;
+      case "set":
+        void this.#set(tab, device, parseDeviceSettings(m.change));
+        return true;
+      case "getTool":
+        if (tab.problem?.kind === "tool") void getTool(tab.problem.tool);
+        return true;
+      case "copy":
+        done(screen?.copy(m.cut).then((text) => text && this.line.send({ t: "copied", text })));
+        return true;
+      default:
+        return true;
+    }
+  }
+
+  async #devices(): Promise<void> {
+    const [found, limit] = await Promise.all([findDevices(), preferences.get(DEVICE_LIMIT_PREF)]);
+    this.line.send({ t: "devices", found, use: { running: devicesInUse(), limit: parseDeviceLimit(limit) } });
+  }
+
+  async #set(tab: Tab, device: TabDevice, change: Partial<DeviceSettings>): Promise<void> {
+    const notice = (text: string) => this.line.send({ t: "notice", text, url: null });
+    const settings = await settingsOf({ device, user: tab.id }, change).catch((e: Error) => notice(`${device.name} did not take that: ${e.message}`));
+    if (settings && this.shown === tab) this.line.send({ t: "settings", settings });
+  }
+
+  async #device({ tab: tabId, device, fresh }: Extract<BrowserClientMessage, { t: "device" }>): Promise<void> {
+    const id = parseDeviceId(device);
+    const there = id && (await findDevice(id));
+    const found = there && chosenDevice(fresh === true ? { ...there, fresh } : there);
+    if (!found) return this.line.send({ t: "notice", text: "This device is not on this computer any more.", url: null });
+    const tab = this.#owner.tabs.find((t) => t.id === tabId);
+    if (tab) return tab.device ? setDevice(tab, found) : undefined;
+    if (this.#isFull()) return;
+    const made = addTab(this.#owner, "", DEVICE_PROFILE);
+    setDevice(made, found);
+    this.bring(made);
+  }
+
+  #isFull(): boolean {
+    if (this.#owner.tabs.length < BROWSER_LIMITS.tabs) return false;
+    this.line.send({ t: "notice", text: `There can be ${BROWSER_LIMITS.tabs} tabs here. Close one first.`, url: null });
+    return true;
   }
 
   /** One question at a time, and then only about where the mouse is by then. */
@@ -516,7 +670,7 @@ export class Panel {
     while (this.#pointAt) {
       const { x, y } = this.#pointAt;
       this.#pointAt = null;
-      const at = await this.shown?.page?.point(x, y).catch(() => null);
+      const at = await (this.shown?.page ?? this.shown?.device?.pointer)?.point(x, y).catch(() => null);
       this.line.send({ t: "pointed", at: at ?? null });
     }
     this.#pointing = false;
@@ -637,6 +791,18 @@ async function download(): Promise<void> {
   for (const o of loaded) for (const p of o.panels) if (p.shown?.problem?.kind === "no-browser") p.again();
 }
 
+/** The user pressed Download for a program a device needs. */
+async function getTool(tool: DeviceTool): Promise<void> {
+  const panels = () => [...loaded].flatMap((o) => [...o.panels]);
+  const got = await downloadTool(tool, () => panels().forEach((p) => p.line.send({ t: "tool", download: toolDownload() })));
+  if (!got) return;
+  for (const p of panels()) {
+    if (p.shown?.problem?.kind !== "tool") continue;
+    p.shown.problem = null;
+    p.again();
+  }
+}
+
 export async function openPanel(owner: BrowserOwner, line: PanelLine): Promise<Panel> {
   const [o, profiles, standard, comments] = await Promise.all([ownerOf(owner), saved.profiles(), saved.standardOf(owner), owner.kind === "task" ? shownComments(owner.id) : []]);
   o.comments = comments;
@@ -658,7 +824,7 @@ export function commentsChanged(taskId: string): void {
 /** After a profile, or the default of a project, was changed. */
 export async function profilesChanged(): Promise<void> {
   const profiles = await saved.profiles();
-  for (const tab of allTabs()) if (tab.profile !== INCOGNITO && tab.profile !== TEST_PROFILE && !profiles.some((p) => p.id === tab.profile)) setProfile(tab, MAIN_PROFILE);
+  for (const tab of allTabs()) if (![INCOGNITO, TEST_PROFILE, DEVICE_PROFILE].includes(tab.profile) && !profiles.some((p) => p.id === tab.profile)) setProfile(tab, MAIN_PROFILE);
   await Promise.all([...loaded].filter((o) => o.panels.size > 0).map(async (o) => {
     const standard = await saved.standardOf(o.owner);
     for (const p of o.panels) p.setProfiles(profiles, standard);

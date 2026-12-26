@@ -39,7 +39,7 @@ It doesn't update itself. After 45 days a bar above the page offers a new one. T
 
 An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for the tasks without a project). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
 
-A tab is an address with or without a live page. It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
+A tab is an address with or without a live page, or [a phone or tablet](devices.md). It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
 
 Archiving a task closes its pages and keeps its tabs. Deleting the task or project takes both. Both happen before the worktree goes (`closeBrowserOf`, beside `killTerminalsForTask`).
 
@@ -74,7 +74,7 @@ On a Mac the system turns keys like Cmd+Left into editing commands, and there is
 
 ## Comments
 
-The user points at a part of the page and writes to the agent about it. The Comment button in the toolbar lays `PageComment` over the page, which gets nothing but the wheel from then on. A click picks the element under the pointer, a box drawn with the mouse picks an area, and the bubble can also be dragged from the button and dropped. The arrow keys go to what is around (up), inside (down) or beside it, also after it was picked, as long as nothing is written. Escape goes back one step and then leaves.
+The user points at a part of the page and writes to the agent about it. The same on the screen of a phone or tablet is in [devices.md](devices.md#comments). The Comment button in the toolbar lays `PageComment` over the page, which gets nothing but the wheel from then on. A click picks the element under the pointer, a box drawn with the mouse picks an area, and the bubble can also be dragged from the button and dropped. The arrow keys go to what is around (up), inside (down) or beside it, also after it was picked, as long as nothing is written. Escape goes back one step and then leaves.
 
 - **Finding it** (`pointer.ts`) runs in the world beside the page, put there when the user first points (`LivePage.point`, `step`, `pick`). It looks into open shadow roots and into frames of the same site. A frame of another site is one element. While the mouse moves, one question is asked at a time and only the newest position after it.
 - **What is told** (`PageSpot`): the address and title, the page's size, what it is in a few words, its text, its place in the page, some attributes, its box and styles, and for an area what shows in it. For an app in development mode also the components that drew it, from what React, Vue and Svelte leave on an element. Only for that the page's own world is read (`COMPONENTS_OF`), and what comes back is taken as text.
@@ -169,11 +169,11 @@ The page of the test is a tab of the task's browser (`openTestTab`, profile `TES
 
 **An agent** runs them with `browser_test`, or a step of a pipeline does, which has the results of the task it works for. It gets the failures with the paths of the pictures and videos, and its conversation a card with them (`BrowserShots.tests`). The call answers after a while even if the run isn't over, and the next call waits on. An agent can't run tests while the user does, and is told when the user stopped them.
 
-What stays outside: an app that is a file on disk (`app.url`) opens in the Chrome like any page, tests of a serial group share the video of the page they share, and phone apps come with the simulators.
+What stays outside: an app that is a file on disk (`app.url`) opens in the Chrome like any page, tests of a serial group share the video of the page they share, and [phone apps](devices.md) are not tested here yet.
 
 ## The line
 
-One WebSocket per panel, never an event stream (WKWebView's connection budget). The app asks `POST /browser/ticket` (desktop-only) and opens `/browser/ws?ticket=…`, under the rules of a terminal's ([security.md](security.md)). Text messages are `BrowserClientMessage` and `BrowserServerMessage`; a binary message is one picture (`packBrowserFrame`: the tab, the page's size, a JPEG).
+One WebSocket per panel, never an event stream (WKWebView's connection budget). The app asks `POST /browser/ticket` (desktop-only) and opens `/browser/ws?ticket=…`, under the rules of a terminal's ([security.md](security.md)). Text messages are `BrowserClientMessage` and `BrowserServerMessage`; a binary message is one picture (`packBrowserFrame`: the tab, the page's size, and a JPEG, or a PNG of a device).
 
 Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`).
 
@@ -183,7 +183,7 @@ When the line drops, the app sets it up again with growing pauses. The tabs live
 
 `BrowserPanel` is mounted under a key of its owner. For a task it stands left of the task panel over all the room there is, below the app bar, and the task panel makes room down to `BROWSER_MIN_WIDTH`. For a project it stands right of the conversation, which is resizable (`agetor:projectChatWidth`). The globe button in either header opens and closes it. Which are open is kept in memory (`lib/browser.ts`); the tabs are in the database.
 
-A new tab is an empty address field. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`).
+A new tab is an empty address field, with the [phones and tablets](devices.md) of this computer below it. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`).
 
 The picture is a canvas in the page's own pixels, and a field nobody sees (`PageView`) takes the keyboard, because input methods and the clipboard need one. The rules about keys are pure functions in `lib/browser-input.ts`:
 

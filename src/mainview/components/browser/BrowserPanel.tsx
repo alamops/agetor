@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,11 +16,13 @@ import {
   addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel, TEST_PROFILE,
   unpackBrowserFrame,
 } from "../../../shared/browser.ts";
-import { BrowserOffer, OldBrowser } from "./BrowserOffer";
+import { type DefaultDevices, type DeviceId, type DeviceSettings, type DevicesFound, type DevicesInUse, platformOf, type ToolDownload } from "../../../shared/device.ts";
+import { BrowserOffer, OldBrowser, ToolOffer } from "./BrowserOffer";
+import { DeviceBar, DeviceList } from "./Devices";
 import { nextOption, PageChoice, PageDialog } from "./PageAsk";
 import { CommentButton, type CommentHandle, PageComment } from "./PageComment";
 import { PagePins } from "./PagePins";
-import { fitPage, fitStyle, type PageHandle, type PageSize, PageView } from "./PageView";
+import { fitDevice, fitPage, fitStyle, type PageHandle, type PageSize, PageView } from "./PageView";
 import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
 import { ProfilesDialog } from "./ProfilesDialog";
 
@@ -33,7 +35,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** In a panel narrower than this, the address needs the room more than the name of the profile. */
+/** In a panel narrower than this, the address needs the room more than the name of the profile, and the buttons of a device more than its system. */
 const NAMED_FROM = 420;
 const COMMAND = isMacPlatform() ? "⌘" : "Ctrl+";
 const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message : String(e));
@@ -51,6 +53,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const line = useRef<BrowserLine | null>(null);
   const page = useRef<PageHandle | null>(null);
   const address = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLButtonElement>(null);
   const [ready, setReady] = useState(false);
   /** Null until the core has said which there are. */
   const [tabs, setTabs] = useState<BrowserTab[] | null>(null);
@@ -63,7 +66,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const [drawn, setDrawn] = useState<string | null>(null);
   const [typed, setTyped] = useState<string | null>(null);
   const [inAddress, setInAddress] = useState(false);
-  const [{ profiles, standard }, setProfiles] = useState<{ profiles: BrowserProfile[]; standard: string }>({ profiles: [], standard: MAIN_PROFILE });
+  const [{ profiles, standard, devices: ownDevices }, setProfiles] = useState<{ profiles: BrowserProfile[]; standard: string; devices: DefaultDevices }>({ profiles: [], standard: MAIN_PROFILE, devices: {} });
   /** What the new tab is to have in place of the default. */
   const [picked, setPicked] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"list" | "new" | null>(null);
@@ -73,6 +76,11 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const comment = useRef<CommentHandle | null>(null);
   /** What agents pinned on the shown page. */
   const [pins, setPins] = useState<BrowserPin[]>([]);
+  /** The phones and tablets there are, once the core has said it. */
+  const [tool, setTool] = useState<ToolDownload>({ progress: null, failed: null });
+  const [devices, setDevices] = useState<{ found: DevicesFound[]; use: DevicesInUse } | null>(null);
+  /** How the shown device is set. */
+  const [settings, setSettings] = useState<DeviceSettings | null>(null);
 
   const send = useCallback((m: BrowserClientMessage) => line.current?.send(m), []);
   const show = useCallback((id: string | null) => {
@@ -82,8 +90,10 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
     setPicked(null);
     setCursor("default");
     setCommenting(false);
+    setSettings(null);
   }, [key]);
   const tab = tabs?.find((t) => t.id === shown) ?? null;
+  const device = tab?.device ?? null;
   const next = picked === INCOGNITO || profiles.some((p) => p.id === picked) ? picked! : standard;
 
   const onMessage = useRef<(m: BrowserServerMessage) => void>(() => {});
@@ -101,6 +111,12 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         return setProfiles(m);
       case "download":
         return setDownload(m.download);
+      case "tool":
+        return setTool(m.download);
+      case "devices":
+        return setDevices(m);
+      case "settings":
+        return setSettings(m.settings);
       case "cursor":
         return setCursor(m.cursor);
       case "copied":
@@ -162,6 +178,10 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   useEffect(() => {
     if (empty && active) address.current?.focus();
   }, [empty, active]);
+  // Its page lists them, as they are now.
+  useEffect(() => {
+    if (empty && active && ready) send({ t: "devices" });
+  }, [empty, active, ready, send]);
 
   // Before the next key, which would otherwise be selected with the rest.
   useLayoutEffect(() => {
@@ -178,6 +198,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
     setTyped(null);
     page.current?.focus();
   };
+  const openDevice = (to: string | null, device: DeviceId, fresh: boolean) => send({ t: "device", tab: to, device, fresh });
   const pickProfile = (id: string) => {
     if (!tab) {
       setPicked(id);
@@ -200,16 +221,28 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
 
   const problem = tab?.problem ? problemText(tab.problem, tab.url) : null;
   const site = tab && URL.canParse(tab.url) ? new URL(tab.url).host : "This page";
-  const waiting = tab !== null && tab.url !== "" && !problem && drawn !== tab.id;
+  const waiting = tab !== null && (device !== null || tab.url !== "") && !problem && drawn !== tab.id;
   /** A test has the page: the user only watches. */
   const tested = tab?.profile === TEST_PROFILE;
-  const fit = tab?.size && size ? fitPage(tab.size, size) : null;
-  const uncommentable = tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
+  const fit = tab?.size && size ? (device ? fitDevice : fitPage)(tab.size, size) : null;
+  const uncommentable = tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size && !device ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : device && device.power !== "on" ? "It is still starting" : ask ? "Answer the page first" : null);
   const comments = commenting && uncommentable === null && size !== null;
   const stopCommenting = () => {
     setCommenting(false);
     page.current?.focus();
   };
+  const commentButton = (
+    <CommentButton
+      page={device ? "screen" : "page"}
+      on={comments}
+      blocked={uncommentable}
+      onToggle={() => (comments ? stopCommenting() : setCommenting(true))}
+      onDrag={(e, end) => {
+        setCommenting(true);
+        comment.current?.drag(e, end);
+      }}
+    />
+  );
 
   return (
     <section aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
@@ -238,81 +271,95 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         </Tooltip>
       </div>
       <div className="relative flex shrink-0 items-center gap-1 border-b border-border/60 px-1.5 py-1.5">
-        <Tooltip label="Back">
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Back" blocked={!tab?.canGoBack} onClick={() => move("back")}><ArrowLeft className="size-4" /></Button>
-        </Tooltip>
-        <Tooltip label="Forward">
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Forward" blocked={!tab?.canGoForward} onClick={() => move("forward")}><ArrowRight className="size-4" /></Button>
-        </Tooltip>
-        <Tooltip label={tab?.loading ? "Stop loading" : `Reload (${COMMAND}R)`}>
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={tab?.loading ? "Stop loading" : "Reload"} blocked={!tab?.url || tested} onClick={() => move(tab?.loading ? "stop" : "reload")}>
-            {tab?.loading ? <X className="size-4" /> : <RotateCw className="size-3.5" />}
-          </Button>
-        </Tooltip>
-        <Input
-          ref={address}
-          aria-label="Address"
-          data-testid="browser-address"
-          className="mx-1 h-7 min-w-0 flex-1 px-2 text-xs"
-          placeholder="Type an address or search"
-          autoCapitalize="off"
-          autoCorrect="off"
-          spellCheck={false}
-          readOnly={tested}
-          value={typed ?? (tab ? shownAddress(tab.url) : "")}
-          onChange={(e) => setTyped(e.target.value)}
-          onFocus={() => {
-            // The whole address, so that it can be copied and pasted elsewhere.
-            if (tab && typed === null) setTyped(tab.url);
-            setInAddress(true);
-          }}
-          onBlur={() => {
-            setInAddress(false);
-            if (tab && typed === tab.url) setTyped(null);
-          }}
-          onMouseDown={(e) => {
-            // The first click takes all of it. The next one puts the caret.
-            if (inAddress) return;
-            e.preventDefault();
-            e.currentTarget.focus();
-          }}
-          onKeyDown={(e) => {
-            if (isImeKey(e)) return;
-            if (e.key === "Enter") go(e.currentTarget.value);
-            else if (e.key === "Escape" && tab) {
-              setTyped(null);
+        {device ? (
+          <DeviceBar
+            device={device}
+            wide={size !== null && size.width >= NAMED_FROM}
+            found={devices?.found ?? null}
+            standard={ownDevices}
+            onStandard={crewId === null ? null : (id) => void updateCrew(crewId, { devices: { [platformOf(id)]: id } }).catch(failed)}
+            onLook={() => send({ t: "devices" })}
+            onPick={(id, fresh) => openDevice(tab!.id, id, fresh)}
+            settings={settings}
+            onSet={(change) => send({ t: "set", change })}
+            onPress={(button) => {
+              send({ t: "press", button });
               page.current?.focus();
-            } else return;
-            e.preventDefault();
-          }}
-        />
-        {profiles.length > 0 && !tested && (
-          <ProfileButton
-            profiles={profiles}
-            current={tab?.profile ?? next}
-            standard={standard}
-            named={size !== null && size.width >= NAMED_FROM}
-            onPick={pickProfile}
-            onStandard={crewId === null ? null : (id) => void updateCrew(crewId, { browserProfile: id === MAIN_PROFILE ? null : id }).catch(failed)}
-            onNew={() => setDialog("new")}
-            onManage={() => setDialog("list")}
+            }}
+            picker={picker}
+            comment={commentButton}
           />
+        ) : (
+          <>
+            <Tooltip label="Back">
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Back" blocked={!tab?.canGoBack} onClick={() => move("back")}><ArrowLeft className="size-4" /></Button>
+            </Tooltip>
+            <Tooltip label="Forward">
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Forward" blocked={!tab?.canGoForward} onClick={() => move("forward")}><ArrowRight className="size-4" /></Button>
+            </Tooltip>
+            <Tooltip label={tab?.loading ? "Stop loading" : `Reload (${COMMAND}R)`}>
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={tab?.loading ? "Stop loading" : "Reload"} blocked={!tab?.url || tested} onClick={() => move(tab?.loading ? "stop" : "reload")}>
+                {tab?.loading ? <X className="size-4" /> : <RotateCw className="size-3.5" />}
+              </Button>
+            </Tooltip>
+            <Input
+              ref={address}
+              aria-label="Address"
+              data-testid="browser-address"
+              className="mx-1 h-7 min-w-0 flex-1 px-2 text-xs"
+              placeholder="Type an address or search"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              readOnly={tested}
+              value={typed ?? (tab ? shownAddress(tab.url) : "")}
+              onChange={(e) => setTyped(e.target.value)}
+              onFocus={() => {
+                // The whole address, so that it can be copied and pasted elsewhere.
+                if (tab && typed === null) setTyped(tab.url);
+                setInAddress(true);
+              }}
+              onBlur={() => {
+                setInAddress(false);
+                if (tab && typed === tab.url) setTyped(null);
+              }}
+              onMouseDown={(e) => {
+                // The first click takes all of it. The next one puts the caret.
+                if (inAddress) return;
+                e.preventDefault();
+                e.currentTarget.focus();
+              }}
+              onKeyDown={(e) => {
+                if (isImeKey(e)) return;
+                if (e.key === "Enter") go(e.currentTarget.value);
+                else if (e.key === "Escape" && tab) {
+                  setTyped(null);
+                  page.current?.focus();
+                } else return;
+                e.preventDefault();
+              }}
+            />
+            {profiles.length > 0 && !tested && (
+              <ProfileButton
+                profiles={profiles}
+                current={tab?.profile ?? next}
+                standard={standard}
+                named={size !== null && size.width >= NAMED_FROM}
+                onPick={pickProfile}
+                onStandard={crewId === null ? null : (id) => void updateCrew(crewId, { browserProfile: id === MAIN_PROFILE ? null : id }).catch(failed)}
+                onNew={() => setDialog("new")}
+                onManage={() => setDialog("list")}
+              />
+            )}
+            {commentButton}
+            <Tooltip align="end" label="Open in your browser">
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
+                <ExternalLink className="size-3.5" />
+              </Button>
+            </Tooltip>
+            {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
+          </>
         )}
-        <CommentButton
-          on={comments}
-          blocked={uncommentable}
-          onToggle={() => (comments ? stopCommenting() : setCommenting(true))}
-          onDrag={(e, end) => {
-            setCommenting(true);
-            comment.current?.drag(e, end);
-          }}
-        />
-        <Tooltip align="end" label="Open in your browser">
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
-            <ExternalLink className="size-3.5" />
-          </Button>
-        </Tooltip>
-        {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
       </div>
       {download?.offer === "old" && <OldBrowser download={download} onDownload={() => send({ t: "download" })} />}
       {tested && (
@@ -321,7 +368,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           <span className="min-w-0 truncate">A test runs here{tab.size && `, at ${tab.size.width} × ${tab.size.height}`}. You can watch it.</span>
         </div>
       )}
-      {tab?.size && !tested && !problem && (
+      {tab?.size && !tested && !device && !problem && (
         <div data-testid="browser-size" className="flex h-7 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-2.5 text-2xs text-muted-foreground">
           <Bot className="size-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">An agent keeps this page at {tab.size.width} × {tab.size.height}</span>
@@ -338,12 +385,17 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           send={send}
           onSize={setSize}
           onKeyFirst={onKeyFirst}
-          onShortcut={(s) => (s === "address" ? address.current?.focus() : move(s))}
+          onShortcut={(s) => {
+            if (device) return s === "address" ? picker.current?.focus() : s === "back" ? send({ t: "press", button: "back" }) : undefined;
+            if (s === "address") address.current?.focus();
+            else move(s);
+          }}
+          round={device !== null}
         />
         {!comments && !waiting && !problem && pins.length > 0 && size && (
           <PagePins pins={pins} page={tab?.size ?? size} fit={fit} onRemove={(id) => send({ t: "unpin", id })} />
         )}
-        {comments && <PageComment handle={comment} target={target!} size={size} send={send} onLeave={stopCommenting} />}
+        {comments && <PageComment key={device?.landscape ? "on its side" : "upright"} handle={comment} target={target!} size={(device && tab!.size) || size} fit={device && fit} still={device && (() => page.current!.still())} send={send} onLeave={stopCommenting} />}
         {empty && (
           <Middle>
             <Globe className="size-6 text-muted-foreground" aria-hidden />
@@ -351,12 +403,15 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             <p className="max-w-xs text-xs text-muted-foreground">
               {next === INCOGNITO ? "Incognito starts signed out and forgets everything when you close the tab. Type an address above." : "Type an address above, like localhost:5173 for an app that runs on this computer."}
             </p>
+            {devices && devices.found.length > 0 && (
+              <DeviceList {...devices} standard={ownDevices} onOpen={(id, fresh) => openDevice(null, id, fresh)} onLimit={(limit) => send({ t: "deviceLimit", limit })} />
+            )}
           </Middle>
         )}
         {(tabs === null || waiting) && (
           <Middle>
             <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden />
-            <p role="status" className="text-xs text-muted-foreground">{tabs === null || !ready ? "Opening the browser…" : "Loading…"}</p>
+            <p role="status" className="text-xs text-muted-foreground">{tabs === null || !ready ? "Opening the browser…" : device ? `Starting ${device.name}. This can take a minute or two.` : "Loading…"}</p>
           </Middle>
         )}
         {tab?.problem?.kind === "no-browser" && download?.offer === "missing" && (
@@ -364,7 +419,12 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             <BrowserOffer download={download} onDownload={() => send({ t: "download" })} onAgain={() => move("reload")} />
           </Middle>
         )}
-        {tab && problem && !(tab.problem?.kind === "no-browser" && download?.offer === "missing") && (
+        {tab?.problem?.kind === "tool" && (
+          <Middle testId="browser-problem">
+            <ToolOffer tool={tab.problem.tool} download={tool} onDownload={() => send({ t: "getTool" })} />
+          </Middle>
+        )}
+        {tab && problem && tab.problem?.kind !== "tool" && !(tab.problem?.kind === "no-browser" && download?.offer === "missing") && (
           <Middle testId="browser-problem">
             <p className="text-sm font-medium">{problem.title}</p>
             <p className="max-w-sm break-words text-xs text-muted-foreground">{problem.text}</p>
@@ -424,8 +484,8 @@ function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: Brow
       className={cn("group flex h-7 w-40 min-w-16 shrink items-center rounded-md border text-xs", on ? "border-border bg-background" : "border-transparent text-muted-foreground hover:bg-accent")}
       onAuxClick={(e) => e.button === 1 && onClose()}
     >
-      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\n${tested ? "A test runs here" : `Profile: ${profileName(profiles, tab.profile)}`}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
-        {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : tested ? <FlaskConical className="size-3.5 shrink-0" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
+      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={tab.device ? `${label}\n${tab.device.os}` : `${label}\n${tab.url}\n${tested ? "A test runs here" : `Profile: ${profileName(profiles, tab.profile)}`}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : tab.device ? <Smartphone className="size-3.5 shrink-0" aria-hidden /> : tested ? <FlaskConical className="size-3.5 shrink-0" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
         <span className="truncate">{label}</span>
         {tab.recording && <span role="img" aria-label="An agent makes a video of it" title="An agent makes a video of it" className="size-2 shrink-0 animate-pulse rounded-full bg-danger" />}
         {tab.agents && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Opened by an agent" />}

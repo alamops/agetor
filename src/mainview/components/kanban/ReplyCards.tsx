@@ -16,7 +16,7 @@ export function ReplyCards({ replies, disabled, onRemove }: { replies: readonly 
         <li key={r.id} data-testid="reply-card" className="relative min-w-0 max-w-full rounded-lg border border-border bg-muted/50 px-3 py-2">
           <p className="line-clamp-2 whitespace-pre-wrap break-words text-sm">{r.text}</p>
           <p className="max-w-72 truncate text-2xs text-muted-foreground" title={r.quote}>
-            {r.page ? `On ${quoteCaption(r.quote)}, ${shownAddress(r.page.url)}` : `Reply to “${quoteCaption(r.quote)}”`}
+            {r.page ? `On ${quoteCaption(r.quote)}, ${r.page.device ?? shownAddress(r.page.url)}` : `Reply to “${quoteCaption(r.quote)}”`}
           </p>
           <button
             type="button"
