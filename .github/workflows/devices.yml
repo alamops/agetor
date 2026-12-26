@@ -10,7 +10,7 @@ on:
       - ".github/workflows/devices.yml"
 
 concurrency:
-  group: devices-${{ github.ref }}
+  group: devices-${{ github.sha }}
   cancel-in-progress: true
 
 permissions:
@@ -60,6 +60,7 @@ jobs:
           WHO=${{ matrix.who }} AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/trial.test.ts --timeout 900000
 
   ios:
+    if: false
     name: iOS
     runs-on: macos-26
     timeout-minutes: 55

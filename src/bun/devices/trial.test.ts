@@ -26,23 +26,29 @@ test("trial", async () => {
   if (settle) for (const end = Date.now() + 240_000; Date.now() < end && !(Number.parseFloat(await shell.run("cat /proc/loadavg")) < 3); await Bun.sleep(5000));
   await run("cat /proc/loadavg; getprop ro.build.fingerprint; settings get secure default_input_method; settings get secure show_ime_with_hard_keyboard");
   await run("logcat -c");
-  for (let i = 0; i < 4; i++) {
-    say("=========== round", i);
-    await run(`am start -W -a android.settings.${i % 2 ? "SETTINGS --activity-clear-task" : "SETTINGS"}`);
-    await run("am start -W -a android.settings.APP_SEARCH_SETTINGS");
-    if (i > 1) await Bun.sleep(8000);
+  const real = shell.run.bind(shell);
+  shell.run = async (c: string) => { const s = Date.now(); const out = await real(c).catch((e) => { say("   >", c, "FAILED", String(e)); throw e; }); if (!c.includes("uiautomator")) say(`   > ${c} (from ${((s - t0) / 1000).toFixed(2)}, ${Date.now() - s} ms)`, out.trim().slice(0, 300)); return out; };
+  const all = () => screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
+  const rounds: Record<string, () => Promise<unknown>> = {
+    "the test's": async () => { screen.input({ t: "text", text: "wall" }); all(); say("copied", JSON.stringify(await screen.copy(false))); },
+    "text alone": async () => { screen.input({ t: "text", text: "wall" }); await Bun.sleep(3000); },
+    "text, all": async () => { screen.input({ t: "text", text: "wall" }); all(); await Bun.sleep(3000); },
+    "text, copy": async () => { screen.input({ t: "text", text: "wall" }); say("copied", JSON.stringify(await screen.copy(false))); },
+    "by the shell": async () => { await shell.run("input text wall"); await shell.run("input keycombination 113 29"); await shell.run("input keyevent 278"); await Bun.sleep(300); await board(); },
+    "by the shell, slower": async () => { await shell.run("input text wall"); await Bun.sleep(1000); await shell.run("input keycombination 113 29"); await Bun.sleep(1000); await shell.run("input keyevent 278"); await Bun.sleep(300); await board(); },
+  };
+  for (const scroll of [false, true]) for (const [what, go] of Object.entries(rounds)) {
+    say("===========", what, scroll ? "after a scroll" : "");
+    await shell.run("am force-stop com.google.android.settings.intelligence");
+    await shell.run("am start -W -a android.settings.SETTINGS --activity-clear-task");
+    if (scroll) for (let i = 0; i < 60; i++) { screen.input({ t: "wheel", x: 150, y: 400, dx: 0, dy: i % 30 < 15 ? -20 : 20, modifiers: 0 }); await Bun.sleep(16); }
+    await shell.run("am start -W -a android.settings.APP_SEARCH_SETTINGS");
     await field("opened");
-    await run("input text wall");
-    await field("typed");
-    await field("typed, later");
-    if (i % 2) await run("input keycombination 113 29"); else await run("input keycombination -t 100 113 29");
-    await field("all");
-    await run("input keyevent 278");
-    await Bun.sleep(500);
-    await board();
-    await field("copied");
-    await run("dumpsys input_method | grep -E 'mServedView|mServedInputConnection|mInputShown|mCurId|mCurFocusedWindow=' | head");
-    await run("dumpsys clipboard | head -30");
+    await go();
+    await field("then");
+    all();
+    say("copied again", JSON.stringify(await screen.copy(false)));
+    await field("later");
   }
   await run("logcat -d | grep -iE 'clip|ANR|InputDispatcher|InputManager|LatinIme|keyevent|settings.intel' | tail -80 | cut -c1-260");
 }, 900_000);
