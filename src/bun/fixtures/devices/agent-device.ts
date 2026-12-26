@@ -49,12 +49,12 @@ const nodes = () => [
   { ref: "e4", kind: "button", type: "android.widget.Button", label: "Pay $54.00", depth: 1, identifier: "com.acme.shop:id/pay", rect: { x: 100, y: 200, width: 400, height: 200 } },
   { ref: "e5", kind: "text", type: "android.widget.TextView", label: shop.said, depth: 1, rect: { x: 60, y: 600, width: 600, height: 60 } },
 ];
-/** By a selector or by a name of the last answer. */
+/** By a selector or by a name of the last answer. As with the real one, an empty field is not found by its hint. */
 function find(on: string) {
   const [, ref, generation] = /^@(e\d+)(?:-s(\d+))?$/.exec(on) ?? [];
   if (ref && Number(generation ?? shop.generation) !== shop.generation) fail("COMMAND_FAILED", `Ref ${on} is of an earlier screen`, "stale_ref");
   const [, field, words] = /^(\w+)="(.*)"$/.exec(on) ?? [];
-  const got = nodes().find((n) => (ref ? n.ref === ref : field === "id" ? n.identifier === words : field === "label" || field === "text" ? n.label === words : false));
+  const got = nodes().find((n) => (ref ? n.ref === ref : field === "id" ? n.identifier === words : field === "label" || field === "text" ? n.label === words && n.value !== "" : false));
   return got ?? fail("COMMAND_FAILED", `Selector did not match: ${on}`, "selector_not_found");
 }
 const done = (): never => {

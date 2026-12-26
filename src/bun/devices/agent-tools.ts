@@ -18,7 +18,7 @@ import { type AgentDevice, agentDevices, commentsChanged } from "../browser/tabs
 import { op } from "../db-async.ts";
 import { DeviceError, type Hand, handOf, type Json, readyFor } from "./agent-device.ts";
 import { appLines, endOfLog } from "./app-log.ts";
-import { linesOf, readScreen, type ScreenRead, spotOf, targetOf } from "./agent-screen.ts";
+import { linesOf, readScreen, type ScreenRead, shownAs, spotOf, targetOf } from "./agent-screen.ts";
 import { deviceToOpen, isIn, isNamed, whenOn } from "./pick.ts";
 import type { RunningDevice } from "./running.ts";
 import type { DeviceScreen } from "./screen.ts";
@@ -381,16 +381,20 @@ async function doStep({ device, running, screen, hand }: Used, step: Step, isFir
   const on = step.on === undefined ? null : targetOf(step.on as string, read, isFirst) ?? refuse(`there is no ${String(step.on)} in what you saw last`);
   const { width, height } = screen.size;
   const placeOf = (v: unknown) => [width, height].map((side, i) => String(Math.round(((v as number[])[i]! / 100) * side * running.perPoint)));
-  const target = () => (on === null ? placeOf(step.at) : [on]);
+  let at = on;
+  const target = () => (at === null ? placeOf(step.at) : [at]);
   /** What the step before brings may not be there yet. */
   const onceThere = async (args: () => [string, ...string[]], input?: string) => {
     try {
       await hand.do(args(), { input });
     } catch (e) {
       if (on === null || on.startsWith("@") || !(e instanceof DeviceError) || !/not.?found|no.?match|did not match/i.test(`${e.code} ${e.reason} ${e.message}`)) throw e;
-      await hand.do(["wait", on, "5000"]).catch(() => {
-        throw e;
-      });
+      at = shownAs(step.on as string, read, readScreen(await hand.do(["snapshot"]))) ?? on;
+      if (at === on) {
+        await hand.do(["wait", on, "5000"]).catch(() => {
+          throw e;
+        });
+      }
       await hand.do(args(), { input });
     }
   };

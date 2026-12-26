@@ -85,7 +85,16 @@ export function targetOf(on: string, read: ScreenRead | undefined, isFirst: bool
     if (node.id && only((n) => n.id === node.id)) return `id=${quoted(node.id)}`;
     if (node.label && only((n) => n.label === node.label)) return `label=${quoted(node.label)}`;
   }
-  return `@${on}${read!.generation === null ? "" : `-s${read!.generation}`}`;
+  return refOf(node, read!);
+}
+
+const refOf = (node: ScreenNode, { generation }: ScreenRead): string => `@${node.ref}${generation === null ? "" : `-s${generation}`}`;
+
+/** The part an agent means with what it was shown, when only one is called that. agent-device doesn't look for a name everywhere it is told from: an empty field's can be only its hint. */
+export function shownAs(on: string, before: ScreenRead | undefined, now: ScreenRead): string | null {
+  const words = /^e\d+$/.test(on) ? before?.nodes.find((n) => n.ref === on)?.label : on;
+  const [node, another] = words ? now.nodes.filter((n) => isShown(n) && n.label === words) : [];
+  return node && !another ? refOf(node, now) : null;
 }
 
 /** A part of the app as the place of a comment. */

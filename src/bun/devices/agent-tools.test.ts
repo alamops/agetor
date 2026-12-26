@@ -109,6 +109,13 @@ withPhone("an agent installs an app, reads its screen, uses it and reads its log
   expect(await use("act", { steps: [{ do: "turn" }, { do: "set", dark: false, size: "normal" }] })).not.toContain("on its side");
 }, 60_000);
 
+withPhone("an empty field is found by its hint, as the agent was shown it", async () => {
+  await use("open", { app: "com.acme.shop" });
+  const [typed, steps] = await since(() => use("act", { steps: [{ do: "type", on: "Name", text: "" }, { do: "type", on: "Name", text: "Ben" }] }));
+  expect(typed).toContain("1. type Name: done\n2. type Name: done");
+  expect(steps).toContainEqual(expect.stringMatching(/^fill @e3-s\d+ --text-stdin$/));
+}, 60_000);
+
 withPhone("what can't be done is said, and what comes after it is not begun", async () => {
   const failed = await use("act", { steps: [{ do: "tap", on: "Refund" }, { do: "tap", on: "Pay $54.00" }] });
   expect(failed).toMatch(/^ERROR 1\. tap Refund: failed, Selector did not match[^\n]*\.\nSteps 2 to 2 were not done/);

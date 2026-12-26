@@ -31,7 +31,7 @@ const PAGE = `<!doctype html><meta name=viewport content="width=device-width"><b
 
 test.skipIf(!name)("a real one: its picture, taps upright and on its side, typing, copying, and its end", async () => {
   const { findDevices, openScreen, settingsOf, stopDevices } = await import("./devices.ts");
-  const { createSimulator, endSimulator, listSimulators, simctl } = await import("./simctl.ts");
+  const { clipboardOf, createSimulator, endSimulator, listSimulators, simctl } = await import("./simctl.ts");
   const { downloadTool, toolDownload } = await import("./tools.ts");
   const t0 = Date.now();
   const say = (...what: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)} s]`, ...what);
@@ -79,7 +79,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   const flat = (list: Part[]): Part[] => list.flatMap((p) => [p, ...flat(p.children)]);
   said = async () => {
     const { app, all } = await screen.parts();
-    return [app, ...flat(all).map((p) => `${p.kind} "${p.label}" ${Object.values(p.rect).join(",")}`)].join("\n");
+    return [app, `the clipboard: ${await clipboardOf(udid)}`, ...flat(all).map((p) => `${p.kind} "${p.label}" ${Object.values(p.rect).join(",")}`)].join("\n");
   };
   const on = async (label: RegExp, isWhat = /./) => {
     const { all } = await screen.parts().catch(() => ({ all: [] }));

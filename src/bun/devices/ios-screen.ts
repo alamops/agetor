@@ -145,6 +145,8 @@ export class IosScreen implements DeviceScreen {
     this.#turn.do(async () => {
       if (strokes) return strokes.forEach((s) => this.#stroke(s));
       await setClipboard(this.#sim.udid, typed);
+      // The app in front hears of it a moment later, and until then has nothing to paste.
+      await Bun.sleep(400);
       this.#stroke(strokeOf("v")!, true);
     });
   }
