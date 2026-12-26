@@ -37,8 +37,8 @@ const CLIPBOARDS: ((verb: "copy" | "paste", udid: string, input?: string) => Pro
 
 export async function setClipboard(udid: string, text: string): Promise<void> {
   for (const clipboard of CLIPBOARDS) {
-    // Only what can be read again is there.
-    const got = await clipboard("copy", udid, text).then(() => clipboard("paste", udid), () => null);
+    // Neither its yes nor its no is to be believed: a slow Mac says it took too long, and has done it.
+    const got = await clipboard("copy", udid, text).catch(() => {}).then(() => clipboard("paste", udid)).catch(() => null);
     if (got === text) return;
   }
   throw new SimctlError("its clipboard did not take the text");

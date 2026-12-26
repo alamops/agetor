@@ -4,7 +4,7 @@
 import { BROWSER_MODIFIER } from "../../shared/browser.ts";
 import type { DeviceButton } from "../../shared/device.ts";
 import { fromUprightGlass, onUprightGlass } from "./glass.ts";
-import { COMMAND, NAMED, SHIFT, type Stroke, strokeOf, strokesOf } from "./hid.ts";
+import { COMMAND, NAMED, OPTION, SHIFT, type Stroke, strokeOf, strokesOf } from "./hid.ts";
 import { iosParts, type Parts } from "./parts.ts";
 import { type DeviceInput, type DeviceScreen, InTurn, type ScreenHooks, type ScreenView, WheelFinger } from "./screen.ts";
 import { type Orientation, partReader, SEND, type SimServer } from "./serve-sim.ts";
@@ -122,8 +122,8 @@ export class IosScreen implements DeviceScreen {
     this.#turn.do(async () => this.#sim.server.send(SEND.touch, { type: { down: "begin", move: "move", up: "end" }[type], ...onUprightGlass(across, down, orientation), ...edge }));
   }
 
-  #stroke({ usage, shift }: Stroke, command = false): void {
-    const held = [...(command ? [COMMAND] : []), ...(shift ? [SHIFT] : [])];
+  #stroke({ usage, shift, option }: Stroke, command = false): void {
+    const held = [...(command ? [COMMAND] : []), ...(option ? [OPTION] : []), ...(shift ? [SHIFT] : [])];
     const key = (type: "down" | "up", which: number) => this.#sim.server.send(SEND.key, { type, usage: which });
     for (const which of [...held, usage]) key("down", which);
     for (const which of [usage, ...held.reverse()]) key("up", which);

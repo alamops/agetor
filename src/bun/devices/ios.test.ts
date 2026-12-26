@@ -102,9 +102,10 @@ test.skipIf(!phone)("an iPhone starts in a tab, shows its picture, takes what is
     s.key("Enter", { text: "\r" });
     s.key("a", { modifiers: 4 });
   }, 8)).toEqual(["down b", "up b", "down 28", "up 28", "down e3", "down 4", "up 4", "up e3"]);
-  expect(await since(() => s.say({ t: "text", text: "Olá" }), 5)).toEqual(["clipboard Olá", "down e3", "down 19", "up 19", "up e3"]);
+  expect(await since(() => s.say({ t: "text", text: "á" }), 6)).toEqual(["down e2", "down 8", "up 8", "up e2", "down 4", "up 4"]);
+  expect(await since(() => s.say({ t: "text", text: "Olá 日" }), 5)).toEqual(["clipboard Olá 日", "down e3", "down 19", "up 19", "up e3"]);
   s.say({ t: "copy", cut: false });
-  await until("the copied text", () => s.copied === "Olá");
+  await until("the copied text", () => s.copied === "Olá 日");
   // From the lower edge it leaves the app.
   expect(await since(() => {
     s.mouse("down", 200, 790);
@@ -204,5 +205,8 @@ test("a point of the picture is a point of the glass, however it is held", () =>
 
 test("text is typed as an American keyboard has it, and what that lacks is not", () => {
   expect(strokesOf("aZ1!0)\n")).toEqual([{ usage: 4, shift: false }, { usage: 0x1d, shift: true }, { usage: 0x1e, shift: false }, { usage: 0x1e, shift: true }, { usage: 0x27, shift: false }, { usage: 0x27, shift: true }, { usage: 0x28, shift: false }]);
-  expect(strokesOf("é")).toBeNull();
+  // Accents as on a Mac.
+  expect(strokesOf("Éç€")).toEqual([{ usage: 8, shift: false, option: true }, { usage: 8, shift: true }, { usage: 6, shift: false, option: true }, { usage: 0x1f, shift: true, option: true }]);
+  expect(strokesOf("e\u0301")).toEqual(strokesOf("é"));
+  for (const none of ["日", "é日", "ẽ", "ệ", "🙂"]) expect(strokesOf(none)).toBeNull();
 });
