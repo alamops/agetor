@@ -105,7 +105,8 @@ export function whyNot(log: string): string {
 /** It ends by itself when nobody spoke to it for this long, so that none is left behind by a core that crashed. */
 const IDLE_S = 300;
 const KEEP_MS = 60_000;
-const START_MS = 60_000;
+/** A test waits less. */
+export const patience = { startMs: 60_000 };
 
 export function emulatorArgs(avd: string, platform: NodeJS.Platform, env: Record<string, string | undefined>): string[] {
   // Hidden, it still draws with the computer's graphics card. That needs a desktop.
@@ -138,7 +139,7 @@ async function open(avd: Avd): Promise<Emulator> {
   await ending.get(name);
   const one = announced().find((a) => a.avd === name);
   if (one?.locked) throw new EmulatorError("It runs in Android Studio, which keeps it to itself. Close it there, and open it here again.");
-  const there = one && (await connect(sdk, one, null));
+  const there = one && (await connect(sdk, one, started.get(name)?.exited ?? null));
   return keep(there || (await start(sdk, avd)));
 }
 
@@ -150,21 +151,37 @@ function keep(emulator: Emulator): Emulator {
   return emulator;
 }
 
+/** Those Agetor started, by the device: one that took too long to answer may still come, and is Agetor's then. */
+const started = new Map<string, Bun.Subprocess>();
+
 async function start(sdk: AndroidSdk, { name, home }: Avd): Promise<Emulator> {
   const log = logOf(name);
   mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
-  await Bun.write(log, "", { mode: 0o600 });
-  const proc = coreSpawn([sdk.emulator, ...emulatorArgs(name, process.platform, process.env), ...(home ? ["-no-snapshot"] : [])], {
+  const late = started.get(name);
+  if (!late) await Bun.write(log, "", { mode: 0o600 });
+  const proc = late ?? coreSpawn([sdk.emulator, ...emulatorArgs(name, process.platform, process.env), ...(home ? ["-no-snapshot"] : [])], {
     stdio: ["ignore", Bun.file(log), Bun.file(log)],
     env: childEnv({ ANDROID_HOME: sdk.home, ANDROID_SDK_ROOT: sdk.home, ...(home && { ANDROID_AVD_HOME: home }) }),
   });
-  for (const until = Date.now() + START_MS; Date.now() < until; await Bun.sleep(300)) {
+  started.set(name, proc);
+  void proc.exited.then(() => started.get(name) === proc && started.delete(name));
+  for (const until = Date.now() + patience.startMs; Date.now() < until; await Bun.sleep(300)) {
     const one = announced().find((a) => a.avd === name);
     const there = one && (await connect(sdk, one, proc.exited));
     if (there) return there;
     if (proc.exitCode !== null) throw new EmulatorError(whyNot(await readLog(log)));
   }
+  void endLate(sdk, name, proc).catch(() => {});
   throw new EmulatorError(whyNot(await readLog(log)));
+}
+
+/** It was given up, and comes after all: nobody waits for it, unless somebody asked for it again. */
+async function endLate(sdk: AndroidSdk, name: string, proc: Bun.Subprocess): Promise<void> {
+  for (await Bun.sleep(1000); proc.exitCode === null && !wanted.has(name); await Bun.sleep(1000)) {
+    const one = announced().find((a) => a.avd === name);
+    const there = one && (await connect(sdk, one, proc.exited));
+    if (there) return wanted.has(name) ? there.grpc.close() : endEmulator(there);
+  }
 }
 
 async function readLog(log: string): Promise<string> {

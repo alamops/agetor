@@ -83,6 +83,7 @@ export function outlineOf(frames: AxFrame[], refOf: (backendNodeId: number) => s
     if (text === null || text !== name) for (const child of inside) visit(frame, child, below, said);
     const inner = frames.find((f) => f.holder !== null && f.holder === node.backendDOMNodeId);
     if (inner?.nodes[0]) visit(inner, inner.nodes[0], below, "");
+    else if (role === "Iframe") say(["frame", name && quoted(name), "(of another site: what is in it can only be seen in a picture)", ref()]);
   };
   for (const frame of frames) {
     const root = from === null ? frame.nodes[0] : frame.nodes.find((n) => n.backendDOMNodeId === from);

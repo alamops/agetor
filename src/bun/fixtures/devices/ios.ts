@@ -13,7 +13,7 @@ const [folder, as, ...args] = process.argv.slice(2) as [string, string, ...strin
 const note = (line: string) => appendFileSync(path.join(folder, "done.log"), `${line}\n`);
 
 interface State {
-  devices: { udid: string; name: string; runtime: string; type: string; state: string; ui: Record<string, string> }[];
+  devices: { udid: string; name: string; runtime: string; type: string; state: string; booted?: string; ui: Record<string, string> }[];
   clipboard: string;
 }
 const file = path.join(folder, "state.json");
@@ -35,7 +35,7 @@ async function xcrun([tool, verb, ...rest]: string[]): Promise<void> {
   if (tool === "devicectl") throw new Error("Unknown option 'pasteboard'");
   if (verb === "list" && rest[0] === "devices") {
     const devices: Record<string, unknown[]> = { [`${RUNTIME}watchOS-26-0`]: [{ udid: "0", name: "Test Watch", state: "Shutdown", isAvailable: true }] };
-    for (const d of read().devices) (devices[RUNTIME + d.runtime] ??= []).push({ udid: d.udid, name: d.name, state: d.state, isAvailable: true, deviceTypeIdentifier: TYPE + d.type });
+    for (const d of read().devices) (devices[RUNTIME + d.runtime] ??= []).push({ udid: d.udid, name: d.name, state: d.state, isAvailable: true, deviceTypeIdentifier: TYPE + d.type, ...(d.booted && { lastBootedAt: d.booted }) });
     return console.log(JSON.stringify({ devices }));
   }
   if (verb === "list") return console.log(JSON.stringify({ devicetypes: [] }));
@@ -55,10 +55,11 @@ async function xcrun([tool, verb, ...rest]: string[]): Promise<void> {
   const it = read().devices.find((d) => d.udid === rest[0]);
   if (!it) throw new Error(`Invalid device: ${rest[0]}`);
   if (verb === "boot" && it.name.startsWith("Broken")) throw new Error("Unable to boot device because it cannot be located on disk.");
+  if (verb === "boot" && it.state === "Booted") throw new Error("Unable to boot device in current state: Booted");
   if (verb === "io") writeFileSync(rest.at(-1)!, png(GLASS.width, GLASS.height, () => [240, 240, 235]));
   if (verb === "ui") change((s) => (s.devices.find((d) => d.udid === rest[0])!.ui[rest[1]!] = rest[2]!));
   if (verb === "delete") change((s) => (s.devices = s.devices.filter((d) => d.udid !== rest[0])));
-  if (verb === "boot" || verb === "shutdown") change((s) => (s.devices.find((d) => d.udid === rest[0])!.state = verb === "boot" ? "Booted" : "Shutdown"));
+  if (verb === "boot" || verb === "shutdown") change((s) => Object.assign(s.devices.find((d) => d.udid === rest[0])!, verb === "boot" ? { state: "Booted", booted: new Date().toISOString() } : { state: "Shutdown" }));
   if (verb === "bootstatus") await Bun.sleep(300);
 }
 

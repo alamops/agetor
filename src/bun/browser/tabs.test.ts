@@ -237,6 +237,62 @@ withChrome("a certificate that isn't trusted is passed for its own site alone", 
   }
 }, 60_000);
 
+withChrome("a site whose certificate isn't trusted is one more page to the user, over a page that still loads too", async () => {
+  const link = (to: string, more = "") => `<a href="${to}" ${more} style="position:absolute;left:20px;top:100px;width:100px;height:30px">There</a>`;
+  const held = Promise.withResolvers<void>();
+  const secure: ReturnType<typeof Bun.serve> = Bun.serve({
+    port: 0,
+    tls: CERTIFICATE,
+    fetch: async (req) => {
+      const { hostname, pathname } = new URL(req.url);
+      if (pathname === "/held") await held.promise;
+      const other = `https://localhost:${secure.port}/there`;
+      const body = { "/loading": `${link(other)}<img src="/held">`, "/popup": link("/new", 'target="_blank"') }[pathname] ?? "";
+      return new Response(`<title>${hostname}${pathname}</title>${body}`, { headers: { "content-type": "text/html", connection: "close" } });
+    },
+  });
+  try {
+    const s = await Screen.open();
+    const [a, b] = [`https://127.0.0.1:${secure.port}`, `https://localhost:${secure.port}`];
+    const refused = (url: string) => () => s.tab?.problem?.kind === "certificate" && s.tab.url === url && !s.tab.loading;
+    const shown = (title: string) => () => s.tab?.title === title && s.tab.problem === null;
+    const move = (to: "back" | "forward" | "reload") => s.say({ t: "history", tab: s.shown!, to });
+    s.say({ t: "open", url: `${b}/first` });
+    await s.until("the first site to be refused", refused(`${b}/first`));
+    s.say({ t: "go", tab: s.shown!, url: `${a}/loading` });
+    await s.until("the second one to be refused", refused(`${a}/loading`));
+    s.say({ t: "trust", tab: s.shown! });
+    await s.until("the page that loads and loads", shown("127.0.0.1/loading"));
+    await Bun.sleep(300);
+    s.click(40, 110);
+    await s.until("the link to be refused", refused(`${b}/there`));
+    expect(s.tab).toMatchObject({ canGoBack: true, canGoForward: false });
+    // The page beneath is still there.
+    move("back");
+    await s.until("the page before", () => shown("127.0.0.1/loading")() && s.tab?.url === `${a}/loading`);
+    held.resolve();
+    move("back");
+    await s.until("the one before that, refused again", refused(`${b}/first`));
+    expect(s.tab).toMatchObject({ canGoBack: false, canGoForward: true });
+    move("forward");
+    await s.until("the page again", shown("127.0.0.1/loading"));
+    expect(s.tab?.canGoBack).toBe(true);
+
+    // A tab of its own, and Chrome shows its own page about it there.
+    s.say({ t: "go", tab: s.shown!, url: `${a}/popup` });
+    await s.until("the page with the other link", () => shown("127.0.0.1/popup")() && !s.tab?.loading);
+    await Bun.sleep(300);
+    s.click(40, 110);
+    await s.until("the new tab to refuse it", () => s.tabs.length === 2 && refused(`${a}/new`)());
+    s.say({ t: "trust", tab: s.shown! });
+    await s.until("the page in the new tab", shown("127.0.0.1/new"));
+    s.panel.close();
+  } finally {
+    held.resolve();
+    await secure.stop(true);
+  }
+}, 60_000);
+
 withChrome("the picture is as sharp and as large as the panel asks", async () => {
   const s = await Screen.open();
   await s.visit(at("/"), "Shop");
@@ -354,6 +410,7 @@ withChrome("a download is refused and said, and only web addresses open", async 
   expect(s.notices[0]).toBe("file.zip can't be downloaded here.");
   await s.until("the page to rest", () => !s.tab?.loading);
   expect(s.tab?.problem).toBeNull();
+  await s.until("the page that is still there", () => s.tab?.url === at("/") && s.tab.title === "Shop");
   s.panel.close();
 }, 40_000);
 

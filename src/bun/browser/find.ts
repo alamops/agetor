@@ -1,7 +1,7 @@
 // Which browser Agetor's own one runs on: the Chrome or Edge that is
 // installed (docs/architecture/browser.md#the-chrome-behind-it).
 
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { downloadedBrowser } from "./download.ts";
@@ -66,7 +66,16 @@ function installedBrowser(): FoundBrowser | null {
   return browserCandidates(process.platform, process.env, homedir()).find((c) => isFile(c.bin)) ?? null;
 }
 
-export const findBrowser = (): FoundBrowser | null => installedBrowser() ?? downloadedBrowser();
+/** Newer Ubuntus let a program make the sandbox Chrome needs only when it was installed: a downloaded one ends at once. */
+export function keepsDownloadsOut(setting = "/proc/sys/kernel/apparmor_restrict_unprivileged_userns"): boolean {
+  try {
+    return process.getuid?.() !== 0 && readFileSync(setting, "utf8").trim() === "1";
+  } catch {
+    return false;
+  }
+}
+
+export const findBrowser = (): FoundBrowser | null => installedBrowser() ?? (keepsDownloadsOut() ? null : downloadedBrowser());
 
 /** Whether a download would help. */
-export const needsDownload = (): boolean => installedBrowser() === null;
+export const needsDownload = (): boolean => installedBrowser() === null && !keepsDownloadsOut();

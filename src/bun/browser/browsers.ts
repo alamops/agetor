@@ -6,7 +6,7 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { INCOGNITO } from "../../shared/browser.ts";
 import { dataDir } from "../db-path.ts";
-import { BrowserStartError, type Chrome, startChrome } from "./chrome.ts";
+import { BrowserStartError, type Chrome, chromeRuns, startChrome } from "./chrome.ts";
 import { clearOldDownloads } from "./download.ts";
 
 const running = new Map<string, Promise<Chrome>>();
@@ -54,7 +54,7 @@ export interface ChromeHooks extends Omit<Parameters<typeof startChrome>[1], "on
 
 async function start(profile: string, hooks: ChromeHooks, self: Promise<Chrome>): Promise<Chrome> {
   await taken.get(profile);
-  if (running.size <= 1 && taken.size === 0) await clearOldDownloads();
+  if (running.size <= 1 && taken.size === 0 && !chromeRuns()) await clearOldDownloads();
   // What a crash may have left.
   if (profile === INCOGNITO) await removeFolder(profile);
   for (let n = 1; ; n++) {

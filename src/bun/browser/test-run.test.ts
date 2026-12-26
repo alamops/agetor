@@ -167,6 +167,15 @@ running("a run can be stopped, there is one at a time, and one that never got to
   await expect(tests.startTests(task, all)).rejects.toThrow("not installed");
 }, 60_000);
 
+running("a run is over when its program is, whatever it left behind", async () => {
+  const task = await shop("leaves");
+  writeFileSync(path.join(task.workdir, "__LEAVES__"), "");
+  const began = Date.now();
+  const after = await run(task);
+  expect(after.results.map((r) => r.status)).toEqual(["passed", "failed"]);
+  expect(Date.now() - began).toBeLessThan(25_000);
+}, 60_000);
+
 running("packages that are those of another folder get no files", async () => {
   const task = await shop("linked");
   const elsewhere = path.join(DATA_DIR, "packages");

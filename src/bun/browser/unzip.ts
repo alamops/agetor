@@ -86,6 +86,7 @@ export async function unzip(file: string, dir: string): Promise<void> {
   }
   // Last, so that no entry is written through one.
   for (const [target, at] of links) {
+    if (path.isAbsolute(target)) throw new Error("the zip file reaches out of its folder");
     inside(path.join(path.dirname(at), target));
     await symlink(target, at);
   }

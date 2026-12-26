@@ -136,8 +136,11 @@ interface Live {
 
 const live = new Map<string, Live>();
 
-/** It ends its own programs when it is asked. One that doesn't is ended after this long. */
-const STOP_MS = 10_000;
+/** It gives its own programs 10 seconds when it is asked to end. After this long it is asked again, and then it is ended. */
+const STOP_MS = 12_000;
+const FORCE_MS = 17_000;
+/** What it said is there when it has ended. A program it left behind can hold its pipes open for good. */
+const LAST_WORDS_MS = 2000;
 
 /** Node puts this in front of what `e2e` loads: a config that starts Chromium gets the one that is already there, and one that
  *  leaves open which phone gets the one in the task's tab. Nothing in the project is changed, and a config that names another
@@ -381,16 +384,18 @@ async function runOn(task: Task, me: Live, { bin, dir, config, only, inFolder }:
     );
     me.stop = () => {
       proc.kill("SIGINT");
-      const forced = setTimeout(() => proc.kill("SIGKILL"), STOP_MS);
-      void proc.exited.then(() => clearTimeout(forced));
+      const again = [setTimeout(() => proc.kill("SIGINT"), STOP_MS), setTimeout(() => proc.kill("SIGKILL"), FORCE_MS)];
+      void proc.exited.then(() => again.forEach(clearTimeout));
     };
     const said: string[] = [];
     const stills: Promise<Still | null>[] = [];
     // An error of the framework can name it.
     const withoutAddress = (text: string) => (seen ? text.replaceAll(seen.address, "ws://127.0.0.1/…") : text);
-    const [stdout] = await Promise.all([
-      new Response(proc.stdout as ReadableStream).text(),
-      eachLine(proc.stderr as ReadableStream<Uint8Array>, (raw) => {
+    const over = proc.exited.then(() => Bun.sleep(LAST_WORDS_MS));
+    let stdout = "";
+    await Promise.all([
+      eachPart(proc.stdout as ReadableStream<Uint8Array>, over, (part) => (stdout += part)),
+      eachLine(proc.stderr as ReadableStream<Uint8Array>, over, (raw) => {
         const line = withoutAddress(raw);
         const done = doneLine(line);
         if (done) {
@@ -431,17 +436,25 @@ async function runOn(task: Task, me: Live, { bin, dir, config, only, inFolder }:
   }
 }
 
-async function eachLine(stream: ReadableStream<Uint8Array>, on: (line: string) => void): Promise<void> {
+/** Until it ends, or `over`. */
+async function eachPart(stream: ReadableStream<Uint8Array>, over: Promise<unknown>, on: (part: string) => void): Promise<void> {
   const decoder = new TextDecoder();
-  let rest = "";
   const reader = stream.getReader();
+  void over.then(() => reader.cancel()).catch(() => {});
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
-    const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
+    if (done) return;
+    on(decoder.decode(value, { stream: true }));
+  }
+}
+
+async function eachLine(stream: ReadableStream<Uint8Array>, over: Promise<unknown>, on: (line: string) => void): Promise<void> {
+  let rest = "";
+  await eachPart(stream, over, (part) => {
+    const lines = (rest + part).split("\n");
     rest = lines.pop()!;
     for (const line of lines) on(line);
-  }
+  });
   if (rest) on(rest);
 }
 

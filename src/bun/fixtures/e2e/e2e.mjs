@@ -5,6 +5,7 @@
 // it is stopped. With an engine from `mobile()` it says which phone it was
 // given, and has a video it made there.
 
+import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,6 +21,8 @@ const TESTS = [
   { line: 6, title: "shows the discount", page: "/sale" },
 ].filter((t) => only.length === 0 || only.some((o) => o === FILE || o === `${FILE}:${t.line}`));
 
+// A server its config started and didn't end, with the same pipes.
+if (existsSync("__LEAVES__")) spawn("sleep", ["30"], { stdio: ["ignore", "inherit", "inherit"], detached: true }).unref();
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 process.on("SIGINT", () => process.exit(130));
 if (engine.platform) {

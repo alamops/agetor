@@ -172,6 +172,8 @@ function losePage(tab: Tab, problem: BrowserProblem | null = null): void {
 
 function putToSleep(tab: Tab): void {
   if (tab.device?.screen) loseScreen(tab);
+  // One that still starts finds that nobody wants it any more.
+  else if (tab.device?.opening) tab.device = inTab(tab.device);
   const { page } = tab;
   if (!page) return;
   losePage(tab);
@@ -747,6 +749,8 @@ export async function openAgentTab(owner: BrowserOwner, url: string, profile: st
 export interface AgentDevice {
   id: string;
   device: ChosenDevice;
+  /** Nobody uses it here, and another task or project does. */
+  isLost: boolean;
   /** Started now when it doesn't run. Somebody uses it from then on. */
   open(): Promise<{ running: RunningDevice; screen: DeviceScreen }>;
   /** What the user points at is read again. */
@@ -755,11 +759,16 @@ export interface AgentDevice {
   close(): void;
 }
 
+const isLost = (tab: Tab, { id, fresh, screen, opening }: TabDevice): boolean => !fresh && !screen && !opening && isDeviceTaken(tab.owner.owner, id);
+
 const deviceForAgent = (tab: Tab, device: TabDevice): AgentDevice => ({
   id: tab.id,
   device: chosenDevice(device),
+  isLost: isLost(tab, device),
   open: async () => {
     if (tab.device !== device || !tab.owner.tabs.includes(tab)) throw new Error("the tab was closed, or has another device");
+    // Two tasks on one device would tap into each other's work.
+    if (isLost(tab, device)) throw new Error("another task uses this device by now. Open one again: it is a fresh one of the same kind");
     const screen = await wakeDevice(tab, device);
     const running = await runningOf({ device, user: tab.id });
     if (!running) throw new Error("it was closed, or it crashed");

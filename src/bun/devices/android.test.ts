@@ -1,7 +1,7 @@
 // An Android device in a tab, over a stand-in for Google's emulator.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseDeviceId } from "../../shared/device.ts";
@@ -160,6 +160,37 @@ test.skipIf(!phone)("a fresh one starts empty from files of its own, is set as t
   s.say({ t: "close", tab: s.shown! });
   s.panel.close();
   await devices.stopDevices();
+}, 60_000);
+
+test.skipIf(!phone)("a phone that took too long to start is still Agetor's: used when it is asked for again, else ended", async () => {
+  const { patience, runningAvds } = await import("./emulator.ts");
+  const { done, env } = phone!;
+  const slow = path.join(env.ANDROID_USER_HOME, "avd", "Test_Phone.avd", "slow");
+  const use = { device: { id: "android:Test_Phone" as const }, user: "test" };
+  const starts = () => done().filter((l) => l.startsWith("started -avd Test_Phone ")).length;
+  const before = starts();
+  patience.startMs = 1500;
+  try {
+    writeFileSync(slow, "");
+    await expect(devices.useDevice(use)).rejects.toThrow();
+    // Not a second one beside it.
+    const again = devices.useDevice(use);
+    await Bun.sleep(300);
+    rmSync(slow);
+    await again;
+    expect(starts()).toBe(before + 1);
+    await devices.stopDevices();
+    await until("it to end", () => runningAvds().size === 0);
+
+    writeFileSync(slow, "");
+    await expect(devices.useDevice(use)).rejects.toThrow();
+    rmSync(slow);
+    await until("the late one", () => starts() === before + 2);
+    await until("it to end too", () => runningAvds().size === 0);
+  } finally {
+    patience.startMs = 60_000;
+    rmSync(slow, { force: true });
+  }
 }, 60_000);
 
 test("messages are written and read as the emulator writes them", () => {

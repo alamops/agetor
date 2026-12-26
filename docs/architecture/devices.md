@@ -38,6 +38,8 @@ A device is named by its system and what the system's own tools call it (`Device
 - **One that ran before is used as it is, and never ended by Agetor**. It may be the user's own work.
 - **One that can't start says why** in the tab, in the words of its own tools, and waits for **Try again**: a start is too long to be tried again with every change of the panel's size.
 - **A tab can get another device** in its picker, as a page can get another profile.
+- **A task that comes back to its device** may find that another task has it by now. Its agent then gets a fresh one instead of tapping into the other's work (`AgentDevice.isLost`, `deviceToOpen`).
+- **One that is closed or archived while it still starts** ends as soon as it is there.
 
 ### A project's own
 
@@ -76,6 +78,7 @@ The wheel is a finger (`WheelFinger`): it goes down where the pointer is, follow
 - **The line is on the loopback and asks for the token** (`-grpc-use-token`) for each call. The token is the emulator's own, in a file only the user can read. It is not logged.
 - **It starts without a window** (`emulatorArgs`): hidden, so that it still draws with the graphics card, and with none at all on a Linux without a desktop. It has no sound.
 - **None is left behind.** `-idle-grpc-timeout` has the emulator end by itself when nobody spoke to it for five minutes, which happens only when the core is gone: while it runs, the core asks after it every minute (`keep`). So a crash needs no list of processes to end, and none is ever signalled.
+- **One that is slow to say it is there** is waited for a minute (`patience.startMs`). If it comes later, the next one who wants the device gets it, and otherwise it is ended (`endLate`).
 - **It ends properly** (`setVmState`), which keeps its state for a faster start the next time. Until its program is gone the same device isn't started again (`ending`), because the emulator refuses two of one device.
 - **What it says when it doesn't start** goes to `<dataDir>/devices/<name>.log`, from which `whyNot` takes the line that counts.
 - **Turned on its side**, its picture comes turned, but a touch is still counted from the top left of the upright glass (`onGlass`).
@@ -96,7 +99,7 @@ Only on a Mac (`isMac`). The devices are the simulators Xcode has (`simctl list`
 - **Keys are those of an American keyboard** (`hid.ts`), with the accents and signs it has with Option as on a Mac. What it lacks, and long text, goes over the clipboard and is pasted with Cmd+V, where iOS can put a space between that and the word before it, as it does for a person who pastes. The clipboard is reached with `devicectl`, and with `simctl` where that can't do it: since iOS 27 `simctl pbcopy` says yes and does nothing, so what was put there is read again before it is pasted (`setClipboard`).
 - **A point** is what the model's own profile in Xcode says (`scaleOf`).
 - **Without its live picture it still works** (`StillScreen`). serve-sim builds on parts of Xcode that Apple doesn't document, and a new Xcode can change them. When it doesn't start, the panel shows a picture from `simctl` about every second and says so, and the user can't tap in it. Agents go on, because agent-device taps through Apple's own test system.
-- **None is left behind.** A simulator goes on without the program that started it, so those Agetor starts are written down in `<dataDir>/devices/simulators.json`, and the next core ends what a crash left (`endLeftDevices`). It ends them by their id, through Xcode, and no others.
+- **None is left behind.** A simulator goes on without the program that started it, so those Agetor starts are written down in `<dataDir>/devices/simulators.json`, and the next core ends what a crash left (`endLeftDevices`). It ends them by their id, through Xcode, and no others. Each is written down with the moment Xcode says it was started: one that was started again since is the user's, and stays. So does one the user started in the moment Agetor wanted to.
 
 ### The tools
 
