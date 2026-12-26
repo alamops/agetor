@@ -5,7 +5,7 @@
 # Agetor
 
 **The harness orchestrator.**<br />
-A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI in parallel, with each task in its own git worktree.
+Tell one orchestrator what you want. It splits the work into tasks, picks a pipeline or an Agent for each one, and runs them in parallel on the coding agents you already use. Every task gets its own git worktree, on your machine.
 
 [![Latest release](https://img.shields.io/github/v/release/alamops/agetor?style=flat-square&label=release&color=4c1)](https://github.com/alamops/agetor/releases/latest)
 [![Platform](https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-111?style=flat-square&label=platform)](#install)
@@ -13,11 +13,11 @@ A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Ant
 [![Built with Bun](https://img.shields.io/badge/built%20with-Bun-fbf0df?style=flat-square&logo=bun&logoColor=000)](https://bun.sh)
 [![Sponsor](https://img.shields.io/badge/sponsor-%E2%9D%A4-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/alamops)
 
-[Website](https://agetor.dev) · [Download](https://github.com/alamops/agetor/releases/latest) · [Quick start](#quick-start) · [Pipelines](#pipelines) · [CLI](#command-line-interface) · [Contributing](#contributing)
+[Website](https://agetor.dev) · [Download](https://github.com/alamops/agetor/releases/latest) · [Quick start](#quick-start) · [Upgrading from 1.x](#upgrading-from-1x) · [Pipelines](#pipelines) · [CLI](#command-line-interface) · [Contributing](#contributing)
 
 <br />
 
-<img src="docs/agetor-demo.png" alt="The Agetor board: tasks across Backlog, Running, Blocked and Review columns, with a live agent transcript open in the side panel" width="100%" />
+<img src="docs/agetor-demo.png" alt="A project in Agetor: its repositories, pipelines and Agents on the left, the conversation with its orchestrator in the middle, and its tasks on the right, sorted by what needs you" width="100%" />
 
 </div>
 
@@ -25,13 +25,15 @@ A local-first kanban for running Claude Code, Codex, Cursor, Gemini CLI, fx, Ant
 
 ## Why Agetor
 
-Coding agents are good enough now that the limiting factor is you: one terminal, one conversation, one branch at a time. Agetor turns a kanban board into a control plane for the agents you **already** use. Each card is a prompt, a repository and a harness. When you press **Run**, Agetor creates an isolated git worktree, launches the agent's own CLI inside it and streams the conversation to the board. The card moves by itself when the agent finishes or needs you.
+Coding agents are good enough now that the limiting factor is you: one terminal, one conversation, one branch at a time. Running ten of them only moves the problem, because now you hand out the work, watch ten conversations and remember what waits for what.
 
-**Agetor doesn't replace your agents, and it doesn't replace your harness.** Claude Code is still Claude Code, with the same login, skills, MCP servers, slash commands and settings. Agetor adds what one terminal can't give you: many agents working in parallel, isolation between them, and one place to review, answer and ship their work.
+In Agetor you talk to **one orchestrator per project**. You say what you want. It reads the code, splits the work into tasks, and gives each task to the pipeline or the Agent that fits, on whichever harness you set that up with. Every task is a real session of the agent's own CLI in its own git worktree, and you can open it, write to it and review it like any other. The orchestrator hears when a task finishes, fails or gets a review comment, tells you what matters, and starts what comes next.
+
+**Agetor doesn't replace your agents, and it doesn't replace your harness.** Claude Code is still Claude Code, with the same login, skills, MCP servers, slash commands and settings. Agetor adds what one terminal can't give you: many agents working in parallel, isolation between them, and one place to ask, answer, review and ship.
 
 - **Local-first.** Everything runs on your machine. There's no Agetor account, no cloud relay and no telemetry.
-- **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It changes Claude's configuration only when you ask for it, in the extensions manager. It drives the real CLI the way you would.
-- **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS, Windows and Linux. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the card as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
+- **Non-invasive.** Agetor hands its own tools to an agent for one launch, and leaves your settings alone. It doesn't edit your `CLAUDE.md`, and it changes Claude's configuration only when you ask for it, in the extensions manager. It drives the real CLI the way you would.
+- **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS, Windows and Linux. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the task as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
 
 ---
 
@@ -39,11 +41,16 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 ### Orchestrate
 
-- **Kanban workflow.** Tasks move through *Backlog → Ready → Running → Blocked → Review → Done* as their runs start, stall, fail or finish. You can drag a card to override the flow at any time.
+- **Projects.** A project is a selection of repositories and folders, skills, pipelines and Agents, with instructions of its own. For each pipeline and Agent you write **what it's for**, and that text is what the orchestrator chooses by.
+- **An orchestrator for each project.** It reads your code and never changes it: the work happens in the tasks it starts, each with the reason why it exists. Any of the nine harnesses can lead, and you can change harness, model or effort in the middle of a conversation. What the project has to remember goes into its notes, which every task gets.
+- **Custom pipelines on demand.** When several Agents are needed and no attached pipeline fits, the orchestrator puts steps together for that one task. **Save as pipeline** keeps the ones worth keeping.
+- **As free as you want it.** A new project starts its tasks by itself, and nothing is limited. In the project's **Settings** you can have tasks wait for your OK, and limit the tasks at once, the starts between two messages from you and the Agents in one task, or keep a share of your quota free. **Stop all** ends everything in a project at once.
+- **Tasks, sorted by what needs you.** The Tasks panel groups them as *Blocked, Review, Running, Ready, Backlog* and *Done*, and they move by themselves as their runs start, stall, fail or finish. **New task** makes one yourself.
+- **Or a board.** Turn the orchestrator off in a project's **Setup**, and the project shows its tasks as a kanban board you run yourself.
 - **A git worktree for every task.** Each task runs on its own branch (`agetor/<id>-<slug>`) under `~/.agetor/worktrees/`, so two agents can work on the same repo at once without colliding. The base commit is pinned when the task is created, so the task keeps the same starting point even after the source branch moves on.
 - **Nine harnesses, many accounts.** Run Claude Code, Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot, OpenCode and Rovo CLI side by side. Rovo CLI uses your current account. For CLIs that support a second account, add a harness with its own home directory (`$HOME`, or the CLI's own config-dir variable). For GitHub Copilot that is a separate `COPILOT_HOME`; whether it also keeps the login separate isn't verified yet, see the [GitHub Copilot notes](#github-copilot-notes).
-- **Agents (reusable profiles).** Save a harness, model, effort, mode, speed, instructions and skills as a named **Agent**, then launch tasks from it in one click.
-- **Pipelines.** Chain Agents into a reusable graph on a canvas, such as *Plan → Implement → Review*. Steps hand context to each other, branch, fan out and loop, all from a single board card. See [Pipelines](#pipelines).
+- **Agents (reusable profiles).** Save a harness, model, effort, mode, speed, instructions and skills as a named **Agent**, attach it to your projects, or start a task from it in one click.
+- **Pipelines.** Chain Agents into a reusable graph on a canvas, such as *Plan → Implement → Review*. Steps hand context to each other, branch, fan out and loop, all in a single task. See [Pipelines](#pipelines).
 - **Model discovery.** Model and effort pickers start from a curated list, and every harness CLI that can report its own models is asked at runtime, so a new model shows up without an Agetor release: Claude Code reports its models and each one's effort levels (including levels Agetor has never heard of) and whether it has a Fast mode; Codex reports the models your account offers, their default effort and Fast tier; Cursor's flat model list is grouped into one row per model with its effort and Fast choices; Gemini CLI 0.67 or newer lists its models; and fx, Antigravity and OpenCode report what your account offers. The CLI's order comes first and the curated list stays behind it as the fallback for an older CLI, an offline start or a logged-out account. The last list is remembered across restarts. For OpenCode that includes each model's variants, which show up as its effort choices. For GitHub Copilot, they include the models the CLI reports over its ACP server (with the current model's effort levels), falling back to the list your installed CLI version knows about. If the CLI's own list (Codex, Copilot) lacks the model you picked, or a model needs a newer CLI than you have installed, Agetor refuses the run with an upgrade hint instead of letting the CLI fail with a confusing error.
 
 ### Converse
@@ -60,13 +67,21 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Ship
 
 - **Diff review.** Review a branch's changes in the app. Select lines and send them back to the agent as a quoted follow-up.
-- **Git host integration.** Works with GitHub, GitLab and Bitbucket Cloud. You can commit and push, open pull requests, check mergeability, create a conflict-resolution task, browse issues, and start a task from an issue's full comment thread.
-- **Import sessions started elsewhere.** Bring a Claude Code or OpenCode session you started in your own terminal onto the board as a task in **Review**, with its history, then send a message to continue it. See [OpenCode notes](#opencode-notes) for what's specific to OpenCode.
+- **Git host integration.** Works with GitHub, GitLab and Bitbucket Cloud. Agents can push their branch, open pull requests, comment and review with the account you connected, as far as the project allows. You can commit and push, open pull requests, check mergeability, create a conflict-resolution task, browse issues, and start a task from an issue's full comment thread.
+- **Tasks follow their pull requests.** A review comment, a failing check or a conflict goes to the agent that wrote the code, in the session it has, also after the task has finished. When the pull request is merged, the task moves to *Done* and the orchestrator starts what waited for it. What a stranger writes waits for your OK first.
+- **Import sessions started elsewhere.** Bring a Claude Code or OpenCode session you started in your own terminal into a project as a task in **Review**, with its history, then send a message to continue it. See [OpenCode notes](#opencode-notes) for what's specific to OpenCode.
 - **Clone any repository.** Clone from any of those three hosts with live progress and cancel. Optionally, an agent then writes an `ELI5.md` tour of the codebase.
+
+### Look at the result
+
+- **A browser beside the conversation.** Open the app you're building next to the task that builds it. Click any part of a page and write what should change: the agent gets your words with a picture and the element they're about. Profiles keep accounts apart, per tab or per project, and there are incognito tabs. It uses the Chrome or Edge you have, or offers to download one.
+- **Agents use it too.** They open pages, click through them, and attach pictures and videos of what they did. They start signed out, and get one of your profiles only when you allow it.
+- **iOS simulators and Android emulators.** They open in the same panel, with the same comments, and agents can tap through your app on them. iOS needs a Mac with Xcode, and Android needs an Android SDK. Agetor installs neither.
+- **End-to-end tests.** The **Tests** tab runs a project's tests written with the [e2e](https://www.npmjs.com/package/e2e) framework while you watch, in a browser or on a phone, and keeps a video of each test.
 
 ### Stay in the loop
 
-- **Notifications.** Native macOS notifications link straight to the task that needs you. Cards show an unread dot when the agent has said something new.
+- **Notifications.** A notification takes you to the task or the project that needs you, and an unread dot shows where an agent has said something new.
 - **Usage meter.** Plan quota for Claude Code and Codex accounts, read through the Agent SDK and `codex app-server` (each agent's own CLI, never a login token), and for Antigravity accounts through `agy usage` when you ask, plus local token rollups, shown in the app bar's Harnesses panel, grouped by stack.
 - **Themes and automatic updates.** Auto, dark or light theme. The app is signed, notarized and updates itself in place.
 
@@ -76,23 +91,23 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on your `PATH` with your existing login, and it doesn't proxy or re-implement the agent.
 
-| Harness | Binary | How Agetor drives it | Default model | Install |
-| --- | --- | --- | --- | --- |
-| **Claude Code** | `claude` | The Claude Agent SDK driving your installed `claude` in an agent host, one per task (it uses your own login and subscription); output comes from Claude's own JSONL transcript | Opus 5.5 | `npm i -g @anthropic-ai/claude-code` |
-| **Codex** | `codex` | `codex exec --json` for each turn in an agent host; the conversation resumes by thread id | GPT-6.1 Sol | `npm i -g @openai/codex` |
-| **Cursor** | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) in an agent host; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
-| **Gemini CLI** | `gemini` | `stream-json` headless mode for each turn in an agent host; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
-| **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
-| **Antigravity** | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
-| **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn in an agent host, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
-| **OpenCode** | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
-| **Rovo CLI** <sup>experimental</sup> | `rovo` | `rovo acp` in an agent host for each turn, with [permission cards and session loading](#rovo-cli-notes) | Rovo CLI’s configured model | [Install the standalone CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) and run `rovo login` |
+| Harness | Binary | How Agetor drives it | As the orchestrator, which only reads | Default model | Install |
+| --- | --- | --- | --- | --- | --- |
+| **Claude Code** | `claude` | The Claude Agent SDK driving your installed `claude` in an agent host, one per task (it uses your own login and subscription); output comes from Claude's own JSONL transcript | Has only tools that read, and Agetor's own | Opus 5.5 | `npm i -g @anthropic-ai/claude-code` |
+| **Codex** | `codex` | `codex exec --json` for each turn in an agent host; the conversation resumes by thread id | Runs in Codex's read-only sandbox. MCP servers of your own Codex config still load | GPT-6.1 Sol | `npm i -g @openai/codex` |
+| **Cursor** | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) in an agent host; the conversation resumes by session id | Asks before each tool, and Agetor answers. Its settings refuse commands and writing | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
+| **Gemini CLI** | `gemini` | `stream-json` headless mode for each turn in an agent host; the conversation resumes by session id | Has only tools that read, and Agetor's own | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
+| **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | Asks before each tool, and Agetor answers | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
+| **Antigravity** | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Asks before each tool, and Agetor answers | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
+| **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn in an agent host, prompt on stdin; the conversation resumes by session id | Has only tools that read, and Agetor's own | Auto | `brew install --cask copilot-cli` |
+| **OpenCode** | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | An agent of its own that may only read | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
+| **Rovo CLI** <sup>experimental</sup> | `rovo` | `rovo acp` in an agent host for each turn, with [permission cards and session loading](#rovo-cli-notes) | Asks before each tool, and Agetor answers. What your own Rovo settings allow is not asked | Rovo CLI’s configured model | [Install the standalone CLI](https://community.atlassian.com/forums/discussion/3315222/introducing-rovo-cli-beta) and run `rovo login` |
 
 Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity, OpenCode and Rovo CLI turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and, when available, its sign-in status, and give an install hint if it isn't.
 
 ### Harness stacks (backup accounts)
 
-You can stack two or more accounts of the **same** harness — for example two Claude Code accounts — into one ordered train in **Settings → Stacks** (first is the primary, the rest are backups). When the account a task is running on hits its usage limit or is rate-limited, the task continues on the next account **with the same conversation, tools, MCP servers, skills, commands, plugins and settings**. A divider appears between the task's messages ("Switched to … — usage limit reached. Continuing from the transferred conversation.") and the run keeps going; the card never leaves *running*. After the last account the train wraps to the first and pauses for one lap; when every account is out of quota the card blocks with a countdown and retries at the earliest reset (at most three times). Run manually to force a cooling account or reset the cap.
+You can stack two or more accounts of the **same** harness — for example two Claude Code accounts — into one ordered train in **Settings → Stacks** (first is the primary, the rest are backups). When the account a task is running on hits its usage limit or is rate-limited, the task continues on the next account **with the same conversation, tools, MCP servers, skills, commands, plugins and settings**. A divider appears between the task's messages ("Switched to … — usage limit reached. Continuing from the transferred conversation.") and the run keeps going; the task never leaves *Running*. After the last account the train wraps to the first and pauses for one lap; when every account is out of quota the task blocks with a countdown and retries at the earliest reset (at most three times). Run manually to force a cooling account or reset the cap.
 
 Each account keeps its **own login**: harness credential files are never copied. The primary's user-level config, MCP servers, skills and plugins are mirrored onto the backups, but never a login: provider keys, provider selectors and Codex login settings stay each account's own (the *Safe* mirror mode also skips settings hooks, permissions, status line and helper commands). The installed plugin payload is mirrored too; a marketplace's `.git` metadata is never copied because it can carry an access token. A message typed while an automatic swap is happening is held and sent on the new account in order; a manual account switch (picking another account of the stack in the task's account picker, or `PATCH /tasks/:id`) declines messages for the moment it copies the conversation, so nothing is pasted into the old account. Stacks are machine-local, are not exported in bundles, and the feature is inert without one; deleting the stack stops failover. The CLI mirrors the UI: `agetor harness stack ls|create|show|edit|rm`.
 
@@ -122,7 +137,7 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 
 ### Cursor notes
 
-- **Three modes.** *Auto (force)* runs hands-off. *Plan* switches the session to Cursor's plan mode, which plans without editing; the New Task form's Code/Plan toggle picks it for Plan. *Read-only* switches it to ask mode, for questions and answers with no edits.
+- **Three modes.** *Auto (force)* runs hands-off. *Plan* switches the session to Cursor's plan mode, which plans without editing; the New task dialog's Code/Plan toggle picks it for Plan. *Read-only* switches it to ask mode, for questions and answers with no edits.
 - **Approving a plan.** When you approve a Plan task's plan card, Agetor switches the task to *Auto (force)* so Cursor can implement it. A task launched from an Agent keeps Plan, because the Agent defines its mode; detach the Agent or change the mode to implement.
 - **No `--trust` flag.** `cursor-agent acp` doesn't read `--trust` or `--sandbox`, so Agetor passes neither; *Auto* passes only `--force`.
 
@@ -135,7 +150,7 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 - **Questions.** When OpenCode asks you a question, it appears as a card. Pick an option, type your own answer, or pick one and add a note, or **Skip** (optionally with a reason). `agetor answer` handles the same cards from the terminal (it asks for an optional note after a pick; in the dashboard, `n` on an option adds one), with `--reason` and `--skip`.
 - **Server.** On OpenCode 2, Agetor starts one OpenCode server for each harness and keeps it running between turns. It stops after about 30 minutes with nothing running, and when you quit, if nothing is running. The old Shared/Standalone choice is gone, and `--opencode-server` is accepted and ignored so existing scripts keep working. Every OpenCode harness gets its own server, and one with its own Home also gets its own OpenCode data.
 - **Subagents.** OpenCode's subagents appear as tabs on the task and fill in as they work on OpenCode 2; on OpenCode 1.x they fill in when the turn ends. When a background subagent finishes after the turn and OpenCode carries on by itself, the task moves back to Running, whichever column it was in. *Stop* interrupts the task's background subagents too.
-- **To-do progress.** The to-do card and the board badge need OpenCode 2's `experimental.todo` setting turned on in your own OpenCode config. Agetor doesn't change your config.
+- **To-do progress.** The to-do card and the badge on the task need OpenCode 2's `experimental.todo` setting turned on in your own OpenCode config. Agetor doesn't change your config.
 - **Stopping.** *Stop* interrupts the turn, and Agetor settles it anyway if OpenCode hasn't confirmed after about 10 seconds. A message you sent into the turn that OpenCode hadn't picked up yet is sent as the next turn instead. If Agetor can't confirm OpenCode withdrew it, or the task was archived or switched to another harness meanwhile, the message goes to the task's backlog tray for you to resend. Deleting or archiving a task interrupts whatever OpenCode is still running for it, its background subagents included.
 - **Importing sessions.** **Repos and folders → Import sessions…** (or `agetor sessions`) lists OpenCode sessions started outside Agetor, for each enabled OpenCode harness and each project folder you've added. A session OpenCode reports as unfinished is refused only if it was also updated in the last 10 minutes; an older unfinished session imports with a status line saying so. A session whose folder no longer exists is listed but can't be imported. Launch-time discovery shares the Claude Code toggle in Settings → General.
 
@@ -223,18 +238,37 @@ Both installers verify a SHA-256 checksum and install a single `agetor` binary (
 
 ## Quick start
 
-1. Click **New task** in the left rail.
-2. Select one or more projects (the most recently added one is preselected). In the same dialog, each selected project has its own branch picker with Pull and Fetch, and picking two or more turns on worktree isolation. If a project is a git repository, the task gets its own worktree automatically.
-3. Write your prompt, then choose an Agent, or pick a harness, model and mode yourself.
-4. Click **Run task** to start now, or **Add to backlog** to queue it.
+1. Click **New project** and pick its repositories. Any folder on your machine will do, and **Clone repository** gets one from GitHub, GitLab or Bitbucket Cloud.
+2. In **Setup**, attach a pipeline or an Agent, and write what it's for. With none attached, tasks run on the orchestrator's own harness.
+3. In **Conversation**, choose the harness that leads, and write what you want: "Reports need a CSV export by Friday. Give settings a dark mode too."
+4. Watch the tasks appear on the right. Click one to follow its transcript, answer its questions, write to it, review its diff, open a terminal or the browser, and commit and open a pull request.
 
-Click a card to open its run panel. From there you can watch the transcript stream, answer questions, send follow-ups, review the diff, open a terminal, or commit and open a PR once you're happy with the result.
+To hand out a task yourself, click **New task** in the Tasks panel. Pick one or more repositories, write the prompt, choose a pipeline, an Agent or a harness, then **Run task** to start now or **Add to backlog** to keep it for later. In a Git repository, the task gets its own worktree.
+
+---
+
+## Upgrading from 1.x
+
+Agetor 2.0 opens on projects instead of one board. Nothing you had is lost.
+
+- **Your tasks are in one project, Earlier tasks**, with their status, history and worktrees, and it has every folder they use. You can go on with any of them there. Its orchestrator starts only when you write to it, so upgrading costs no usage. Your Agents, pipelines, harnesses and settings stay as they are, and new projects start empty.
+- **To work as before,** turn the orchestrator off in the **Setup** of Earlier tasks. Its tasks are then on the board you know. You can do the same in any project, and turn it on again at any time.
+- **To go back to 1.x:** before the upgrade changes your database, it keeps a copy beside it, `~/.agetor/agetor-1.x.sqlite`. Quit Agetor, put the copy in the place of `agetor.sqlite`, delete `agetor.sqlite-wal` and `agetor.sqlite-shm`, and start 1.x again. What you did in 2.0 stays in the database you replaced.
+
+| In 1.x | In 2.0 |
+| --- | --- |
+| The board | The **Tasks** panel on the right, grouped by the same six statuses, or the board of a project without its orchestrator |
+| Projects, which were folders | **Repos and folders**. A project is now a selection of them, with pipelines, Agents and skills |
+| **New task** in the left rail | **New task** in the Tasks panel, or just write to the orchestrator |
+| `agetor projects`, which listed folders | `agetor folders`. `agetor projects` now manages the new projects |
+| `agetor add` | The same. The task goes to the project that has its folder, or to the one `--project <name>` names |
+| The `agetor` dashboard | One project at a time, with Tab to go to the next |
 
 ---
 
 ## Pipelines
 
-A **pipeline** chains several [Agents](#orchestrate) into a named, reusable graph of steps. For example, a planner hands off to an implementer, and a reviewer either approves the work or sends it back. You build pipelines on a full-page canvas (the **Pipelines** button in the header, or **Settings → Pipelines**), give each step its own Agent and instructions, and launch them like any other task.
+A **pipeline** chains several [Agents](#orchestrate) into a named, reusable graph of steps. For example, a planner hands off to an implementer, and a reviewer either approves the work or sends it back. You build pipelines on a full-page canvas (the **Pipelines** button in the header, or **Settings → Pipelines**), give each step its own Agent and instructions, and start them like any other task.
 
 ```mermaid
 flowchart LR
@@ -243,15 +277,17 @@ flowchart LR
     Review -- "approved" --> Docs
 ```
 
-- **One card, many agents.** Running a pipeline creates a single board card. Each step runs as a hidden task in the card's worktree. Click any step to read its transcript, chat with it or check its diff, just like a normal task.
+- **For the orchestrator to pick.** **What it's for** says when a pipeline fits. Attach it in a project's **Setup**, where you can write that text again for this project, and the orchestrator uses it when the work matches. You decide there too whether the orchestrator may accept the work at its human steps.
+- **Made on demand.** The orchestrator can also put a pipeline together from the project's Agents for one task. Its steps show under the task in the conversation, and **Save as pipeline** keeps it.
+- **One task, many agents.** Running a pipeline makes a single task. Each step runs as a hidden task in its worktree. Click any step to read its transcript, chat with it or check its diff, just like a normal task.
 - **Structured handoffs.** Each step ends its turn with a small `<handoff>` JSON block: a summary, the files it touched, open questions and which step runs `next`. That block becomes the next step's context.
 - **Readable handoffs.** In a step's transcript the block shows as a card instead of raw JSON: a Done/Blocked chip, where the run goes next, the summary, up to six clickable file and link chips, and the number of open questions. **Open** shows the whole handoff in a window — formatted sections, which step it came from and where `next` leads, whether the pipeline used it, **Copy JSON** and a Raw view. File chips open in your default app (right-click for Reveal in Finder or Copy path) and links open in the browser; a file that doesn't exist is dimmed. The run view's history and the next step's prompt show the same card (marked *untrusted* in the prompt, since another agent wrote it), and `agetor logs` prints a short `handoff›` summary. Message search finds the handoff's text, not its JSON keys.
 - **Branching, fan-out and loops.** When a step has more than one outgoing edge, it chooses where to go by putting the next step's name (or the edge's label) in its handoff. A step can instead run all of its outgoing steps in parallel, and an edge can loop back to an earlier step. A step with several incoming edges either runs each time one of them hands off, or waits until all of them have. A step cap (25 by default) stops runaway loops.
 - **Delegation.** A step can ask the Agents on its delegation list for help. Each helper runs as a hidden task of its own, on its Agent's harness, in the step's worktree, and the step gets the results back. See *Handoff format, delegation and run control* below.
 - **Live run view.** The canvas animates as the pipeline runs: the active step pulses, and a token travels along each edge when a handoff happens. The Agents a step may delegate to hang beneath it and follow their helpers; click one to see its helpers and open their transcripts.
-- **Blocks instead of guessing.** If a step needs your input, fails, or can't produce a valid handoff even after one automatic reminder, the card moves to **Blocked** with the reason. From there you can retry the step, choose the next step yourself, stop, or restart.
+- **Blocks instead of guessing.** If a step needs your input, fails, or can't produce a valid handoff even after one automatic reminder, the task moves to **Blocked** with the reason. From there you can retry the step, choose the next step yourself, stop, or restart.
 - **Frozen at launch.** A pipeline and its Agents are captured the moment you click Run, so editing or deleting them never affects a run already in progress.
-- **Portable.** Export Agents and Pipelines to one JSON file and import them on another machine — from Settings → Agents, Settings → Pipelines or the Pipelines page (per row, a multi-select, or Export all; import by choosing a file, pasting JSON or dropping the file onto the list), or with `agetor export` / `agetor import`. A pipeline brings every Agent it uses, with its full settings. Each Agent records its harness and the built-in harness that harness wraps, so an Agent on an extra account such as `secondary-claude-code` still imports on a machine without that account: it lands on the built-in Claude Code harness, with a warning. Import shows a preview first — what it will create, which harness each Agent lands on, and the instructions it carries — and then creates everything in one step; in a terminal, `agetor import` prints the same preview and asks before importing (`--dry-run` only previews, `--yes` skips the question for scripts). If something changes on this machine between the preview and the import (a name gets taken, say), the import stops and shows the new preview instead of creating something you didn't confirm. Instructions with invisible characters a preview couldn't show are refused. A name that's already taken becomes `Name (imported)`; nothing local is overwritten.
+- **Portable.** Export projects, Agents and Pipelines to one JSON file and import them on another machine — from a project's Settings, Settings → Agents, Settings → Pipelines or the Pipelines page (per row, a multi-select, or Export all; import by choosing a file, pasting JSON or dropping the file onto the list), or with `agetor export` / `agetor import`. A pipeline brings every Agent it uses, with its full settings. Each Agent records its harness and the built-in harness that harness wraps, so an Agent on an extra account such as `secondary-claude-code` still imports on a machine without that account: it lands on the built-in Claude Code harness, with a warning. Import shows a preview first — what it will create, which harness each Agent lands on, and the instructions it carries — and then creates everything in one step; in a terminal, `agetor import` prints the same preview and asks before importing (`--dry-run` only previews, `--yes` skips the question for scripts). If something changes on this machine between the preview and the import (a name gets taken, say), the import stops and shows the new preview instead of creating something you didn't confirm. Instructions with invisible characters a preview couldn't show are refused. A name that's already taken becomes `Name (imported)`; nothing local is overwritten.
 
 > [!WARNING]
 > Parallel steps, and a step's helpers, share **one** worktree, and nothing stops two of them from editing the same files. Use fan-out only for work that is truly independent, such as docs in one branch and tests in another.
@@ -298,7 +334,7 @@ A step ends its turn with a block like this. The last block in the turn wins. A 
 
 Deleting or archiving a pipeline task also deletes or archives its steps and helpers.
 
-A **Human Step** is a pause between two steps (or at the end, never first): the card moves to Review, you see the work so far and the last handoff in a review panel, then you either **Accept** (continue, comment optional) or **Return** the work to the previous step (comment required, re-run fresh or resumed).
+A **Human Step** is a pause between two steps (or at the end, never first): the task moves to Review, you see the work so far and the last handoff in a review panel, then you either **Accept** (continue, comment optional) or **Return** the work to the previous step (comment required, re-run fresh or resumed).
 
 On your own machine, a step points at the Agent itself, not at its name, so renaming an Agent doesn't break a pipeline. Two Agents can't share a name. An exported file carries the Agents themselves, so names only matter when you import a pipeline file from an older version of Agetor: those files list each step's Agent by name only, and import uses the local Agent with that name.
 
@@ -308,14 +344,23 @@ On your own machine, a step points at the Agent itself, not at its name, so rena
 
 ## Command-line interface
 
-The `agetor` CLI drives the same board from your shell. If the desktop app is running, the CLI talks to it. If it isn't, the CLI starts a **headless daemon** that shares the same `~/.agetor` state. A task you add in the terminal shows up in the app, and the reverse is also true. When you open the app later, the daemon hands over to it. A CLI-started daemon shuts itself down after 5 idle minutes. To keep a core running all the time, even with the app closed, see [Keep Agetor running in the background](#keep-agetor-running-in-the-background).
+The `agetor` CLI works with the same projects and tasks from your shell. If the desktop app is running, the CLI talks to it. If it isn't, the CLI starts a **headless daemon** that shares the same `~/.agetor` state. A task you add in the terminal shows up in the app, and the reverse is also true. When you open the app later, the daemon hands over to it. A CLI-started daemon shuts itself down after 5 idle minutes. To keep a core running all the time, even with the app closed, see [Keep Agetor running in the background](#keep-agetor-running-in-the-background).
 
 ```bash
-agetor                       # full-screen live dashboard: board, streaming detail, inline compose/answer
+agetor                       # full-screen dashboard: one project, its orchestrator and tasks, inline compose/answer
+
+# projects · orchestrator
+agetor projects                       # list projects (show <name> for one)
+agetor projects add <name> [flags]    # make one from folders, pipelines, profiles and skills
+agetor projects say <name> <message…> # write to its orchestrator
+agetor projects chat <name>           # the conversation with it
+agetor projects answer <name>         # answer what the orchestrator asked
+agetor projects stop <name>           # stop everything in the project
 
 # create · inspect
 agetor add                   # create a task (guided wizard, or --title/--prompt[/--start])
 agetor add --issue <url>     # seed a task from a GitHub/GitLab/Bitbucket issue and its thread
+agetor add --project <name>  # put the task in a project (left out: the one that has the folder)
 agetor add --profile <name>  # launch from a saved Agent profile
 agetor add --pipeline <name> # launch a saved Pipeline (its steps supply every agent)
 agetor ls [filters]          # list tasks (--column/--agent/--type/--repo/--search/--archived/--all)
@@ -341,15 +386,15 @@ agetor move <id> <column>    # e.g. `agetor move <id> done`
 agetor archive <id>          # archive a done task: removes its worktree, keeps its branch; refuses a dirty worktree unless --discard-changes
 agetor unarchive <id>        # restore an archived task (re-creates its worktree from the branch)
 agetor rm <id> --yes         # delete a task, its worktree and its branch
-agetor clone <url>           # clone a GitHub/GitLab/Bitbucket repo as a new project
-agetor projects <sub>        # ls | show | add <name> | edit | archive | unarchive | rm (folders, skills, pipelines and Agents, saved together)
+agetor clone <url>           # clone a GitHub/GitLab/Bitbucket repo and add its folder
+agetor projects <sub>        # also: edit | lead | notes | archive | unarchive | rm
 agetor folders <sub>         # list | add <path> | rm <path> | branches <path> (the folders Agetor knows)
 agetor harness <sub>         # list | add | edit | enable | disable | rm | shell
 agetor claude <sub> --task <id>|--harness <id>  # Claude's mcp | plugin | marketplace | skills | permissions | hooks | status | login | …
 agetor sessions [ls|import] # list or import Claude Code and OpenCode sessions started outside Agetor
 agetor profile <sub>         # ls | show | add | edit | rm | export | import (saved Agents)
 agetor pipeline <sub>        # ls | show | rm | export | import | status | retry | advance | restart
-agetor export --all --out f  # Agents and/or Pipelines to a JSON file (--profile/--pipeline <ref> to pick)
+agetor export --all --out f  # projects, Agents and Pipelines to a JSON file (--project/--profile/--pipeline <ref> to pick)
 agetor import <file>         # preview + confirm, then import (--dry-run, --yes, --harness-map <from>=<to>, --enable-harnesses)
 agetor daemon status|start|stop            # the headless core (status also shows the background state)
 agetor daemon background [status|off]     # "Keep Agetor running in the background" (on is app-only)
@@ -359,7 +404,7 @@ agetor config [key] [value]  # view or set preferences
 
 Every command accepts `--json` for scripting. Short id prefixes (the 8 characters `agetor ls` shows) work anywhere an `<id>` is expected. In the CLI, `--agent` always means the **harness**, and a saved Agent is called a **profile**.
 
-**Dashboard:** `agetor` alone shows one project at a time, with its orchestrator above its tasks.
+**Dashboard:** `agetor` alone shows one project at a time, with its orchestrator above its tasks. It opens the project that has the folder you are in.
 
 **Dashboard keys:** `tab` next project · `o` write to the orchestrator · `↑/↓` or `j/k` select · `s` run · `x` stop · `m` message · `c` commit and push · `g` answer · `r` resume · `p` show a pipeline's steps · `q` quit.
 
@@ -402,13 +447,15 @@ Details for contributors: [`docs/architecture/dictation.md`](./docs/architecture
 
 ## How it works
 
-Agetor is an [Electrobun](https://github.com/blackboardsh/electrobun) app: a **Bun** main process that owns the orchestration, and a native macOS WebView that renders a **React** UI.
+Agetor is an [Electrobun](https://github.com/blackboardsh/electrobun) app: a **Bun** main process that owns the orchestration, and a native web view that renders a **React** UI.
 
 ```mermaid
 flowchart LR
     UI["Desktop app<br/>(React webview)"] -- "HTTP + SSE" --> Core
     CLI["agetor CLI / TUI"] -- "HTTP + SSE" --> Core
-    Core["Bun core<br/>orchestrator · SQLite · git"]
+    Core["Bun core<br/>projects · tasks · SQLite · git"]
+    Lead["the project's orchestrator<br/>(an agent that only reads)"] -- "project tools" --> Core
+    Core -- "your messages, news" --> Lead
     Core -- "socket + log" --> Host["agent hosts<br/>(one detached process per agent)"]
     Host -- "Agent SDK" --> Claude["claude"]
     Host -- "one-shot per turn" --> OneShot["codex · gemini · copilot · opencode 1.x"]
@@ -421,10 +468,11 @@ flowchart LR
     OC --> WT
 ```
 
+- **The orchestrator is an agent too.** It is a session of the harness you chose, limited to reading, with tools of Agetor's to start tasks, write to them, ask you, take notes and act on a Git host. Agetor decides what a call may do: it checks your settings and limits, makes the worktree and starts the agent. The orchestrator is woken with news when something happened, so waiting costs no usage.
 - **One local API.** The desktop UI and the CLI both talk to the core over HTTP and Server-Sent Events. The API listens only on `127.0.0.1`, and every route except `/health` requires a random token generated at each launch. There are two such tokens: the app's own webview uses one that is never written to disk, and the `agetor` CLI uses a weaker one that is (see [Security model](#security-model)).
 - **Drive the real CLI; don't re-implement it.** Claude Code runs through the Claude Agent SDK, which drives your installed `claude` with your own login; its structured output comes from the transcript Claude writes itself. Codex, Gemini CLI and GitHub Copilot run once per turn and resume by session id. OpenCode 2 runs on a server Agetor starts for each harness, and OpenCode 1.x runs once per turn. fx, Cursor and Antigravity talk the Agent Client Protocol to a child process, and Cursor and Antigravity resume by session id too. Each of these runs inside an agent host.
-- **Restart-safe by design.** On boot, Agetor reconnects to every agent host that is still alive and replays its log without duplicates; a host that finished while Agetor was closed has its result loaded. Runs whose host and agent are gone move back to **Ready**, so no card is left stuck in Running. Sessions an earlier, `tmux`-based version left running are followed and finished by the first launch of this one.
-- **Local persistence.** Tasks, runs, events, projects, harnesses and preferences live in a SQLite database with versioned migrations.
+- **Restart-safe by design.** On boot, Agetor reconnects to every agent host that is still alive and replays its log without duplicates; a host that finished while Agetor was closed has its result loaded. Runs whose host and agent are gone move back to **Ready**, so no task is left stuck in Running. Sessions an earlier, `tmux`-based version left running are followed and finished by the first launch of this one.
+- **Local persistence.** Projects, tasks, runs, events, harnesses and preferences live in a SQLite database with versioned migrations.
 
 The architecture, rules and gotchas are summarized in [`CLAUDE.md`](./CLAUDE.md), and each subsystem is documented in depth in [`docs/architecture/`](./docs/architecture). Design notes for individual features are in [`docs/plans/`](./docs/plans).
 
@@ -436,7 +484,9 @@ Most settings live in the app under **Settings**: General, Harnesses, Stacks, Ag
 
 ```
 ~/.agetor/
-├── agetor.sqlite            # tasks, runs, events, projects, harnesses, agents, preferences
+├── agetor.sqlite            # projects, tasks, runs, events, harnesses, agents, preferences
+├── agetor-1.x.sqlite        # the copy an upgrade from 1.x made
+├── browser/                 # the in-app browser's profiles, pictures and videos
 ├── agetor-core.json         # 0600: the running core's port + CLI token (how the CLI connects)
 ├── github-tokens.json       # 0600: git host tokens from Settings → Git Integration
 ├── worktrees/<task-id>/     # per-task git worktrees
@@ -514,8 +564,11 @@ The CLI token changes on every launch and is written to `agetor-core.json` in th
 - **Your agents can read the CLI's token.** `agetor-core.json` holds the token the `agetor` CLI uses. Any program running as you, your agents included, can read it, just as it can read your other files. That token only does what the CLI does: create and drive tasks, answer prompts, manage harnesses, agents and pipelines. It can't open terminal tabs, show your files in the app, use the native dialogs, or turn off permission isolation. Those need the app's own token, which is never written to disk.
 - **Agetor's macOS permissions stay with Agetor.** Agents and every program Agetor starts in the background (git, harness checks) run as responsible for themselves, so they don't inherit the permissions you granted Agetor, such as Automation or Documents. Only Settings in the app can turn this off, and Agetor asks you again at the next launch. If you allow the microphone for dictation, this is what stops agents inheriting it silently. It is not a wall: terminal tabs still run under Agetor's identity (one can trigger the first microphone prompt, which shows Agetor's dictation wording), and a program that deliberately relaunches Agetor runs as Agetor too.
 - **Only local, authenticated access.** The API binds to `127.0.0.1` and requires a random token generated at each launch. A website you visit can't read its tokens, so it can't drive an agent run.
-- **Untrusted text is labeled.** Issue and PR text pulled into a prompt is marked as untrusted, and the agent is told not to follow instructions found inside it.
-- **Minimal network use.** The only network calls Agetor itself makes are update checks against GitHub Releases, the git host APIs you configure, quota lookups against your harnesses' own providers, and, only when you press **Download** in the dictation setup, one speech-model download from Hugging Face. Dictation itself makes none.
+- **The orchestrator only reads.** It can't change files, and it has no shell of yours: only Codex keeps one, in a sandbox that refuses writes and the network. [Supported harnesses](#supported-harnesses) says how each one is held to that.
+- **What waits for your OK.** In a new project: merging and closing a pull request, and comments, reviews and issues in a repository everybody can read. Pushing a task's branch and opening its pull request don't wait, and releases and deleting are off. You change this in the project's **Settings**. These switches hold the tools Agetor gives an agent, not the agent's shell: a task that has your shell also has your `git` and `gh`, and is asked in its prompt to keep to them.
+- **Text from strangers starts nothing.** Issue and PR text pulled into a prompt is marked as untrusted, and the agent is told not to follow instructions found inside it. The orchestrator is held to more than that: once it has read a comment by somebody who can't write to the repository, or a page on the internet, every task it starts and everything it does waits for you, until you trust that text.
+- **The browser is not your browser.** The one in the app has profiles of its own, and agents work in it signed out until you give them a profile.
+- **Minimal network use.** The only network calls Agetor itself makes are update checks against GitHub Releases, the git host APIs you configure, quota lookups against your harnesses' own providers, and downloads you press a button for: a speech model from Hugging Face, a Chrome from Google for the in-app browser, and the helper tools for simulators from npm. Dictation itself makes none. The in-app browser opens the pages you, a task or an orchestrator open in it.
 
 Found a vulnerability? Please report it privately to **alamo@alamoweb.com.br** instead of opening a public issue.
 
@@ -543,6 +596,7 @@ bun run typecheck                               # tsc --noEmit — must be green
 bun test                                        # unit and integration tests (Bun test runner)
 bun test src/bun/orchestrator.test.ts           # a single file
 bun node_modules/@playwright/test/cli.js test   # end-to-end tests (Playwright)
+bun run test:e2e:v2                             # the ones for projects, which also run on every system in CI
 bun run build:cli                               # standalone CLI binary → artifacts/
 ```
 
