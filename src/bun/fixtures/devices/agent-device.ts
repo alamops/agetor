@@ -19,8 +19,8 @@ const answer = (data: Record<string, unknown>): never => {
   console.log(JSON.stringify({ success: true, data }));
   process.exit(0);
 };
-const fail = (code: string, message: string, reason = ""): never => {
-  console.log(JSON.stringify({ success: false, error: { code, message, details: { reason } } }));
+const fail = (code: string, message: string, reason = "", dispatched = "unknown"): never => {
+  console.log(JSON.stringify({ success: false, error: { code, message, details: { reason, dispatched } } }));
   process.exit(1);
 };
 
@@ -31,8 +31,8 @@ interface Shop {
   log: string[];
   generation: number;
   film: string | null;
-  /** What is typed as "Slow" lies under something once. */
-  covered?: boolean;
+  /** How the next taps are refused: something lies over the button, or what taps is not up yet. */
+  refusals?: ("covered" | "not up")[];
 }
 const file = path.join(folder, `${session}.json`);
 const shop: Shop = (() => {
@@ -94,10 +94,11 @@ switch (command) {
     answer({ nodes: shop.open ? nodes() : [], refsGeneration: shop.generation, appBundleId: "com.acme.shop" });
     break;
   case "press": case "longpress":
-    if (shop.covered) {
-      shop.covered = false;
+    if (shop.refusals?.length) {
+      const why = shop.refusals.shift();
       save();
-      fail("COMMAND_FAILED", `Ref ${rest[0]} is covered`, "target_covered");
+      if (why === "covered") fail("COMMAND_FAILED", `Ref ${rest[0]} is covered`, "target_covered", "no");
+      fail("COMMAND_FAILED", 'iOS runner was already restarted during this request and "tap" still failed', "", "no");
     }
     // Two numbers are a place, in pixels.
     press(/^\d+$/.test(rest[0]!) ? (Number(rest[0]) >= 100 && Number(rest[0]) < 500 && Number(rest[1]) >= 200 && Number(rest[1]) < 400 ? "e4" : "") : find(rest[0]!).ref);
@@ -106,7 +107,7 @@ switch (command) {
   case "fill":
     if (find(rest[0]!).ref !== "e3") fail("INVALID_ARGS", "That is no field.");
     shop.name = await Bun.stdin.text();
-    shop.covered = shop.name === "Slow";
+    shop.refusals = shop.name === "Under" ? ["covered"] : shop.name === "Early" ? ["not up", "not up"] : [];
     done();
     break;
   case "type":

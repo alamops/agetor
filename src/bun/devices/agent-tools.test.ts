@@ -116,11 +116,13 @@ withPhone("an empty field is found by its hint, as the agent was shown it", asyn
   expect(steps).toContainEqual(expect.stringMatching(/^fill @e3-s\d+ --text-stdin$/));
 }, 60_000);
 
-withPhone("a button that something still lies over is tapped once it is free", async () => {
+withPhone("a tap that was refused before it was done is tried again", async () => {
   await use("open", { app: "com.acme.shop" });
-  const [paid, steps] = await since(() => use("act", { steps: [{ do: "type", on: "e3", text: "Slow" }, { do: "tap", on: "Pay $54.00" }, { do: "wait", text: "Paid by Slow" }] }));
-  expect(paid).toContain("2. tap Pay $54.00: done\n3. wait: done");
-  expect(steps.filter((s) => s.startsWith("press "))).toHaveLength(2);
+  for (const [name, presses] of [["Under", 2], ["Early", 3]] as const) {
+    const [paid, steps] = await since(() => use("act", { steps: [{ do: "type", on: "Name", text: name }, { do: "tap", on: "Pay $54.00" }, { do: "wait", text: `Paid by ${name}` }] }));
+    expect(paid).toContain("2. tap Pay $54.00: done\n3. wait: done");
+    expect(steps.filter((s) => s.startsWith("press "))).toHaveLength(presses);
+  }
 }, 60_000);
 
 withPhone("what can't be done is said, and what comes after it is not begun", async () => {

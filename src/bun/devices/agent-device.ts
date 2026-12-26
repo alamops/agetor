@@ -9,6 +9,7 @@ import type { DevicePlatform } from "../../shared/device.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { findAndroidSdk } from "./android-sdk.ts";
+import { fetchAsNode } from "./node-fetch.ts";
 import type { RunningDevice } from "./running.ts";
 import { ToolMissing, toolScript } from "./tools.ts";
 
@@ -17,7 +18,8 @@ const home = path.join(dataDir, "devices", "agent-device");
 
 /** What it said when it could not do something. */
 export class DeviceError extends Error {
-  constructor(message: string, readonly code: string, readonly reason: string) {
+  /** `isUntold`: the app that taps on iOS was not up yet, so nothing was done and it may be asked again. */
+  constructor(message: string, readonly code: string, readonly reason: string, readonly isUntold = false) {
     super(message);
   }
 }
@@ -35,12 +37,25 @@ function env(script: string): ReturnType<typeof childEnv> {
     // With a folder that was chosen for it, Xcode makes the app that taps. Else a finished one would be fetched.
     // Only in this folder of its own does agent-device make it again when something is wrong with it.
     AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(path.dirname(path.dirname(realpathSync(script))), ".tmp", "runner"),
+    // The Bun of the app for the Mac is the one that says it otherwise.
+    ...(process.platform === "darwin" && fetchAsNode(home)),
     ...(sdk && { ANDROID_HOME: sdk.home, PATH: [path.dirname(sdk.adb), process.env.PATH].filter(Boolean).join(path.delimiter) }),
   });
 }
 
+/** On a slow or busy Mac the app that taps on iOS is not always up in the time agent-device gives it. */
+async function run(args: [string, ...string[]], more?: { input?: string; ms?: number }): Promise<Json> {
+  for (let left = 2; ; left--) {
+    try {
+      return await runOnce(args, more);
+    } catch (e) {
+      if (!left || !(e instanceof DeviceError) || !e.isUntold) throw e;
+    }
+  }
+}
+
 /** `input`: what must not be seen in the list of processes. Behind a `--` in `args` nothing is taken for an option. */
-async function run([command, ...args]: [string, ...string[]], { input, ms }: { input?: string; ms?: number } = {}): Promise<Json> {
+async function runOnce([command, ...args]: [string, ...string[]], { input, ms }: { input?: string; ms?: number } = {}): Promise<Json> {
   const script = toolScript("agent-device");
   if (!script) throw new ToolMissing("agent-device");
   mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -57,7 +72,9 @@ async function run([command, ...args]: [string, ...string[]], { input, ms }: { i
   if (said.success === true) return isRecord(said.data) ? said.data : {};
   const e = isRecord(said.error) ? said.error : {};
   const text = (v: unknown) => (typeof v === "string" ? v : "");
-  throw new DeviceError([text(e.message), text(e.hint)].filter(Boolean).join(" ").slice(0, 1500) || "it failed", text(e.code), isRecord(e.details) ? text(e.details.reason) : "");
+  const details = isRecord(e.details) ? e.details : {};
+  const isUntold = details.dispatched === "no" && /^(iOS runner was already restarted|Runner did not accept connection)/.test(text(e.message));
+  throw new DeviceError([text(e.message), text(e.hint)].filter(Boolean).join(" ").slice(0, 1500) || "it failed", text(e.code), text(details.reason), isUntold);
 }
 
 // ── a device in use ─────────────────────────────────────────────────────────
