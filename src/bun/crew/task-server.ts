@@ -6,7 +6,7 @@
  * route offers them by the same answer.
  */
 import { browserToolNames } from "../../shared/browser-tools.ts";
-import type { Crew } from "../../shared/crew.ts";
+import { type Crew, EARLIER_TASKS_ID } from "../../shared/crew.ts";
 import { deviceToolNames } from "../../shared/device-tools.ts";
 import { GIT_GRANTS } from "../../shared/crew-git.ts";
 import { GIT_TOOLS, LEAD_MCP_SERVER_NAME } from "../../shared/crew-lead.ts";
@@ -44,7 +44,9 @@ export async function taskServerOf(task: Task | null, launched?: AgentKind): Pro
   const delegates = !helper && delegationChannelFor(kind) === "mcp" && (step?.subagents.profileIds.some((id) => snapshot?.profiles[id]) ?? false);
   const who = parent ?? task;
   const crew = who.crewId && !helper ? await crews.get(who.crewId) : null;
-  const git = crew && GIT_GRANTS.some((g) => crew.git[g] !== "off") ? { crew, who } : null;
+  // In Earlier tasks an agent starts as it did in 1.x, unless the orchestrator made its task.
+  const asBefore = who.crewId === EARLIER_TASKS_ID && !who.crewReason;
+  const git = crew && !asBefore && GIT_GRANTS.some((g) => crew.git[g] !== "off") ? { crew, who } : null;
   // A helper goes by the step that asked for it.
   const asking = helper ? (await tasks.get(task.helperOfTaskId!))?.pipelineStepId : task.pipelineStepId;
   const off = task.agentProfile?.browserOff || snapshot?.graph.steps.find((s) => s.id === asking)?.browserOff;

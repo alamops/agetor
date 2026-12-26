@@ -37,7 +37,7 @@ async function project(backend: E2EBackend, name: string, more: Partial<Crew> = 
   git("add", ".");
   git("commit", "-q", "-m", "first");
   await call(backend, "POST", "/projects", { path: dir, name });
-  return { crew: await call<Crew>(backend, "POST", "/crews", { name, instructions: "Prices are in cents.", folders: [{ path: dir }], ...more }), dir };
+  return { crew: await call<Crew>(backend, "POST", "/crews", { leadOff: false, name, instructions: "Prices are in cents.", folders: [{ path: dir }], ...more }), dir };
 }
 
 const leadOf = async (backend: E2EBackend, crew: Crew): Promise<Task | undefined> =>

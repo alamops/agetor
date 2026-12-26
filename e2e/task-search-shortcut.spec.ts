@@ -95,7 +95,7 @@ function searchProject(backend: E2EBackend): Promise<{ id: string; name: string 
       return res.json();
     };
     await post("/projects", { path: tmpdir(), name: "tmp" });
-    return (await post("/crews", { name: `Search ${randomUUID().slice(0, 8)}`, folders: [{ path: tmpdir() }] })) as { id: string; name: string };
+    return (await post("/crews", { leadOff: false, name: `Search ${randomUUID().slice(0, 8)}`, folders: [{ path: tmpdir() }] })) as { id: string; name: string };
   })();
   projects.set(backend.apiBase, made);
   return made;

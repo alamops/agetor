@@ -1563,7 +1563,8 @@ test("a truncated multi-repository listing keeps the local rows for a bare `@<re
   // A trailing slash on a deeper path is directory syntax, not part of the
   // query the server ranks.
   stdin.write("src/");
-  await wait(300);
+  // Until it is sent: on a busy machine that takes longer than the debounce.
+  for (let i = 0; seenQueries.length === 0 && i < 100; i++) await wait(50);
   expect(seenQueries.map((q) => [q.dir, q.q])).toEqual([["/wt/taskA/frontend", "src"]]);
   unmount();
 });

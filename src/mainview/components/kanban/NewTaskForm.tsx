@@ -20,7 +20,7 @@ import {
   type TaskReference,
   type TaskType,
 } from "../../../shared/types.ts";
-import type { Crew } from "../../../shared/crew.ts";
+import { EARLIER_TASKS_ID, type Crew } from "../../../shared/crew.ts";
 import { SelectProjectsDialog } from "./SelectProjectsDialog";
 import { useProjectSelection } from "./ProjectSelection";
 import { modeForPrimary } from "@/lib/launch-state";
@@ -196,6 +196,8 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
       if (spotlightTimeoutRef.current) clearTimeout(spotlightTimeoutRef.current);
     };
   }, []);
+  // Earlier tasks takes any folder, as the board of 1.x did. The core selects it in the project.
+  const folderCrew = crew?.id === EARLIER_TASKS_ID ? null : crew;
   const draftKey = crew?.id ?? "";
   const [saved] = useState(() => drafts.get(draftKey));
   const [title, setTitle] = useState(saved?.title ?? "");
@@ -236,10 +238,10 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // lands on their previous project without an extra click. After a submit the
   // selection (and every chosen ref) is kept for the next task (`afterSubmit`).
   const { repos, setRepos, workdir, multiRepo } = useProjectSelection({
-    autoSelect: crew === null,
-    initial: startSelection(crew, saved?.repos ?? []),
+    autoSelect: folderCrew === null,
+    initial: startSelection(folderCrew, saved?.repos ?? []),
   });
-  const choices = useMemo(() => (crew === null ? undefined : crewFolderChoices(crew)), [crew]);
+  const choices = useMemo(() => (folderCrew === null ? undefined : crewFolderChoices(folderCrew)), [folderCrew]);
   // Owns the isolate toggle (forced for 2+) and the branch-name field state —
   // see `WorktreeOptions.tsx`. Declared before the `fileScope` memo below, which
   // reads `wt.effectiveIsolate`.

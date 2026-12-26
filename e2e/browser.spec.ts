@@ -149,7 +149,7 @@ test.describe("The browser in the app", () => {
   });
 
   test("a project has a browser of its own beside the conversation", async ({ page, freshBackend }) => {
-    const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [] });
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);
     await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     await page.getByTestId("browser-toggle").click();
@@ -165,7 +165,7 @@ test.describe("The browser in the app", () => {
   });
 
   test("each tab has a profile with accounts of its own, and a project a default one", async ({ page, freshBackend }) => {
-    const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [] });
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);
     await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     await page.getByTestId("browser-toggle").click();

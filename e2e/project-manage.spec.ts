@@ -36,7 +36,7 @@ async function project(backend: E2EBackend, more: Record<string, unknown> = {}):
   git("add", ".");
   git("commit", "-q", "-m", "first");
   await call(backend, "POST", "/projects", { path: dir, name: "storefront" });
-  return { crew: await call<Crew>(backend, "POST", "/crews", { name: "Storefront", folders: [{ path: dir }], ...more }), dir };
+  return { crew: await call<Crew>(backend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: dir }], ...more }), dir };
 }
 
 /** A pipeline of a step, a review of it, and a step after that. */

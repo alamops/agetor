@@ -2203,7 +2203,7 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
 
   test("row b: Cmd+F while New task records: the search takes the form's place, and the words are in the form when it opens again", async ({ page, request, backend }) => {
     // Only a project has the Tasks panel, where the search takes the form's place: on a board both are there.
-    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { name: `crew ${randomUUID()}` } });
+    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { leadOff: false, name: `crew ${randomUUID()}` } });
     expect(res.ok(), await res.text()).toBeTruthy();
     const crewId = ((await res.json()) as { id: string }).id;
     try {
@@ -2231,7 +2231,7 @@ test.describe("R6-M1 an Escape meant for a search box or a full page does not th
 
   test("row c: the task search box has focus while the project's Instructions record: Escape leaves the box, the recording goes on", async ({ page, request, backend }) => {
     setHelper(backend, { text: "should never appear" });
-    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { name: `crew ${randomUUID()}` } });
+    const res = await request.post(`${backend.apiBase}/crews`, { headers: auth(backend), data: { leadOff: false, name: `crew ${randomUUID()}` } });
     expect(res.ok(), await res.text()).toBeTruthy();
     const crewId = ((await res.json()) as { id: string }).id;
     try {

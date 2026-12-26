@@ -13,7 +13,7 @@ import { cmdLogs } from "./logs.ts";
 import { discoveredExtensionNames, filterUnresolvedRefs, warnUnresolvedRefs } from "../at-warn.ts";
 import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
-import { CREW_AUTONOMY, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
+import { CREW_AUTONOMY, EARLIER_TASKS_NAME, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
 import { actionText, askerText } from "../../shared/crew-lead.ts";
 import { GIT_GRANT_TEXT, GIT_GRANTS, GIT_LEVEL_LABEL } from "../../shared/crew-git.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
@@ -199,13 +199,13 @@ export async function cmdProjects(args: string[], flags: Flags): Promise<void> {
       const client = await getClient(flags);
       const crew = await resolveCrew(client, target);
       if (!flags.json && !args.includes("--yes") && !args.includes("-y")) {
-        out(c.yellow(`refusing to delete without --yes. Would delete project "${safe(crew.name)}". Its tasks stay, without a project.`));
+        out(c.yellow(`refusing to delete without --yes. Would delete project "${safe(crew.name)}". Its tasks go to ${EARLIER_TASKS_NAME}.`));
         process.exitCode = 1;
         return;
       }
       await client.deleteCrew(crew.id);
       if (flags.json) return printJson({ removed: crew.id });
-      out(`${c.red("✗")} deleted project ${c.bold(safe(crew.name))}. Its tasks stay, without a project.`);
+      out(`${c.red("✗")} deleted project ${c.bold(safe(crew.name))}. Its tasks go to ${EARLIER_TASKS_NAME}.`);
       return;
     }
     default:

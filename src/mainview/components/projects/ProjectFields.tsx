@@ -30,6 +30,8 @@ interface Props {
   /** Prefix of the control ids: the dialog and the Setup tab can both be there. */
   idPrefix: string;
   value: ProjectSelection;
+  /** Earlier tasks keeps its name. */
+  fixedName?: boolean;
   onChange: (patch: CrewPatch) => void;
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
@@ -66,7 +68,7 @@ function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
  * this form (docs/architecture/crews.md#the-screen). It keeps nothing itself,
  * every change goes out through `onChange`.
  */
-export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatuses, homeDir }: Props) {
+export function ProjectFields({ idPrefix, value, fixedName = false, onChange, harnesses, agentStatuses, homeDir }: Props) {
   const { pipelines, loaded: pipelinesLoaded } = usePipelines();
   const { profiles, loaded: profilesLoaded } = useAgentProfiles();
   const [pickingFolders, setPickingFolders] = useState(false);
@@ -97,6 +99,7 @@ export function ProjectFields({ idPrefix, value, onChange, harnesses, agentStatu
           id={`${idPrefix}-name`}
           data-testid="project-name"
           value={value.name}
+          readOnly={fixedName}
           maxLength={CREW_LIMITS.name}
           placeholder="Storefront"
           onChange={(e) => onChange({ name: e.target.value })}

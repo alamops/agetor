@@ -4,10 +4,11 @@
 
 import { INCOGNITO } from "../../../shared/browser.ts";
 import { randomUUID } from "node:crypto";
-import { CREW_LIMITS, crewNameKey, type Crew, type CrewLeadPick, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, crewNameKey, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew, type CrewLeadPick, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
 import type { DefaultDevices, DefaultDevicesPatch } from "../../../shared/device.ts";
 import { BOT_ROUNDS } from "../../../shared/crew-follow.ts";
 import type { ColumnId } from "../../../shared/types.ts";
+import { moveToEarlierTasks, openEarlierTasks } from "../earlier-tasks.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 type CrewRefusal = "name-taken" | "busy" | "not-found" | "unknown-item";
@@ -20,6 +21,7 @@ const refuse = (code: CrewRefusal, error: string): CrewWriteResult => ({ ok: fal
 /** What stops this write, or null. `current` is the crew before it. */
 function refusal({ conn }: OpCtx, patch: ParsedCrewPatch, current: Crew | null): CrewWriteResult | null {
   if (patch.name !== undefined) {
+    if (current?.id === EARLIER_TASKS_ID) return refuse("name-taken", `"${EARLIER_TASKS_NAME}" keeps its name`);
     const holder = conn.query<{ id: string }, [string]>(`SELECT id FROM crews WHERE name_key = ?`).get(crewNameKey(patch.name));
     if (holder && holder.id !== current?.id) return refuse("name-taken", `project name "${patch.name}" is already in use`);
   }
@@ -160,14 +162,21 @@ export const crewOps = {
     },
   }),
 
-  /** Its lists go with it (`ON DELETE CASCADE`). Its tasks stay, without a
-   *  project, and a waiting one leaves the line. */
+  /** Its lists go with it (`ON DELETE CASCADE`). Its tasks go to Earlier tasks,
+   *  and a waiting one leaves the line. The caller doesn't ask it of Earlier
+   *  tasks itself, whose tasks have nowhere to go. */
   "crew.delete": defineOp({
     tx: true,
     run: ({ conn }, id: string): boolean => {
-      conn.run(`UPDATE tasks SET crew_id = NULL, crew_queued_at = NULL, crew_start_error = NULL WHERE crew_id = ?`, [id]);
+      moveToEarlierTasks(conn, id);
       return conn.run(`DELETE FROM crews WHERE id = ?`, [id]).changes > 0;
     },
+  }),
+
+  /** Get Earlier tasks ready for a task with these folders. Answers whether that changed the project. */
+  "crew.openEarlier": defineOp({
+    tx: true,
+    run: ({ conn }, folders: string[]): boolean => openEarlierTasks(conn, folders),
   }),
 
   /** Write one note. `id` null makes a new one; one that isn't there is made

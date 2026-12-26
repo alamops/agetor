@@ -10,7 +10,7 @@ import type { RepoSelection } from "./repo-selection";
 import { taskActionFlags } from "./task-card-actions";
 import { defaultModeForHarness, type AgentProfile, type ColumnId, type Harness, type Pipeline, type Task } from "../../shared/types.ts";
 import { heldFor } from "../../shared/crew-lead.ts";
-import { crewForFolders, type Crew, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
+import { crewForFolders, EARLIER_TASKS_ID, type Crew, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
 
 // ---------------------------------------------------------------------------
 // The list
@@ -47,7 +47,9 @@ export async function refreshCrews(): Promise<void> {
   }
 }
 
-const byName = (a: Crew, b: Crew): number => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
+/** Earlier tasks comes after the ones the user made. */
+const byName = (a: Crew, b: Crew): number =>
+  Number(a.id === EARLIER_TASKS_ID) - Number(b.id === EARLIER_TASKS_ID) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
 
 function put(crew: Crew): Crew {
   readSeq += 1;
@@ -93,37 +95,36 @@ export function useCrews(): CrewsState {
 
 /** Where the open project is remembered, so a restart opens on it. */
 const LAST_PROJECT_KEY = "agetor:lastProject";
-/** Undefined until one was opened; null is the view of the tasks without one. */
-let lastProject: string | null | undefined;
+/** Undefined until one was opened. */
+let lastProject: string | undefined;
 
-export function readLastProject(): { kind: "project"; crewId?: string | null } {
+export function readLastProject(): { kind: "project"; crewId?: string } {
   try {
     const saved = globalThis.localStorage?.getItem(LAST_PROJECT_KEY);
-    if (saved != null) lastProject = saved || null;
+    if (saved) lastProject = saved;
   } catch {
     // No storage: the first project opens.
   }
   return { kind: "project", crewId: lastProject };
 }
 
-export function writeLastProject(id: string | null | undefined): void {
+export function writeLastProject(id: string | undefined): void {
   lastProject = id;
   try {
     if (id === undefined) globalThis.localStorage?.removeItem(LAST_PROJECT_KEY);
-    else globalThis.localStorage?.setItem(LAST_PROJECT_KEY, id ?? "");
+    else globalThis.localStorage?.setItem(LAST_PROJECT_KEY, id);
   } catch {
     // Best effort.
   }
 }
 
 /** The project to show for the one that was asked for: the first when none was,
- *  or when it is gone. Null is the view of the tasks without a project. */
-export function crewToOpen(crews: readonly Crew[], wanted: string | null | undefined): Crew | null {
-  if (wanted === null) return null;
+ *  or when it is gone. Null: there is none yet. */
+export function crewToOpen(crews: readonly Crew[], wanted: string | undefined): Crew | null {
   return crews.find((c) => c.id === wanted) ?? crews.find((c) => c.archivedAt === null) ?? null;
 }
 
-/** The project of a task started from a dialog that knows only its folders. */
+/** The project of a task started from a dialog that knows only its folders; none is Earlier tasks. */
 export const crewIdForFolders = (dirs: readonly string[]): string | undefined =>
   crewForFolders(state.crews, dirs, lastProject ?? null)?.id;
 
@@ -220,16 +221,16 @@ export interface CrewActivity {
   reply: boolean;
 }
 
-/** The activity of every project, keyed by its id; `null` holds the tasks
- *  without one. Hidden pipeline steps speak through their parent. The
+/** The activity of every project, keyed by its id. Hidden pipeline steps speak through their parent. The
  *  orchestrator is no task: it can wait for the person, but isn't counted.
  *  `shownLead` is the one whose chat is on the screen: its replies are seen. */
-export function crewActivity(tasks: readonly Task[], shownLead: string | null = null): Map<string | null, CrewActivity> {
-  const out = new Map<string | null, CrewActivity>();
+export function crewActivity(tasks: readonly Task[], shownLead: string | null = null): Map<string, CrewActivity> {
+  const out = new Map<string, CrewActivity>();
   for (const task of tasks) {
     if (task.pipelineParentId != null || task.archivedAt != null) continue;
     const lead = task.crewLeadOf != null;
-    const key = task.crewLeadOf ?? task.crewId ?? null;
+    const key = task.crewLeadOf ?? task.crewId;
+    if (!key) continue;
     const entry = out.get(key) ?? { running: 0, attention: false, reply: false };
     const flags = taskActionFlags(task);
     if (task.column === "running" && !lead) entry.running += 1;
@@ -240,7 +241,7 @@ export function crewActivity(tasks: readonly Task[], shownLead: string | null = 
   return out;
 }
 
-/** The tasks of one project; null: those without one. */
+/** The tasks of one project. */
 export const crewTasks = (tasks: readonly Task[], crewId: string | null | undefined): Task[] => tasks.filter((t) => (t.crewId ?? null) === crewId);
 
 /** The place in line, from 1, of every task that waits for a free place. */

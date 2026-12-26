@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import path from "node:path";
-import { crewForFolders } from "../shared/crew.ts";
+import { crewForFolders, EARLIER_TASKS_ID } from "../shared/crew.ts";
 import { defaultCrewFolder } from "./crew-placement.ts";
 import type { Crew } from "../shared/crew.ts";
 
@@ -32,4 +32,9 @@ test("a task that names only folders joins the one project that has them all", (
   expect(crewForFolders(all, [dir("api"), dir("docs")])).toBeNull();
   expect(crewForFolders(all, [dir("api", "src")])).toBeNull();
   expect(crewForFolders(all, [])).toBeNull();
+  // Earlier tasks has every folder that was ever used, so it is never the match, and while it is open the task goes there.
+  const earlier = { ...crew("Earlier tasks", [dir("api"), dir("docs")]), id: EARLIER_TASKS_ID };
+  expect(crewForFolders([...all, earlier], [dir("api")])).toBe(shop);
+  expect(crewForFolders([...all, earlier], [dir("docs")])).toBeNull();
+  expect(crewForFolders([...all, earlier], [dir("api")], EARLIER_TASKS_ID)).toBeNull();
 });

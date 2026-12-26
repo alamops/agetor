@@ -35,7 +35,7 @@ import { StopAll } from "./StopAll";
 
 export interface ProjectBoardProps extends TaskCardWiring {
   /** The project; null for the tasks without one. */
-  crewId: string | null;
+  crewId: string;
   /** Every task, and those the filters leave. */
   tasks: Task[];
   visibleTasks: Task[];
@@ -134,7 +134,7 @@ export function ProjectBoard(props: ProjectBoardProps) {
           <span data-testid="tasks-count" className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">
             {filtersActive ? `${shown.length} of ${total}` : `${total} ${total === 1 ? "task" : "tasks"}`}
           </span>
-          {crewId && <StopAll crewId={crewId} tasks={tasks} />}
+          <StopAll crewId={crewId} tasks={tasks} />
           {onNewTask && (
             <Button size="sm" variant="outline" data-testid="tasks-new" onClick={onNewTask}>
               <Plus className="size-3.5" /> New task

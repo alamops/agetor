@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { gotoApp, putPreference } from "./helpers";
 import { fillNewTask, newTaskPanel, runTaskButton } from "./launch-helpers";
 import type { Crew } from "../src/shared/crew.ts";
 import { newStep } from "../src/shared/pipeline.ts";
@@ -76,9 +76,10 @@ const card = (page: Page, title: string): Locator => tasksPanel(page).locator("[
 test.describe("The project screen", () => {
   test.describe.configure({ timeout: 90_000 });
 
-  test("create a project, attach a pipeline with a human step, and it is saved", async ({ page, freshBackend }) => {
+  test("create a project, attach a pipeline with a human step, and it is saved", async ({ page, request, freshBackend }) => {
     const shop = await folder(freshBackend, "storefront");
     const notes = await folder(freshBackend, "brand-notes", false);
+    await putPreference(request, freshBackend, "newProjectOrchestrator", "on");
     const builder = await agent(freshBackend, "Builder", "One small job.");
     await pipeline(freshBackend, "Feature", "New behaviour, or a design choice.", [
       newStep({ id: "plan", name: "Plan", agentProfileId: builder }),
@@ -130,7 +131,7 @@ test.describe("The project screen", () => {
   test("a project with a limit: the second task waits in line, and leaves it", async ({ page, freshBackend }) => {
     const shop = await folder(freshBackend, "storefront");
     const other = await folder(freshBackend, "unrelated");
-    await call(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
+    await call(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop, base: "release" }], maxParallel: 1 });
     await gotoApp(page, freshBackend.bootBase);
 
     const run = async (title: string) => {
@@ -192,7 +193,7 @@ test.describe("The project screen", () => {
     const shop = await folder(freshBackend, "storefront");
     const builder = await agent(freshBackend, "Builder", "");
     const pipelineId = await pipeline(freshBackend, "Feature", "", [newStep({ id: "plan", name: "Plan", agentProfileId: builder })]);
-    const crew = await call<Crew>(freshBackend, "POST", "/crews", { name: "Storefront", folders: [{ path: shop }] });
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });
     await call(freshBackend, "POST", "/tasks", { title: "From before", prompt: "p", workdir: shop });
     await call(freshBackend, "POST", "/tasks", { title: "Add gift cards", prompt: "p", workdir: shop, crewId: crew.id, pipelineId });
     await gotoApp(page, freshBackend.bootBase);
@@ -227,5 +228,17 @@ test.describe("The project screen", () => {
     await page.reload();
     await expect(projectRow(page, "Earlier tasks")).toHaveAttribute("aria-current", "page");
     await expect(onBoard(page, "From before")).toBeVisible();
+
+    // It keeps its name and can't be deleted, and it can have an orchestrator like any other.
+    await page.getByRole("tab", { name: "Settings" }).click();
+    await expect(page.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Delete", exact: true })).toHaveCount(0);
+    await page.getByRole("tab", { name: "Setup" }).click();
+    await expect(page.getByTestId("project-name")).toHaveJSProperty("readOnly", true);
+    await expect(page.getByTestId("project-folders")).toContainText("storefront");
+    await page.getByTestId("project-orchestrator").click();
+    await page.getByRole("tab", { name: "Conversation" }).click();
+    await expect(page.getByTestId("project-chat")).toBeVisible();
+    await expect(card(page, "From before")).toBeVisible();
   });
 });

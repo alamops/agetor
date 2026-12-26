@@ -130,7 +130,7 @@ async function seed(request: import("@playwright/test").APIRequestContext, backe
   const suffix = randomUUID().slice(0, 8);
   const headers = { authorization: `Bearer ${backend.apiToken}` };
   expect((await request.post(`${backend.apiBase}/projects`, { headers, data: { path: tmpdir(), name: "tmp" } })).ok()).toBe(true);
-  const made = await request.post(`${backend.apiBase}/crews`, { headers, data: { name: `Bounds ${suffix}`, folders: [{ path: tmpdir() }] } });
+  const made = await request.post(`${backend.apiBase}/crews`, { headers, data: { leadOff: false, name: `Bounds ${suffix}`, folders: [{ path: tmpdir() }] } });
   expect(made.ok(), `POST /crews -> ${made.status()}`).toBe(true);
   const crew = (await made.json()) as Seeded["crew"];
   for (const s of STATES) {

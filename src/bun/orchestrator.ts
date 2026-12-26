@@ -96,6 +96,7 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
+import { EARLIER_TASKS_ID } from "../shared/crew.ts";
 import { crewFileScopes, crewLeadMode, projectNewsBody, withProjectBrief } from "../shared/crew-lead.ts";
 import { splitNamedScopePath } from "../shared/file-scope.ts";
 import { CUSTOM_PIPELINE_ID_PREFIX, reachableStepIds, resolveStartStep, resolveStartSteps, validatePipelineGraph } from "../shared/pipeline.ts";
@@ -13925,7 +13926,9 @@ export async function createTask(
   if (typeof input.prompt === "string" && isHiddenContinuationUserText(input.prompt)) {
     return { error: HIDDEN_CONTINUATION_REFUSAL };
   }
-  const crewId = typeof input.crewId === "string" ? input.crewId.trim() || null : null;
+  let crewId = typeof input.crewId === "string" ? input.crewId.trim() || null : null;
+  // Earlier tasks takes any folder from a person, as 1.x did. Its orchestrator stays within what is selected.
+  if (crewId === EARLIER_TASKS_ID && !internal.fromLead) crewId = null;
   if (crewId) {
     const crew = await crews.get(crewId);
     if (!crew) return { error: "unknown project" };
@@ -14441,6 +14444,12 @@ export async function createTask(
   const agentProfileSnapshot: AgentProfileSnapshot | null = profile
     ? snapshotFromProfile(profile, { kind: harness.kind, label: harness.label }, now)
     : null;
+
+  if (!crewId && !internal.leadOf) {
+    crewId = EARLIER_TASKS_ID;
+    const folders = multiRepo ? repositories.map((r) => r.path) : explicitWorkdir || repoInputs.length > 0 ? [workdir] : [];
+    if (await op("crew.openEarlier", [folders])) void announceCrew(crewId);
+  }
 
   const task = await tasks.insert({
     id,

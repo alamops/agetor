@@ -37,7 +37,7 @@ It doesn't update itself. After 45 days a bar above the page offers a new one. T
 
 ## Tabs
 
-An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for the tasks without a project). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
+An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for tabs without a project, which no screen shows). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
 
 A tab is an address with or without a live page, or [a phone or tablet](devices.md). It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
 
