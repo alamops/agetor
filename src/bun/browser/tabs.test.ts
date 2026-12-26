@@ -266,17 +266,17 @@ withChrome("a site whose certificate isn't trusted is one more page to the user,
     await Bun.sleep(300);
     s.click(40, 110);
     await s.until("the link to be refused", refused(`${b}/there`));
-    expect(s.tab).toMatchObject({ canGoBack: true, canGoForward: false });
+    await s.until("a way back alone", () => s.tab?.canGoBack === true && !s.tab.canGoForward);
     // The page beneath is still there.
     move("back");
     await s.until("the page before", () => shown("127.0.0.1/loading")() && s.tab?.url === `${a}/loading`);
     held.resolve();
     move("back");
     await s.until("the one before that, refused again", refused(`${b}/first`));
-    expect(s.tab).toMatchObject({ canGoBack: false, canGoForward: true });
+    // Chrome is asked for the history after that.
+    await s.until("nothing before it", () => s.tab?.canGoBack === false && s.tab.canGoForward);
     move("forward");
-    await s.until("the page again", shown("127.0.0.1/loading"));
-    expect(s.tab?.canGoBack).toBe(true);
+    await s.until("the page again", () => shown("127.0.0.1/loading")() && s.tab?.canGoBack === true);
 
     // A tab of its own, and Chrome shows its own page about it there.
     s.say({ t: "go", tab: s.shown!, url: `${a}/popup` });
