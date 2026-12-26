@@ -81,7 +81,7 @@ The Conversation tab of a project is the lead's transcript and send box. `Projec
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
 - **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
 
-On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it). `agetor projects lead <ref>` says who leads, and changes it with `--agent`, `--model` and `--effort`.
+On the command line, `agetor projects say <ref> <message>` writes to it, `agetor projects chat <ref>` prints the conversation and follows it, and `agetor projects answer <ref>` answers a question it asks (`--skip` skips it). `agetor projects lead <ref>` says who leads, and changes it with `--agent`, `--model` and `--effort`. The terminal app has the conversation too ([crews.md](crews.md#the-terminal-app)).
 
 ## Who leads it
 

@@ -15,6 +15,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit), `115_crew_lead_off.sql` (the orchestrator's switch), `116_crew_run.sql` (its limits) |
 | `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
 | `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
+| `src/cli/tui/useCrews.ts`, `Dashboard.tsx` | [the terminal app](#the-terminal-app) |
 | `src/mainview/lib/crews.ts`, `src/mainview/components/projects/` | the screen |
 
 ## The data
@@ -96,6 +97,15 @@ Only a start that a person or a command asked for goes through the queue. A mess
 - **`agetor add --project <ref>`** puts the task in a project. Without a folder it takes the one the command runs in, or the project's only one. Without `--project`, a task goes to the one project that has all its folders. With none, or with several, it goes to [Earlier tasks](#earlier-tasks), and `--no-project` says so outright.
 - **A start that waits** says its place in line, in `add --start`, `start` and the TUI. `agetor cancel` and the TUI's `x` take a waiting task out of it.
 
+### The terminal app
+
+`agetor` without a command shows one project at a time (`src/cli/tui/Dashboard.tsx`, `useCrews.ts`).
+
+- **Which one:** the first that has the folder it was started in, else the first. Tab and Shift+Tab go through them, without archived ones and with Earlier tasks last. The top line has the project's name and its place, and how many tasks and orchestrators wait for an answer in other projects.
+- **The first row is the orchestrator**, there before anything was said to it. `m` on it, or `o` from any row, writes to it through `POST /crews/:id/messages`. Beside it stands the conversation, its newest lines at the bottom. `g` answers its question, and `x` stops its turn. While it waits for an answer, the message box doesn't open. A project whose orchestrator is off has no such row.
+- **Its turns** show as "New reply" or "No reply: the run failed" with the project's name, as in the app.
+- **With a core from before 2.0** there are no projects to read, and it lists every task.
+
 ## The screen
 
 It is the app's home: what the window opens on, and what leaving Pipelines or a run view (Back, Escape, a deleted pipeline task) returns to. Where another doc says "the board", it means the tasks of this screen, in the panel or on [the board](#the-board). `App.tsx` holds it as the view `{kind: "project", crewId}`. The app opens on the project that was open last (`agetor:lastProject` in `localStorage`), else on the first one (`crewToOpen`), and Earlier tasks comes after all others. Before there is any project, `NoProjects` or the setup guide stands in the middle.
@@ -158,6 +168,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 | `src/bun/upgrade-from-1x.test.ts` | the upgrade: the copy of the 1.x database, and its tasks in Earlier tasks |
 | `src/bun/host/kill-crew-queue.it.test.ts` | the core is killed with one task running and two waiting, and the order holds |
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
+| `src/cli/tui/Dashboard.projects.test.tsx` | the terminal app |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
 | `e2e/project-chat.spec.ts`, `e2e/project-run.spec.ts` | the chat with the orchestrator, and what it does by itself |

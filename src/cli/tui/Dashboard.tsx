@@ -2,7 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput } from "ink";
 import type { AgetorClient, CoreInfo } from "../api-client.ts";
 import type { Task, RunEvent, HarnessLimitState, HarnessStack } from "../../shared/types.ts";
-import { CREW_TASK_STATUS_PREFIX, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
+import { CREW_TASK_STATUS_PREFIX, crewFileScopes, parseCrewTaskNotice } from "../../shared/crew-lead.ts";
 import { crewTaskNoticeText, browserShotsLine, gitNoticeLine } from "../chat-notices.ts";
 import { parseBrowserShots } from "../../shared/browser-tools.ts";
 import { parseGitNotice } from "../../shared/crew-git.ts";
@@ -16,7 +16,7 @@ import {
 } from "../../shared/fx-recovery.ts";
 import { userMessageLines, type PlainLine } from "../../shared/user-message.ts";
 import { COMPACTION_SUMMARY_LABEL, compactionSummaryLine } from "../../shared/compaction.ts";
-import { queuedStartText } from "../../shared/crew.ts";
+import { type Crew, EARLIER_TASKS_ID, queuedStartText } from "../../shared/crew.ts";
 import { pipelineStepProgress, splitHandoffMessage } from "../../shared/pipeline.ts";
 import { mayContainHandoffOpenTag } from "../../shared/handoff-locator.ts";
 import { HANDOFF_DIGEST_LABEL, collapseHandoffPromptSpans, handoffDigestLine } from "../../shared/handoff-digest.ts";
@@ -30,6 +30,7 @@ import {
   type SentFilesResult,
 } from "../../shared/sent-files.ts";
 import { useTasks } from "./useTasks.ts";
+import { crewForDir, useCrews } from "./useCrews.ts";
 import { useHarnessStacks } from "./useHarnessStacks.ts";
 import { stackMarkers } from "../stack-display.ts";
 import { useCoalescedStream, eventKey } from "./useCoalescedStream.ts";
@@ -63,6 +64,9 @@ export interface DashboardRow {
   depth: 0 | 1 | 2;
 }
 
+/** The project a task belongs to. A task that names none is one of Earlier tasks. */
+const crewIdOf = (task: Task): string => task.crewLeadOf ?? task.crewId ?? EARLIER_TASKS_ID;
+
 /**
  * Pure board-row builder for the dashboard's task list (L-CLI10). Archived
  * tasks are dropped; hidden pipeline tasks (`pipelineParentId` set,
@@ -76,11 +80,14 @@ export interface DashboardRow {
  * never reorders it away from its parent. Orphans (parent row gone) stay
  * hidden — there is no parent row to expand them under; `agetor ls --steps`
  * still lists them.
+ *
+ * With `crewId` only the tasks of that project are listed. Its orchestrator's
+ * own task is never a row here: the dashboard gives it one above the tasks.
  */
-export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string>): DashboardRow[] {
+export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string>, crewId: string | null = null): DashboardRow[] {
   const live = tasks.filter((t) => t.archivedAt == null);
   const top = live
-    .filter((t) => t.pipelineParentId == null && t.crewLeadOf == null)
+    .filter((t) => t.pipelineParentId == null && t.crewLeadOf == null && (crewId === null || crewIdOf(t) === crewId))
     .sort((a, b) => COLUMN_ORDER.indexOf(a.column) - COLUMN_ORDER.indexOf(b.column));
   const rows: DashboardRow[] = [];
   for (const t of top) {
@@ -140,11 +147,22 @@ export function Dashboard({
   // since they are an implementation detail of the parent (D11); expanding one
   // is the only way to reach their transcripts from the TUI.
   const [expandedParents, setExpandedParents] = useState<ReadonlySet<string>>(() => new Set());
-  const boardRows = useMemo(() => dashboardRows(tasks, expandedParents), [tasks, expandedParents]);
+  // One project at a time (docs/architecture/crews.md#the-terminal-app). Null:
+  // the projects are not known, or there are none, and every task is listed.
+  const { crews, refresh: refreshCrews } = useCrews(client);
+  const [openCrewId, setOpenCrewId] = useState<string | null>(null);
+  const crew = crews?.find((c) => c.id === openCrewId) ?? (crews ? crewForDir(crews, process.cwd()) : undefined) ?? null;
+  const boardRows = useMemo(() => dashboardRows(tasks, expandedParents, crew?.id), [tasks, expandedParents, crew?.id]);
   const sorted = useMemo(() => boardRows.map((r) => r.task), [boardRows]);
+  // The orchestrator is the first row, above the tasks. Its own (hidden) task
+  // exists from the first message on.
+  const hasLead = crew !== null && !crew.leadOff;
+  const lead = hasLead ? (tasks.find((t) => t.crewLeadOf === crew.id) ?? null) : null;
+  const above = hasLead ? 1 : 0;
   const [rawSel, setSel] = useState(0);
-  const sel = sorted.length ? Math.min(rawSel, sorted.length - 1) : 0;
-  const selected = sorted[sel];
+  const sel = Math.max(0, Math.min(rawSel, sorted.length + above - 1));
+  const onLead = hasLead && sel === 0;
+  const selected = onLead ? (lead ?? undefined) : sorted[sel - above];
   // A pipeline parent never runs an agent of its own, so its event stream
   // is always silent — don't spend a connection on it; the detail pane
   // explains where the transcripts live instead.
@@ -161,7 +179,11 @@ export function Dashboard({
   // or answer to whatever task slid into that slot. Resolve by id each render
   // so runId / pendingInteractionCount stay fresh but the task can't change.
   const [targetId, setTargetId] = useState<string | null>(null);
-  const target = targetId ? sorted.find((t) => t.id === targetId) ?? null : null;
+  const target = targetId ? tasks.find((t) => t.id === targetId) ?? null : null;
+  // Set instead while a message to a project's orchestrator is typed: the first
+  // one goes out before there is a task.
+  const [targetCrewId, setTargetCrewId] = useState<string | null>(null);
+  const targetCrew = targetCrewId ? crews?.find((c) => c.id === targetCrewId) ?? null : null;
   // Hidden pipeline step and helper tasks (D11, docs/plans/pipelines.md) —
   // same tasks `sorted` already filters off the board — so one succeeding/
   // failing/blocking mid-pipeline never pops a toast naming a task id the user has
@@ -170,17 +192,26 @@ export function Dashboard({
     () => new Set(tasks.filter((t) => t.pipelineParentId != null).map((t) => t.id)),
     [tasks],
   );
+  const leadNames = useMemo(
+    () => new Map(tasks.filter((t) => t.crewLeadOf != null).map((t) => [t.id, t.title])),
+    [tasks],
+  );
   const toast = useGlobalEvents(dataDir, hiddenTaskIds, (e) => {
     if (e.kind === "tasks-changed") onTasksChanged(e.cursor);
-  });
+    if (e.kind === "crew") refreshCrews();
+  }, leadNames);
+  const waitingElsewhere = useMemo(
+    () => (crew ? tasks.filter((t) => t.pendingInteractionCount > 0 && t.pipelineParentId == null && crewIdOf(t) !== crew.id).length : 0),
+    [tasks, crew],
+  );
 
   // Never let a mode get stranded (and the keyboard dead) if the target task
   // disappears from the board while composing / answering.
   useEffect(() => {
-    if (mode !== "nav" && !target) setMode("nav");
-  }, [mode, target]);
+    if (mode !== "nav" && !target && !targetCrew) setMode("nav");
+  }, [mode, target, targetCrew]);
 
-  const anyRunning = useMemo(() => sorted.some((t) => t.column === "running"), [sorted]);
+  const anyRunning = useMemo(() => lead?.column === "running" || sorted.some((t) => t.column === "running"), [sorted, lead]);
   const frame = useSpinner(anyRunning);
   // Countdown clock for the `⏸ auto-resume m:ss` row/detail hints
   // (`docs/plans/fx-recovery-follow-ups.md` §2/T6) — same "decoupled from
@@ -223,10 +254,13 @@ export function Dashboard({
   // Multi-repository tasks (issue #291): one scope per repository, entries
   // prefixed with the workspace name. A single-repository task keeps exactly
   // today's `composeScope`/key.
-  const composeScopes = target ? fileScopesForTask(target) : [];
+  // The project's folders for its orchestrator, each under its own name too.
+  const composeScopes = targetCrew
+    ? crewFileScopes(targetCrew.folders).map((sc) => ({ ...sc, ref: null }))
+    : target ? fileScopesForTask(target) : [];
   // `isMultiRepoTask`, not the scope count: a multi task left with one
   // repository (issue #291) still lists through its one named scope.
-  const composeMulti = target ? isMultiRepoTask(target) : false;
+  const composeMulti = targetCrew !== null || (target ? isMultiRepoTask(target) : false);
   const composeScopeKey = composeMulti
     ? composeScopes.map((sc) => `${sc.name}:${sc.dir} ${sc.ref ?? ""}`).join("|")
     : composeScope ? `${composeScope.dir} ${composeScope.ref ?? ""}` : null;
@@ -252,11 +286,11 @@ export function Dashboard({
   };
 
   useEffect(() => {
-    if (mode !== "compose" || !targetId || !target || !composeScope || !composeScopeKey) return;
+    if (mode !== "compose" || !composeScopeKey || (!targetCrew && !(target && composeScope))) return;
     // Fire-and-forget: warm the `@name` extension-exemption set used by the
     // post-send/post-start "won't resolve" warning (see `getExtensionNames`
     // below) — independent of, and no slower than, the file listing fetch.
-    void getExtensionNames(target);
+    if (target) void getExtensionNames(target);
     setComposeListingError(null);
     const cached = fileEntriesCache.current.get(composeScopeKey);
     if (cached && cached.column === composeColumn) {
@@ -348,7 +382,7 @@ export function Dashboard({
           setComposeListingError(anyError);
           return;
         }
-        const { files, truncated } = await client.listProjectFiles(composeScope);
+        const { files, truncated } = await client.listProjectFiles(composeScope!);
         if (!alive) return;
         const entries = buildFileEntries(files);
         fileEntriesCache.current.set(composeScopeKey, { entries, column: columnAtFetch, truncated });
@@ -370,7 +404,7 @@ export function Dashboard({
     // an actual scope change (tracked via the stable `composeScopeKey`
     // string) should.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, targetId, composeScopeKey, composeColumn, client]);
+  }, [mode, targetId, targetCrewId, composeScopeKey, composeColumn, client]);
 
   // Monorepo fallback (docs/architecture/at-file-references.md): once the local listing for the
   // current scope came back `truncated` (the 20k `MAX_PROJECT_FILES` cap),
@@ -494,17 +528,56 @@ export function Dashboard({
     })();
   };
 
+  /** `agetor projects say`, from here. */
+  const sendToLead = (to: Crew, text: string) => {
+    void (async () => {
+      try {
+        const res = await client.sendCrewMessage(to.id, text);
+        const unresolved = res.unresolvedRefs?.length
+          ? filterUnresolvedRefs(res.unresolvedRefs, { extensionNames: await getExtensionNames(await client.getTask(res.taskId)) })
+          : [];
+        setStatus(truncateText(`→ sent${unresolvedWarningFragment(unresolved)}`, 120));
+      } catch (e) {
+        setStatus(`! ${(e as Error).message}`);
+      }
+    })();
+  };
+  const writeToLead = (to: Crew) => {
+    if ((lead?.pendingInteractionCount ?? 0) > 0) return setStatus("answer it first (g)");
+    setTargetId(null);
+    setTargetCrewId(to.id);
+    setMode("compose");
+  };
+
   useInput((input, key) => {
     if (input === "q" || (key.ctrl && input === "c")) return exit();
     if (key.upArrow || input === "k") setSel((s) => Math.max(0, s - 1));
-    if (key.downArrow || input === "j") setSel((s) => Math.min(sorted.length - 1, s + 1));
+    if (key.downArrow || input === "j") setSel((s) => Math.min(sorted.length + above - 1, s + 1));
+    if (key.tab && crews && crews.length > 1 && crew) {
+      const at = crews.findIndex((c) => c.id === crew.id);
+      setOpenCrewId(crews[(at + (key.shift ? crews.length - 1 : 1)) % crews.length]!.id);
+      return setSel(0);
+    }
+    if (input === "o" && crew) {
+      if (!hasLead) return setStatus("no orchestrator here");
+      setSel(0);
+      return writeToLead(crew);
+    }
+    if (onLead && crew) {
+      if (input === "m") return writeToLead(crew);
+      if (input === "s") return setStatus("write to it (m)");
+      if (input === "c") return setStatus("ask it for that (m)");
+      if (input === "p") return;
+    }
     if (input === "m" && selected) {
+      setTargetCrewId(null);
       setTargetId(selected.id);
       return setMode("compose");
     }
     if (input === "g" && selected) {
       if (selected.pendingInteractionCount > 0) {
         answerSessionRef.current += 1;
+        setTargetCrewId(null);
         setTargetId(selected.id);
         return setMode("answer");
       }
@@ -537,7 +610,7 @@ export function Dashboard({
           return next;
         });
         const parentIdx = sorted.findIndex((t) => t.id === parentId);
-        if (parentIdx >= 0) setSel(parentIdx);
+        if (parentIdx >= 0) setSel(parentIdx + above);
       } else {
         setStatus("not a pipeline task");
       }
@@ -674,7 +747,12 @@ export function Dashboard({
 
   return (
     <Box flexDirection="column" height={rows}>
-      <Header core={core} count={tasks.length} />
+      <Header
+        core={core}
+        count={crew ? boardRows.filter((r) => r.depth === 0).length : tasks.length}
+        project={crew && crews ? { name: crew.name, place: crews.indexOf(crew) + 1, of: crews.length } : null}
+        waitingElsewhere={waitingElsewhere}
+      />
       <Box flexGrow={1} minHeight={0}>
         <Box
           flexDirection="column"
@@ -685,15 +763,16 @@ export function Dashboard({
           paddingX={1}
           overflow="hidden"
         >
+          {hasLead ? <LeadRow lead={lead} active={onLead} frame={frame} /> : null}
           {sorted.length === 0 ? (
-            <Text dimColor>no tasks — run 'agetor add'</Text>
+            <Text dimColor>{crews?.length === 0 ? "no projects — run 'agetor projects add'" : hasLead ? "no tasks yet" : "no tasks — run 'agetor add'"}</Text>
           ) : (
             boardRows.map((r, i) => (
               <TaskRow
                 key={r.task.id}
                 task={r.task}
                 depth={r.depth}
-                active={i === sel}
+                active={i + above === sel}
                 frame={frame}
                 now={now}
                 width={listWidth}
@@ -709,7 +788,9 @@ export function Dashboard({
           paddingX={1}
           overflow="hidden"
         >
-          {selected ? (
+          {onLead && crew && !lead ? (
+            <NoWordYet crew={crew} />
+          ) : selected ? (
             <Detail
               task={selected}
               events={visible}
@@ -717,6 +798,7 @@ export function Dashboard({
               expanded={expandedParents.has(selected.id)}
               stacks={stacks}
               limitStates={limitStates}
+              chat={onLead}
             />
           ) : (
             <Box flexDirection="column">
@@ -728,6 +810,19 @@ export function Dashboard({
           )}
         </Box>
       </Box>
+      {mode === "compose" && targetCrew ? (
+        <Composer
+          key={targetCrew.id}
+          active
+          width={cols}
+          label={`→ ${escapeControlChars(truncateText(targetCrew.name, 20))}`}
+          fileEntries={composeFileEntries}
+          listingError={composeListingError}
+          remoteSearch={composeRemoteSearch}
+          onSubmit={(t) => sendToLead(targetCrew, t)}
+          onCancel={() => setMode("nav")}
+        />
+      ) : null}
       {mode === "compose" && target ? (
         <Composer
           active
@@ -760,14 +855,58 @@ export function Dashboard({
   );
 }
 
-function Header({ core, count }: { core: CoreInfo; count: number }) {
+/** The orchestrator, above the tasks of its project. */
+function LeadRow({ lead, active, frame }: { lead: Task | null; active: boolean; frame: string }) {
+  const needs = lead?.pendingInteractionCount ?? 0;
+  return (
+    <Text wrap="truncate">
+      <Text color="cyan">{active ? "▸ " : "  "}</Text>
+      {lead?.column === "running" ? <Text color="cyan">{frame}</Text> : <Text color="magenta">◆</Text>}
+      <Text bold={active}> Orchestrator</Text>
+      {needs > 0 ? <Text color="yellow"> !{needs}</Text> : <Text dimColor> · o write to it</Text>}
+    </Text>
+  );
+}
+
+/** Beside the orchestrator's row while nothing was said to it. */
+function NoWordYet({ crew }: { crew: Crew }) {
+  return (
+    <Box flexDirection="column">
+      <Text bold>{escapeControlChars(crew.name)}</Text>
+      <Box marginTop={1}>
+        <Text dimColor wrap="wrap">
+          {crew.folders.length === 0
+            ? `This project has no folder yet: agetor projects edit ${crew.id.slice(0, 8)} --folder <path>`
+            : "Press m and say what you want done. The orchestrator makes the tasks and picks who does each one."}
+        </Text>
+      </Box>
+    </Box>
+  );
+}
+
+function Header({ core, count, project, waitingElsewhere }: {
+  core: CoreInfo;
+  count: number;
+  /** The open project and its place among the others. Null when tasks aren't shown by project. */
+  project: { name: string; place: number; of: number } | null;
+  /** Tasks and orchestrators of other projects that asked something. */
+  waitingElsewhere: number;
+}) {
   return (
     <Box justifyContent="space-between" paddingX={1}>
       <Text>
         <Text color="cyan" bold>
           Agetor
         </Text>
+        {project ? (
+          <Text>
+            {" "}
+            · <Text bold>{escapeControlChars(truncateText(project.name, 30))}</Text>
+            {project.of > 1 ? <Text dimColor> {project.place}/{project.of} (tab)</Text> : null}
+          </Text>
+        ) : null}
         <Text dimColor> · {count} task{count === 1 ? "" : "s"}</Text>
+        {waitingElsewhere > 0 ? <Text color="yellow"> · {waitingElsewhere} wait{waitingElsewhere === 1 ? "s" : ""} in other projects</Text> : null}
       </Text>
       <Text dimColor>
         {core.kind} · 127.0.0.1:{core.port} · v{core.version}
@@ -864,6 +1003,7 @@ function Detail({
   expanded,
   stacks,
   limitStates,
+  chat = false,
 }: {
   task: Task;
   events: RunEvent[];
@@ -874,6 +1014,8 @@ function Detail({
   stacks: readonly HarnessStack[];
   /** Cooldown rows for the header's cooling marker. */
   limitStates: readonly HarnessLimitState[];
+  /** The conversation with an orchestrator: read as a whole, so its text wraps and the newest line stays on the screen. */
+  chat?: boolean;
 }) {
   // One pass over the visible window pairs every `SendUserFile` tool_use
   // with its (possibly not-yet-arrived) tool_result and formats the result
@@ -921,10 +1063,16 @@ function Detail({
     limitStates,
   );
   return (
-    <Box flexDirection="column">
+    <Box flexDirection="column" flexGrow={chat ? 1 : 0} minHeight={0}>
       <Text wrap="truncate">
-        <Text bold>{escapeFreeText(task.title)}</Text> <Text dimColor>{task.id.slice(0, 8)}</Text>{" "}
-        <Text color={columnColor(task.column)}>{task.column}</Text>
+        <Text bold>{chat ? "Orchestrator" : escapeFreeText(task.title)}</Text>{" "}
+        {chat ? (
+          <Text dimColor>{escapeControlChars([task.agent, task.model, task.effort].filter(Boolean).join(" · "))}{task.column === "running" ? " · working" : ""}</Text>
+        ) : (
+          <>
+            <Text dimColor>{task.id.slice(0, 8)}</Text> <Text color={columnColor(task.column)}>{task.column}</Text>
+          </>
+        )}
         {account ? <Text dimColor> · {escapeControlChars(account)}</Text> : null}
         {markers.exhausted ? <Text color="yellow"> · {markers.exhausted}</Text> : null}
         {markers.retrying ? <Text color="yellow"> · {markers.retrying}</Text> : null}
@@ -947,7 +1095,7 @@ function Detail({
           )
         ) : null}
       </Text>
-      <Box flexDirection="column" marginTop={1}>
+      <Box flexDirection="column" marginTop={1} {...(chat ? { flexGrow: 1, minHeight: 0, overflow: "hidden" as const, justifyContent: "flex-end" as const } : {})}>
         {task.pipelineId ? (
           // A pipeline parent never runs an agent of its own — its steps
           // and their helpers do — so instead of a silent "no events yet" pane, say where the
@@ -971,6 +1119,7 @@ function Detail({
               recoveryLine={recoveryLines.get(eventKey(e))}
               handoffLine={handoffLines.get(eventKey(e))}
               collapseHandoff={isStepTask}
+              chat={chat}
             />
             )
           ))
@@ -1142,6 +1291,7 @@ const EventLine = memo(function EventLine({
   recoveryLine,
   handoffLine,
   collapseHandoff,
+  chat = false,
 }: {
   e: RunEvent;
   sentLine: string | null | undefined;
@@ -1151,6 +1301,7 @@ const EventLine = memo(function EventLine({
   handoffLine?: string | undefined;
   /** Step task: collapse the prompt's untrusted-handoff spans on `you›` lines. */
   collapseHandoff?: boolean;
+  chat?: boolean;
 }) {
   switch (e.stream) {
     // `userMessageLines` (src/shared/user-message.ts) is the single source of
@@ -1170,6 +1321,7 @@ const EventLine = memo(function EventLine({
           {lines.map((line, i) => (
             <UserPlainLine
               key={i}
+              wrap={chat && line.label === "you›"}
               line={
                 collapseHandoff === true && line.label === "you›"
                   ? { ...line, text: collapseHandoffPromptSpans(line.text, { oneLine: true }) }
@@ -1213,7 +1365,7 @@ const EventLine = memo(function EventLine({
           </Box>
         );
       }
-      return <Text wrap="truncate-end">{e.data}</Text>;
+      return chat ? <Box flexShrink={0}><Text wrap="wrap">{e.data.trim()}</Text></Box> : <Text wrap="truncate-end">{e.data}</Text>;
     }
     case "thinking":
       return (
@@ -1330,7 +1482,7 @@ const EventLine = memo(function EventLine({
  *  stderr) colors the whole line red; `machine`/`tag` lines dim only the
  *  label so the text itself (shell stdout, a skill launch line, …) stays
  *  readable. */
-function UserPlainLine({ line }: { line: PlainLine }) {
+function UserPlainLine({ line, wrap = false }: { line: PlainLine; wrap?: boolean }) {
   if (line.tone === "error") {
     return (
       <Text color="red" wrap="truncate-end">
@@ -1339,7 +1491,7 @@ function UserPlainLine({ line }: { line: PlainLine }) {
     );
   }
   return (
-    <Text wrap="truncate-end">
+    <Text wrap={wrap ? "wrap" : "truncate-end"}>
       <Text color={line.tone === "user" ? "cyan" : undefined} dimColor={line.tone !== "user"}>
         {line.label}{" "}
       </Text>
@@ -1373,7 +1525,7 @@ function Footer({
         : `↑/↓ select · s run · x stop · m msg · c commit · g answer · ${pipelineSelected ? "p steps" : "r resume"} · q quit`;
   return (
     <Box justifyContent="space-between" paddingX={1}>
-      <Text dimColor>{hint}</Text>
+      <Text dimColor wrap="truncate-end">{hint}</Text>
       {toast ? (
         <Text color={toast.color}>{escapeFreeText(toast.text)}</Text>
       ) : status ? (
