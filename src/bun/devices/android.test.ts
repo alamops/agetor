@@ -66,6 +66,7 @@ test.skipIf(!phone)("a phone starts in a tab, shows its picture, takes what is d
   expect(new DataView(frame.image.buffer, frame.image.byteOffset).getUint32(20)).toBe(400);
   expect(done()[0]).toContain("started -avd Test_Phone");
   expect(done()[0]).toContain("-grpc-use-token");
+  await until("no lesson in handwriting", () => done().includes("settings put secure stylus_handwriting_enabled 0"));
 
   const since = async (work: () => void, lines: number) => {
     const before = done().length;
