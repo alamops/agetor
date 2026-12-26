@@ -198,7 +198,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   }, []);
   // Earlier tasks takes any folder, as the board of 1.x did. The core selects it in the project.
   const folderCrew = crew?.id === EARLIER_TASKS_ID ? null : crew;
-  const draftKey = crew?.id ?? "";
+  const draftKey = crew?.id ?? EARLIER_TASKS_ID;
   const [saved] = useState(() => drafts.get(draftKey));
   const [title, setTitle] = useState(saved?.title ?? "");
   const [prompt, setPrompt] = useState(saved?.prompt ?? "");

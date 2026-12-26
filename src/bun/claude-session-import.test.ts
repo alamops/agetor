@@ -26,6 +26,7 @@ const {
 } = await import("./claude-session-import.ts");
 const { db, projects, runs, subagents, tasks, IMPORTED_CLAUDE_HELD_ELSEWHERE } = await import("./db.ts");
 const { subscribe, teardownBranchesForTask } = await import("./orchestrator.ts");
+const { op } = await import("./db-async.ts");
 
 const scratch: string[] = [];
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
@@ -1009,4 +1010,41 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a long transcript is stored a slice at a time:
   const batches = seen.filter((c) => c === "runs.appendEvents").length;
   expect(batches).toBeGreaterThanOrEqual(1);
   expect(batches).toBeLessThan(100);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("an import goes to the project with its folder, to the one that was named, or to Earlier tasks", async () => {
+  const home = scratchDir("cc-import-home-");
+  const at = (...parts: string[]) => path.join(home, ...parts);
+  const made = async (name: string, ...folders: string[]) => {
+    for (const p of folders) projects.upsert(p, path.basename(p));
+    const got = await op("crew.create", [{ name, folders: folders.map((p) => ({ path: p, base: null })) } as never]);
+    if (!got.ok) throw new Error(got.error);
+    return got.crew.id;
+  };
+  const shop = await made("Import: shop", at("shop"));
+  const site = await made("Import: site", at("site"));
+  await made("Import: also site", at("site"));
+  const gone = await made("Import: gone");
+  await op("crew.update", [gone, { archived: true } as never]);
+  const cwds = { "place-in": at("shop", "api"), "place-two": at("site"), "place-named": at("other"), "place-archived": at("shop"), "place-unknown": at("shop") };
+  let config = "";
+  for (const [sessionId, cwd] of Object.entries(cwds)) {
+    mkdirSync(cwd, { recursive: true });
+    config = plant({ home, sessionId, cwd });
+  }
+  const into = async (id: string, crewId?: string) => {
+    const [result] = (await importClaudeSessions([id], baseOpts(home, config, { crewId }))).results;
+    if (result!.taskId) await pendingImportBackfill(result!.taskId);
+    return result!.error ?? tasks.get(result!.taskId!);
+  };
+  // In a folder of only one project, which may be above the session's own. The task works where the session did.
+  expect(await into("place-in")).toMatchObject({ crewId: shop, workdir: at("shop", "api"), isolation: "none", column: "review" });
+  expect(db.query(`SELECT COUNT(*) AS n FROM crew_folders WHERE crew_id = ?`).get(shop)).toEqual({ n: 1 });
+  // Two have it: nobody can say which.
+  expect(await into("place-two")).toMatchObject({ crewId: "earlier-tasks" });
+  // The named one gets the folder.
+  expect(await into("place-named", site)).toMatchObject({ crewId: site, workdir: at("other") });
+  expect(db.query(`SELECT path FROM crew_folders WHERE crew_id = ? ORDER BY pos`).all(site)).toEqual([{ path: at("site") }, { path: at("other") }]);
+  expect(await into("place-archived", gone)).toBe('project "Import: gone" is archived');
+  expect(await into("place-unknown", "nope")).toBe("unknown project");
 });

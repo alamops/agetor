@@ -6,7 +6,7 @@ import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
 import { LeadHolds } from "./LeadHolds";
 import { ChatTasksProvider, type TaskCardWiring } from "./ChatTaskCard";
-import type { Crew } from "../../../shared/crew.ts";
+import { type Crew, EARLIER_TASKS_ID } from "../../../shared/crew.ts";
 import type { Task } from "../../../shared/types.ts";
 
 export interface ProjectConversationProps extends Omit<ProjectChatProps, "crew" | "lead" | "empty"> {
@@ -46,20 +46,29 @@ export function ProjectConversation({ crew, lead: listed, tasks, taskCards, onOp
 
   const noFolders = crew.folders.length === 0;
   const { name } = crew;
+  const earlier = crewId === EARLIER_TASKS_ID;
   const runs = crew.autonomy === "run";
   const empty = useMemo(() => (
     <div className="flex flex-col items-center gap-2 px-6 py-16 text-center" data-testid="project-chat-empty">
       <MessagesSquare className="size-6 text-muted-foreground" aria-hidden />
-      <p className="text-sm font-medium">Talk about {name}</p>
+      <p className="text-sm font-medium">{earlier ? "Your tasks from before are here" : `Talk about ${name}`}</p>
+      {earlier && (
+        <p className="max-w-md text-xs text-muted-foreground">
+          Every task without a project of its own is in Tasks on the right, with its status, history and worktree. Go on with any of
+          them there, as always. The orchestrator starts only when you write to it.
+        </p>
+      )}
       <p className="max-w-md text-xs text-muted-foreground">
         Say what you want done. The orchestrator reads the project's folders, {runs ? "starts" : "prepares"} a task for each piece of work on
         the right pipeline or Agent, and tells you how it goes. {runs ? "In Settings you can have it ask you first." : "Nothing starts before you press Run."}
       </p>
-      {noFolders && (
-        <Button size="sm" variant="outline" className="mt-2" onClick={onOpenSetup}>Add folders in Setup</Button>
+      {(noFolders || earlier) && (
+        <Button size="sm" variant="outline" className="mt-2" onClick={onOpenSetup}>
+          {noFolders ? "Add folders in Setup" : "Turn it off in Setup, for the board of 1.x"}
+        </Button>
       )}
     </div>
-  ), [name, runs, noFolders, onOpenSetup]);
+  ), [name, earlier, runs, noFolders, onOpenSetup]);
 
   if (!lead) {
     return (

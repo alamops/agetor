@@ -18,6 +18,7 @@ import {
   AgentProfileNameError,
   PipelineNameError,
   agentProfiles,
+  crews,
   harnesses,
   op,
   pipelines,
@@ -91,20 +92,21 @@ function idList(raw: unknown, what: string): string[] | { error: string } {
   return raw as string[];
 }
 
-/** Validate `{ agentIds?, pipelineIds?, all? }` from an export request. */
+/** Validate `{ agentIds?, pipelineIds?, projectIds?, all? }` from an export request. */
 export function parseBundleSelection(body: unknown): { selection: BundleSelection } | { error: string } {
   if (!isPlainObject(body)) return { error: "invalid body" };
   const agentIds = idList(body.agentIds, "agentIds");
   if ("error" in agentIds) return agentIds;
   const pipelineIds = idList(body.pipelineIds, "pipelineIds");
   if ("error" in pipelineIds) return pipelineIds;
+  const projectIds = idList(body.projectIds, "projectIds");
+  if ("error" in projectIds) return projectIds;
   if (body.all !== undefined && typeof body.all !== "boolean") return { error: "all must be true or false" };
   const all = body.all === true;
-  if (all && (agentIds.length > 0 || pipelineIds.length > 0)) {
-    return { error: "all can't be combined with agentIds or pipelineIds" };
-  }
-  if (!all && agentIds.length === 0 && pipelineIds.length === 0) return { error: "nothing selected to export" };
-  return { selection: { agentIds, pipelineIds, all } };
+  const named = agentIds.length + pipelineIds.length + projectIds.length;
+  if (all && named > 0) return { error: "all can't be combined with agentIds, pipelineIds or projectIds" };
+  if (!all && named === 0) return { error: "nothing selected to export" };
+  return { selection: { agentIds, pipelineIds, ...(projectIds.length > 0 ? { projectIds } : {}), all } };
 }
 
 function stringRecord(
@@ -129,7 +131,7 @@ export function parseBundleImportOptions(raw: unknown): { options: BundleImportO
   if (raw === undefined || raw === null) return { options: {} };
   if (!isPlainObject(raw)) return { error: "options must be an object" };
   const options: BundleImportOptions = {};
-  for (const key of ["harnessMap", "agentHarness", "agentNames", "pipelineNames"] as const) {
+  for (const key of ["harnessMap", "agentHarness", "agentNames", "pipelineNames", "projectNames"] as const) {
     const parsed = stringRecord(raw[key], key);
     if (!parsed.ok) return { error: parsed.error };
     if (parsed.value) options[key] = parsed.value;
@@ -161,6 +163,7 @@ export async function exportBundleFor(
     selection,
     profiles: await agentProfiles.list(),
     pipelines: await pipelines.list(),
+    crews: selection.projectIds ? await crews.list() : [],
     harnesses: await allLocalHarnesses(),
     agetorVersion: pkg.version,
     now,
@@ -171,7 +174,11 @@ export async function exportBundleFor(
     text: built.text,
     filename: built.filename,
     warnings: built.warnings,
-    counts: { agents: built.bundle.agents.length, pipelines: built.bundle.pipelines.length },
+    counts: {
+      agents: built.bundle.agents.length,
+      pipelines: built.bundle.pipelines.length,
+      ...(built.bundle.projects ? { projects: built.bundle.projects.length } : {}),
+    },
   };
 }
 
@@ -410,7 +417,8 @@ export async function localStateFrom(probes: ProbeMap): Promise<BundleLocalState
   const rows = await allLocalHarnesses();
   const profiles = await agentProfiles.list();
   const pipelineNames = (await pipelines.list()).map((p) => p.name);
-  return buildLocalState(rows, profiles, pipelineNames, probeData(probes), knownModelsFor_(rows, probes));
+  const projectNames = (await crews.list()).map((c) => c.name);
+  return buildLocalState(rows, profiles, pipelineNames, projectNames, probeData(probes), knownModelsFor_(rows, probes));
 }
 
 /** Everything the planner needs about this machine (K5/K14). */

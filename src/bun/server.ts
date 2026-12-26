@@ -1797,6 +1797,12 @@ function sessionCwdGate(req: Request): { gateCwd?: (cwd: string) => Promise<stri
   return { createdByCli: true, gateCwd: async (cwd) => (await gateCallerPath(cwd, "cli", "exists"))?.error ?? null };
 }
 
+/** The project an import names. Whether there is one is said for each session. */
+function importInto(crewId: unknown): { crewId?: string } | { error: string } {
+  if (crewId === undefined || crewId === null) return {};
+  return typeof crewId === "string" && crewId ? { crewId } : { error: "crewId must be a non-empty string" };
+}
+
 // Env keys whose value is an account's config root: the core resolves it
 // lexically (path.join/resolve) and the stack mirror and session transfer
 // create, write and delete files under it in-process
@@ -6660,6 +6666,7 @@ export function startApiServer(
             );
           }
           if (!r.ok) return bundleImportErrorResponse(req, r);
+          for (const crew of r.result.projects ?? []) void announceCrew(crew.id);
           return json(
             {
               ...r.result,
@@ -7770,11 +7777,13 @@ export function startApiServer(
         POST: authed(async (req) => {
           // Finding and replaying transcripts can outlast the idle timeout.
           server.timeout(req, 0);
-          const body = await req.json().catch(() => null) as { ids?: unknown } | null;
+          const body = await req.json().catch(() => null) as { ids?: unknown; crewId?: unknown } | null;
           if (!body || !Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
             return json({ error: "ids must be a string array" }, { status: 400, headers: corsHeaders(req) });
           }
-          const result = await importClaudeSessions(body.ids, { ...(await claudeSessionScanOptions()), ...sessionCwdGate(req) });
+          const into = importInto(body.crewId);
+          if ("error" in into) return json(into, { status: 400, headers: corsHeaders(req) });
+          const result = await importClaudeSessions(body.ids, { ...(await claudeSessionScanOptions()), ...into, ...sessionCwdGate(req) });
           return json(result, { headers: corsHeaders(req) });
         }),
       },
@@ -7805,7 +7814,7 @@ export function startApiServer(
           // One export per session plus the event replay can outlast the
           // idle timeout.
           server.timeout(req, 0);
-          const body = await req.json().catch(() => null) as { ids?: unknown; harnessId?: unknown } | null;
+          const body = await req.json().catch(() => null) as { ids?: unknown; harnessId?: unknown; crewId?: unknown } | null;
           if (!body || !Array.isArray(body.ids) || body.ids.some((id) => typeof id !== "string")) {
             return json({ error: "ids must be a string array" }, { status: 400, headers: corsHeaders(req) });
           }
@@ -7814,7 +7823,10 @@ export function startApiServer(
           if (body.harnessId !== undefined && (typeof body.harnessId !== "string" || !body.harnessId)) {
             return json({ error: "harnessId must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
           }
+          const into = importInto(body.crewId);
+          if ("error" in into) return json(into, { status: 400, headers: corsHeaders(req) });
           const result = await importOpencodeSessions(body.ids as string[], {
+            ...into,
             ...(typeof body.harnessId === "string" ? { harnessId: body.harnessId } : {}),
             ...sessionCwdGate(req),
           });

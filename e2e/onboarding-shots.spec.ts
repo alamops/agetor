@@ -2,7 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test, expect, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { NEW_PROJECT_LEAD_PREF } from "../src/shared/crew.ts";
+import { gotoApp, putPreference } from "./helpers";
 import { auth, createPipelineRest, makeStep } from "./scroll-memory-helpers";
 
 /**
@@ -27,6 +28,7 @@ for (const theme of ["light", "dark"] as const) {
     await mkdir(SHOTS_DIR, { recursive: true });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.emulateMedia({ colorScheme: theme });
+    await putPreference(page.request, freshBackend, NEW_PROJECT_LEAD_PREF, "on");
     await gotoApp(page, freshBackend.bootBase, { seedOnboardingDismissed: false });
     const welcome = page.getByTestId("onboarding-welcome");
     await expect(welcome).toBeVisible();
@@ -41,27 +43,27 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByTestId("onboarding-step-harness").click();
     await shot(page, `${theme}-guide-2-harness`);
 
-    const res = await fetch(`${freshBackend.apiBase}/projects`, {
-      method: "POST",
-      headers: auth(freshBackend),
-      body: JSON.stringify({ path: tmpdir() }),
-    });
-    expect(res.ok).toBeTruthy();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(page.getByTestId("onboarding-step-project")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
-    await page.getByTestId("onboarding-step-agent").click();
-    await shot(page, `${theme}-guide-3-agent`);
-    await page.getByTestId("onboarding-agent-starter-reviewer").click();
-    await expect(page.getByTestId("agent-profile-form-dialog")).toBeVisible();
-    await shot(page, `${theme}-guide-4-agent-starter`);
-    await page.getByTestId("agent-profile-save").click();
-    await expect(page.getByTestId("onboarding-step-agent")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
-    await page.getByTestId("onboarding-step-task").click();
+    await page.getByTestId("onboarding-step-project").click();
+    await page.getByTestId("onboarding-detail-project").getByRole("button", { name: "Create your first project" }).click();
+    const newProject = page.getByRole("dialog", { name: "New project" });
+    await newProject.getByRole("textbox", { name: "Name" }).fill("Shop");
+    await shot(page, `${theme}-guide-3-new-project`);
+    await newProject.getByRole("button", { name: "Create project" }).click();
+    await expect(page.getByTestId("project-chat")).toBeVisible();
+    await shot(page, `${theme}-guide-4-compact`);
+    await guide.getByRole("button", { name: "Continue setup" }).click();
     await shot(page, `${theme}-guide-5-task`);
     await page.getByTestId("onboarding-step-run").click();
     await shot(page, `${theme}-guide-6-run`);
+    await page.getByTestId("onboarding-step-agent").click();
+    await shot(page, `${theme}-guide-7-agent`);
+    await page.getByTestId("onboarding-agent-starter-reviewer").click();
+    await expect(page.getByTestId("agent-profile-form-dialog")).toBeVisible();
+    await shot(page, `${theme}-guide-8-agent-starter`);
+    await page.getByTestId("agent-profile-save").click();
+    await expect(page.getByTestId("onboarding-step-agent")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
     await page.getByTestId("onboarding-step-pipeline").click();
-    await shot(page, `${theme}-guide-7-pipeline`);
+    await shot(page, `${theme}-guide-9-pipeline`);
 
     const taskRes = await fetch(`${freshBackend.apiBase}/tasks`, {
       method: "POST",
@@ -70,17 +72,15 @@ for (const theme of ["light", "dark"] as const) {
     });
     const task = (await taskRes.json()) as { id: string };
     await fetch(`${freshBackend.apiBase}/tasks/${task.id}/start`, { method: "POST", headers: auth(freshBackend) });
-    await expect(guide).toHaveAttribute("data-compact", "true", { timeout: 10_000 });
-    await page.waitForTimeout(1500);
-    await shot(page, `${theme}-guide-8-compact`);
+    await expect(page.getByTestId("onboarding-step-run")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
 
     const profiles = (await (await fetch(`${freshBackend.apiBase}/agent-profiles`, { headers: auth(freshBackend) })).json()) as {
       id: string;
     }[];
     await createPipelineRest(freshBackend, "Plan, build, review", [makeStep({ id: "s1", name: "Review", agentProfileId: profiles[0]!.id })], []);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await guide.getByRole("button", { name: "See what's next" }).click({ timeout: 10_000 });
+    await page.getByRole("button", { name: "See what's next" }).click({ timeout: 10_000 });
     await expect(page.getByTestId("onboarding-complete")).toBeVisible();
-    await shot(page, `${theme}-guide-9-complete`);
+    await shot(page, `${theme}-guide-10-complete`);
   });
 }

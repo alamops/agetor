@@ -1,3 +1,4 @@
+import { insertCrew } from "./crew-ops.ts";
 import { defineOp } from "./define.ts";
 import type { ParsedBundle } from "../../../shared/bundle.ts";
 import {
@@ -8,6 +9,7 @@ import {
   type BundleLocalHarness,
   type BundleLocalState,
 } from "../../../shared/bundle-import.ts";
+import { type Crew, NEW_PROJECT_LEAD_PREF } from "../../../shared/crew.ts";
 import { AGENT_OPTIONS } from "../../../shared/types.ts";
 import type { AgentKind, AgentProfile, Harness, HarnessStatus, Pipeline, PipelineGraph } from "../../../shared/types.ts";
 
@@ -44,6 +46,7 @@ export function buildLocalState(
   rows: Harness[],
   profiles: AgentProfile[],
   pipelineNames: string[],
+  projectNames: string[],
   probes: ProbeData,
   knownModels: KnownModels,
 ): BundleLocalState {
@@ -72,6 +75,7 @@ export function buildLocalState(
     knownKinds: [...AGENT_KINDS],
     agentNames: profiles.map((p) => p.name),
     pipelineNames,
+    projectNames,
     profiles: profiles.map((p) => ({ id: p.id, name: p.name })),
     knownModels: models,
     knownSkills: skills,
@@ -103,25 +107,25 @@ export type BundleCommitOutcome =
 /** Commit an import (`bundle.ts`): inside one transaction the names and harness
  *  rows are re-read, the plan is rebuilt and, only when nothing blocks it, the
  *  harnesses are enabled, the Agents inserted, the graphs rewritten to the new
- *  ids and the Pipelines inserted. A blocked or changed plan returns before any
+ *  ids and the Pipelines inserted, then the projects that select them. A blocked or changed plan returns before any
  *  write; a name clash (or any other throw) rolls every write back. */
 export const bundleOps = {
   "bundle.commitImport": defineOp({
     tx: true,
     run: (
-      { modules },
+      ctx,
       bundle: ParsedBundle,
       options: BundleImportOptions,
       expectedFingerprint: string | null,
       probes: ProbeData,
       knownModels: KnownModels,
     ): BundleCommitOutcome => {
-      const { harnesses, agentProfiles, pipelines } = modules;
+      const { harnesses, agentProfiles, pipelines, crews, preferences } = ctx.modules;
       const rows = withSyntheticBuiltins(harnesses.list(), (k) => harnesses.getByIdOrKind(k));
       const profiles = agentProfiles.list();
       const plan = planBundleImport(
         bundle,
-        buildLocalState(rows, profiles, pipelines.list().map((p) => p.name), probes, knownModels),
+        buildLocalState(rows, profiles, pipelines.list().map((p) => p.name), crews.list().map((c) => c.name), probes, knownModels),
         options,
       );
       if (!plan.canImport) return { kind: "blocked", plan };
@@ -168,7 +172,22 @@ export const bundleOps = {
         );
       }
 
-      return { kind: "ok", result: { agents: created, pipelines: createdPipelines, enabledHarnesses, warnings: plan.warnings, plan } };
+      // As one made by hand starts, with no folders: they are picked afterwards.
+      const leadOff = preferences.get(NEW_PROJECT_LEAD_PREF) === "off";
+      const projects: Crew[] = (plan.projects ?? []).map((p) => {
+        const made = insertCrew(ctx, {
+          name: p.name,
+          instructions: p.instructions,
+          skills: p.skills,
+          pipelines: p.pipelines.map((x) => ({ pipelineId: createdPipelines[x.pipeline]!.id, purpose: x.purpose ?? null, leadReviews: false })),
+          agents: p.agents.map((x) => ({ profileId: idByKey.get(x.agent)!, purpose: x.purpose ?? null })),
+          leadOff,
+        });
+        if (!made.ok) throw new Error(made.error);
+        return made.crew;
+      });
+
+      return { kind: "ok", result: { agents: created, pipelines: createdPipelines, ...(projects.length > 0 ? { projects } : {}), enabledHarnesses, warnings: plan.warnings, plan } };
     },
   }),
 };

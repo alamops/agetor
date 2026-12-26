@@ -92,11 +92,13 @@ describe("OnboardingChecklist's Antigravity row", () => {
           statuses={[{ harnessId: kind, kind, available: true, loggedIn: true }] as never}
           harnessRows={null}
           complete={false}
-          projects={[]}
+          crews={[]}
           agentNames={[]}
           compact={false}
           onOpenSettingsHarnesses={noopAction}
           onOpenSettingsAgents={noopAction}
+          onNewProject={() => {}}
+          onWriteToLead={null}
           onFocusNewTask={noopAction}
           onOpenTerminal={noopAction}
           onCheckHarnesses={noopAction}

@@ -30,7 +30,7 @@ import {
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
 import { LEAD_FAILED, LEAD_REPLIED, LEAD_SUBTITLE } from "../shared/crew-lead.ts";
 import { clampFontSizePercent, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
-import { queuedStartText } from "../shared/crew.ts";
+import { leadRests, queuedStartText } from "../shared/crew.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
@@ -42,6 +42,7 @@ import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
 import { crewActivity, crewToOpen, readLastProject, refreshCrews, useCrews, writeLastProject } from "@/lib/crews";
+import { ImportBundleDialog } from "@/components/bundle";
 import { NoProjects } from "@/components/projects/NoProjects";
 import { NewProjectDialog } from "@/components/projects/NewProjectDialog";
 import type { TaskCardWiring } from "@/components/projects/ChatTaskCard";
@@ -64,6 +65,7 @@ import { CoreBusyBanner } from "@/components/CoreBusyBanner";
 import { UpdateBanner } from "@/components/updater/UpdateBanner";
 import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
+import { PROJECT_CHAT_SELECTOR } from "@/lib/find-shortcut";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { ClaudeExtDialog } from "@/components/claude-ext/ClaudeExtDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
@@ -2008,6 +2010,8 @@ function AppInner() {
     [nonStepTasks],
   );
 
+  const { crews, loaded: crewsLoaded, error: crewsError } = useCrews();
+
   // --- Onboarding derivation (pure lib/onboarding.ts, thin wiring here) ---
   const enabledHarnessIds = useMemo(
     () => (harnessesLoaded ? new Set(harnesses.filter((h) => h.enabled).map((h) => h.id)) : null),
@@ -2018,12 +2022,12 @@ function AppInner() {
       deriveOnboardingSteps({
         statuses: agents,
         enabledHarnessIds,
-        projectCount: projects.length,
-        tasks,
+        projectCount: crews.length,
+        tasks: nonStepTasks,
         agentCount: profiles.length,
         pipelineCount: pipelines.length,
       }),
-    [agents, enabledHarnessIds, projects.length, tasks, profiles.length, pipelines.length],
+    [agents, enabledHarnessIds, crews.length, nonStepTasks, profiles.length, pipelines.length],
   );
   const onboardingVisibility = useMemo(
     () => resolveOnboardingVisibility({
@@ -2034,10 +2038,10 @@ function AppInner() {
       // user whose harnesses/projects just haven't loaded yet on a slow boot.
       // A dismissed checklist never reads the steps; otherwise they need a
       // task list that includes archived tasks (`tasksWithArchivedLoaded`).
-      loaded: prefsLoaded && tasksLoaded && harnessesLoaded && projectsLoaded
+      loaded: prefsLoaded && tasksLoaded && harnessesLoaded && crewsLoaded
         && (onboardingDismissedPref === "true" || tasksWithArchivedLoaded),
       steps: onboardingSteps,
-      taskCount: tasks.length,
+      taskCount: nonStepTasks.length,
       welcomeAcknowledged,
     }),
     [
@@ -2046,9 +2050,9 @@ function AppInner() {
       tasksLoaded,
       tasksWithArchivedLoaded,
       harnessesLoaded,
-      projectsLoaded,
+      crewsLoaded,
       onboardingSteps,
-      tasks.length,
+      nonStepTasks.length,
       welcomeAcknowledged,
     ],
   );
@@ -2154,11 +2158,20 @@ function AppInner() {
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
    *  dirty editor confirms first). */
   // --- v2 projects (docs/architecture/crews.md) ---
-  const { crews, loaded: crewsLoaded, error: crewsError } = useCrews();
   const [newProjectOpen, setNewProjectOpen] = useState(false);
+  const [importProjectOpen, setImportProjectOpen] = useState(false);
   const openCrew = crewToOpen(crews, home.crewId);
   const activity = useMemo(() => crewActivity(tasks, shownLead), [tasks, shownLead]);
   const openLead = useMemo(() => tasks.find((t) => openCrew !== null && t.crewLeadOf === openCrew.id) ?? null, [tasks, openCrew]);
+  /** The guide's way into the open project's chat: its tab, with the keyboard in the message box. */
+  const writeToLead = useCallback(() => {
+    setSelected(null);
+    setChatRequest((n) => n + 1);
+    // Two frames: the tab first, then what it holds.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      document.querySelector<HTMLTextAreaElement>(`${PROJECT_CHAT_SELECTOR} textarea`)?.focus();
+    }));
+  }, []);
   const openProject = useCallback((crewId: string) => navigate({ kind: "project", crewId }), [navigate]);
   const openPipelinesPage = useCallback(() => {
     navigate({ kind: "pipelines", pipelineId: null, editing: false });
@@ -3028,7 +3041,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     />
   );
   // The guide takes the middle of the screen until there is a task or a project.
-  const fullGuide = onboardingVisibility.showChecklist && tasks.length === 0 && crewsLoaded && !openCrew;
+  const fullGuide = onboardingVisibility.showChecklist && nonStepTasks.length === 0 && crewsLoaded && !openCrew;
   const boardShown = view.kind === "project" && openCrew?.leadOff === true;
   boardShownRef.current = boardShown;
   const onboardingGuide = (compact: boolean) => (
@@ -3037,10 +3050,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
       complete={onboardingVisibility.complete}
       statuses={agents}
       harnessRows={harnessesLoaded ? harnesses : null}
-      projects={projects}
+      crews={crews}
       agentNames={onboardingAgentNames}
       onOpenSettingsHarnesses={openSettingsHarnesses}
       onOpenSettingsAgents={openSettingsAgents}
+      onNewProject={() => setNewProjectOpen(true)}
+      onWriteToLead={openCrew && !leadRests(openCrew) ? writeToLead : null}
       onFocusNewTask={onFocusNewTask}
       onOpenTerminal={onOpenOnboardingTerminal}
       onCheckHarnesses={onboardingCheckHarnesses}
@@ -3265,8 +3280,21 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             setNewProjectOpen(false);
             openProject(crew.id);
           }}
+          onImport={() => {
+            setNewProjectOpen(false);
+            setImportProjectOpen(true);
+          }}
         />
       )}
+      <ImportBundleDialog
+        open={importProjectOpen}
+        onClose={() => setImportProjectOpen(false)}
+        onImported={(result) => {
+          if (result.enabledHarnesses.length > 0) void refreshAgents();
+          const crew = result.projects?.[0];
+          if (crew) openProject(crew.id);
+        }}
+      />
       <RunPanel
         task={selected}
         stickyUserMessages={stickyUserMessages}

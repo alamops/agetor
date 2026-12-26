@@ -168,8 +168,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("flag parsers", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("parseExportFlags: repeatable selectors, --agent alias, --all, --out, --force", () => {
     expect(
       parseExportFlags(["--profile", "a", "--agent", "b", "--pipeline", "p", "--out", "-", "--force"]),
-    ).toEqual({ profiles: ["a", "b"], pipelines: ["p"], all: false, out: "-", force: true });
-    expect(parseExportFlags(["--all"])).toEqual({ profiles: [], pipelines: [], all: true, force: false });
+    ).toEqual({ profiles: ["a", "b"], pipelines: ["p"], projects: [], all: false, out: "-", force: true });
+    expect(parseExportFlags(["--all"])).toEqual({ profiles: [], pipelines: [], projects: [], all: true, force: false });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("parseExportFlags: unknown flags, positionals and missing values throw", () => {
@@ -380,7 +380,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("printers", () => {
     const name = importPlanLines(plan({ blocking: [{ code: "name-in-use", message: "taken" }] }), { singleNameFlag: true }).join("\n");
     expect(name).toContain("hint: pick another --name");
     const notApplicable = importPlanLines(plan({ blocking: [{ code: "name-not-applicable", message: "x" }] })).join("\n");
-    expect(notApplicable).toContain("--name only applies");
+    expect(notApplicable).toContain("--name renames");
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("importPlanLines: the --harness-map hint names only harnesses the blocked Agent can bind to", () => {

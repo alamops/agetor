@@ -51,19 +51,20 @@ export async function refreshCrews(): Promise<void> {
 const byName = (a: Crew, b: Crew): number =>
   Number(a.id === EARLIER_TASKS_ID) - Number(b.id === EARLIER_TASKS_ID) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
 
-function put(crew: Crew): Crew {
+/** Show a project as the server just answered with it. */
+export function putCrew(crew: Crew): Crew {
   readSeq += 1;
   publish({ crews: [...state.crews.filter((c) => c.id !== crew.id), crew].sort(byName) });
   return crew;
 }
 
-export const createCrew = async (input: CrewInput): Promise<Crew> => put(await api.createCrew(input));
-export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => put(await api.updateCrew(id, patch));
+export const createCrew = async (input: CrewInput): Promise<Crew> => putCrew(await api.createCrew(input));
+export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => putCrew(await api.updateCrew(id, patch));
 
-export const trustOutside = async (id: string, what: { ids?: string[]; authors?: string[] }): Promise<Crew> => put(await api.trustCrewOutside(id, what));
+export const trustOutside = async (id: string, what: { ids?: string[]; authors?: string[] }): Promise<Crew> => putCrew(await api.trustCrewOutside(id, what));
 /** For something in Git `text` is the user's own version, and `always` allows its kind from now on. */
 export const decideAction = async (id: string, actionId: string, decision: { allow: boolean; text?: string; always?: boolean }): Promise<Crew> =>
-  put(await api.decideCrewAction(id, actionId, decision));
+  putCrew(await api.decideCrewAction(id, actionId, decision));
 
 export async function deleteCrew(id: string): Promise<void> {
   await api.deleteCrew(id);

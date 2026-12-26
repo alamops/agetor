@@ -11,14 +11,16 @@
  * `src/bun` or `src/mainview`.
  *
  * Shape (K2): `{ format, version, exportedAt, agetorVersion, agents[],
- * pipelines[] }`. Each Agent carries `harness: { id, kind, label }` — `kind`
+ * pipelines[], projects[]? }`. Each Agent carries `harness: { id, kind, label }` — `kind`
  * is the built-in harness an additional-account harness wraps, which is what
  * lets an import on a machine without that account fall back to the
  * built-in. Harness `home`/`bin`/`env` are never written and never read.
  * Steps reference Agents by a file-local `key` (`agent`, `subagents.agents`),
- * never by a database id.
+ * never by a database id. A project names its Agents the same way and its
+ * Pipelines by their place in `pipelines[]`, and brings all of them along.
  */
 import { AGENT_PROFILE_LIMITS, normalizeSkillName, SKILL_NAME_LEAD_RE } from "./agent-profile.ts";
+import { CREW_LIMITS, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew } from "./crew.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, stepNameKey, validatePipelineGraph } from "./pipeline.ts";
 import { DEFAULT_MODEL, OPENCODE_SERVER_MODES, PIPELINE_LIMITS } from "./types.ts";
 import {
@@ -38,8 +40,9 @@ export const BUNDLE_FORMAT = "agetor-bundle";
  *  original (human-free) format; version 2 is required only when the file
  *  carries a human step, so a human-free export stays byte-identical to a
  *  v1 export; version 3 only when a pipeline starts with several steps side
- *  by side, which an older reader would run with one. */
-export const BUNDLE_VERSION = 3;
+ *  by side, which an older reader would run with one; version 4 only when it
+ *  holds a project, which an older reader would leave out without a word. */
+export const BUNDLE_VERSION = 4;
 /** The version a human-free bundle is written as — old readers keep
  *  importing it. */
 export const BUNDLE_VERSION_BASE = 1;
@@ -57,6 +60,7 @@ export const BUNDLE_MAX_REQUEST_BYTES = 2 * BUNDLE_MAX_BYTES + 64 * 1024;
 export const BUNDLE_LIMITS = {
   agents: 500,
   pipelines: 200,
+  projects: 50,
   key: 128,
   harnessId: 128,
   harnessKind: 64,
@@ -131,20 +135,43 @@ export interface BundlePipeline {
   graph: { steps: BundleStep[]; edges: PipelineEdge[]; startStepId: string | null; startWith?: string[] };
 }
 
+/** A project (docs/architecture/crews.md) without what belongs to one machine
+ *  or to one person's trust: its folders, its notes, its limits, what its
+ *  agents may do on a Git host and the reviews it hands over. */
+export interface BundleProject {
+  name: string;
+  instructions: string;
+  skills: string[];
+  /** `pipeline` is a place in the file's `pipelines`; `purpose` only where the project has a text of its own. */
+  pipelines: { pipeline: number; purpose?: string }[];
+  /** `agent` is an `agents[].key`. */
+  agents: { agent: string; purpose?: string }[];
+}
+
 export interface BundleFile {
   format: typeof BUNDLE_FORMAT;
-  version: 1 | 2 | 3;
+  version: 1 | 2 | 3 | 4;
   exportedAt: string;
   agetorVersion: string;
   agents: BundleAgent[];
   pipelines: BundlePipeline[];
+  /** Only in a file that has any. */
+  projects?: BundleProject[];
 }
 
-/** What to export: explicit ids, or `all` (every Agent and every Pipeline). */
+/** What to export: explicit ids, or `all` (every Agent and every Pipeline).
+ *  A project brings its Pipelines and Agents along. */
 export interface BundleSelection {
   agentIds: string[];
   pipelineIds: string[];
+  projectIds?: string[];
   all: boolean;
+}
+
+export interface BundleCounts {
+  agents: number;
+  pipelines: number;
+  projects?: number;
 }
 
 /** `POST /bundle/export`'s response. `text` is the canonical file text. */
@@ -152,7 +179,7 @@ export interface BundleExportResponse {
   text: string;
   filename: string;
   warnings: string[];
-  counts: { agents: number; pipelines: number };
+  counts: BundleCounts;
 }
 
 /** `POST /bundle/export/save`'s response. */
@@ -163,7 +190,7 @@ export type BundleSaveResponse =
       /** False when there is no Finder to reveal it in (headless). */
       revealed: boolean;
       warnings: string[];
-      counts: { agents: number; pipelines: number };
+      counts: BundleCounts;
     }
   | { cancelled: true };
 
@@ -670,6 +697,8 @@ export function buildBundle(input: {
   selection: BundleSelection;
   profiles: AgentProfile[];
   pipelines: Pipeline[];
+  /** Read only for `selection.projectIds`. */
+  crews?: Crew[];
   harnesses: Pick<Harness, "id" | "kind" | "label">[];
   agetorVersion: string;
   now: Date;
@@ -683,6 +712,7 @@ export function buildBundle(input: {
 
   let selectedProfiles: AgentProfile[];
   let selectedPipelines: Pipeline[];
+  const selectedCrews: Crew[] = [];
   if (selection.all) {
     selectedProfiles = [...profiles];
     selectedPipelines = [...pipelines];
@@ -692,8 +722,15 @@ export function buildBundle(input: {
   } else {
     const agentIds = [...new Set(selection.agentIds)];
     const pipelineIds = [...new Set(selection.pipelineIds)];
-    if (agentIds.length === 0 && pipelineIds.length === 0) {
+    const projectIds = [...new Set(selection.projectIds)];
+    if (agentIds.length === 0 && pipelineIds.length === 0 && projectIds.length === 0) {
       return { ok: false, error: "nothing selected to export" };
+    }
+    for (const id of projectIds) {
+      const crew = input.crews?.find((c) => c.id === id);
+      if (!crew) return { ok: false, error: `unknown project "${id}"` };
+      if (id === EARLIER_TASKS_ID) return { ok: false, error: `"${EARLIER_TASKS_NAME}" can't be exported: every Agetor has its own` };
+      selectedCrews.push(crew);
     }
     selectedProfiles = [];
     for (const id of agentIds) {
@@ -710,6 +747,16 @@ export function buildBundle(input: {
   }
   selectedProfiles.sort(byNameThenId);
   selectedPipelines.sort(byNameThenId);
+  selectedCrews.sort(byNameThenId);
+  const selectedCount = selectedProfiles.length + selectedPipelines.length + selectedCrews.length;
+  const onlyPipeline = selectedPipelines.length === 1;
+  // What the projects bring along follows what was selected by itself. A row
+  // that is gone was already taken off the project by the database.
+  const ownPipelines = selectedCrews
+    .flatMap((crew) => crew.pipelines.map((p) => pipelineById.get(p.pipelineId)))
+    .filter((p): p is Pipeline => p !== undefined);
+  selectedPipelines = [...new Set([...selectedPipelines, ...ownPipelines])];
+  const placeOfPipeline = new Map(selectedPipelines.map((p, i) => [p.id, i] as const));
 
   // Every writer stores validator output, but `parsePipelineGraph` (db.ts)
   // hands back a stored graph today's validator refuses as long as its shape
@@ -740,6 +787,12 @@ export function buildBundle(input: {
     included.push(p);
   };
   for (const p of selectedProfiles) include(p);
+  for (const crew of selectedCrews) {
+    for (const { profileId } of crew.agents) {
+      const p = profileById.get(profileId);
+      if (p) include(p);
+    }
+  }
   for (const pipeline of selectedPipelines) {
     for (const step of pipeline.graph.steps) {
       const p = step.agentProfileId ? profileById.get(step.agentProfileId) : undefined;
@@ -1006,7 +1059,40 @@ export function buildBundle(input: {
     };
   });
 
-  if (agents.length === 0 && bundlePipelines.length === 0) {
+  const projectChanges = selectedCrews.map(noChanges);
+  const projectNames = keepNamesDistinct(
+    fillEmptyNames(
+      selectedCrews.map((crew, i) => exportText(crew.name, { max: CREW_LIMITS.name }, "name", projectChanges[i]!)),
+      "Project",
+      projectChanges,
+    ),
+    selectedCrews.map((crew) => crew.name),
+    CREW_LIMITS.name,
+    projectChanges,
+  );
+  const projects: BundleProject[] = selectedCrews.map((crew, i) => {
+    const changes = projectChanges[i]!;
+    const project: BundleProject = {
+      name: projectNames[i]!,
+      instructions: exportText(crew.instructions, { multiline: true }, "instructions", changes),
+      skills: [...new Set(crew.skills.map((s) => exportText(s, {}, "skills", changes)).filter((s) => s.length > 0))],
+      pipelines: crew.pipelines.flatMap((p) => {
+        const pipeline = placeOfPipeline.get(p.pipelineId);
+        return pipeline === undefined ? [] : [{ pipeline, ...exportPurpose(p.purpose ?? undefined, changes) }];
+      }),
+      agents: crew.agents.flatMap((a) => {
+        const agent = keyById.get(a.profileId);
+        return agent === undefined ? [] : [{ agent, ...exportPurpose(a.purpose ?? undefined, changes) }];
+      }),
+    };
+    const lost = crew.agents.length - project.agents.length;
+    if (lost > 0) warnings.push(`Project "${project.name}": ${lost === 1 ? "an Agent was" : `${lost} Agents were`} left out`);
+    const changed = describeChanges(changes);
+    if (changed) warnings.push(`Project "${project.name}": ${changed}`);
+    return project;
+  });
+
+  if (agents.length === 0 && bundlePipelines.length === 0 && projects.length === 0) {
     return { ok: false, error: warnings[0] ?? "nothing to export" };
   }
   if (agents.length > BUNDLE_LIMITS.agents) {
@@ -1022,7 +1108,10 @@ export function buildBundle(input: {
     };
   }
 
-  const selectedCount = selectedProfiles.length + selectedPipelines.length;
+  if (projects.length > BUNDLE_LIMITS.projects) {
+    return { ok: false, error: `a bundle holds at most ${BUNDLE_LIMITS.projects} projects; export fewer at a time` };
+  }
+
   let filename: string;
   if (selectedCount === 1) {
     // The cleaned name, as the file carries it: the stored one may hold an
@@ -1030,8 +1119,8 @@ export function buildBundle(input: {
     // A selected Agent is `agents[0]` (selected Agents come first, and with
     // nothing else selected it can't have been skipped — the export would be
     // empty).
-    const only = selectedPipelines.length === 1 ? bundlePipelines[0]! : agents[0]!;
-    const fallback = selectedPipelines.length === 1 ? "pipeline" : "agent";
+    const only = projects[0] ?? (onlyPipeline ? bundlePipelines[0]! : agents[0]!);
+    const fallback = projects.length === 1 ? "project" : onlyPipeline ? "pipeline" : "agent";
     filename = `${slugify(only.name, FILE_SLUG_MAX) || fallback}${BUNDLE_FILE_EXT}`;
   } else {
     filename = `agetor-export-${localDate(input.now)}${BUNDLE_FILE_EXT}`;
@@ -1043,8 +1132,10 @@ export function buildBundle(input: {
     // anywhere), so an old reader imports it unchanged. Only a file that
     // actually carries a human step, or steps that start side by side, needs
     // a newer one.
-    version: bundlePipelines.some((p) => p.graph.startWith)
+    version: projects.length > 0
       ? BUNDLE_VERSION
+      : bundlePipelines.some((p) => p.graph.startWith)
+      ? 3
       : bundlePipelines.some((p) => p.graph.steps.some((s) => s.type === "human"))
         ? 2
         : BUNDLE_VERSION_BASE,
@@ -1052,6 +1143,7 @@ export function buildBundle(input: {
     agetorVersion: input.agetorVersion,
     agents,
     pipelines: bundlePipelines,
+    ...(projects.length > 0 ? { projects } : {}),
   };
   const text = serializeBundle(bundle);
   // Never hand out a file agetor itself would refuse to import.
@@ -1126,6 +1218,7 @@ export interface ParsedBundle {
   legacy: boolean;
   agents: BundleAgent[];
   pipelines: ParsedBundlePipeline[];
+  projects: BundleProject[];
   exportedAt: string | null;
   agetorVersion: string | null;
 }
@@ -1410,6 +1503,39 @@ function parseBundlePipeline(raw: unknown, index: number, keys: Set<string>, ver
   return { name, description, ...purposeField(raw.purpose, label), maxSteps: maxSteps ?? PIPELINE_LIMITS.maxStepsDefault, graph, legacyHints: null };
 }
 
+/** One `projects[]` entry. `pipelines` is how many the file has. */
+function parseProject(raw: unknown, index: number, keys: ReadonlySet<string>, pipelines: number): BundleProject {
+  const at = `projects[${index}]`;
+  if (!isPlainObject(raw)) return invalid(`${at} must be an object`);
+  const name = lineField(raw.name, `${at}.name`, CREW_LIMITS.name);
+  const label = `Project ${quoted(name)}`;
+  const list = <T>(value: unknown, what: string, one: (entry: Record<string, unknown>) => T, keyOf: (item: T) => unknown): T[] => {
+    const items = value ?? [];
+    if (!Array.isArray(items)) return invalid(`${label} ${what} must be an array`);
+    if (items.length > CREW_LIMITS.list) return invalid(`${label} has more than ${CREW_LIMITS.list} ${what}`);
+    const out = items.map((entry) => (isPlainObject(entry) ? one(entry) : invalid(`${label} ${what} must be objects`)));
+    if (new Set(out.map(keyOf)).size !== out.length) return invalid(`${label} names one of its ${what} twice`);
+    return out;
+  };
+  return {
+    name,
+    instructions: textField(raw.instructions, `${label} instructions`, CREW_LIMITS.instructions),
+    skills: skillsField(raw.skills, `${label} skills`),
+    pipelines: list(raw.pipelines, "pipelines", (entry) => {
+      const place = entry.pipeline;
+      if (typeof place !== "number" || !Number.isInteger(place) || place < 0 || place >= pipelines) {
+        return invalid(`${label} names a pipeline that isn't in the file`);
+      }
+      return { pipeline: place, ...purposeField(entry.purpose, label) };
+    }, (p) => p.pipeline),
+    agents: list(raw.agents, "agents", (entry) => {
+      const key = entry.agent;
+      if (typeof key !== "string" || !keys.has(key)) return invalid(`${label} names an Agent that isn't in the file`);
+      return { agent: key, ...purposeField(entry.purpose, label) };
+    }, (a) => a.agent),
+  };
+}
+
 /** Pull a legacy file's per-step name hints off the RAW graph, aligned with
  *  the validator's normalized (deduplicated) `subagents.profileIds`. */
 function legacyHints(rawGraph: Record<string, unknown>, graph: PipelineGraph): Record<string, LegacyStepHints> {
@@ -1549,6 +1675,7 @@ function parseLegacy(obj: Record<string, unknown>): ParsedBundle {
     pipelines: [
       { name, description, maxSteps, graph: validated.graph, legacyHints: legacyHints(rawGraph, validated.graph) },
     ],
+    projects: [],
     exportedAt: null,
     agetorVersion: null,
   };
@@ -1633,19 +1760,28 @@ function parseBundleTextUnsafe(text: string): ParseResult {
     if (rawPipelines.length > BUNDLE_LIMITS.pipelines) {
       return { ok: false, code: "invalid", error: `a bundle holds at most ${BUNDLE_LIMITS.pipelines} Pipelines` };
     }
-    if (rawAgents.length === 0 && rawPipelines.length === 0) {
-      return { ok: false, code: "invalid", error: "nothing to import — the file has no Agents or Pipelines" };
+    // Only a version 4 file has any: an older one that carries the key is read
+    // as every Agetor before read it.
+    const rawProjects = version >= 4 ? (data.projects ?? []) : [];
+    if (!Array.isArray(rawProjects)) return { ok: false, code: "invalid", error: "projects must be an array" };
+    if (rawProjects.length > BUNDLE_LIMITS.projects) {
+      return { ok: false, code: "invalid", error: `a bundle holds at most ${BUNDLE_LIMITS.projects} projects` };
+    }
+    if (rawAgents.length === 0 && rawPipelines.length === 0 && rawProjects.length === 0) {
+      return { ok: false, code: "invalid", error: "nothing to import — the file has no projects, Agents or Pipelines" };
     }
 
     const keys = new Set<string>();
     const agents = rawAgents.map((raw, i) => parseAgent(raw, i, keys));
     const pipelines = rawPipelines.map((raw, i) => parseBundlePipeline(raw, i, keys, version));
+    const projects = rawProjects.map((raw, i) => parseProject(raw, i, keys, pipelines.length));
     return {
       ok: true,
       bundle: {
         legacy: false,
         agents,
         pipelines,
+        projects,
         exportedAt: shortString(data.exportedAt),
         agetorVersion: shortString(data.agetorVersion),
       },

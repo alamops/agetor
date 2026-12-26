@@ -156,7 +156,7 @@ describe("import options", () => {
     expect(s).toEqual({
       agentNames: { w: "New" },
       pipelineNames: { "0": "Flow" },
-      agentHarness: { w: "claude-2" },
+      projectNames: {}, agentHarness: { w: "claude-2" },
       enableHarnesses: ["codex"],
     });
     expect(importOptionsEdited(s)).toBe(true);
@@ -222,7 +222,7 @@ describe("import options", () => {
       toImportOptions({
         agentNames: { a: "  ", b: " Kept " },
         pipelineNames: { "0": "" },
-        agentHarness: { a: "codex" },
+        projectNames: {}, agentHarness: { a: "codex" },
         enableHarnesses: ["codex"],
       }),
     ).toEqual({ agentNames: { b: "Kept" }, agentHarness: { a: "codex" }, enableHarnesses: ["codex"] });

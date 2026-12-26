@@ -20,13 +20,18 @@ export function openEarlierTasks(conn: Database, folders: readonly string[]): bo
     [EARLIER_TASKS_ID, EARLIER_TASKS_NAME, crewNameKey(EARLIER_TASKS_NAME), NEW_PROJECT_LEAD_PREF, now, now],
   ).changes;
   const restored = conn.run(`UPDATE crews SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL`, [EARLIER_TASKS_ID]).changes;
+  return made + restored + selectFolders(conn, EARLIER_TASKS_ID, folders) > 0;
+}
+
+/** Select folders in a project as well, as far as it has room. Answers how many are new. */
+export function selectFolders(conn: Database, crewId: string, folders: readonly string[]): number {
   const has = conn.query(`SELECT 1 FROM crew_folders WHERE crew_id = ? AND path = ?`);
   const { n, next } = conn
     .query<{ n: number; next: number }, [string]>(`SELECT COUNT(*) AS n, COALESCE(MAX(pos) + 1, 0) AS next FROM crew_folders WHERE crew_id = ?`)
-    .get(EARLIER_TASKS_ID)!;
-  const added = [...new Set(folders)].filter((path) => !has.get(EARLIER_TASKS_ID, path)).slice(0, Math.max(0, CREW_LIMITS.folders - n));
-  added.forEach((path, i) => conn.run(`INSERT INTO crew_folders (crew_id, path, base, pos) VALUES (?, ?, NULL, ?)`, [EARLIER_TASKS_ID, path, next + i]));
-  return made + restored + added.length > 0;
+    .get(crewId)!;
+  const added = [...new Set(folders)].filter((path) => !has.get(crewId, path)).slice(0, Math.max(0, CREW_LIMITS.folders - n));
+  added.forEach((path, i) => conn.run(`INSERT INTO crew_folders (crew_id, path, base, pos) VALUES (?, ?, NULL, ?)`, [crewId, path, next + i]));
+  return added.length;
 }
 
 /** The folders these tasks work on, the newest task first. */

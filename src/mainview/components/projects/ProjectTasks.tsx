@@ -18,6 +18,7 @@ import {
 } from "@/lib/panel-width";
 import { useFindTasks } from "@/lib/use-find-tasks";
 import { cn } from "@/lib/utils";
+import { EARLIER_TASKS_ID } from "../../../shared/crew.ts";
 import { COLUMNS, type ColumnId, type Task } from "../../../shared/types.ts";
 import type { TaskCardWiring } from "./ChatTaskCard";
 import { StopAll } from "./StopAll";
@@ -83,7 +84,7 @@ function usePanelWidth() {
   };
 }
 
-let newTaskLeftIn: string | null | undefined;
+let newTaskLeftIn: string | undefined;
 
 /** The right side of the project screen: its tasks, grouped by status. */
 export function ProjectTasks(props: Props) {
@@ -92,9 +93,10 @@ export function ProjectTasks(props: Props) {
   const collapsed = folds && !board;
   const [searching, setSearching] = useState(false);
   const [folded, setFolded] = useState<ReadonlySet<ColumnId>>(() => new Set<ColumnId>(["done"]));
-  // Names the project it was opened in, so switching projects closes it.
+  // Names the project it was opened in, so switching projects closes it. Where there is none yet, the first task makes
+  // Earlier tasks, and the form stays as it is.
   // Kept while another page (Pipelines) covers the home view.
-  const [newTaskIn, setNewTaskIn] = useState<string | null | undefined>(newTaskLeftIn);
+  const [newTaskIn, setNewTaskIn] = useState<string | undefined>(newTaskLeftIn);
   useEffect(() => { newTaskLeftIn = newTaskIn; }, [newTaskIn]);
   const [focus, setFocus] = useState<NewTaskFocusRequest>();
   const searchRef = useRef<HTMLInputElement>(null);
@@ -105,7 +107,8 @@ export function ProjectTasks(props: Props) {
     setCollapsed(next);
   }, []);
 
-  const writing = renderNewTask !== null && crewId !== undefined && newTaskIn === crewId;
+  const here = crewId === null ? EARLIER_TASKS_ID : crewId;
+  const writing = renderNewTask !== null && here !== undefined && newTaskIn === here;
   const hidden = board && !writing;
 
   // Toasts stay left of the panel (`Toaster`).
@@ -117,9 +120,9 @@ export function ProjectTasks(props: Props) {
 
   const openNewTask = useCallback((request?: NewTaskFocusRequest) => {
     setPanel(false);
-    setNewTaskIn(crewId);
+    setNewTaskIn(here);
     setFocus(request);
-  }, [setPanel, crewId]);
+  }, [setPanel, here]);
   const answered = useRef(newTaskRequest);
   useEffect(() => {
     if (answered.current === newTaskRequest) return;

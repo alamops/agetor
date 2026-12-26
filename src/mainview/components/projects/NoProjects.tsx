@@ -12,7 +12,7 @@ export function NoProjects({ onNew }: { onNew: () => void }) {
         <FolderKanban className="size-6 text-muted-foreground" aria-hidden />
         <p className="text-sm font-medium">Create your first project</p>
         <p className="max-w-sm text-xs text-muted-foreground">
-          A project keeps folders, skills, pipelines and Agents together, for every task you start in it.
+          A project is one or more folders and an orchestrator you talk to about them. It makes the tasks and picks who does each one.
         </p>
         <Button size="sm" className="mt-2" onClick={onNew}>
           <Plus className="size-3.5" /> New project

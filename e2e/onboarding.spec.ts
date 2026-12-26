@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Page } from "./fixtures";
-import { gotoApp, openSettingsGeneral, getPreferences } from "./helpers";
+import { NEW_PROJECT_LEAD_PREF } from "../src/shared/crew.ts";
+import { gotoApp, openSettingsGeneral, getPreferences, putPreference } from "./helpers";
 import { createPipelineRest, makeStep } from "./scroll-memory-helpers";
 
 /**
@@ -177,6 +178,8 @@ test.describe("onboarding: progressive check-off", () => {
     request,
     freshBackend,
   }) => {
+    // New projects have their orchestrator, as in the app itself.
+    await putPreference(request, freshBackend, NEW_PROJECT_LEAD_PREF, "on");
     await gotoApp(page, freshBackend.bootBase, { seedOnboardingDismissed: false });
     await expect(welcome(page)).toBeVisible();
 
@@ -189,23 +192,25 @@ test.describe("onboarding: progressive check-off", () => {
       .poll(() => getPreferences(request, freshBackend).then((p) => p.onboardingDismissed))
       .toBe("false");
 
-    const choose = detail(page, "project").getByRole("button", { name: "Choose a repo or folder" });
-    const picker = page.getByRole("dialog", { name: "Select repos and folders" });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      await choose.click();
-      await expect(picker).toBeVisible();
-      await picker.getByRole("button", { name: "Cancel" }).click();
-      await expect(picker).toBeHidden();
-    }
-
-    // Registered behind the webview's back, so the app learns of it when the
-    // window regains focus (App.tsx `onVisible`); the poll is a 60 s backstop.
-    await registerProject(request, freshBackend);
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    // The first project, made in the guide. The guide shrinks to the strip above it.
+    await detail(page, "project").getByRole("button", { name: "Create your first project" }).click();
+    const newProject = page.getByRole("dialog", { name: "New project" });
+    await newProject.getByRole("textbox", { name: "Name" }).fill("Shop");
+    await newProject.getByRole("button", { name: "Create project" }).click();
+    await expect(newProject).toHaveCount(0);
     await expect(step(page, "project")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
+    await expect(checklist(page)).toHaveAttribute("data-compact", "true");
+    // The orchestrator's own hidden task is no first task.
+    await expect(page.getByTestId("project-chat")).toBeVisible();
+    await expect(step(page, "task")).toHaveAttribute("data-done", "false");
 
-    await step(page, "task").click();
-    await detail(page, "task").getByRole("button", { name: "Create your first task" }).click();
+    // The task step leads into the chat, or to New task.
+    await checklist(page).getByRole("button", { name: "Continue setup" }).click();
+    await detail(page, "task").getByRole("button", { name: "Write to the orchestrator" }).click();
+    await expect(page.getByTestId("project-chat").locator("textarea")).toBeFocused();
+    await expect(detail(page, "task")).toHaveCount(0);
+    await checklist(page).getByRole("button", { name: "Continue setup" }).click();
+    await detail(page, "task").getByRole("button", { name: "New task" }).click();
     await expect(page.locator("#launch-title")).toBeFocused();
 
     const task = await createTask(request, freshBackend, `onboarding-e2e-${Date.now()}`);
@@ -217,10 +222,8 @@ test.describe("onboarding: progressive check-off", () => {
     // stays up for the agent and pipeline steps instead of auto-dismissing.
     await startTask(request, freshBackend, task.id);
     await expect(step(page, "run")).toHaveAttribute("data-done", "true", { timeout: 10_000 });
-    await expect(checklist(page)).toHaveAttribute("data-compact", "true");
 
     // Create an agent from a starter, through the real New agent dialog.
-    await checklist(page).getByRole("button", { name: "Continue setup" }).click();
     await expect(detail(page, "agent")).toBeVisible();
     await page.getByTestId("onboarding-agent-starter-reviewer").click();
     const agentDialog = page.getByTestId("agent-profile-form-dialog");

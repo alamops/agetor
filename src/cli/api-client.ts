@@ -514,10 +514,10 @@ export class AgetorClient {
   recheckClaudeSessions(): Promise<ClaudeSessionSummaryList> {
     return this.req("POST", "/claude-sessions/recheck", undefined, CLAUDE_SESSIONS_TIMEOUT_MS);
   }
-  importClaudeSessions(ids: string[]): Promise<{ results: { id: string; taskId?: string; error?: string }[] }> {
+  importClaudeSessions(ids: string[], crewId?: string): Promise<{ results: { id: string; taskId?: string; error?: string }[] }> {
     // The route opts out of the server idle timeout. The default 15s budget
     // aborts a transcript import that is still running.
-    return this.req("POST", "/claude-sessions/import", { ids }, CLONE_TIMEOUT_MS);
+    return this.req("POST", "/claude-sessions/import", { ids, crewId }, CLONE_TIMEOUT_MS);
   }
   listOpencodeSessions(): Promise<OpencodeSessionList> {
     return this.req("GET", "/opencode-sessions", undefined, OPENCODE_SESSIONS_TIMEOUT_MS);
@@ -530,10 +530,11 @@ export class AgetorClient {
   importOpencodeSessions(
     ids: string[],
     harnessId?: string,
+    crewId?: string,
   ): Promise<{ results: { id: string; taskId?: string; error?: string }[] }> {
     // The route opts out of the server idle timeout; an export of a long
     // session plus its event replay can outlast the default 15s budget.
-    return this.req("POST", "/opencode-sessions/import", harnessId ? { ids, harnessId } : { ids }, CLONE_TIMEOUT_MS);
+    return this.req("POST", "/opencode-sessions/import", { ids, ...(harnessId ? { harnessId } : {}), crewId }, CLONE_TIMEOUT_MS);
   }
   /** Re-run a failed OpenCode history backfill; the route waits for it. */
   retryOpencodeSessionImport(taskId: string): Promise<{ ok: true }> {
@@ -1116,7 +1117,7 @@ export class AgetorClient {
   // ── Agents + Pipelines bundle (docs/plans/agents-pipelines-import-export.md) ──
   /** `POST /bundle/export` — the canonical bundle text for a selection (ids,
    *  or `all`). 400 on an empty selection or an unknown id. */
-  exportBundle(selection: { agentIds?: string[]; pipelineIds?: string[]; all?: boolean }): Promise<BundleExportResponse> {
+  exportBundle(selection: { agentIds?: string[]; pipelineIds?: string[]; projectIds?: string[]; all?: boolean }): Promise<BundleExportResponse> {
     return this.bundleReq("/bundle/export", selection, undefined, "the core's answer to the export was lost — try again");
   }
   /** `POST /bundle/import/preview` — dry run: what an import would create,

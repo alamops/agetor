@@ -14,6 +14,7 @@ import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { api, ApiError } from "@/lib/api";
 import { ApiUnreachableError } from "@/lib/net-retry";
 import { useAgentProfiles } from "@/lib/agent-profiles";
+import { putCrew, refreshCrews } from "@/lib/crews";
 import { refreshPipelines } from "@/lib/pipelines";
 import {
   EMPTY_IMPORT_OPTIONS,
@@ -48,6 +49,7 @@ import {
 import { registerLeaveGuard, type LeaveGuard } from "@/lib/leave-guard";
 import { cn } from "@/lib/utils";
 import { AGENT_PROFILE_LIMITS } from "../../../shared/agent-profile.ts";
+import { CREW_LIMITS, type Crew } from "../../../shared/crew.ts";
 import { PIPELINE_LIMITS } from "../../../shared/types.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import type {
@@ -56,6 +58,7 @@ import type {
   PlannedAgent,
   PlannedHarness,
   PlannedPipeline,
+  PlannedProject,
 } from "../../../shared/bundle-import.ts";
 import { useBundleFileDrop } from "./useBundleFileDrop";
 
@@ -108,7 +111,7 @@ function Issues({ issues, kind }: { issues: BundleIssue[]; kind: "warning" | "bl
 /** Blocking issues that belong to no row (e.g. a name that can't apply). */
 function planLevelIssues(plan: BundleImportPlan): BundleIssue[] {
   const key = (i: BundleIssue) => `${i.code}\u0000${i.message}`;
-  const onRows = new Set([...plan.agents.flatMap((a) => a.errors), ...plan.pipelines.flatMap((p) => p.errors)].map(key));
+  const onRows = new Set([...plan.agents.flatMap((a) => a.errors), ...plan.pipelines.flatMap((p) => p.errors), ...(plan.projects ?? []).flatMap((p) => p.errors)].map(key));
   return plan.blocking.filter((b) => !onRows.has(key(b)));
 }
 
@@ -181,7 +184,7 @@ export function ImportBundleDialog({
   open: boolean;
   initialText?: string | null;
   onClose: () => void;
-  onImported?: (result: { enabledHarnesses: string[] }) => void;
+  onImported?: (result: { enabledHarnesses: string[]; projects?: Crew[] }) => void;
   guardsNavigation?: boolean;
 }) {
   const [text, setText] = useState<string | null>(null);
@@ -606,11 +609,12 @@ export function ImportBundleDialog({
     try {
       void refreshProfiles();
       void refreshPipelines();
+      result.projects?.forEach(putCrew);
       const warnings = result.warnings.length;
       toast.success(importSuccessText(result), {
         description: warnings > 0 ? `${warnings} warning${warnings === 1 ? "" : "s"} — ${result.warnings[0]!.message}` : undefined,
       });
-      onImported?.({ enabledHarnesses: result.enabledHarnesses });
+      onImported?.({ enabledHarnesses: result.enabledHarnesses, projects: result.projects });
       onClose();
     } finally {
       setImporting(false);
@@ -622,6 +626,7 @@ export function ImportBundleDialog({
       // machine since the preview (the re-plan differs).
       void refreshProfiles();
       void refreshPipelines();
+      void refreshCrews();
       const conflict = e instanceof ApiError && e.status === 409;
       // No answer, and the core's health check got none either: the request
       // most likely never ran.
@@ -775,7 +780,7 @@ export function ImportBundleDialog({
           <div className="min-w-0">
             <h2 id={TITLE_ID} className="flex items-center gap-2 text-sm font-semibold">
               <PackagePlus className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              Import Agents and Pipelines
+              Import
             </h2>
             <p className="mt-1 truncate text-xs text-muted-foreground">
               {showPreview ? (
@@ -899,7 +904,7 @@ export function ImportBundleDialog({
                   : plan
                     ? planChanged
                       ? "Import updated plan"
-                      : `Import ${countsSummary({ agents: plan.agents.length, pipelines: plan.pipelines.length })}`
+                      : `Import ${countsSummary({ agents: plan.agents.length, pipelines: plan.pipelines.length, projects: plan.projects?.length })}`
                     : "Import"}
               </Button>
             )}
@@ -1063,6 +1068,17 @@ function PreviewStep({
           before importing.
         </span>
       </div>
+
+      {plan.projects && (
+        <section className="space-y-2">
+          <h3 className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
+            Projects ({plan.projects.length})
+          </h3>
+          {plan.projects.map((p) => (
+            <ProjectRow key={p.index} project={p} total={plan.projects!.length} options={options} dispatch={dispatch} />
+          ))}
+        </section>
+      )}
 
       {plan.agents.length > 0 && (
         <section className="space-y-2">
@@ -1317,6 +1333,53 @@ function PipelineRow({
       </ol>
       <Issues issues={pipeline.warnings} kind="warning" />
       <Issues issues={pipeline.errors} kind="blocking" />
+    </div>
+  );
+}
+
+function ProjectRow({ project, total, options, dispatch }: {
+  project: PlannedProject;
+  /** How many projects the plan holds. */
+  total: number;
+  options: ImportOptionsState;
+  dispatch: OptionsDispatch;
+}) {
+  const typed = ownOption(options.projectNames, String(project.index));
+  const selected = [...project.pipelines, ...project.agents];
+  return (
+    <div data-testid="bundle-import-project-row" className="rounded-md border border-border/60 p-2.5">
+      <label className="space-y-1">
+        <span className="text-3xs uppercase tracking-wide text-muted-foreground">Name</span>
+        <Input
+          data-testid="bundle-import-project-name"
+          aria-label={rowFieldLabel("Name", "Project", project.sourceName, project.index, total)}
+          value={typed ?? project.name}
+          placeholder={project.name}
+          maxLength={CREW_LIMITS.name}
+          onChange={(e) => dispatch({ type: "project-name", index: project.index, name: e.target.value })}
+          className="h-8 text-xs"
+        />
+      </label>
+      {project.renamed && typed === undefined && (
+        <p className="mt-1 text-2xs text-muted-foreground">was "{project.sourceName}"</p>
+      )}
+      <p className="mt-1.5 text-2xs text-muted-foreground">It comes without folders. You pick them in its Setup.</p>
+      {project.skills.length > 0 && (
+        <p className="mt-1 text-2xs text-muted-foreground">
+          Skills: <span className="font-mono">{project.skills.map((s) => `/${s}`).join(", ")}</span>
+        </p>
+      )}
+      {project.pipelines.length > 0 && (
+        <p className="mt-1 text-2xs text-muted-foreground">Pipelines: {project.pipelines.map((p) => p.name).join(", ")}</p>
+      )}
+      {project.agents.length > 0 && (
+        <p className="mt-1 text-2xs text-muted-foreground">Agents: {project.agents.map((a) => a.name).join(", ")}</p>
+      )}
+      <Collapsed label="Instructions" text={project.instructions} testId="bundle-import-project-instructions" />
+      {selected.map((item, i) => (
+        <Collapsed key={i} label={`What ${item.name} is for in this project`} text={item.purpose ?? ""} />
+      ))}
+      <Issues issues={project.errors} kind="blocking" />
     </div>
   );
 }

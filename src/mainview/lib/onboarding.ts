@@ -16,7 +16,7 @@ import type { ColumnId, HarnessStatus, Task } from "../../shared/types.ts";
 export const ONBOARDING_DISMISSED_PREF = "onboardingDismissed";
 
 /** Every step, in the order the guide shows them. */
-export const ONBOARDING_STEP_IDS = ["harness", "project", "agent", "task", "run", "pipeline"] as const;
+export const ONBOARDING_STEP_IDS = ["harness", "project", "task", "run", "agent", "pipeline"] as const;
 
 export type OnboardingStepId = (typeof ONBOARDING_STEP_IDS)[number];
 
@@ -31,9 +31,9 @@ export type OnboardingGroup = "setup" | "workflow" | "further";
 export const STEP_GROUP: Record<OnboardingStepId, OnboardingGroup> = {
   harness: "setup",
   project: "setup",
-  agent: "workflow",
   task: "workflow",
   run: "workflow",
+  agent: "further",
   pipeline: "further",
 };
 
@@ -87,6 +87,7 @@ export function sortHarnessStatuses<T extends Pick<HarnessStatus, "available" | 
 export function deriveOnboardingSteps(input: {
   statuses: HarnessStatus[];
   enabledHarnessIds: Set<string> | null;
+  /** Projects of 2.0, Earlier tasks included: a user of 1.x has that one. */
   projectCount: number;
   tasks: Pick<Task, "column">[];
   agentCount: number;

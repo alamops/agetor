@@ -186,6 +186,7 @@ const EXCLUSIONS: readonly Exclusion[] = [
   { file: "bundle/ImportBundleDialog.tsx", tag: "Textarea", hint: 'data-testid="bundle-import-paste"', count: 1, reason: "pasted bundle JSON: exact syntax" },
   { file: "bundle/ImportBundleDialog.tsx", tag: "Input", hint: 'data-testid="bundle-import-agent-name"', count: 1, reason: "an imported agent's name" },
   { file: "bundle/ImportBundleDialog.tsx", tag: "Input", hint: 'data-testid="bundle-import-pipeline-name"', count: 1, reason: "an imported pipeline's name" },
+  { file: "bundle/ImportBundleDialog.tsx", tag: "Input", hint: 'data-testid="bundle-import-project-name"', count: 1, reason: "an imported project's name" },
   { file: "pipelines/PipelineEditor.tsx", tag: "Input", hint: 'data-testid="pipeline-name"', count: 1, reason: "a pipeline's name" },
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'id="pipeline-step-name-input"', count: 1, reason: "a step's name" },
   { file: "projects/OwnSteps.tsx", tag: "Input", hint: 'data-testid="own-steps-name"', count: 1, reason: "a pipeline's name: a name" },

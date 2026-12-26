@@ -1930,10 +1930,10 @@ export const api = {
     j<ClaudeSessionList>("/claude-sessions/recheck", { method: "POST" }),
   /** `retry: false` — a replay after a lost response would import the same
    *  sessions again. */
-  importClaudeSessions: (ids: string[]) =>
+  importClaudeSessions: (ids: string[], crewId?: string) =>
     j<{ results: { id: string; taskId?: string; error?: string }[] }>("/claude-sessions/import", {
       method: "POST",
-      body: JSON.stringify({ ids }),
+      body: JSON.stringify({ ids, crewId }),
     }, { retry: false }),
   /** `branch` is the one the caller showed; omitted, the server uses the
    *  transcript's latest branch. */
@@ -1956,10 +1956,10 @@ export const api = {
   /** `harnessId` names the OpenCode harness to import under (default: the
    *  one that listed each session). `retry: false` — a replay after a lost
    *  response would import the same sessions again. */
-  importOpencodeSessions: (ids: string[], harnessId?: string) =>
+  importOpencodeSessions: (ids: string[], harnessId?: string, crewId?: string) =>
     j<{ results: { id: string; taskId?: string; error?: string }[] }>("/opencode-sessions/import", {
       method: "POST",
-      body: JSON.stringify(harnessId ? { ids, harnessId } : { ids }),
+      body: JSON.stringify({ ids, ...(harnessId ? { harnessId } : {}), crewId }),
     }, { retry: false }),
   /** Re-run a failed OpenCode history backfill. `retry: false` for the same
    *  reason as `retryClaudeSessionImport`. */

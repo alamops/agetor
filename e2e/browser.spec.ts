@@ -67,6 +67,9 @@ const tabs = (page: Page) => page.getByTestId("browser-tab");
 const address = (page: Page) => page.getByTestId("browser-address");
 const picture = (page: Page) => page.getByTestId("browser-page");
 
+/** The task panel's: the project behind it has a browser and a button of its own. */
+const browserButton = (page: Page) => page.getByTestId("task-panel-header").getByTestId("browser-toggle");
+
 async function openTask(page: Page, backend: E2EBackend, started = false, prompt = "p"): Promise<void> {
   const workdir = path.join(backend.dataDir, "e2e-folders", "shop");
   mkdirSync(workdir, { recursive: true });
@@ -75,7 +78,7 @@ async function openTask(page: Page, backend: E2EBackend, started = false, prompt
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
   await page.locator(`[data-task-id="${id}"]`).first().click();
-  await page.getByTestId("browser-toggle").click();
+  await browserButton(page).click();
   // Unless the agent is there first, with a page of its own.
   if (!prompt.includes("browser_")) await expect(address(page)).toBeFocused();
 }
@@ -143,7 +146,7 @@ test.describe("The browser in the app", () => {
     await page.waitForTimeout(700);
     await page.reload();
     await page.getByText("Fix the checkout").first().click();
-    await page.getByTestId("browser-toggle").click();
+    await browserButton(page).click();
     await expect(tabs(page)).toHaveText(["Receipt"]);
     await expect(picture(page)).toBeVisible();
   });
@@ -389,7 +392,7 @@ test("an agent gets a profile of the user only with their OK, given in the app",
 test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the user's own browser", async ({ page, freshBackend }) => {
   await openTask(page, freshBackend, true, `See http://${site}/receipt`);
   const panel = page.getByTestId("browser-panel");
-  await page.getByTestId("browser-toggle").click();
+  await browserButton(page).click();
   await expect(panel).toHaveCount(0);
 
   await linkIn(page).click();
@@ -521,7 +524,7 @@ test("what a review step pins on the page is seen there, can be taken away, and 
   await said.first().scrollIntoViewIfNeeded();
   await expect(said.first().locator("img")).toBeVisible();
 
-  await page.getByTestId("browser-toggle").click();
+  await browserButton(page).click();
   const pins = page.getByTestId("page-pin");
   await expect(pins).toHaveCount(2);
   const pay = pins.filter({ hasText: "1" });
@@ -576,7 +579,7 @@ test("the project's end-to-end tests run beside the task, and a comment on the p
   await pane.getByTestId("task-tests-stop").click();
   await expect(pane).toContainText("The last run was stopped.");
   await expect(tabs(page)).toHaveCount(0);
-  await page.getByTestId("browser-toggle").click();
+  await browserButton(page).click();
 
   rmSync(path.join(workdir, "__SLOW__"));
   await pane.getByTestId("task-tests-run").click();

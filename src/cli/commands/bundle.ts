@@ -6,9 +6,10 @@ import { c, errln, isTTY, out, printJson } from "../output.ts";
 import { flagValue } from "../args.ts";
 import { ApiError, type AgetorClient } from "../api-client.ts";
 import { usageError } from "../usage.ts";
+import { matchCrewRef } from "../../shared/crew.ts";
 import { asProfileError, matchAgentProfileRef } from "../../shared/agent-profile.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
-import { BUNDLE_MAX_BYTES, escapeControlChars, type ParsedBundle, parseBundleText } from "../../shared/bundle.ts";
+import { BUNDLE_MAX_BYTES, type BundleCounts, escapeControlChars, type ParsedBundle, parseBundleText } from "../../shared/bundle.ts";
 import { shellWord } from "../../shared/shell-quote.ts";
 import type {
   BundleImportOptions,
@@ -34,6 +35,8 @@ export interface ExportFlags {
   profiles: string[];
   /** `--pipeline <ref>`, repeatable. */
   pipelines: string[];
+  /** `--project <ref>`, repeatable: each with its Pipelines and Agents. */
+  projects: string[];
   all: boolean;
   /** `--out <file|->`; `-` (or omitted) prints to stdout. */
   out?: string;
@@ -51,11 +54,12 @@ function nonEmptyValue(args: string[], i: number, flag: string, allowDash = fals
 /** Pure flag parser for `agetor export`. Positionals and unknown flags throw
  *  `usage`'s error. */
 export function parseExportFlags(args: string[], usage: CommandName = "export"): ExportFlags {
-  const f: ExportFlags = { profiles: [], pipelines: [], all: false, force: false };
+  const f: ExportFlags = { profiles: [], pipelines: [], projects: [], all: false, force: false };
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (a === "--profile" || a === "--agent") f.profiles.push(nonEmptyValue(args, ++i, a));
     else if (a === "--pipeline") f.pipelines.push(nonEmptyValue(args, ++i, a));
+    else if (a === "--project") f.projects.push(nonEmptyValue(args, ++i, a));
     else if (a === "--all") f.all = true;
     else if (a === "--out") f.out = nonEmptyValue(args, ++i, a, /* allowDash */ true);
     else if (a === "--force") f.force = true;
@@ -138,7 +142,7 @@ export function parseImportFlags(args: string[], usage: CommandName = "import"):
   return f;
 }
 
-const EXPORT_VALUE_FLAGS: ReadonlySet<string> = new Set(["--profile", "--agent", "--pipeline", "--out"]);
+const EXPORT_VALUE_FLAGS: ReadonlySet<string> = new Set(["--profile", "--agent", "--pipeline", "--project", "--out"]);
 const IMPORT_VALUE_FLAGS: ReadonlySet<string> = new Set(["--harness-map", "--name"]);
 
 /** Split off the one positional argument wherever it sits among the flags
@@ -177,8 +181,9 @@ async function bundleCall<T>(fn: () => Promise<T>): Promise<T> {
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-function countsText(counts: { agents: number; pipelines: number }): string {
+function countsText(counts: BundleCounts): string {
   const parts: string[] = [];
+  if (counts.projects) parts.push(plural(counts.projects, "project"));
   if (counts.agents > 0) parts.push(plural(counts.agents, "Agent"));
   if (counts.pipelines > 0) parts.push(plural(counts.pipelines, "Pipeline"));
   return parts.join(", ") || "nothing";
@@ -189,6 +194,7 @@ function countsText(counts: { agents: number; pipelines: number }): string {
 async function runExport(client: AgetorClient, flags: Flags, f: ExportFlags, outPath: string | null): Promise<void> {
   let agentIds: string[] = [];
   let pipelineIds: string[] = [];
+  let projectIds: string[] = [];
   if (!f.all) {
     if (f.profiles.length > 0) {
       const profiles = await client.listAgentProfiles();
@@ -206,8 +212,16 @@ async function runExport(client: AgetorClient, flags: Flags, f: ExportFlags, out
         return r.pipeline.id;
       });
     }
+    if (f.projects.length > 0) {
+      const crews = await client.listCrews();
+      projectIds = f.projects.map((ref) => {
+        const r = matchCrewRef(crews, ref);
+        if ("error" in r) throw new Error(r.error);
+        return r.crew.id;
+      });
+    }
   }
-  const res = await bundleCall(() => client.exportBundle(f.all ? { all: true } : { agentIds, pipelineIds }));
+  const res = await bundleCall(() => client.exportBundle(f.all ? { all: true } : { agentIds, pipelineIds, ...(projectIds.length > 0 ? { projectIds } : {}) }));
   // Warnings go to stderr so a stdout export stays a clean JSON document;
   // under --json they ride in the printed result instead.
   if (!flags.json) for (const w of res.warnings) errln(c.yellow(`! ${safe(w)}`));
@@ -265,13 +279,14 @@ function checkOutPath(f: ExportFlags): string | null {
   return outPath;
 }
 
-/** `agetor export [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]`. */
+/** `agetor export [--project <ref>]… [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]`. */
 export async function cmdExport(args: string[], flags: Flags): Promise<void> {
   const f = parseExportFlags(args, "export");
-  if (f.all && (f.profiles.length > 0 || f.pipelines.length > 0)) {
-    throw new Error("--all exports everything — it can't be combined with --profile or --pipeline");
+  const named = f.profiles.length + f.pipelines.length + f.projects.length;
+  if (f.all && named > 0) {
+    throw new Error("--all exports every Agent and every Pipeline — it can't be combined with --profile, --pipeline or --project");
   }
-  if (!f.all && f.profiles.length === 0 && f.pipelines.length === 0) throw usageError("export");
+  if (!f.all && named === 0) throw usageError("export");
   const outPath = checkOutPath(f);
   const client = await getClient(flags);
   await runExport(client, flags, f, outPath);
@@ -289,7 +304,7 @@ export async function cmdExportOne(
   const { positional: ref, rest } = splitPositional(args, EXPORT_VALUE_FLAGS);
   if (!ref || ref === "-") throw usageError(usage);
   const f = parseExportFlags(rest, usage);
-  if (f.all || f.profiles.length > 0 || f.pipelines.length > 0) throw usageError(usage);
+  if (f.all || f.profiles.length > 0 || f.pipelines.length > 0 || f.projects.length > 0) throw usageError(usage);
   const outPath = checkOutPath(f);
   const selected: ExportFlags = { ...f, profiles: kind === "profile" ? [ref] : [], pipelines: kind === "pipeline" ? [ref] : [] };
   await runExport(client ?? (await getClient(flags)), flags, selected, outPath);
@@ -382,7 +397,7 @@ function blockingHints(plan: BundleImportPlan, singleNameFlag: boolean): string[
     hints.push(singleNameFlag ? "pick another --name" : "rename the conflicting item in the file, or import it with --name");
   }
   if (codes.has("name-not-applicable")) {
-    hints.push("--name only applies to a file with exactly one Pipeline, or one Agent and no Pipelines");
+    hints.push("--name renames the file's only project, or its only Pipeline when it has no project, or its only Agent when it has neither");
   }
   return hints;
 }
@@ -488,6 +503,20 @@ export function importPlanLines(plan: BundleImportPlan, opts: { singleNameFlag?:
       }
     }
   }
+  const projects = plan.projects ?? [];
+  if (projects.length > 0) {
+    lines.push(`${c.bold(plural(projects.length, "project"))} to create:`);
+    for (const pr of projects) {
+      const renamed = pr.renamed ? c.dim(` (was "${safe(pr.sourceName)}")`) : "";
+      lines.push(`  + ${c.bold(safe(pr.name))}${renamed} ${c.dim("— without folders")}`);
+      if (pr.skills.length > 0) lines.push(c.dim(`      skills: ${pr.skills.map((s) => `/${safe(s)}`).join(", ")}`));
+      lines.push(...textBlockLines("instructions", pr.instructions));
+      for (const x of [...pr.pipelines, ...pr.agents]) {
+        lines.push(c.dim(`      ${"pipeline" in x ? "Pipeline" : "Agent"} ${safe(x.name)}`));
+        lines.push(...textBlockLines(`what ${safe(x.name)} is for here`, x.purpose ?? ""));
+      }
+    }
+  }
   for (const h of plan.harnesses) {
     if (h.willEnable) lines.push(`  ${c.cyan("~")} harness ${harnessText(h.id, h.label)} will be enabled`);
   }
@@ -511,7 +540,7 @@ export function importPlanLines(plan: BundleImportPlan, opts: { singleNameFlag?:
 export function importResultLines(result: BundleImportResponse): string[] {
   const lines: string[] = [];
   lines.push(
-    `${c.green("✓")} imported ${countsText({ agents: result.agents.length, pipelines: result.pipelines.length })}`,
+    `${c.green("✓")} imported ${countsText({ agents: result.agents.length, pipelines: result.pipelines.length, projects: result.projects?.length })}`,
   );
   const planned = new Map(result.plan.agents.map((a) => [a.name, a] as const));
   for (const a of result.agents) {
@@ -520,6 +549,10 @@ export function importResultLines(result: BundleImportResponse): string[] {
     lines.push(`  + Agent ${c.bold(safe(a.name))} → ${harness} ${c.dim(`(${a.id})`)}`);
   }
   for (const p of result.pipelines) lines.push(`  + Pipeline ${c.bold(safe(p.name))} ${c.dim(`(${p.id})`)}`);
+  for (const crew of result.projects ?? []) {
+    lines.push(`  + Project ${c.bold(safe(crew.name))} ${c.dim(`(${crew.id})`)}`);
+    lines.push(c.dim("    pick its folders with 'agetor projects edit --folder', or in the app under Setup"));
+  }
   for (const id of result.enabledHarnesses) lines.push(`  ${c.green("✓")} enabled harness ${safe(id)}`);
   for (const w of result.warnings) lines.push(c.yellow(issueLine("!", w)));
   return lines;

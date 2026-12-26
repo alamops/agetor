@@ -1,3 +1,4 @@
+import { resolveCrew } from "./projects.ts";
 import { confirm as clackConfirm, isCancel } from "@clack/prompts";
 import { getClient, type Flags } from "../context.ts";
 import { c, isTTY, out, printJson } from "../output.ts";
@@ -74,11 +75,13 @@ export interface SessionsFlags {
   kind: SessionKind | null;
   /** `--harness <id>` — the OpenCode harness to import under. */
   harness: string | null;
+  /** `--project <id|name>`: the project the tasks go to. */
+  project: string | null;
   rest: string[];
 }
 
 export function parseSessionsFlags(args: string[]): SessionsFlags {
-  const f: SessionsFlags = { dryRun: false, yes: false, kind: null, harness: null, rest: [] };
+  const f: SessionsFlags = { dryRun: false, yes: false, kind: null, harness: null, project: null, rest: [] };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (arg === "--dry-run") f.dryRun = true;
@@ -90,6 +93,7 @@ export function parseSessionsFlags(args: string[]): SessionsFlags {
       }
       f.kind = v as SessionKind;
     } else if (arg === "--harness") f.harness = flagValue(args, ++i, arg);
+    else if (arg === "--project") f.project = flagValue(args, ++i, arg);
     else f.rest.push(arg);
   }
   return f;
@@ -117,7 +121,7 @@ function dedupeOpencode(rows: OpencodeSessionListItem[], harness: string | null)
 const sessionIdOf = (s: ListedSession): string => s.sessionId;
 
 export async function cmdSessions(args: string[], flags: Flags): Promise<void> {
-  const { dryRun, yes, kind, harness, rest } = parseSessionsFlags(args);
+  const { dryRun, yes, kind, harness, project, rest } = parseSessionsFlags(args);
   const sub = rest[0] ?? "ls";
   if (sub === "--help" || sub === "-h") throw usageError("sessions");
   if (sub !== "ls" && sub !== "import") throw usageError("sessions");
@@ -147,6 +151,7 @@ export async function cmdSessions(args: string[], flags: Flags): Promise<void> {
   }
 
   const ids = rest.slice(1);
+  const crewId = project === null ? undefined : (await resolveCrew(client, project)).id;
   const wantClaude = kind !== "opencode" && (ids.length === 0 || ids.some((id) => sessionIdKind(id) === "claude"));
   const wantOpencode = kind !== "claude" && (ids.length === 0 || ids.some((id) => sessionIdKind(id) === "opencode"));
   if (harness && ids.length > 0 && !ids.some((id) => sessionIdKind(id) === "opencode")) {
@@ -202,8 +207,8 @@ export async function cmdSessions(args: string[], flags: Flags): Promise<void> {
     if (isCancel(answer) || answer !== true) return;
   }
   const results = [
-    ...(claudeIds.length > 0 ? (await client.importClaudeSessions(claudeIds)).results : []),
-    ...(opencodeIds.length > 0 ? (await client.importOpencodeSessions(opencodeIds, harness ?? undefined)).results : []),
+    ...(claudeIds.length > 0 ? (await client.importClaudeSessions(claudeIds, crewId)).results : []),
+    ...(opencodeIds.length > 0 ? (await client.importOpencodeSessions(opencodeIds, harness ?? undefined, crewId)).results : []),
   ];
   if (flags.json) return printJson({ results: [...results, ...skipped] });
   for (const result of results) {

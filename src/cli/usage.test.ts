@@ -148,7 +148,7 @@ test("ls usage mentions --steps; add usage mentions --pipeline", () => {
 // plus the profile/pipeline shortcuts, all over the same bundle.
 test("export/import: top-level blocks plus profile and pipeline shortcut blocks", () => {
   expect(USAGE["export"]!.split("\n", 1)[0]).toBe(
-    "usage: agetor export [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]",
+    "usage: agetor export [--project <ref>]… [--profile <ref>]… [--pipeline <ref>]… [--all] [--out <file|->] [--force]",
   );
   expect(USAGE["export"]).toContain("'--agent' is an alias");
   expect(USAGE["import"]!.split("\n", 1)[0]).toBe(

@@ -8,7 +8,7 @@ import { CREW_LIMITS, crewNameKey, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Cr
 import type { DefaultDevices, DefaultDevicesPatch } from "../../../shared/device.ts";
 import { BOT_ROUNDS } from "../../../shared/crew-follow.ts";
 import type { ColumnId } from "../../../shared/types.ts";
-import { moveToEarlierTasks, openEarlierTasks } from "../earlier-tasks.ts";
+import { moveToEarlierTasks, openEarlierTasks, selectFolders } from "../earlier-tasks.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 type CrewRefusal = "name-taken" | "busy" | "not-found" | "unknown-item";
@@ -71,6 +71,21 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
   }
 }
 
+/** Runs in the transaction of its caller. */
+export function insertCrew(ctx: OpCtx, input: ParsedCrewPatch & { name: string }): CrewWriteResult {
+  const refused = refusal(ctx, input, null);
+  if (refused) return refused;
+  const id = randomUUID();
+  const now = Date.now();
+  ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, git_permissions, follow, max_rounds, browser_profile, devices, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+    id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, input.leadOff ? 1 : 0,
+    input.autonomy ?? "run", input.maxStarts ?? null, input.maxRetries ?? null, input.quotaReserve ?? null,
+    input.customPipelines ?? "allowed", input.maxAgents ?? null, input.git ? JSON.stringify(input.git) : null, input.follow ?? "act", input.maxRounds === undefined ? BOT_ROUNDS : input.maxRounds, input.browserProfile ?? null, devicesWith({}, input.devices), now, now,
+  ]);
+  writeLists(ctx, id, input);
+  return { ok: true, crew: ctx.modules.crews.get(id)! };
+}
+
 export type CrewNoteResult = { ok: true; note: CrewNote } | { ok: false; code: "not-found" | "full"; error: string };
 
 /** What a crew's queue looks like at one moment. */
@@ -107,19 +122,7 @@ function busyTasks({ conn }: OpCtx, crewId: string, starting: string[]): string[
 export const crewOps = {
   "crew.create": defineOp({
     tx: true,
-    run: (ctx, input: ParsedCrewPatch & { name: string }): CrewWriteResult => {
-      const refused = refusal(ctx, input, null);
-      if (refused) return refused;
-      const id = randomUUID();
-      const now = Date.now();
-      ctx.conn.run(`INSERT INTO crews (id, name, name_key, instructions, max_parallel, lead_off, autonomy, max_starts, max_retries, quota_reserve, custom_pipelines, max_agents, git_permissions, follow, max_rounds, browser_profile, devices, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-        id, input.name, crewNameKey(input.name), input.instructions ?? "", input.maxParallel ?? null, input.leadOff ? 1 : 0,
-        input.autonomy ?? "run", input.maxStarts ?? null, input.maxRetries ?? null, input.quotaReserve ?? null,
-        input.customPipelines ?? "allowed", input.maxAgents ?? null, input.git ? JSON.stringify(input.git) : null, input.follow ?? "act", input.maxRounds === undefined ? BOT_ROUNDS : input.maxRounds, input.browserProfile ?? null, devicesWith({}, input.devices), now, now,
-      ]);
-      writeLists(ctx, id, input);
-      return { ok: true, crew: ctx.modules.crews.get(id)! };
-    },
+    run: insertCrew,
   }),
 
   "crew.update": defineOp({
@@ -177,6 +180,19 @@ export const crewOps = {
   "crew.openEarlier": defineOp({
     tx: true,
     run: ({ conn }, folders: string[]): boolean => openEarlierTasks(conn, folders),
+  }),
+
+  /** Select one more folder, that of a session the user imports into the project. */
+  "crew.selectFolder": defineOp({
+    tx: true,
+    run: ({ conn, modules }, crewId: string, folder: string): { error: string } | { changed: boolean } => {
+      const crew = modules.crews.get(crewId);
+      if (!crew) return { error: "unknown project" };
+      if (crew.archivedAt !== null) return { error: `project "${crew.name}" is archived` };
+      if (crew.folders.some((f) => f.path === folder)) return { changed: false };
+      if (selectFolders(conn, crewId, [folder]) === 0) return { error: `project "${crew.name}" has ${CREW_LIMITS.folders} folders already` };
+      return { changed: true };
+    },
   }),
 
   /** Write one note. `id` null makes a new one; one that isn't there is made

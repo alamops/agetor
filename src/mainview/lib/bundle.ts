@@ -5,7 +5,7 @@
  * pick from a dropped `FileList`. No React, no DOM beyond the `File` type —
  * unit-tested in `bundle.test.ts`.
  */
-import { BUNDLE_MAX_BYTES, BUNDLE_MAX_REQUEST_BYTES } from "../../shared/bundle.ts";
+import { type BundleCounts, BUNDLE_MAX_BYTES, BUNDLE_MAX_REQUEST_BYTES } from "../../shared/bundle.ts";
 import { ApiTransitError, ApiUnreachableError } from "./net-retry.ts";
 import type {
   BundleImportOptions,
@@ -143,7 +143,7 @@ const NOTHING_IMPORTED_RE = /^nothing was imported\b/i;
  */
 export function rowFieldLabel(
   field: "Name" | "Harness",
-  kind: "Agent" | "Pipeline",
+  kind: "Agent" | "Pipeline" | "Project",
   sourceName: string,
   index: number,
   total: number,
@@ -152,17 +152,18 @@ export function rowFieldLabel(
   return total > 1 ? `${base} (${index + 1} of ${total})` : base;
 }
 
-/** "2 Agents, 1 Pipeline" — or "nothing" for an empty count. */
-export function countsSummary(counts: { agents: number; pipelines: number }): string {
+/** "1 project, 2 Agents, 1 Pipeline" — or "nothing" for an empty count. */
+export function countsSummary(counts: BundleCounts): string {
   const parts: string[] = [];
+  if (counts.projects) parts.push(plural(counts.projects, "project"));
   if (counts.agents > 0) parts.push(plural(counts.agents, "Agent"));
   if (counts.pipelines > 0) parts.push(plural(counts.pipelines, "Pipeline"));
   return parts.join(", ") || "nothing";
 }
 
 /** Toast title after a successful import. */
-export function importSuccessText(result: Pick<BundleImportResponse, "agents" | "pipelines">): string {
-  return `Imported ${countsSummary({ agents: result.agents.length, pipelines: result.pipelines.length })}`;
+export function importSuccessText(result: Pick<BundleImportResponse, "agents" | "pipelines" | "projects">): string {
+  return `Imported ${countsSummary({ agents: result.agents.length, pipelines: result.pipelines.length, projects: result.projects?.length })}`;
 }
 
 // ── import options ─────────────────────────────────────────────────────────
@@ -172,6 +173,7 @@ export function importSuccessText(result: Pick<BundleImportResponse, "agents" | 
 export interface ImportOptionsState {
   agentNames: Record<string, string>;
   pipelineNames: Record<string, string>;
+  projectNames: Record<string, string>;
   agentHarness: Record<string, string>;
   enableHarnesses: string[];
 }
@@ -179,6 +181,7 @@ export interface ImportOptionsState {
 export const EMPTY_IMPORT_OPTIONS: ImportOptionsState = {
   agentNames: {},
   pipelineNames: {},
+  projectNames: {},
   agentHarness: {},
   enableHarnesses: [],
 };
@@ -186,6 +189,7 @@ export const EMPTY_IMPORT_OPTIONS: ImportOptionsState = {
 export type ImportOptionsAction =
   | { type: "agent-name"; key: string; name: string }
   | { type: "pipeline-name"; index: number; name: string }
+  | { type: "project-name"; index: number; name: string }
   /** `harnessId: null` drops the override (the planner picks again). */
   | { type: "agent-harness"; key: string; harnessId: string | null }
   | { type: "enable-harness"; harnessId: string; enabled: boolean }
@@ -197,6 +201,8 @@ export function importOptionsReducer(state: ImportOptionsState, action: ImportOp
       return { ...state, agentNames: { ...state.agentNames, [action.key]: action.name } };
     case "pipeline-name":
       return { ...state, pipelineNames: { ...state.pipelineNames, [String(action.index)]: action.name } };
+    case "project-name":
+      return { ...state, projectNames: { ...state.projectNames, [String(action.index)]: action.name } };
     case "agent-harness": {
       if (action.harnessId !== null) {
         return { ...state, agentHarness: { ...state.agentHarness, [action.key]: action.harnessId } };
@@ -238,6 +244,8 @@ export function toImportOptions(state: ImportOptionsState): BundleImportOptions 
   const options: BundleImportOptions = {};
   const agentNames = nonBlank(state.agentNames);
   const pipelineNames = nonBlank(state.pipelineNames);
+  const projectNames = nonBlank(state.projectNames);
+  if (projectNames) options.projectNames = projectNames;
   if (agentNames) options.agentNames = agentNames;
   if (pipelineNames) options.pipelineNames = pipelineNames;
   if (Object.keys(state.agentHarness).length > 0) options.agentHarness = { ...state.agentHarness };
@@ -392,7 +400,7 @@ export function importErrorText(err: { message: string; outcome?: LostImportOutc
 export function importStatusText(s: {
   showPreview: boolean;
   pasteError: string | null;
-  plan: Pick<BundleImportPlan, "agents" | "pipelines" | "blocking"> | null;
+  plan: Pick<BundleImportPlan, "agents" | "pipelines" | "projects" | "blocking"> | null;
   planChanged: boolean;
   previewing: boolean;
   previewError: { message: string } | null;
@@ -429,8 +437,8 @@ export function importStatusText(s: {
 }
 
 /** "1 Agent, ready to import" / "1 Agent, 2 blocking issues". */
-function planOutcomeText(plan: Pick<BundleImportPlan, "agents" | "pipelines" | "blocking">): string {
-  const what = countsSummary({ agents: plan.agents.length, pipelines: plan.pipelines.length });
+function planOutcomeText(plan: Pick<BundleImportPlan, "agents" | "pipelines" | "projects" | "blocking">): string {
+  const what = countsSummary({ agents: plan.agents.length, pipelines: plan.pipelines.length, projects: plan.projects?.length });
   const blocking = plan.blocking.length;
   return blocking > 0 ? `${what}, ${blocking} blocking issue${blocking === 1 ? "" : "s"}` : `${what}, ready to import`;
 }
