@@ -504,9 +504,14 @@ function writeCopilotStubBin(dataDir: string): string {
   return binPath;
 }
 
-/** A program that prints what it is given: enough for the availability probe of a harness whose driver is fake. */
+/** A program that prints what it is given: enough for the availability probe of a harness whose driver is fake. Not the
+ *  system's own `echo`: on Linux that one can answer `--version`, and Agetor would take it for the CLI's. */
 function echoBin(dataDir: string): string {
-  if (process.platform !== "win32") return "/bin/echo";
+  if (process.platform !== "win32") {
+    const file = path.join(dataDir, "echo.sh");
+    writeFileSync(file, "#!/bin/sh\nprintf '%s\\n' \"$*\"\n", { mode: 0o755 });
+    return file;
+  }
   const file = path.join(dataDir, "echo.cmd");
   writeFileSync(file, "@echo off\r\necho %*\r\n");
   return file;

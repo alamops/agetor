@@ -53,6 +53,17 @@ jobs:
       - name: Test
         run: bun run test:e2e:v2 --workers 2
 
+      - name: What was on the screen when a test failed
+        if: failure()
+        shell: bash
+        run: |
+          find test-results -name error-context.md | head -n 12 | while read -r file; do
+            echo "::group::$file"
+            head -c 12000 "$file"
+            echo
+            echo "::endgroup::"
+          done
+
       - name: Keep the pictures of what failed
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

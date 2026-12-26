@@ -108,6 +108,9 @@ export default defineConfig({
   // let the old `workers: 1` cap (needed when every worker hit one shared
   // backend) go away.
   retries: 0,
+  // A runner on GitHub starts its first Chrome, core and worktree several times
+  // slower than a computer someone works on.
+  ...(process.env.CI ? { timeout: 60_000, expect: { timeout: 15_000 } } : {}),
   reporter: process.env.CI ? [["list"]] : [["list"], ["html", { open: "never" }]],
   use: {
     baseURL: E2E_BASE_URL,

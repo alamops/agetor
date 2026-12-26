@@ -296,7 +296,7 @@ test.describe("The browser in the app", () => {
     await page.getByPlaceholder(/message|follow/i).last().press("Enter");
     await expect(cards).toHaveCount(0);
     await expect(messages).toHaveCount(3);
-    await expect(page.getByText(/fake response to:[\s\S]*\/page-comment-\w+\.png[\s\S]*\/page-comment-\w+\.png/)).toBeVisible();
+    await expect(page.getByText(/fake response to:[\s\S]*[\\/]page-comment-\w+\.png[\s\S]*[\\/]page-comment-\w+\.png/)).toBeVisible();
   });
 });
 
@@ -406,7 +406,7 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   await page.getByTestId("terminal-open").first().click();
   await waitForTerminalReady(page.locator("body"));
   await page.locator(".xterm").click();
-  await page.keyboard.type(`clear; echo http://${site}/account`);
+  await page.keyboard.type(process.platform === "win32" ? `cls & echo http://${site}/account` : `clear; echo http://${site}/account`);
   await page.keyboard.press("Enter");
   // xterm looks for a link where the pointer is, on a layer over the text.
   const written = page.locator(".xterm-rows").getByText(new RegExp(`^http://${site}/account`));

@@ -333,7 +333,8 @@ test.describe("bundle export / import", () => {
     const parsed = JSON.parse(clip) as { format: string; agents: { name: string }[] };
     expect(parsed.format).toBe("agetor-bundle");
     expect(parsed.agents.map((a) => a.name)).toEqual(["Clipboard Agent"]);
-    expect(clip.endsWith("}\n")).toBe(true);
+    // Windows keeps its own line ends on the clipboard.
+    expect(clip).toMatch(/\}\r?\n$/);
   });
 
   test("(2b) a failed export build offers Retry", async ({ page, request, backend }) => {

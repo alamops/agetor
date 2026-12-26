@@ -40,6 +40,12 @@ const KEY_BYTES = 32;
 
 type StoredKey = { kind: "ok"; key: Buffer } | { kind: "missing" } | { kind: "unusable" };
 
+/** Whether a key file of this mode may be used: nothing readable by others, except on Windows, which reports 0666 for
+ *  every file, where the check can only fail. `onPlatform` is a test seam. */
+export function keyFileModeOk(mode: number, onPlatform: NodeJS.Platform = process.platform): boolean {
+  return onPlatform === "win32" || (mode & 0o077) === 0;
+}
+
 /** Read the key without following a symlink. A symlink or a non-regular file
  *  throws (refused, never replaced); a file of the wrong size, or one others
  *  can read, is `unusable` and gets a fresh key. */
@@ -53,7 +59,7 @@ function readStoredKey(file: string): StoredKey {
   }
   try {
     const st = fstatSync(fd);
-    if (st.size !== KEY_BYTES || (st.mode & 0o077) !== 0) return { kind: "unusable" };
+    if (st.size !== KEY_BYTES || !keyFileModeOk(st.mode)) return { kind: "unusable" };
     const key = Buffer.alloc(KEY_BYTES);
     return readSync(fd, key, 0, KEY_BYTES, 0) === KEY_BYTES ? { kind: "ok", key } : { kind: "unusable" };
   } finally {
