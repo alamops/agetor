@@ -53,6 +53,12 @@ afterAll(async () => {
   rmTestDataDir(DATA_DIR);
 }, 60_000);
 
+/** Wait until an Android device has nothing else to do any more. */
+async function rested(): Promise<void> {
+  const avd = (await import("./android-sdk.ts")).listAvds().find((a) => a.name === device);
+  if (avd) console.log("its load", await settled((await (await import("./emulator.ts")).emulatorOf(avd)).shell));
+}
+
 test.skipIf(!device)("an agent installs an app, uses it, and shows pictures and a video of it", async () => {
   const t0 = Date.now();
   const say = (...what: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)} s]`, ...what);
@@ -75,8 +81,7 @@ test.skipIf(!device)("an agent installs an app, uses it, and shows pictures and 
   };
 
   expect(await use("open", { device, app })).toContain("com.acme.shop");
-  const avd = (await import("./android-sdk.ts")).listAvds().find((a) => a.name === device);
-  if (avd) say("its load", await settled((await (await import("./emulator.ts")).emulatorOf(avd)).shell));
+  await rested();
   const paid = await act([{ do: "type", on: "Name", text: "Ana é" }, { do: "key", key: app!.endsWith(".apk") ? "hide" : "enter" }, { do: "tap", on: "Pay $54.00" }, { do: "wait", text: "Paid by Ana é" }]);
   expect(paid).toContain(". wait: done");
   expect(paid).toMatch(/"Paid by Ana é"/);
@@ -127,6 +132,8 @@ test("pays it back", async ({ app, screen }) => {
 `);
   for (const command of [["git", "init", "-q"], [process.execPath, "install"]]) expect(Bun.spawnSync(command, { cwd: dir, stdout: "inherit", stderr: "inherit" }).exitCode).toBe(0);
   const { runningTests, startTests, testsOf } = await import("../browser/test-run.ts");
+  // The framework gives an app two seconds to leave the screen once it is closed.
+  await rested();
   const { over } = await startTests(of, { config: "e2e.config.ts", only: null });
   const watch = setInterval(() => console.log(runningTests(of.id)?.run), 20_000);
   await over;
