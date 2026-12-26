@@ -17,20 +17,25 @@ function texts(value: unknown): string[] {
   return value && typeof value === "object" ? Object.values(value).flatMap(texts) : [];
 }
 
-const NAME_FIELDS = ["server", "serverName", "server_name", "tool", "toolName", "tool_name", "name"];
-/** What a harness calls the tool. Every one spells it its own way. */
-const nameOf = (tool: FxPermissionToolCall): string => {
-  const raw = (tool.rawInput ?? {}) as Record<string, unknown>;
-  return [tool.title, ...NAME_FIELDS.map((k) => raw[k])].filter((v) => typeof v === "string").join(" ");
-};
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
+/** What harnesses put around the name of a tool. */
+const AROUND = new Set(["mcp", "tool", "server", "run", "call", "use", "using", "from", "the", "on", "of", "in"]);
+const isOnlyAround = (words: string): boolean => words.toLowerCase().split(/[^\p{L}\p{N}]+/u).every((w) => w === "" || AROUND.has(w));
 
-/** A name and nothing else: a longer one can hold what the agent wrote, such as the words of a search. */
-function isToolOf(server: AgentMcpServer, name: string): boolean {
-  return name.includes(server.name) && server.tools.some((own) => name.includes(own))
-    && !/[?&=]|\.\w+\//.test(name) && name.split(/[^\w]+/).filter(Boolean).length <= 8;
+/** A harness names a tool and its server in the title, each in its own way. A title that says more holds what the agent wrote, such as a command. */
+function isNamedIn(title: string, server: AgentMcpServer): boolean {
+  return title.includes(server.name) && server.tools.some((own) => title.includes(own) && isOnlyAround(title.replaceAll(server.name, " ").replaceAll(own, " ")));
 }
 
-const isOwnTool = (name: string): boolean => isToolOf(LEAD_MCP_SERVER, name);
+/** Whether this is a tool of `server`. Its arguments count only where the title names no tool: otherwise they are those of that tool, and the agent wrote them. */
+function isToolOf(server: AgentMcpServer, { title, rawInput }: FxPermissionToolCall): boolean {
+  if (isNamedIn(title ?? "", server)) return true;
+  const raw = (rawInput ?? {}) as Record<string, unknown>;
+  return isOnlyAround(title ?? "") && [raw.server, raw.serverName, raw.server_name].includes(server.name)
+    && server.tools.includes(text(raw.tool) || text(raw.toolName) || text(raw.tool_name) || text(raw.name));
+}
+
+const isOwnTool = (tool: FxPermissionToolCall): boolean => isToolOf(LEAD_MCP_SERVER, tool);
 
 // Never "always": a harness keeps that in the user's own settings.
 const once = (options: readonly FxPermissionOption[], kind: "allow_once" | "reject_once") => {
@@ -40,7 +45,7 @@ const once = (options: readonly FxPermissionOption[], kind: "allow_once" | "reje
 
 /** For the agent of a task: only the tools Agetor gave it are allowed without asking. */
 export const ownToolsPolicy = (server: AgentMcpServer): PermissionPolicy => (tool, options) =>
-  !CHANGES.includes(tool.kind ?? "") && tool.kind !== "fetch" && isToolOf(server, nameOf(tool)) ? once(options, "allow_once") : null;
+  !CHANGES.includes(tool.kind ?? "") && tool.kind !== "fetch" && isToolOf(server, tool) ? once(options, "allow_once") : null;
 
 /** Searching the internet is a "search" to some harnesses, as searching files is. */
 const isOnline = (name: string, args: string[]): boolean =>
@@ -48,13 +53,12 @@ const isOnline = (name: string, args: string[]): boolean =>
 
 export function judgeLeadRequest(tool: FxPermissionToolCall, folders: readonly string[], cwd: string): "allow" | "refuse" | "ask" {
   const kind = tool.kind ?? "";
-  const name = nameOf(tool);
   // A command can be written to look like one of its tools.
-  if (CHANGES.includes(kind)) return isOwnTool(name) ? "ask" : "refuse";
-  if (!READS.includes(kind)) return kind !== "fetch" && isOwnTool(name) ? "allow" : "ask";
+  if (CHANGES.includes(kind)) return isOwnTool(tool) ? "ask" : "refuse";
+  if (!READS.includes(kind)) return kind !== "fetch" && isOwnTool(tool) ? "allow" : "ask";
   if (tool.rawInput === undefined) return "ask";
   const args = texts(tool.rawInput);
-  if (isOnline(name, args)) return "ask";
+  if (isOnline([text(tool.title), text((tool.rawInput as { name?: unknown } | null)?.name)].join(" "), args)) return "ask";
   const inside = (path: string) => [cwd, ...folders].some((folder) => {
     const from = relative(folder, resolve(cwd, path));
     return !isAbsolute(from) && from.split(/[\\/]/)[0] !== "..";

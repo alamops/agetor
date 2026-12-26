@@ -14,7 +14,7 @@ import { crews, op, runs, tasks } from "../db-async.ts";
 import type { CrewAsk, CrewAskAnswer } from "../db-core/crews.ts";
 import { type AskQuestion, registerAskQuestions, resolveAskQuestions } from "../interactions.ts";
 import { announceCrew } from "../orchestrator.ts";
-import { tellSoon } from "./news.ts";
+import { tellNew } from "./news.ts";
 
 export const ASK_USER_ARGS = {
   type: "object",
@@ -121,7 +121,7 @@ export async function answerCrewAsk(id: string, answer: CrewAskAnswer): Promise<
   if (!ask) return ask;
   // After a Stop all, an answer is a word from the user too.
   if (await op("crew.userWrote", [ask.crewId, false])) void announceCrew(ask.crewId);
-  tellSoon(ask.crewId);
+  tellNew(ask.crewId);
   return ask;
 }
 

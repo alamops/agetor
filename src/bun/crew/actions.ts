@@ -4,7 +4,7 @@
  * it again, decide a review the user handed over. What it may not do by itself
  * waits as a `CrewAction` for the user, in the chat.
  */
-import type { Crew, CrewAction, CrewActionHold, CrewActionInput } from "../../shared/crew.ts";
+import { type Crew, type CrewAction, type CrewActionHold, type CrewActionInput, leadRests } from "../../shared/crew.ts";
 import { ruleOf } from "../../shared/crew-git.ts";
 import { CREW_SENT_STATUS, isPrepared, LEAD_TOOLS } from "../../shared/crew-lead.ts";
 import { isHumanStep } from "../../shared/pipeline.ts";
@@ -181,7 +181,7 @@ async function planOf(crew: Crew, action: CrewActionInput): Promise<{ task: Task
 
 /** Do it. What the task writes from then on counts as text from outside while the orchestrator reads some. */
 async function perform(crew: Crew, task: Task, plan: Plan): Promise<Outcome> {
-  if (crew.outside.length > 0) await op("crew.workedOnOutside", [task.id]);
+  if (crew.outside.length > 0) await op("crew.workedOnOutside", [task.id, "lead"]);
   return plan.run().catch((err: unknown) => refused(err instanceof Error ? err.message : String(err)));
 }
 
@@ -285,10 +285,15 @@ async function decideGit(crewId: string, waiting: CrewAction, allow: boolean, { 
     await tellAction(crewId, waiting, null);
     return { ok: true };
   }
-  const done = await doHeld(crewId, edited.value);
+  const done = await doHeld(crewId, edited.value, true);
+  if ("error" in done && !done.isOver) {
+    // The host may only have been out of reach: the user can say yes again, or no.
+    await op("crew.holdAction", [crewId, edited.value, waiting.held]);
+    void announceCrew(crewId);
+  }
   // Others that waited for the same.
   if (always) await limitsChanged(crewId);
-  return "error" in done ? { ...done, status: 409 } : done;
+  return "error" in done ? { error: done.error, status: 409 } : done;
 }
 
 const GONE = "this no longer waits for you";
@@ -318,7 +323,7 @@ export async function decideAction(crewId: string, id: string, allow: boolean, h
 /** The same for something in Git: done without waiting for the host, or held for what holds it now. */
 async function releaseGit(crew: Crew, action: CrewAction): Promise<void> {
   const who = await tasks.get(action.taskId);
-  const held = who && !(action.byLead && crew.pausedAt !== null) ? await gitHold(crew, action.git!, who) : action.held;
+  const held = who && !(action.byLead && (crew.pausedAt !== null || leadRests(crew))) ? await gitHold(crew, action.git!, who) : action.held;
   if (held === action.held) return;
   if (held) await op("crew.holdAction", [crew.id, action, held]);
   else if (await op("crew.closeAction", [crew.id, action.id])) void doHeld(crew.id, action);

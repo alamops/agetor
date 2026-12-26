@@ -88,6 +88,8 @@ A project may limit how many of its tasks run at once. A start over the limit do
 - **Leaving the line:** `POST /tasks/:id/unqueue` answers `{removed}`. A task that is archived, deleted or moved out of Ready leaves it too.
 - **A restart keeps it.** The line is only in the database, and `initCrewQueue` looks at it after `markBootReady()`, so a run that is still alive already counts. While Agetor quits (`launchesFrozen`) nothing starts, and the tasks keep their places.
 
+A pipeline that is restarted can't wait in line, because a start from there would go on where it stopped: while the project is full, `POST /tasks/:id/pipeline/restart` answers 409.
+
 Only a start that a person or a command asked for goes through the queue. A message to a task that has a session resumes it at once, over the limit if need be, because a person is talking to it.
 
 ## The command line

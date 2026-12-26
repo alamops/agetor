@@ -411,6 +411,8 @@ function mapGitLabStatus(status: string): { status: string; conclusion: string |
     case "failed": return { status: "completed", conclusion: "failure" };
     case "canceled": return { status: "completed", conclusion: "cancelled" };
     case "skipped": return { status: "completed", conclusion: "skipped" };
+    // It waits for a person, who may never press it.
+    case "manual": return { status: "completed", conclusion: "neutral" };
     default: return { status: status || "unknown", conclusion: null };
   }
 }
@@ -424,7 +426,7 @@ function normalizeCommitStatusAsCheckRun(raw: unknown): GitHubCheckRun | null {
     id: obj.id,
     name: obj.name,
     status,
-    conclusion,
+    conclusion: conclusion === "failure" && obj.allow_failure === true ? "neutral" : conclusion,
     htmlUrl: typeof obj.target_url === "string" ? obj.target_url : null,
     startedAt: typeof obj.started_at === "string" ? obj.started_at : null,
     completedAt: typeof obj.finished_at === "string" ? obj.finished_at : null,
@@ -719,10 +721,10 @@ export async function getGitLabPullOfBranch(repo: ProviderRepoInfo, head: string
     token,
   );
   if (!("status" in res) || !res.ok) return null;
-  const json = (await res.json().catch(() => null)) as { web_url?: unknown; iid?: unknown; target_branch?: unknown; source_project_id?: unknown; target_project_id?: unknown }[] | null;
+  const json = (await res.json().catch(() => null)) as { web_url?: unknown; iid?: unknown; target_branch?: unknown; source_project_id?: unknown; target_project_id?: unknown; author?: unknown }[] | null;
   // A fork can have a branch of the same name.
   const own = Array.isArray(json) ? json.find((m) => m.source_project_id === m.target_project_id) : null;
-  return openPull(own?.web_url, own?.iid, own?.target_branch);
+  return openPull(own?.web_url, own?.iid, own?.target_branch, normalizeUser(own?.author));
 }
 
 /** Branch names a pull-target listing carries (10 pages of 100). */
@@ -1091,7 +1093,9 @@ async function collectGitLabNotes(
     if (!res.ok) return { ok: false, error: errorFrom(res, body, repo, !!token), status: res.status };
     if (!Array.isArray(body)) return { ok: false, error: "GitLab returned an unexpected notes response" };
     for (const raw of body) {
-      if (raw && typeof raw === "object" && (raw as Record<string, unknown>).system === true) continue;
+      const note = (raw ?? {}) as Record<string, unknown>;
+      // Those on lines are read with `listGitLabPullReviewComments`.
+      if (note.system === true || (kind === "pulls" && note.type === "DiffNote")) continue;
       const comment = await normalizeComment(raw, repo, kind, number);
       if (comment) comments.push(comment);
     }
@@ -1594,7 +1598,9 @@ export async function getGitLabPullChecks(repo: ProviderRepoInfo, number: number
   if (!("status" in statusesRes)) return statusesRes;
   const statuses = await statusesRes.json().catch(() => null);
   if (!statusesRes.ok) return { ok: false, error: errorFrom(statusesRes, statuses, repo, !!token) };
-  const rawStatuses = Array.isArray(statuses) ? statuses : [];
+  // Behind a job that waits for a person, the later ones are "created" for as long as it does.
+  const isWaiting = pipeline?.status === "manual";
+  const rawStatuses = (Array.isArray(statuses) ? statuses : []).map((s) => (isWaiting && s?.status === "created" ? { ...s, status: "manual" } : s));
   const checkRuns = rawStatuses.map(normalizeCommitStatusAsCheckRun).filter((x): x is GitHubCheckRun => !!x);
 
   if (checkRuns.length === 0 && pipeline) {
@@ -1626,7 +1632,7 @@ export async function getGitLabPullDetail(repo: ProviderRepoInfo, number: number
  *  named strategies — `PROVIDER_CAPS.gitlab.mergeMethods` only ever offers
  *  `"merge"`/`"squash"` to the UI for this provider, so `"rebase"` should
  *  never reach here; it's still rejected defensively. */
-export async function mergeGitLabPull(repo: ProviderRepoInfo, number: number, method: GitHubPullMergeMethod): Promise<GitLabPullMergeResponse> {
+export async function mergeGitLabPull(repo: ProviderRepoInfo, number: number, method: GitHubPullMergeMethod, sha?: string): Promise<GitLabPullMergeResponse> {
   if (!Number.isInteger(number) || number <= 0) return { ok: false, error: "merge request number must be positive" };
   if (method !== "merge" && method !== "squash") {
     return { ok: false, error: "GitLab only supports merge or squash merge methods" };
@@ -1636,7 +1642,7 @@ export async function mergeGitLabPull(repo: ProviderRepoInfo, number: number, me
   const projectId = encodeProjectId(repo.owner, repo.name);
   const res = await fetchGitLab(`${await gitlabApiBase(repo)}/projects/${projectId}/merge_requests/${number}/merge`, token, {
     method: "PUT",
-    body: JSON.stringify({ squash: method === "squash" }),
+    body: JSON.stringify({ squash: method === "squash", ...(sha ? { sha } : {}) }),
   });
   if (!("status" in res)) return res;
   const json = await res.json().catch(() => null);
@@ -1863,13 +1869,15 @@ export async function isGitLabRepoPublic(repo: ProviderRepoInfo): Promise<boolea
 /** GitLab's Developer, the first role that can push. */
 const GITLAB_DEVELOPER = 30;
 
-/** Whether an account can write to the project, by itself or through a group. False when GitLab doesn't say. */
-export async function canGitLabUserWrite(repo: ProviderRepoInfo, login: string): Promise<boolean> {
+/** Whether an account can write to the project, by itself or through a group. False when GitLab doesn't say, null when it could not be
+ *  asked just now. */
+export async function canGitLabUserWrite(repo: ProviderRepoInfo, login: string): Promise<boolean | null> {
   const token = await gitlabToken(repo.remoteHost);
   if (!token) return false;
   const url = `${await gitlabApiBase(repo)}/projects/${encodeProjectId(repo.owner, repo.name)}/members/all?per_page=100&query=${encodeURIComponent(login)}`;
   const res = await fetchGitLab(url, token);
-  if (!("status" in res) || !res.ok) return false;
+  if (!("status" in res) || res.status >= 500 || res.status === 429) return null;
+  if (!res.ok) return false;
   const members = (await res.json().catch(() => null)) as unknown;
   return Array.isArray(members) && members.some((m) => m?.username === login && m.state === "active" && m.access_level >= GITLAB_DEVELOPER);
 }

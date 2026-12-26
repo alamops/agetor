@@ -25,11 +25,15 @@ export interface FollowSeen {
   /** The last commit, and what is wrong with it. */
   head: string | null;
   failing: string[];
+  /** Checks that still run, or run again. */
+  running?: string[];
   pending: boolean;
   conflict: boolean;
   /** When something changed last, and how many looks have failed since one worked. */
   changedAt: number;
   fails: number;
+  /** It was closed or merged by then. */
+  ended?: boolean;
 }
 
 export type HeardEvent =
@@ -142,11 +146,12 @@ function rehold(ctx: OpCtx, crewId: string, taskId: string): void {
   const comments = held
     .map(toHeard)
     .flatMap((h): HeldComment[] => (h.kind === "comment" ? [{ id: h.id, by: h.payload.by ?? { key: "", name: "an unknown account" }, did: h.payload.did, url: h.payload.url, text: h.payload.text.slice(0, 4_000) }] : []));
-  const card = ctx.modules.crews.get(crewId)?.actions.find((a) => a.taskId === taskId && a.kind === "comment");
   if (comments.length === 0) {
-    if (card) conn.run(`UPDATE crew_actions SET closed_at = ? WHERE id = ?`, [Date.now(), card.id]);
+    // Also that of an archived task, which its project doesn't show.
+    conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND kind = 'comment' AND closed_at IS NULL`, [Date.now(), taskId]);
     return;
   }
+  const card = ctx.modules.crews.get(crewId)?.actions.find((a) => a.taskId === taskId && a.kind === "comment");
   if (JSON.stringify(card?.comments?.map((c) => c.id)) === JSON.stringify(comments.map((c) => c.id))) return;
   const action: CrewActionInput = { taskId, kind: "comment", text: "", step: null, decision: null, next: [], seq: null, git: null, comments };
   holdAction(ctx, crewId, action, held.some((h) => h.held === HELD.stranger) ? "outside" : "rounds");
@@ -243,12 +248,11 @@ export const crewFollowOps = {
   /** Keep what a look found. Answers what of it is news. */
   "follow.saw": defineOp({
     tx: true,
-    run: (ctx, at: Pick<DueFollow, "taskId" | "crewId" | "url" | "follow">, look: { state: FollowedItem["state"]; seen: FollowSeen; nextAt: number | null; events: HeardInput[] }): Heard[] => {
+    run: (ctx, at: Pick<DueFollow, "taskId" | "crewId" | "url" | "follow">, look: { state: FollowedItem["state"]; seen: FollowSeen; nextAt: number | null; events: HeardInput[]; right: boolean }): Heard[] => {
       const { conn } = ctx;
       const { taskId, crewId, url } = at;
       const now = Date.now();
-      const { seen } = look;
-      const right = !seen.conflict && !seen.pending && seen.failing.length === 0;
+      const { seen, right } = look;
       const known = conn.run(
         `UPDATE crew_follows SET state = ?, seen = ?, error = NULL, checked_at = ?, next_at = ?, tries = CASE WHEN ? THEN 0 ELSE tries END WHERE task_id = ? AND url = ?`,
         [look.state, JSON.stringify(seen), now, look.nextAt, right ? 1 : 0, taskId, url],

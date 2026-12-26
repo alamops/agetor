@@ -895,6 +895,7 @@ export async function profilesChanged(): Promise<void> {
 export async function signOutProfile(profile: string): Promise<void> {
   const tabs = allTabs().filter((t) => t.profile === profile);
   for (const tab of tabs) putToSleep(tab);
+  await op("browser.forgetGrants", [profile]);
   const empty = emptyProfile(profile);
   for (const { owner } of tabs) for (const p of owner.panels) if (p.shown?.profile === profile) p.again();
   await empty;

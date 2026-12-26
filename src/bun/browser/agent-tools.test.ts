@@ -291,6 +291,11 @@ withChrome("a profile of the user is used only when they allow it", async () => 
   const { agentTabs } = await import("./tabs.ts");
   expect((await agentTabs({ kind: "task", id: task.id })).slice(-2).map((t) => t.profile)).toEqual([MAIN_PROFILE, MAIN_PROFILE]);
 
+  // Signed out of everything, it is asked about again: who signs in next can be somebody else.
+  await (await import("./tabs.ts")).signOutProfile(MAIN_PROFILE);
+  const third = use("open", { url: at("/"), profile: "Main" });
+  cards.answerFxPermission((await card()).id, { optionId: "reject" });
+  expect((await third).isError).toBe(true);
   await (await import("./profiles.ts")).addProfile({ name: "Mine", agents: "never" });
   expect(words(await use("open", { url: at("/"), profile: "Mine" }))).toContain('the user keeps "Mine" from agents. There is "Main".');
   expect(words(await use("open", { url: at("/"), profile: "Boss" }))).toContain('there is no profile "Boss"');

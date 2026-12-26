@@ -199,6 +199,28 @@ test("only the app opens a permission for Git, trusts an author or decides what 
   for (const route of ["trust", "actions/a"]) expect((await call("POST", `/crews/${crew.id}/${route}`, { ids: [], allow: true }, cliToken)).status).toBe(403);
 });
 
+test("the command line gets no project with more permissions, no accounts for agents, and starts nothing that waits", async () => {
+  expect((await call("POST", "/crews", { name: "Mine", git: { merge: "allowed" } }, cliToken)).status).toBe(403);
+  expect((await call("POST", "/crews", { name: "Mine", git: { merge: "off" } }, cliToken)).status).toBe(201);
+  expect((await call("PUT", "/preferences/agentBrowser", { value: "off" }, cliToken)).status).toBe(204);
+  expect((await call("PUT", "/preferences/agentBrowser", { value: "on" }, cliToken)).status).toBe(403);
+  expect((await call("PUT", "/preferences/agentBrowser", { value: "on" })).status).toBe(204);
+  // Without its project nothing would hold the task any more.
+  const crew = await create();
+  mod.db.run(
+    `INSERT INTO tasks (id, title, prompt, agent, "column", workdir, created_at, updated_at, crew_id, crew_reason, crew_held) VALUES ('held', 'T', 'p', 'claude-code', 'backlog', '/repos/shop', 1, 1, ?, 'why', 'outside')`,
+    [crew.id],
+  );
+  try {
+    const refused = await call("DELETE", `/crews/${crew.id}`, undefined, cliToken);
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "desktop-only" });
+    expect((await call("DELETE", `/crews/${crew.id}`)).status).toBe(200);
+  } finally {
+    mod.db.run(`DELETE FROM tasks WHERE id = 'held'`);
+  }
+});
+
 test("only the app has the tasks follow more, or one task follow or not", async () => {
   const crew = await create();
   expect(crew.follow).toBe("act");

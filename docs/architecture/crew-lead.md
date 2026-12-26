@@ -132,7 +132,7 @@ It reads, it makes tasks, and it does things on a Git host through a tool of Age
 | Cursor | the same, and its settings file denies commands and writing | ACP `mcpServers` |
 | Rovo CLI | the same as Antigravity. What the user's own Rovo settings allow never asks, and the chat says so (`CREW_LEAD_LOOSE`) | ACP `mcpServers` |
 
-**Where Agetor answers** (`judgeLeadRequest`): its own tools and reading inside the project's folders are allowed, each time once. A request to run, edit, delete or move something is refused. On anything else, such as a file outside the folders, an address on the internet or a search of the web, the user gets the harness's own card. A title that holds more than the tool's name is not taken for one of its tools, because the agent may have written the rest. Cursor has no such card, so there it is refused. The policy is registered per task (`setPermissionPolicy` in `interactions.ts`), again when a restarted core follows the run, and applies before a card is made. Cursor's host answers permission requests by itself for other tasks, and for a lead it leaves them to the core. It runs in the mode `crewLeadMode` names: `ask`, but `askAll` on Antigravity and `agent` on Cursor, where `ask` means something else.
+**Where Agetor answers** (`judgeLeadRequest`): its own tools and reading inside the project's folders are allowed, each time once. A request to run, edit, delete or move something is refused. On anything else, such as a file outside the folders, an address on the internet or a search of the web, the user gets the harness's own card. Whose tool it is, is read from the request's own fields: the server and the name have to be exactly Agetor's. Only where a harness sends nothing but a title is that read, and one that holds more than the tool's name is not taken for one of its tools, because the agent may have written the rest. Cursor has no such card, so there it is refused. The policy is registered per task (`setPermissionPolicy` in `interactions.ts`), again when a restarted core follows the run, and applies before a card is made. Cursor's host answers permission requests by itself for other tasks, and for a lead it leaves them to the core. It runs in the mode `crewLeadMode` names: `ask`, but `askAll` on Antigravity and `agent` on Cursor, where `ask` means something else.
 
 **The settings file** (`writeLeadConfig`) lies in the lead's own folder, so nothing of the user's is touched: `.gemini/settings.json`, `opencode.json` or `.cursor/cli.json`. It is 0600, because Gemini's and OpenCode's hold the token, is written before a launch when it changed, and goes with the folder. A file that can't be written fails the launch, because it is also what limits the harness.
 
@@ -215,7 +215,7 @@ When work needs several Agents and no pipeline fits, the lead puts steps togethe
 
 ## What holds a task
 
-`crew.decideStart` decides in one write, under `withStartLock`, so two calls can't both take the last start. The first of these that is true keeps the task in Backlog, with the reason in `crew_held`:
+Nothing starts while the lead rests, after [Stop all](#stop-all) or because it is off; turning it on again looks at what waits. Else `crew.decideStart` decides in one write, under `withStartLock`, so two calls can't both take the last start. The first of these that is true keeps the task in Backlog, with the reason in `crew_held`:
 
 | `crewHeld` | When | What lets it go |
 |---|---|---|
@@ -227,7 +227,7 @@ When work needs several Agents and no pipeline fits, the lead puts steps togethe
 
 - **No limit is set** unless the user sets one. The limit on tasks at once (`maxParallel`) is the project's [queue](crews.md#the-queue), which is no hold: a task in line starts by itself.
 - **Run is the user's OK**, whatever holds the task. Its card says "Waits for your OK", its panel says why, and the project counts it as waiting for them. In the chat, "3 of 10 started" shows how far the count is.
-- **From the command line** a held task can't be started: `POST /tasks/:id/start` and a pipeline's restart answer `403 {code: "desktop-only"}`. Any agent can run `agetor`, so there it would be no OK. For the same reason only the app sets the limits and changes `propose` to `run`, and only a message from the app or the phone starts the count again.
+- **From the command line** a held task can't be started: `POST /tasks/:id/start` and a pipeline's restart answer `403 {code: "desktop-only"}`. Any agent can run `agetor`, so there it would be no OK. A held task stays held for it in another status and in the archive too (`waitsForYes`), and it can't delete a project that has one, because the hold would go with it. For the same reason only the app sets the limits and changes `propose` to `run`, and only a message from the app or the phone starts the count again.
 - The mark counts only while nobody has started the task (`heldFor`).
 
 ## Managing tasks
@@ -255,7 +255,7 @@ What the lead does with a task that exists. Each tool plans first what the call 
 - **A yes does it now** (`POST /crews/:id/actions/:actionId` with `{allow}`, for the app only), whatever limits the lead, and counts for no limit. If it can't be done any more, the card says why and the lead is told. A no is told too. When the hold ends, because the user trusts the text, lifts a limit or sets the project to `run`, the lead's own way is tried again (`release`).
 - **What has no point any more goes away:** a retry of a task that works again, or a decision at a review that is over (`closeOutdated` in `news.ts`).
 - **The limit on tasks at once holds here too.** A task in line starts by itself, but a session that goes on has no place in that line. So a message that wakes a task, and going on with a pipeline, are refused while the project is full.
-- **Never as the user's words.** A message is not marked as typed, the task shows the line "The orchestrator of the project sent this message.", and one that begins with a slash is refused, because it would be a command of the harness. What the task writes after a message that was allowed while a text was open counts as text from outside.
+- **Never as the user's words.** A message is not marked as typed, the task shows the line "The orchestrator of the project sent this message.", and one that begins with a slash is refused, because it would be a command of the harness. What the task writes after a message that was allowed while a text was open counts as text from outside, until the user trusts all of them.
 - An answer waits 10 seconds. What takes longer goes on, and is told only if it fails. The end of a task it stopped itself is no news.
 
 ### Reviews
@@ -270,15 +270,16 @@ A human step is the user's. `CrewPipeline.leadReviews`, the switch in the pipeli
 
 An issue, a comment or a diff can be written by anybody, and one can hold instructions meant for the agent that reads it. Fences ask an agent not to follow them. This rule doesn't depend on the agent: **after the lead has read a text the user has not trusted, nothing it does starts work or stays behind.**
 
-- **What counts:** the words of somebody who can't write to the repository, when `git_read` answers with them ([whose words](#whose-words-count)), the pages of a site on the internet that the lead [looked at](#looking-at-pages), and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made while a text was open, one for an issue nobody trusted yet, and one the user made from an issue.
-- **It is noted before it is handed out** (`noteOutside`), in `crew_outside`, with a digest of its words. The same text is asked about once. A new comment makes it another text, but an issue that was closed or a check that ended doesn't. A task is one entry, whatever it writes.
+- **What counts:** the words of somebody who can't write to the repository, when `git_read` answers with them ([whose words](#whose-words-count)), the pages of a site on the internet that the lead [looked at](#looking-at-pages), and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made or written to while a text was open, one that read some itself or is for an issue nobody trusted yet, and one the user made from an issue. The title of the last is the issue's, so wherever the lead reads it, it is told that this is no instruction (`titleOf`).
+- **It is noted before it is handed out** (`noteOutside`), in `crew_outside`, with a digest of its words. The same text is asked about once. A new comment makes it another text, but an issue that was closed or a check that ended doesn't. A task is one entry, whatever it writes. When the user trusted that and the task reads another text later, they are asked again.
 - **While one is open:** each new task is held, in `propose` too, everything it sends to a task, decides or does in Git waits on a card, and `write_note` is refused, because a note goes into every later task. The lead is told so with the text, and in `list_setup`.
 - **Trust it**, in the notice above the chat, starts what was held for it and does the actions that waited (`POST /crews/:id/trust`, for the app only). It names what was read, with its address and who wrote it. **Always trust** beside it takes the author's words for good, in this project.
+- **What trusting covers:** with no text left open, the tasks made or written to because of one count as trusted too (`tasks.crew_outside` 2). A task that read some itself (1) doesn't: the user has not seen what that was, and is asked about its report.
 - **It stays with the session.** Another message from the user doesn't trust anything, because the text is still in what the agent remembers.
 
 ## Stop all
 
-**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. What works is ended at once. A start that was under way, which can take minutes while it fetches a branch, is waited for behind that, and ended too. The tasks are in Ready, with their sessions, and go on when they are run again.
+**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. What works is ended at once. A start that was under way, which can take minutes while it fetches a branch, is waited for behind that, and ended too. What the user ran again meanwhile is left alone. The tasks are in Ready, with their sessions, and go on when they are run again.
 
 ## Questions
 
@@ -293,7 +294,7 @@ An issue, a comment or a diff can be written by anybody, and one can hold instru
 The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits at a review, a task asks the user something, the user answered a card, an action it asked for came to nothing, or something happened on a [pull request](#following).
 
 - **Read from the state, not from the event.** `newsOf(task)` lists everything there is to tell about a task as it stands, and each piece has a key (`run:<id>`, `review:<task>:<start>:<seq>`, …) that is unique in `crew_events`. A global event only says which task to look at. So looking twice saves nothing twice, and `initCrewNews` finds what a crash or a closed app missed by looking at every task.
-- **When it is sent.** As one message for everything that is owed, about 2 seconds after the last look, and only while the lead is idle. A lead whose turn the user stopped is told nothing until they write again. An archived project's lead is told nothing, and neither is one that rests after [Stop all](#stop-all).
+- **When it is sent.** As one message for everything that is owed, about 2 seconds after the last look, and only while the lead is idle. A lead whose turn the user stopped is told nothing until they write again or answer a question of its. After a message could not be sent, the next thing that happens on a card, or a message of the user, tries again (`tellNew`). An archived project's lead is told nothing, and neither is one that rests after [Stop all](#stop-all).
 - **What is over is dropped.** Each event is described from the task as it is when the message is written. A task that runs again, or a block that was cleared, says nothing.
 - **Once each.** Events are claimed into a batch before the message is handed over, and the message carries the batch's id (`<project_news id="…">`). `settle` looks the message up in the lead's queue: read, the batch is delivered; never queued, its events are free again. With no turn left that could confirm it, a message that was handed over counts as read.
 - **Not before the first message.** What happened earlier is saved as delivered (`forgetTheOld`): the brief says how to look.
@@ -338,7 +339,7 @@ What stands on the internet is [text from outside](#text-from-outside), one for 
 
 The author check (`outsidersAmong`) asks the Git host about each account that wrote a part of what is read: may it write to this repository? One that may is an insider. So are the user's own account and the ones they always trust (`Crew.trustedAuthors`, by host and login, and by account id on Bitbucket, where names are not unique). Everybody else is an outsider, and so is an account the host doesn't answer for, and a part without an author.
 
-- Answers are kept for 5 minutes, so a right that was taken away counts that much longer. An answer that did not come, or that names nobody, is not kept.
+- Answers are kept for 5 minutes, so a right that was taken away counts that much longer. An answer that did not come, or that names nobody, is not kept: the account counts as an outsider for that one time.
 - When there are only insiders, the text is noted as trusted (`crew.readInside`), so a task for that issue is not held either.
 - **`trustedAuthors` can only get shorter through `PATCH`.** An author is added by `POST /crews/:id/trust` with `{authors}`, for the app only, and only one who wrote a text that is open.
 - What a task reads with its own shell, for example `gh issue view`, is not checked. A task the user made from an issue counts as one that works on text from outside, whoever wrote it.
@@ -359,7 +360,7 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 | `remove` | `release`, `delete_branch`, `delete_comment` | `off` |
 
 - `off` refuses, and the agent is told to say so. `ask` waits for the user. `public` waits only where everybody can read the repository (`isPublic`; a host that doesn't tell counts as public). `allowed` does it.
-- **The command line can only make them stricter** (`opensGit`). An agent can run `agetor`, so there it would be no permission.
+- **The command line can only make them stricter** (`opensGit`), and makes no new project with more than a new project has. An agent can run `agetor`, so there it would be no permission.
 - **Text from outside comes first.** While the lead has read one, or for a task that works on one, everything waits, whatever the level (`gitHold`).
 - **The switches hold this tool, not the shell.** The agent of a task has the user's shell, with their `git` and `gh`. What holds it there is a paragraph in its prompt (`gitRules` in `start.ts`), which follows the permissions as they were when the task was made. Settings says so.
 
@@ -367,9 +368,9 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 
 - **The card** (`GitAction` in `LeadHolds.tsx`) shows who asks, the text word for word, each comment on a line, and why it waits. The user can edit the text first. "And don't ask again" sets that permission to `allowed` and does the others of its kind that waited for it; it is not offered while a text from outside is the reason.
 - With the orchestrator off, the cards of the tasks stand above the board (`TaskHolds`).
-- `POST /crews/:id/actions/:actionId` takes `{allow, text, always}`, for the app only. If it can't be done any more, the card stays with the reason.
-- **A merge is of the commits the user saw.** With newer ones on the branch it is refused, and has to be asked again.
-- The same call twice makes one card. What waited is done by itself when nothing holds it any more (`releaseGit`): the text was trusted, or the permission is `allowed` now.
+- `POST /crews/:id/actions/:actionId` takes `{allow, text, always}`, for the app only. When the host doesn't do it, the card stays with the reason and the text as the user left it, and they can say yes again or no.
+- **A merge is of the commits the user saw.** With newer ones on the branch, or when it goes into another branch by now, it is refused, the card goes, and the lead is told to ask again. GitHub and GitLab are told the commit as well, so one that arrives in the same second isn't merged either.
+- The same call twice makes one card. What waited is done by itself when nothing holds it any more (`releaseGit`): the text was trusted, or the permission is `allowed` now. What the lead asked for waits longer while it rests.
 - **It is written into the chat** of who did it, and into the lead's, as the status line `crew-git: {did, url, by}` (`GitNoticeLine`), with a link.
 - An answer waits 45 seconds. What takes longer goes on, and the lead is told how it ended, as it is of every card.
 
@@ -380,7 +381,7 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 - A step of a pipeline acts as its pipeline's task.
 - When the project tools can't be registered, the task runs without them, and its chat says so.
 
-**Not everywhere:** resolving a thread, asking for a review, releases and deleting a comment work only on GitHub. Elsewhere a review with comments on lines is posted as single comments, then the verdict.
+**Not everywhere:** resolving a thread, asking for a review, releases and deleting a comment work only on GitHub. GitLab has no verdict that asks for changes, so there it is refused before anything is posted. On Bitbucket a pull request has only a title and a text to edit. Elsewhere a review with comments on lines is posted as single comments, then the verdict.
 
 ## Following
 
@@ -393,17 +394,17 @@ Every task of a project follows its pull requests, all of them, and the issue it
 | A check fails, or there is a conflict with the base | gets the check's name, its log's address and the commit, and puts it right | is told when three tries in a row did not help |
 | Somebody else pushes to the branch | is told with the next news, never woken for it | nothing |
 | It is merged | when all its pull requests are, it moves to Done | is told, and starts what waited for it |
-| It is closed without a merge | moves to Review | is told, and asks the user |
+| It is closed without a merge | moves to Review. It is followed again when somebody opens it again, with what was said in between | is told, and asks the user |
 
 **What a project does** (`Crew.follow`, in the Git section of Settings): `act` is all of the above. `tell` wakes nobody: the user gets a notification and a line in the chat of the task and of the project. `off` doesn't look. With `git.read` off nobody looks either. One task can be left out with the switch in its Details (`tasks.crew_follow_off`, `PUT /tasks/:id/follow`). The command line can only turn it down (`followsMore`), and can't use that switch.
 
-**What is followed** is made anew from the tasks before every round (`follow.sync`): `tasks.prs`, the `prs` of each repository, and `issueUrl`. So archiving or deleting a task, or moving it to another project, needs no call. A pull request that an agent opened with a `gh` of its own is found when the task rests, by asking the host for the open one of its branch (`findPulls`), and only when the branch is on the remote.
+**What is followed** is made anew from the tasks before every round (`follow.sync`): `tasks.prs`, the `prs` of each repository, and `issueUrl`. So archiving or deleting a task, or moving it to another project, needs no call. A pull request that an agent opened with a `gh` of its own is found when the task rests, by asking the host for the open one of its branch (`findPulls`), and only when the branch is on the remote. On a branch that was there before the task, it counts only when the connected account opened it.
 
-**How often.** A round every 15 seconds looks at what is due, four at once. A pull request is looked at every minute while its checks run, its task works, or something changed in the last half hour. After that every 3 minutes, from 6 hours on every 10, from three days on every 30. All looks at one host share a third of what it allows in an hour (`HOURLY`), so with many pull requests open they are further apart. A host that doesn't answer is asked again after 2, 4, 8, … minutes, at most 30, and the task's Details say so.
+**How often.** A round every 15 seconds looks at what is due, four at once. A pull request is looked at every minute while its checks run, its task works, or something changed in the last half hour. After that every 3 minutes, from 6 hours on every 10, from three days on every 30. One that was closed without a merge is looked at for a week more. All looks at one host share a third of what it allows in an hour (`HOURLY`), so with many pull requests open they are further apart. A host that doesn't answer is asked again after 2, 4, 8, … minutes, at most 30, and the task's Details say so.
 
-**Once each.** What is found is saved first, one row of `crew_heard` for each key (`comment:<id>`, `check:<commit>:<name>`, `conflict:<commit>`, …), so a restart or a second look tells nothing twice. What happened before the task followed is not told. For a pull request it opened within the last hour, that is before it was opened.
+**Once each.** What is found is saved first, one row of `crew_heard` for each key (`comment:<id>`, `check:<commit>:<name>`, `conflict:<commit>`, `merged:<address>:<when>`, …), so a restart or a second look tells nothing twice. What happened before the task followed is not told. For a pull request it opened within the last hour, that is before it was opened.
 
-**When the task gets it** (`deliver`): at once when it rests, or right after its turn. Not while it is in line, waits for an answer, was stopped by the user, or has never run. Going to work counts as a start of the project, so [the limits, the free places](#what-holds-a-task) and [Stop all](#stop-all) hold it too. What waits is looked at again before it goes out: a check that is right by now, and an old commit, are left out. One message holds up to 20 things. It is a `<project_news>` message like the lead's, and the batch is settled the same way (`fateOf`). A pipeline goes on at the last step an agent did (`sendBackPipeline`), once it is done.
+**When the task gets it** (`deliver`): at once when it rests, or right after its turn. Not while it is in line, waits for an answer, was stopped by the user, or has never run. Going to work counts as a start of the project, so [the limits, the free places](#what-holds-a-task) and [Stop all](#stop-all) hold it too. What waits is looked at again before it goes out: a check that is right by now, and an old commit, are left out. A check that runs again waits for its result, and when the checks can't be read, what was known of them counts. The three tries begin again when the last commit is right: all its checks are done and none failed, or it has had none for ten minutes. One message holds up to 20 things, and for a step of a pipeline as many as fit; a single comment that is too long for it is cut. It is a `<project_news>` message like the lead's, and the batch is settled the same way (`fateOf`). A pipeline goes on at the last step an agent did (`sendBackPipeline`), once it is done.
 
 **It doesn't answer itself.** Agents write under the user's account, so a name can't tell the user's comment from an agent's. What `git_act` posts is remembered before it goes out (`crew_posted`, a digest of the text). A comment by the connected account is also left out when its text stands in what the task did in the ten minutes before, as with `gh pr comment` (`isEcho`). Everything else under that account is the user, and the task gets it.
 

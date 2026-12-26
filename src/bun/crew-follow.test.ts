@@ -47,13 +47,13 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
 type Said = { id: number; login: string; body: string; at?: number };
 /** What the host says. */
 let at: {
-  sha: string; state: string; merged: boolean; mergeable: string; updated: number; made: number; down: boolean;
+  sha: string; state: string; merged: boolean; mergeable: string; updated: number; ended: number; made: number; down: boolean; checksDown: boolean;
   comments: Said[]; lines: Said[]; reviews: (Said & { state: string })[]; checks: { name: string; conclusion: string | null }[]; statuses: { context: string; state: string }[];
-  issue: Said[]; issueState: string; open: { number: number }[];
+  issue: Said[]; issueState: string; open: { number: number; by?: string }[];
 };
 const iso = (ms: number): string => new Date(ms).toISOString();
 /** Something changed there. */
-const change = (more: Partial<typeof at>): void => void Object.assign(at, more, { updated: at.updated + 1_000 });
+const change = (more: Partial<typeof at>): void => void Object.assign(at, more, { updated: at.updated + 1_000 }, more.state ?? more.merged ? { ended: at.updated + 1_000 } : {});
 
 const said = (c: Said, where = "issuecomment") => ({ id: c.id, body: c.body, html_url: `${PULL}#${where}-${c.id}`, user: { login: c.login }, created_at: iso(c.at ?? Date.now()), updated_at: "" });
 const live = (match: RegExp, json: () => unknown): MockRoute => ({ method: "GET", match, get status() { return at.down ? 500 : 200; }, get json() { return json(); } });
@@ -62,21 +62,22 @@ const ROUTES: MockRoute[] = [
   { match: "/collaborators/ana/permission", json: { permission: "write" } },
   { match: /collaborators\/review-bot/, json: { permission: "write" } },
   { match: "/collaborators/", json: { permission: "read" } },
-  live(/\/pulls\?/, () => at.open.map((p) => ({ number: p.number, html_url: `https://github.com/acme/shop/pull/${p.number}`, base: { ref: "main" } }))),
-  live(/\/pulls\/12$/, () => ({
-    number: 12, title: "Fix the cart", state: at.state, html_url: PULL, user: { login: "me" }, assignees: [], labels: [], comments: 0, body: "", draft: false,
-    created_at: iso(at.made), updated_at: iso(at.updated), closed_at: at.state === "closed" ? iso(Date.now()) : null, merged_at: at.merged ? iso(Date.now()) : null, merged: at.merged,
+  live(/\/pulls\?/, () => at.open.map((p) => ({ number: p.number, html_url: `https://github.com/acme/shop/pull/${p.number}`, base: { ref: "main" }, user: { login: p.by ?? "ana" } }))),
+  ...[12, 13].map((n) => live(new RegExp(`/pulls/${n}$`), () => ({
+    number: n, title: "Fix the cart", state: at.state, html_url: PULL.replace("12", `${n}`), user: { login: "me" }, assignees: [], labels: [], comments: 0, body: "", draft: false,
+    created_at: iso(at.made), updated_at: iso(at.updated), closed_at: at.state === "closed" ? iso(at.ended) : null, merged_at: at.merged ? iso(at.ended) : null, merged: at.merged,
     mergeable: at.mergeable !== "dirty", mergeable_state: at.mergeable,
     head: { ref: "fix-cart", sha: at.sha, repo: { full_name: "acme/shop" } }, base: { ref: "main", repo: { full_name: "acme/shop" } },
-  })),
+  }))),
   live(/\/issues\/7$/, () => ({
     number: 7, title: "Cart total is wrong", state: at.issueState, html_url: ISSUE, user: { login: "ana" }, assignees: [], labels: [], comments: 0, body: "Too little.",
     created_at: iso(at.made), updated_at: iso(at.updated), closed_at: null,
   })),
-  live(/\/issues\/12\/comments/, () => at.comments.map((c) => said(c))),
+  live(/\/issues\/1[23]\/comments/, () => at.comments.map((c) => said(c))),
   live(/\/issues\/7\/comments/, () => at.issue.map((c) => ({ ...said(c), html_url: `${ISSUE}#c${c.id}` }))),
-  live(/\/pulls\/12\/comments/, () => at.lines.map((c) => ({ ...said(c, "discussion_r"), path: "cart.ts", line: 4, side: "RIGHT", diff_hunk: "", in_reply_to_id: null }))),
-  live(/\/pulls\/12\/reviews/, () => at.reviews.map((r) => ({ ...said(r), state: r.state, submitted_at: iso(r.at ?? Date.now()) }))),
+  live(/\/pulls\/1[23]\/comments/, () => at.lines.map((c) => ({ ...said(c, "discussion_r"), path: "cart.ts", line: 4, side: "RIGHT", diff_hunk: "", in_reply_to_id: null }))),
+  live(/\/pulls\/1[23]\/reviews/, () => at.reviews.map((r) => ({ ...said(r), state: r.state, submitted_at: iso(r.at ?? Date.now()) }))),
+  { get match() { return at.checksDown ? /\/(check-runs|commits\/[^/]+\/status)/ : /^$/; }, status: 500, json: {} },
   live(/\/check-runs/, () => ({ total_count: at.checks.length, check_runs: at.checks.map((c, id) => ({ id, name: c.name, status: c.conclusion ? "completed" : "in_progress", conclusion: c.conclusion, html_url: `https://ci.example/${id}`, started_at: null, completed_at: null })) })),
   live(/\/commits\/[^/]+\/status/, () => ({ state: "x", statuses: at.statuses.map((s) => ({ ...s, target_url: null, description: "" })) })),
 ];
@@ -116,7 +117,7 @@ beforeEach(async () => {
   news.__resetCrewNewsForTest({ togetherMs: 5 });
   toasts = [];
   const now = Date.now();
-  at = { sha: "abc1234", state: "open", merged: false, mergeable: "clean", updated: now, made: now, down: false, comments: [], lines: [], reviews: [], checks: [], statuses: [], issue: [], issueState: "open", open: [] };
+  at = { sha: "abc1234", state: "open", merged: false, mergeable: "clean", updated: now, ended: now, made: now, down: false, checksDown: false, comments: [], lines: [], reviews: [], checks: [], statuses: [], issue: [], issueState: "open", open: [] };
   mock = mockGitHubFetch(ROUTES);
   const made = await op("crew.create", [{ name: "Storefront", folders: [{ path: SHOP, base: null }] }]);
   if (!made.ok) throw new Error(made.error);
@@ -268,6 +269,17 @@ test("what a stranger writes waits for the user, who can pass it on, leave it ou
   expect(got(task)).toHaveLength(4);
 });
 
+test("a card with comments goes with the task it is about, an archived one too", async () => {
+  const task = await worked();
+  change({ comments: [{ id: 1, login: "eve", body: "Hi." }] });
+  await look();
+  expect(now().actions).toHaveLength(1);
+  db.db.run(`UPDATE tasks SET archived_at = 1 WHERE id = ?`, [task.id]);
+  await look();
+  db.db.run(`UPDATE tasks SET archived_at = NULL WHERE id = ?`, [task.id]);
+  expect(now().actions).toEqual([]);
+});
+
 test("a failing check sends it to work three times, then somebody else has to look", async () => {
   const task = await worked();
   for (let n = 1; n <= 4; n++) {
@@ -355,6 +367,48 @@ test("a check that is right again before the task rests is not told", async () =
   expect(got(task)).toEqual([]);
 });
 
+test("a check that runs again, or can't be read, is neither told nor forgotten", async () => {
+  await allow({ maxStarts: 0 });
+  const task = await worked();
+  const checks = (conclusion: string | null) => [{ name: "unit", conclusion }];
+  change({ checks: checks("failure") });
+  await look();
+  await allow({ maxStarts: null });
+  change({ checks: checks(null) });
+  await look();
+  expect(got(task)).toEqual([]);
+  await allow({ maxStarts: 0 });
+  change({ checks: checks("failure") });
+  await look();
+  at.checksDown = true;
+  await look();
+  await allow({ maxStarts: null });
+  await look();
+  expect(headlines(task)).toEqual([["The check “unit” failed on pull request 12 of acme/shop."]]);
+});
+
+test("a commit whose checks have not begun is not right yet", async () => {
+  const task = await worked();
+  const fails = async (sha: string) => {
+    change({ sha, checks: [] });
+    await look();
+    change({ checks: [{ name: "unit", conclusion: "failure" }] });
+    await look();
+  };
+  for (const n of [1, 2, 3, 4]) {
+    await fails(`abc123${n}`);
+    await rests(task);
+  }
+  expect(got(task)).toHaveLength(3);
+  // One that has none for long has none.
+  change({ sha: "abc1235", checks: [] });
+  await look();
+  db.db.run(`UPDATE crew_follows SET seen = json_set(seen, '$.changedAt', ?)`, [Date.now() - 11 * 60_000]);
+  await look();
+  await fails("abc1236");
+  expect(got(task)).toHaveLength(4);
+});
+
 test("a conflict is told once for a commit, and a push of somebody else only with it", async () => {
   const task = await worked();
   change({ sha: "fff0001" });
@@ -394,6 +448,44 @@ test("one closed without a merge brings a finished task back", async () => {
   await look();
   expect(column(task)).toBe("review");
   expect((await op("follow.of", [task.id]))!.items).toMatchObject([{ state: "closed", number: 12, repo: "acme/shop" }]);
+});
+
+test("one that is opened again is followed again, with what was said in between", async () => {
+  const task = await worked();
+  change({ state: "closed" });
+  await look();
+  change({ comments: [{ id: 1, login: "ana", body: "Too early, sorry." }] });
+  await look();
+  expect(got(task)).toEqual([]);
+  change({ state: "open" });
+  await look();
+  expect(headlines(task)).toEqual([["ana commented on pull request 12 of acme/shop."]]);
+  await rests(task);
+  change({ state: "closed" });
+  await look();
+  change({ merged: true });
+  await look();
+  expect(column(task)).toBe("done");
+  expect(notices(task).filter((n) => n.includes("closed") || n.includes("merged")).sort()).toEqual([
+    "Pull request 12 of acme/shop was closed without a merge", "Pull request 12 of acme/shop was closed without a merge", "Pull request 12 of acme/shop was merged",
+  ]);
+  // Without a merge, nobody looks any more after a week.
+  change({ state: "closed", merged: false });
+  db.db.run(`UPDATE crew_follows SET next_at = 0`);
+  await look();
+  db.db.run(`UPDATE crew_follows SET next_at = 0, seen = json_set(seen, '$.changedAt', 0)`);
+  await look();
+  expect(db.db.query(`SELECT next_at FROM crew_follows`).get()).toEqual({ next_at: null });
+});
+
+test("of two pull requests, the end of each is told", async () => {
+  const task = await worked();
+  await recordTaskPr(task.id, SHOP, { htmlUrl: PULL.replace("12", "13"), number: 13 }, "fix-cart-2", "main");
+  change({ state: "closed", merged: true });
+  await look();
+  await look();
+  expect(notices(task).sort()).toEqual(["Pull request 12 of acme/shop was merged", "Pull request 13 of acme/shop was merged"]);
+  expect(column(task)).toBe("done");
 });
 
 test("the orchestrator hears of a merge, and starts what waited for it", async () => {
@@ -517,6 +609,23 @@ test("a pull request an agent opened with a gh of its own is found when it rests
   expect(pr).toMatchObject({ url: PULL, number: 12, head: task.branch, base: "main" });
 });
 
+test("the pull request of a branch that was there before is the task's when the user's account opened it", async () => {
+  await git(SHOP, "branch", "old-work");
+  await git(SHOP, "update-ref", "refs/remotes/origin/old-work", "HEAD");
+  const task = await worked({ existingBranch: "old-work" }, false);
+  follow.initCrewFollow();
+  at.open = [{ number: 12 }];
+  const asks = () => mock.calls.filter((c) => c.url.includes("/pulls?")).length;
+  await core.sendInput(db.runs.latestForTask(task.id)!.id, "One.");
+  await until("it looked", asks);
+  await rests(task);
+  await Bun.sleep(50);
+  expect(db.tasks.get(task.id)!.prs ?? []).toEqual([]);
+  at.open = [{ number: 12, by: "me" }];
+  await core.sendInput(db.runs.latestForTask(task.id)!.id, "Two.");
+  await until("it is found", () => db.tasks.get(task.id)!.prs?.[0]);
+});
+
 test("a task hears what is said on its issue, and never that the pull request of it is there", async () => {
   const task = await worked({ issueUrl: ISSUE }, false);
   change({ issue: [{ id: 1, login: "ana", body: "It also happens with coupons." }] });
@@ -542,7 +651,8 @@ test("a message that never arrived is sent again after a restart", async () => {
   expect(got(task)).toHaveLength(1);
 });
 
-test("a finished pipeline goes on at the last step an agent did", async () => {
+/** A task whose pipeline is done: an agent's step, and a look of the user at it. */
+async function finishedPipeline() {
   const agentProfileId = db.agentProfiles.insert({
     name: "Builder", harness: "claude-code", model: "opus-5.5", effort: null, mode: "auto", speed: "off", maxMode: false, instructions: "", skills: [], purpose: "",
   }).id;
@@ -561,11 +671,28 @@ test("a finished pipeline goes on at the last step an agent did", async () => {
   const gate = await until("it waits for a review", () => state().humanSteps?.[0]);
   await recordTaskPr(task.id, SHOP, { htmlUrl: PULL, number: 12 }, "fix-cart", "main");
   await look();
+  const finish = async () => {
+    await reviewHumanStep(task.id, { stepId: "s2", seq: gate.seq, decision: "accept", comment: null });
+    await until("it is done", () => state().status === "done");
+  };
+  return { task, state, finish };
+}
+
+test("a comment that is too long for a step of a pipeline is shortened, and still arrives", async () => {
+  const { task, state, finish } = await finishedPipeline();
+  await finish();
+  change({ comments: [{ id: 1, login: "ana", body: `Round it. ${'"\n'.repeat(4000)}` }] });
+  await look();
+  await until("the step works on it", () => db.tasks.list().some((t) => t.pipelineParentId === task.id && t.prompt.includes("Round it.")));
+  await until("it waits again", () => state().humanSteps?.length === 1);
+});
+
+test("a finished pipeline goes on at the last step an agent did", async () => {
+  const { task, state, finish } = await finishedPipeline();
   change({ comments: [{ id: 1, login: "ana", body: "Round it." }] });
   await look();
   expect(state().status).toBe("review");
-  await reviewHumanStep(task.id, { stepId: "s2", seq: gate.seq, decision: "accept", comment: null });
-  await until("it is done", () => state().status === "done");
+  await finish();
   await look();
   const step2 = await until("the step works on it", () => db.tasks.list().filter((t) => t.pipelineParentId === task.id).find((t) => t.prompt.includes("Round it.")));
   expect(step2.pipelineStepId).toBe("s1");

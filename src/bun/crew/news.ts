@@ -22,7 +22,7 @@ import { announceCrew, isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal
 import { listAllForTask } from "../queued-inputs.ts";
 import { answerText } from "./asks.ts";
 import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
-import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS } from "./describe.ts";
+import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, titleOf } from "./describe.ts";
 import { withLeadLock } from "./keyed-lock.ts";
 import { applyNext, needsNewSession, startSession } from "./session.ts";
 import { readReply, toolManual } from "./tool-block.ts";
@@ -96,8 +96,7 @@ async function look(taskId: string): Promise<void> {
   const news = await newsOf(task);
   if (news.length === 0 || !(await listens(await tasks.leadOf(task.crewId)))) return;
   if ((await op("crew.saveNews", [news])).length === 0) return;
-  stuck.delete(task.crewId);
-  tellSoon(task.crewId);
+  tellNew(task.crewId);
 }
 
 /** Take back what waits for the user's OK about a task and has no point any more: somebody tried it again, or decided the review. */
@@ -141,12 +140,18 @@ export async function alreadyKnown(taskId: string, stopped?: string | null): Pro
  *  done, and what there is to know about that. Only one in Git needs saying so: of the others the task tells. */
 export async function tellAction(crewId: string, action: CrewActionInput, error: string | null, done?: string): Promise<void> {
   await op("crew.saveNews", [[{ crewId, taskId: action.taskId, key: `action:${randomUUID()}`, kind: "action", payload: { action, error, ...(done ? { done } : {}) } }]]);
-  tellSoon(crewId);
+  tellNew(crewId);
 }
 
 /** The user wrote: what could not be sent may be tried again. */
 export function tryAgain(crewId: string): void {
   stuck.delete(crewId);
+}
+
+/** The same, now that there is something new to tell. */
+export function tellNew(crewId: string): void {
+  stuck.delete(crewId);
+  tellSoon(crewId);
 }
 
 const RUN_ENDED: Record<string, string> = { succeeded: "has finished", failed: "failed", cancelled: "was stopped", orphaned: "was interrupted" };
@@ -165,7 +170,7 @@ async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Tas
   const title = inlineText(task.title, nonce);
   const place = gitPlaceOf(url);
   const where = place ? inlineText(placeText(place), nonce) : "its pull request";
-  const say = (headline: string, now: string, facts: object = {}): Told => ({ headline, details: `${title} (${task.id}): ${now}\n${fenceUntrusted("follow", nonce, { url, ...facts })}` });
+  const say = (headline: string, now: string, facts: object = {}): Told => ({ headline, details: `${titleOf(task, nonce)} (${task.id}): ${now}\n${fenceUntrusted("follow", nonce, { url, ...facts })}` });
   switch (what) {
     case "merged": {
       const open = (await op("follow.of", [task.id]))?.items.filter((i) => i.kind === "pull" && i.state === "open") ?? [];
@@ -216,7 +221,7 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
   if (!task || task.crewId !== news.crewId) return null;
   const say = (what: string, facts: object) => ({
     headline: `Task "${inlineText(task.title, nonce)}" ${what}.`,
-    details: `${inlineText(task.title, nonce)} (${task.id}):\n${fenceUntrusted("task", nonce, facts)}`,
+    details: `${titleOf(task, nonce)} (${task.id}):\n${fenceUntrusted("task", nonce, facts)}`,
     ...(worksOnOutside(task) ? { outside: task } : {}),
   });
   switch (news.kind) {
@@ -321,8 +326,9 @@ async function tell(crewId: string): Promise<void> {
   if (news.length === 0) return void (crew.leadNext === null && owing.delete(crewId));
   if (leadRests(crew) || crew.pausedAt !== null || launchesFrozen() || stuck.has(crewId)) return;
   const last = await runs.latestForTask(lead.id);
-  // A turn the user stopped stays stopped until they write.
-  if (!last || last.status === "cancelled" || (await isTaskRunLive(lead.id))) return;
+  // A turn the user stopped stays stopped until they write. An answer to a question is that too.
+  const answered = last?.status === "cancelled" && news.some((n) => n.kind === "answer" && n.createdAt > (last.endedAt ?? last.startedAt));
+  if (!last || (last.status === "cancelled" && !answered) || (await isTaskRunLive(lead.id))) return;
   const batch = randomUUID();
   const message = await compose(batch, crew, lead, news.slice(0, MAX_EVENTS));
   if (message.over.length > 0) await op("crew.dropNews", [message.over]);

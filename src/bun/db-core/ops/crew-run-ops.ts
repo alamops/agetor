@@ -3,13 +3,16 @@
 // texts from outside it read, and Stop all.
 
 import { randomUUID } from "node:crypto";
-import type { Crew, CrewAction, CrewActionHold, CrewActionInput } from "../../../shared/crew.ts";
+import { type Crew, type CrewAction, type CrewActionHold, type CrewActionInput, leadRests } from "../../../shared/crew.ts";
 import type { GitAuthor } from "../../../shared/crew-git.ts";
+import { worksOnOutside } from "../../../shared/crew-lead.ts";
 import type { CrewHold } from "../../../shared/types.ts";
 import { ACTION_COLUMNS, type ActionRow, toAction } from "../crews.ts";
+import { type OutsideReason, OUTSIDE } from "../task-parsers.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
-/** What becomes of a task the orchestrator made. `user`: the project is set so that the user starts its tasks. */
+/** What becomes of a task the orchestrator made. `user`: the project is set so that the user starts its tasks. `paused`: Stop all, or the
+ *  orchestrator is off. */
 export type StartVerdict = "start" | "user" | "paused" | CrewHold;
 
 /** A text an orchestrator is about to read. */
@@ -54,7 +57,7 @@ export const crewRunOps = {
     run: (ctx, crewId: string, taskId: string, { quotaLow, agents, own }: { quotaLow: boolean; agents: number; own: boolean }): StartVerdict => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
-      if (!crew || crew.pausedAt !== null) return "paused";
+      if (!crew || crew.pausedAt !== null || leadRests(crew)) return "paused";
       const held: CrewHold | null =
         crew.outside.length > 0 ? "outside"
         : crew.autonomy === "propose" ? null
@@ -79,7 +82,7 @@ export const crewRunOps = {
     run: (ctx, crewId: string, taskId: string, { wakes, retries, quotaLow }: { wakes: boolean; retries: boolean; quotaLow: boolean }): "go" | "paused" | Exclude<CrewActionHold, "rounds" | "git" | "public"> => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
-      if (!crew || crew.pausedAt !== null) return "paused";
+      if (!crew || crew.pausedAt !== null || leadRests(crew)) return "paused";
       if (crew.outside.length > 0) return "outside";
       if (!wakes) return "go";
       if (crew.autonomy === "propose") return "user";
@@ -111,10 +114,21 @@ export const crewRunOps = {
     },
   }),
 
-  /** What a task writes from now on counts as text from outside: it was sent words that came out of some. */
+  /**
+   * What a task writes from now on counts as text from outside. `itself`: it
+   * read some. `lead`: its orchestrator sent it words while it had read some,
+   * which is over when the user trusts all of that. A report of the task that
+   * the user trusted before was about something else, so they are asked again.
+   */
   "crew.workedOnOutside": defineOp({
     tx: true,
-    run: ({ conn }, taskId: string): void => void conn.run(`UPDATE tasks SET crew_outside = 1 WHERE id = ? AND crew_outside IS NOT 1`, [taskId]),
+    run: ({ conn, modules }, taskId: string, because: OutsideReason): void => {
+      const task = modules.tasks.get(taskId);
+      if (!task) return;
+      const did = worksOnOutside(task);
+      if (!did) conn.run(`DELETE FROM crew_outside WHERE crew_id = ? AND task_id = ? AND trusted_at IS NOT NULL`, [task.crewId ?? null, taskId]);
+      if (!did || because === "itself") conn.run(`UPDATE tasks SET crew_outside = ? WHERE id = ?`, [OUTSIDE[because], taskId]);
+    },
   }),
 
   /** Tasks the orchestrator made that nobody started and that one of `holds` keeps, oldest first. */
@@ -186,7 +200,8 @@ export const crewRunOps = {
       conn.query(`SELECT 1 FROM crew_outside WHERE crew_id = ? AND url = ? AND trusted_at IS NOT NULL LIMIT 1`).get(crewId, url) !== null,
   }),
 
-  /** Trust texts. With none left that isn't, what the orchestrator started because of them counts as trusted too. */
+  /** Trust texts. With none left that isn't, the tasks count as trusted too that were made or written to because of them. One that read
+   *  some itself doesn't: the user has not seen that, and is asked about its report. */
   "crew.trust": defineOp({
     tx: true,
     run: (ctx, crewId: string, ids: string[]): { trusted: number; open: boolean } => {
@@ -203,7 +218,7 @@ export const crewRunOps = {
         if (row.task_id) conn.run(`UPDATE tasks SET crew_outside = 0 WHERE id = ? AND crew_id = ?`, [row.task_id, crewId]);
       }
       const open = hasOpen(ctx, crewId);
-      if (trusted > 0 && !open) conn.run(`UPDATE tasks SET crew_outside = 0 WHERE crew_id = ? AND crew_reason IS NOT NULL AND crew_outside = 1`, [crewId]);
+      if (trusted > 0 && !open) conn.run(`UPDATE tasks SET crew_outside = 0 WHERE crew_id = ? AND crew_outside = ?`, [crewId, OUTSIDE.lead]);
       return { trusted, open };
     },
   }),

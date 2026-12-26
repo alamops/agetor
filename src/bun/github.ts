@@ -183,6 +183,8 @@ interface MergeGitHubPullInput extends GitHubItemNumberInput {
   method: GitHubPullMergeMethod;
   title?: string;
   message?: string;
+  /** Merge only while this is its last commit. */
+  sha?: string;
 }
 
 interface CloseGitHubPullInput extends GitHubItemNumberInput {
@@ -1703,8 +1705,8 @@ async function findOpenPull(repo: GitHubRepo, token: string | null, head: string
   const res = await fetchGitHub(url, token, "application/vnd.github+json");
   if (!("status" in res) || !res.ok) return null;
   const json = await res.json().catch(() => null);
-  const first = (Array.isArray(json) ? json[0] : null) as { html_url?: unknown; number?: unknown; base?: { ref?: unknown } } | null | undefined;
-  return openPull(first?.html_url, first?.number, first?.base?.ref);
+  const first = (Array.isArray(json) ? json[0] : null) as { html_url?: unknown; number?: unknown; base?: { ref?: unknown }; user?: unknown } | null | undefined;
+  return openPull(first?.html_url, first?.number, first?.base?.ref, normalizeUser(first?.user));
 }
 
 /** The open pull request of a branch of this repository, whatever it goes into. */
@@ -2733,6 +2735,7 @@ export async function mergeGitHubPull(input: MergeGitHubPullInput): Promise<GitH
       method: "PUT",
       body: JSON.stringify({
         merge_method: input.method,
+        ...(input.sha ? { sha: input.sha } : {}),
         ...(input.title?.trim() ? { commit_title: input.title.trim() } : {}),
         ...(input.message?.trim() ? { commit_message: input.message.trim() } : {}),
       }),
@@ -4202,14 +4205,16 @@ export async function isGitHubRepoPublic(input: { dir: string }): Promise<boolea
   return typeof json?.private === "boolean" ? !json.private : null;
 }
 
-/** Whether an account can write to the repository. False when GitHub doesn't say, as it does to a token without push access. */
-export async function canGitHubUserWrite(input: { dir: string; login: string }): Promise<boolean> {
+/** Whether an account can write to the repository. False when GitHub doesn't say, as it does to a token without push access;
+ *  null when it could not be asked just now. */
+export async function canGitHubUserWrite(input: { dir: string; login: string }): Promise<boolean | null> {
   const repo = await repoForDir(input.dir);
   const token = repo && (await githubToken(repo.remoteHost ?? null));
   if (!repo || !token) return false;
   const url = `${GITHUB_API_BASE}/repos/${repo.owner}/${repo.name}/collaborators/${encodeURIComponent(input.login)}/permission`;
   const res = await fetchGitHub(url, token, "application/vnd.github+json");
-  if (!("status" in res) || !res.ok) return false;
+  if (!("status" in res) || res.status >= 500 || res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) return null;
+  if (!res.ok) return false;
   // `maintain` is answered as `write`, `triage` as `read`.
   const json = (await res.json().catch(() => null)) as { permission?: unknown } | null;
   return json?.permission === "admin" || json?.permission === "write";
