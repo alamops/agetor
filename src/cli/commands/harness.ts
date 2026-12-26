@@ -195,10 +195,10 @@ export async function cmdHarness(args: string[], flags: Flags): Promise<void> {
         throw e;
       }
       const { env, binDir, launch, kind } = shellEnv;
-      const { defaultTerminalShellArgv, pathListSeparator } = await import("../../bun/platform.ts");
+      const { defaultTerminalShellArgv, prependToPath } = await import("../../bun/platform.ts");
       const shellArgv = defaultTerminalShellArgv();
       const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
-      if (binDir) childEnv.PATH = `${binDir}${pathListSeparator()}${process.env.PATH ?? ""}`;
+      if (binDir) prependToPath(childEnv, binDir);
       const loginHint = harnessShellLoginHint(kind, launch);
       out(`${c.green("●")} harness ${c.bold(escapeControlChars(id))} — env applied. ${loginHint} · Ctrl-D to exit`);
       const proc = Bun.spawn(shellArgv, {

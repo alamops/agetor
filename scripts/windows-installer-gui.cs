@@ -135,9 +135,10 @@ internal static class Installer
                 + Path.Combine(local, identifier, channel));
             return;
         }
-        // Ensure the Start Menu shortcut uses the bundled app.ico instead of
-        // launcher.exe,0 (which has no embedded icon resource).
-        FixStartMenuShortcutIcon(appRoot);
+        // The extractor points its two shortcuts at launcher.exe's icon, which
+        // does not exist. An in-app update never runs this installer, so the app
+        // repairs older ones itself (src/bun/windows-shortcuts.ts).
+        FixShortcutIcons(appRoot, launcher, Match(json, "name"));
 
         // Test seam: lets CI verify the install without opening a window.
         if (Environment.GetEnvironmentVariable("AGETOR_SETUP_NO_LAUNCH") == "1") return;
@@ -147,39 +148,36 @@ internal static class Installer
         Process.Start(run);
     }
 
-    private static void FixStartMenuShortcutIcon(string appRoot)
+    private static void FixShortcutIcons(string appRoot, string launcher, string appName)
     {
-        try
+        string icon = Path.Combine(appRoot, "Resources", "app.ico");
+        if (appName.Length == 0 || !File.Exists(icon)) return;
+        // The extractor writes to %USERPROFILE%\Desktop, also when the desktop is redirected.
+        string[] folders =
         {
-            string icoPath = Path.Combine(appRoot, "Resources", "app.ico");
-            if (!File.Exists(icoPath)) return;
-            string programsDir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-            if (string.IsNullOrEmpty(programsDir)) return;
-            string lnkPath = Path.Combine(programsDir, "Agetor.lnk");
-            if (!File.Exists(lnkPath)) return;
-            Type shellType = Type.GetTypeFromProgID("WScript.Shell");
-            if (shellType == null) return;
-            object shell = Activator.CreateInstance(shellType);
-            object shortcut = shellType.InvokeMember(
-                "CreateShortcut",
-                BindingFlags.InvokeMethod,
-                null,
-                shell,
-                new object[] { lnkPath });
-            shortcut.GetType().InvokeMember(
-                "IconLocation",
-                BindingFlags.SetProperty,
-                null,
-                shortcut,
-                new object[] { icoPath + ",0" });
-            shortcut.GetType().InvokeMember(
-                "Save",
-                BindingFlags.InvokeMethod,
-                null,
-                shortcut,
-                null);
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Desktop"),
+            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+        };
+        foreach (string folder in folders)
+        {
+            try { FixShortcutIcon(Path.Combine(folder, appName + ".lnk"), launcher, icon); }
+            catch { } // an icon is never worth a failed install
         }
-        catch { }
+    }
+
+    private static void FixShortcutIcon(string file, string launcher, string icon)
+    {
+        if (!File.Exists(file)) return;
+        Type shellType = Type.GetTypeFromProgID("WScript.Shell");
+        if (shellType == null) return;
+        object shell = Activator.CreateInstance(shellType);
+        object shortcut = shellType.InvokeMember(
+            "CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { file });
+        Type type = shortcut.GetType();
+        string target = (string)type.InvokeMember("TargetPath", BindingFlags.GetProperty, null, shortcut, null);
+        if (!string.Equals(target, launcher, StringComparison.OrdinalIgnoreCase)) return;
+        type.InvokeMember("IconLocation", BindingFlags.SetProperty, null, shortcut, new object[] { icon + ",0" });
+        type.InvokeMember("Save", BindingFlags.InvokeMethod, null, shortcut, null);
     }
 
     private static byte[] ReadResource(string name)

@@ -165,9 +165,39 @@ multiplexer on Windows any more. What differs on Windows:
 - The in-app task terminal is unchanged: it is a Bun `terminal` PTY (ConPTY on
   Windows) driven by `terminals.ts`, and `defaultTerminalShellArgv()` picks
   `cmd.exe` (or `%COMSPEC%`) with no login flag. It has nothing to do with the agent host.
-- The main window is frameless with native resize borders on Windows; the
+- The main window is frameless on Windows (`titleBarStyle: "hidden"`, which Electrobun 1.18.1 creates as a
+  bare `WS_POPUP`: no caption and no resize borders); the
   renderer draws the minimize/maximize/close controls and the window lifecycle
   keeps the process alive after close, as on macOS.
+- **Native window fixes** (`src/bun/windows-desktop.ts`, Win32 through `bun:ffi`, every call best-effort):
+  - *DPI.* Bun's manifest declares no DPI awareness, so `enableWindowsDpiAwareness()` opts the process into Per-Monitor V2
+    before the first window. Frames are physical pixels from then on: `scaleWindowsDefaultFrame` scales `DEFAULT_FRAME` by the
+    primary display's scale factor, or the window would open a third smaller at 150%.
+  - *Maximize.* `ShowWindow(SW_MAXIMIZE)` does nothing useful for a `WS_POPUP`, so `/window/toggle-zoom` calls
+    `ApiNative.toggleWindowZoom`, which moves the window to the monitor's work area (1 px short when the taskbar hides itself, so
+    it can still slide in) and back.
+  - *Theme.* The class brush, the dark-mode attribute and WebView2's first color follow `windowsThemeIsDark`: an `auto` theme reads
+    `AppsUseLightTheme`, as the webview's `prefers-color-scheme` does. `WEBVIEW2_DEFAULT_BACKGROUND_COLOR` is set on this process with
+    `SetEnvironmentVariableW` and never on `process.env`, which agents and terminals inherit.
+  - *Icons.* The window and the tray use `Resources/app.ico`. Electrobun's extractor points the Desktop and Start menu shortcuts at the
+    icon of `launcher.exe`, which has none: the installer wrapper corrects both, and `src/bun/windows-shortcuts.ts` corrects those of an
+    older install at launch, because an in-app update does not run the installer. A shortcut with an icon the user chose is left alone,
+    also when that icon belongs to another program's `launcher.exe`.
+- **FFI callbacks.** Bun 1.4.5 hands a `cstring` callback argument over as a string, not a pointer. `patches/electrobun@1.18.1.patch`
+  reads both (`readCString`); without it no webview event and no window drag works.
+- **One app per data folder** (`src/bun/windows-instance.ts`). Opening the app again starts a second process on Windows. It finds a named
+  mutex held by the first one, asks it through a named event to show its window (reopened if it was closed to the tray), waits for the
+  answer, which comes only once the window is up, and exits, before it touches the port, the database or the pid file. When the first one is quitting, the second waits for it to
+  end and becomes the app. After 60 s without an answer it exits 1.
+- **The port check** (`startOnFreePort` in `app-takeover.ts`). A second listener can bind a held port on Windows, and requests then reach
+  either process, with the wrong token (401). So the app and the headless core connect to the port first and treat an open one as a failed
+  bind; the takeover table ([always-on-host.md](always-on-host.md)) then applies as on macOS. The kernel answers the connect, so a busy
+  owner counts too. The app also looks at the core recorded in `agetor-core.json` before it binds (`checkOwnerFirst`): that core can serve
+  the same data folder on another port, so a daemon is asked to hand off first and a live app is never started over.
+- **Codex from the desktop app** (`src/bun/windows-codex.ts`). When `codex` is not on `PATH`, `resolveBin` uses the `codex.exe` inside the
+  `OpenAI.Codex` app package, found with an asynchronous `reg.exe` query that boot waits for (3 s at most) and later lookups refresh in the
+  background. `harnessBinDir` puts its folder in front of the harness's own `PATH` in `agetor harness shell` and in the harness terminal
+  (`prependToPath`).
 - Native notifications run the WinRT helper embedded as `src/bun/windows-notifier-script.ts` through
   `powershell.exe -EncodedCommand` (the script ships inside the Bun bundle,
   no `.ps1` is written to disk or read from the app folder). Every argument (the title and body are written by an
