@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { startGitHubStub } from "./github-stub";
@@ -568,6 +568,15 @@ test("a web link in the Git dialog closes it for the page, unless something is w
   }
 });
 
+/** A newer Ubuntu starts no Chrome that was only downloaded (`keepsDownloadsOut` in `browser/find.ts`). */
+function downloadsStart(): boolean {
+  try {
+    return process.getuid?.() === 0 || readFileSync("/proc/sys/kernel/apparmor_restrict_unprivileged_userns", "utf8").trim() !== "1";
+  } catch {
+    return true;
+  }
+}
+
 test.describe("Without a browser on the computer", () => {
   test.use({ backendEnv: { AGETOR_BROWSER_BIN: "/nowhere/chrome" } });
   test("a web link opens in the user's own", async ({ page, freshBackend }) => {
@@ -577,13 +586,18 @@ test.describe("Without a browser on the computer", () => {
     await own;
     await expect(tabs(page)).toHaveCount(0);
   });
-  test("a Chrome is offered, and nothing is fetched before the button", async ({ page, freshBackend }) => {
+  test("a Chrome is offered where it would start, and nothing is fetched before the button", async ({ page, freshBackend }) => {
     await openTask(page, freshBackend);
     await page.keyboard.type(site);
     await page.keyboard.press("Enter");
     const problem = page.getByTestId("browser-problem");
-    await expect(problem).toContainText("There is no Chrome on this computer");
-    await expect(problem.getByTestId("browser-download")).toBeEnabled();
+    if (downloadsStart()) {
+      await expect(problem).toContainText("There is no Chrome on this computer");
+      await expect(problem.getByTestId("browser-download")).toBeEnabled();
+    } else {
+      await expect(problem).toContainText("Install one from its maker's site");
+      await expect(problem.getByTestId("browser-download")).toHaveCount(0);
+    }
     await expect(problem.getByTestId("browser-download-progress")).toHaveCount(0);
   });
 });
