@@ -145,7 +145,7 @@ With `before`, the agent names files it was answered with earlier, one for each 
 
 ### Videos
 
-A video is what Chrome sends for the screen, drawn on a canvas with the mouse pointer, which a page without a window doesn't have (`Recorder`). A page of its own in the same Chrome does the drawing and encodes it with WebCodecs. It is the file `<dataDir>/browser/recorder.html`, because Chrome gives encoders only to an address it trusts. `mp4.ts` puts the result into an mp4: H.264, which every Chrome and Edge can make, else VP9.
+A video is what Chrome sends for the screen, drawn on a canvas with the mouse pointer, which a page without a window doesn't have (`Recorder`). A page of its own in the same Chrome does the drawing and encodes it with WebCodecs. It is the file `<dataDir>/browser/recorder.html`, because Chrome gives encoders only to an address it trusts. `mp4.ts` puts the result into an mp4: H.264, which every Chrome and Edge can make, else VP9. Chrome's own encoder comes first and the computer's second, because a Mac's in a virtual machine can say yes and then never answer. An encoder that says nothing for 10 seconds ends the video with an error instead of holding up the agent.
 
 - **It shows the work and not the waiting.** Pictures are taken up only while something is done on the page and for a moment after. A page that stands still does so for 1.2 seconds at most.
 - **It can be followed.** While a page is filmed, the pointer travels to its next place before it presses, a press shows, text is written letter by letter, and each step has half a second after it.
@@ -181,7 +181,7 @@ One WebSocket per panel, never an event stream (WKWebView's connection budget). 
 
 Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`).
 
-When the line drops, the app sets it up again with growing pauses. The tabs live in the core, so nothing is lost but the picture.
+When the line drops, the app sets it up again with growing pauses. The tabs live in the core, so nothing is lost but the picture. An address the user enters meanwhile, or before the line stands for the first time, is sent once it does.
 
 ## The panel
 

@@ -29,6 +29,8 @@ const STILL_MS = 1200;
 const AWAKE_MS = 1500;
 /** What the last picture gets. */
 const END_MS = 1500;
+/** An encoder that says nothing for this long is not going to. */
+const ENCODER_MS = 10_000;
 /** Nothing is added after this much video. */
 export const LONGEST_VIDEO_MS = 3 * 60_000;
 /** How long the pointer takes to its next place, and a press shows. */
@@ -37,13 +39,22 @@ const PRESS_MS = 350;
 
 /** Runs in the page that makes the file. Encoding needs an address Chrome trusts, which a file has and about:blank has not. */
 const PAGE = `<!doctype html><script>
-let encoder, canvas, ctx, image, codec, setup = "", pictures = [], count = 0;
+let encoder, canvas, ctx, image, codec, how, setup = "", pictures = [], count = 0;
 const text = (bytes) => { let s = ""; for (let i = 0; i < bytes.length; i += 32768) s += String.fromCharCode(...bytes.subarray(i, i + 32768)); return btoa(s); };
+// Some encoders say yes and then never answer: a Mac's own does so in a virtual machine.
+const inTime = (work, what) => {
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error("the encoder (" + codec + ", " + how + ") never " + what + ", at picture " + count)), ${ENCODER_MS}); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+};
 async function start(width, height) {
-  for (const c of ["avc1.640028", "avc1.4D0028", "avc1.42E028", "vp09.00.40.08"]) {
-    const config = { codec: c, width, height, bitrate: 2e6, framerate: 25, latencyMode: "realtime", ...(c.startsWith("avc1") ? { avc: { format: "avc" } } : {}) };
+  const h264 = ["avc1.640028", "avc1.4D0028", "avc1.42E028"];
+  // Chrome's own encoder first, which is the same on every computer and quick enough for this.
+  for (const [c, by] of [...h264.map((c) => [c, "prefer-software"]), ...h264.map((c) => [c, "no-preference"]), ["vp09.00.40.08", "no-preference"]]) {
+    const config = { codec: c, width, height, bitrate: 2e6, framerate: 25, latencyMode: "realtime", hardwareAcceleration: by, ...(c.startsWith("avc1") ? { avc: { format: "avc" } } : {}) };
     if (!(await VideoEncoder.isConfigSupported(config).catch(() => ({}))).supported) continue;
     codec = c;
+    how = by;
     encoder = new VideoEncoder({
       output: (chunk, meta) => {
         const data = new Uint8Array(chunk.byteLength);
@@ -97,11 +108,11 @@ async function draw(at, jpeg, view, pointer, press) {
   const picture = new VideoFrame(canvas, { timestamp: at });
   encoder.encode(picture, { keyFrame: count++ % 50 === 0 });
   picture.close();
-  if (encoder.encodeQueueSize > 4) await new Promise((r) => encoder.addEventListener("dequeue", r, { once: true }));
+  if (encoder.encodeQueueSize > 4) await inTime(new Promise((r) => encoder.addEventListener("dequeue", r, { once: true })), "took more pictures");
 }
 const ARROW = new Path2D("M0 0 L0 16 L4 12.5 L6.6 18.5 L9.3 17.3 L6.7 11.5 L12 11.5 Z");
 async function stop() {
-  await encoder.flush();
+  await inTime(encoder.flush(), "finished");
   if (encoder.failed) throw new Error(encoder.failed);
   const poster = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.8 });
   return JSON.stringify({ codec, setup, pictures, poster: text(new Uint8Array(await poster.arrayBuffer())) });
@@ -133,6 +144,7 @@ export class Recorder {
   #timer: ReturnType<typeof setTimeout> | null = null;
   #drawing: Promise<void> | null = null;
   #done = false;
+  #failed: unknown = null;
 
   private constructor(ask: Ask, close: () => void, size: { width: number; height: number }) {
     this.#ask = ask;
@@ -222,8 +234,9 @@ export class Recorder {
     if (this.#timer || this.#drawing || this.#done || this.full) return;
     this.#timer = setTimeout(() => {
       this.#timer = null;
-      this.#drawing = this.#draw().catch(() => {
-        // Its page or Chrome is gone: `stop` says so.
+      this.#drawing = this.#draw().catch((e: unknown) => {
+        // Its page or Chrome is gone, or the encoder is: `stop` says so.
+        this.#failed = e;
         this.#done = true;
       }).finally(() => {
         this.#drawing = null;
@@ -262,6 +275,7 @@ export class Recorder {
       // What is under way, and what came meanwhile.
       while (this.#drawing || this.#timer) await (this.#drawing ?? Bun.sleep(5));
       this.#done = true;
+      if (this.#failed) throw this.#failed;
       if (this.#last === null) return null;
       const got = JSON.parse(await this.#ask<string>("stop()")) as { codec: string; setup: string; pictures: [number, number, string][]; poster: string };
       const still = Math.min(STILL_MS, Date.now() - this.#last);

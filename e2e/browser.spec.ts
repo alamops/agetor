@@ -154,6 +154,11 @@ test.describe("The browser in the app", () => {
   test("a project has a browser of its own beside the conversation", async ({ page, freshBackend }) => {
     const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);
+    // An address can be entered before the line to the browser stands.
+    await page.route("**/browser/ticket", async (route) => {
+      await new Promise((r) => setTimeout(r, 1000));
+      await route.continue();
+    });
     await page.getByTestId("project-row").filter({ hasText: crew.name }).click();
     await page.getByTestId("browser-toggle").click();
     await address(page).fill(site);
