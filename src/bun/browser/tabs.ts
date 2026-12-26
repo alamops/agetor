@@ -220,6 +220,7 @@ function wakeDevice(tab: Tab, device: TabDevice): Promise<DeviceScreen> {
       throw new Error("the tab was closed, or has another device");
     }
     device.pointer = new PartPointer(screen, `${titleOfDevice(device)}, ${device.os}`);
+    if (screen.lacks) tell(tab, { t: "notice", text: screen.lacks, url: null });
     return (device.screen = screen);
   }).catch((e: Error) => {
     if (tab.device === device) loseScreen(tab, e instanceof ToolMissing ? { kind: "tool", tool: e.tool } : { kind: "device", text: e.message });

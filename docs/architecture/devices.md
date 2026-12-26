@@ -95,6 +95,7 @@ Only on a Mac (`isMac`). The devices are the simulators Xcode has (`simctl list`
 - **A finger that starts at the lower edge** takes the bar there, and with it leaves the app (`HOME_BAR`).
 - **Keys are those of an American keyboard** (`hid.ts`), with the accents and signs it has with Option as on a Mac. What it lacks, and long text, goes over the clipboard and is pasted with Cmd+V, where iOS can put a space between that and the word before it, as it does for a person who pastes. The clipboard is reached with `devicectl`, and with `simctl` where that can't do it: since iOS 27 `simctl pbcopy` says yes and does nothing, so what was put there is read again before it is pasted (`setClipboard`).
 - **A point** is what the model's own profile in Xcode says (`scaleOf`).
+- **Without its live picture it still works** (`StillScreen`). serve-sim builds on parts of Xcode that Apple doesn't document, and a new Xcode can change them. When it doesn't start, the panel shows a picture from `simctl` about every second and says so, and the user can't tap in it. Agents go on, because agent-device taps through Apple's own test system.
 - **None is left behind.** A simulator goes on without the program that started it, so those Agetor starts are written down in `<dataDir>/devices/simulators.json`, and the next core ends what a crash left (`endLeftDevices`). It ends them by their id, through Xcode, and no others.
 
 ### The tools

@@ -68,8 +68,8 @@ export const TEST_IPHONE = "11111111-2222-4333-8444-555555555555";
 export const BROKEN_IPHONE = "99999999-2222-4333-8444-555555555555";
 
 export interface PlantedIos extends Planted<{ AGETOR_XCRUN_BIN: string }> {
-  /** Put serve-sim where Agetor has it after its download. */
-  plantTool(dataDir: string): void;
+  /** Put serve-sim where Agetor has it after its download. `broken`: as with an Xcode it doesn't know. */
+  plantTool(dataDir: string, broken?: boolean): void;
 }
 
 export function plantIos(folder: string, bun = process.execPath): PlantedIos {
@@ -85,10 +85,10 @@ export function plantIos(folder: string, bun = process.execPath): PlantedIos {
   return {
     env: { AGETOR_XCRUN_BIN: xcrun },
     done: () => linesOf(path.join(folder, "done.log")),
-    plantTool: (dataDir) => {
+    plantTool: (dataDir, broken) => {
       const file = path.join(dataDir, "devices", "tools", "serve-sim-0.1.50", "dist", "serve-sim.js");
       mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, `process.argv.splice(2, 0, ${JSON.stringify(folder)}, "serve-sim");\nawait import(${JSON.stringify(fake)});\n`);
+      writeFileSync(file, broken ? `console.error("Symbol not found: _SimScreen");\nprocess.exit(1);\n` : `process.argv.splice(2, 0, ${JSON.stringify(folder)}, "serve-sim");\nawait import(${JSON.stringify(fake)});\n`);
     },
   };
 }

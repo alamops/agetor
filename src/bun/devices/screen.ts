@@ -38,6 +38,8 @@ export interface ScreenHooks {
 export interface DeviceScreen {
   /** Its system runs, and not only the device. */
   readonly ready: boolean;
+  /** Why it can only be looked at. */
+  readonly lacks?: string;
   readonly landscape: boolean;
   readonly size: Size;
   /** Send pictures of it for this view, or none. */
