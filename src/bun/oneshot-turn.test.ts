@@ -6,6 +6,7 @@
  * in-process database for the messages.
  */
 import { afterAll, describe, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -250,13 +251,16 @@ describe("superviseOneshot", () => {
 
   test("the files of a host ended by force, which has no `.json` left to be found by, go once they are old enough not to be a host that starts", async () => {
     const { run } = await sendingMessage();
-    const first = fakeHandle("aaaaaaaaaa23");
-    const { log } = hostPaths(dd(), "aaaaaaaaaa23");
+    const id = randomBytes(6).toString("hex");
+    const first = fakeHandle(id);
+    // The clean-up looks in the app's own folder, which the first file of a `bun test` process chose.
+    const { dataDir } = await import("./db-path.ts");
+    const { log } = hostPaths(dataDir, id);
     mkdirSync(path.dirname(log), { recursive: true });
     writeFileSync(log, "", { mode: 0o600 });
     const written = (Date.now() - STARTING_GRACE_MS + 1500) / 1000;
     utimesSync(log, written, written);
-    const agent = turn.superviseOneshot({ kind: "codex", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk });
+    const agent = turn.superviseOneshot({ kind: "codex", dataDir, taskId: run.taskId, runId: run.id, messageId: null, first, onChunk: chunks().onChunk });
     first.resolve(1);
     await agent.done;
     dbm.db.query("UPDATE runs SET status = 'cancelled', ended_at = ? WHERE id = ?").run(Date.now(), run.id);
