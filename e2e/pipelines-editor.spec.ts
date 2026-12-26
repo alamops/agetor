@@ -220,7 +220,7 @@ test.describe("pipelines editor", () => {
     const { editor, panel, dialog } = await openNewAgentDialog(page, backend);
     const name = `Reads code only ${Date.now()}`;
     await dialog.getByTestId("agent-profile-name").fill(name);
-    const agents = dialog.getByRole("switch", { name: "May use the browser" });
+    const agents = dialog.getByRole("switch", { name: "May use the browser and simulators" });
     await expect(agents).toBeChecked();
     await agents.click();
     await dialog.getByTestId("agent-profile-save").click();
@@ -230,7 +230,7 @@ test.describe("pipelines editor", () => {
     createdProfileIds.push(made.id);
     expect(made.browserOff).toBe(true);
 
-    const step = panel.getByRole("switch", { name: "May use the browser" });
+    const step = panel.getByRole("switch", { name: "May use the browser and simulators" });
     await expect(step).toBeChecked();
     // Its Agent goes without anyway.
     const agentOff = panel.getByTestId("pipeline-step-browser-agent-off");

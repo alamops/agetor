@@ -3,6 +3,7 @@
 
 import { type ChosenDevice, DEVICE_LIMIT_PREF, type Device, type DeviceId, type DevicePlatform, type DeviceSettings, type DevicesFound, nameInTools, parseDeviceLimit, platformOf } from "../../shared/device.ts";
 import { preferences } from "../db-async.ts";
+import { stopAgentDevice } from "./agent-device.ts";
 import { startAndroid } from "./android-device.ts";
 import { findAndroidSdk, hasSdkWithoutEmulator, listAvds } from "./android-sdk.ts";
 import { runningAvds } from "./emulator.ts";
@@ -10,7 +11,7 @@ import { deleteLeftAvds } from "./fresh-avd.ts";
 import { startIos } from "./ios-device.ts";
 import type { RunningDevice } from "./running.ts";
 import type { DeviceScreen, ScreenHooks } from "./screen.ts";
-import { endLeftSimulators, isMac, listSimulators } from "./simctl.ts";
+import { endLeftSimulators, hasSimulators, isMac, listSimulators } from "./simctl.ts";
 
 // ── which there are ─────────────────────────────────────────────────────────
 
@@ -129,9 +130,11 @@ export function closeScreen(screen: DeviceScreen): void {
   leaving.get(screen)?.();
 }
 
+export const runningOf = async (asked: DeviceUse): Promise<RunningDevice | null> => (await uses.get(keyOf(asked))?.running.catch(() => null)) ?? null;
+
 /** How it is set now, or null while it doesn't run. */
 export async function settingsOf(asked: DeviceUse, change?: Partial<DeviceSettings>): Promise<DeviceSettings | null> {
-  const running = await uses.get(keyOf(asked))?.running.catch(() => null);
+  const running = await runningOf(asked);
   if (!running) return null;
   if (change) await running.change(change);
   return running.settings();
@@ -145,11 +148,15 @@ function end(key: string, use: Use): Promise<void> {
 
 /** End what an earlier core that crashed left running, and delete what was to be deleted. */
 export async function endLeftDevices(): Promise<void> {
+  await stopAgentDevice();
   await deleteLeftAvds(runningAvds());
   if (isMac()) await endLeftSimulators();
 }
 
 /** With this process, those it started end too. */
 export async function stopDevices(): Promise<void> {
-  await Promise.race([Promise.all([...uses].map(([key, use]) => end(key, use))), Bun.sleep(1500)]);
+  await Promise.race([Promise.all([stopAgentDevice(), ...[...uses].map(([key, use]) => end(key, use))]), Bun.sleep(1500)]);
 }
+
+/** Whether this computer has any, for those who only want to know that. Each start of a task does, so it only looks at files: Xcode's own answer can take a minute. */
+export const hasDevices = (): boolean => (findAndroidSdk() !== null && listAvds().length > 0) || (isMac() && hasSimulators());

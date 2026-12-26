@@ -50,6 +50,8 @@ export interface WebTestResult {
   /** The page it failed on. */
   url: string | null;
   size: { width: number; height: number } | null;
+  /** The phone it ran on: `iPhone 17, iOS 26.5`. */
+  device?: string;
   picture: WebTestPicture | null;
   video: (WebTestPicture & { seconds: number }) | null;
 }

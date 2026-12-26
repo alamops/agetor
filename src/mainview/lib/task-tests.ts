@@ -60,7 +60,7 @@ export function testReply(result: WebTestResult, text: string, picture: string |
     quote: what,
     text,
     page: {
-      url: result.url ?? "",
+      url: result.device ? "" : (result.url ?? ""),
       title: "",
       width: result.size?.width ?? result.picture?.width ?? 0,
       height: result.size?.height ?? result.picture?.height ?? 0,
@@ -72,6 +72,7 @@ export function testReply(result: WebTestResult, text: string, picture: string |
         ...(marked ? [`Marked in the picture: ${marked.width} × ${marked.height} px at ${marked.x}, ${marked.y}`] : []),
       ],
       picture,
+      ...(result.device && { device: result.device }),
     },
   };
 }

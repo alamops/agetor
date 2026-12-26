@@ -157,9 +157,15 @@ function filesUnder(dir: string): string[] {
   return out;
 }
 
-/** Every regular file under `dir` that holds `needle`. */
+/** Every regular file under `dir` that holds `needle`. A host at work puts a new state file in place of its old one: then it is looked at again. */
 function filesHolding(dir: string, needle: string): string[] {
-  return filesUnder(dir).filter((f) => readFileSync(f).includes(needle));
+  for (let tries = 0; ; tries++) {
+    try {
+      return filesUnder(dir).filter((f) => readFileSync(f).includes(needle));
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT" || tries === 20) throw e;
+    }
+  }
 }
 
 // =====================================================================================================================

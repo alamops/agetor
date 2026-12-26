@@ -277,10 +277,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the cursor range scan SEARCHes task_revs by rev", () => {
-    const plan = db
-      .query<{ detail: string }, [number, number]>(`EXPLAIN QUERY PLAN ${CHANGED_SINCE_SQL}`)
-      .all(0, 10)
-      .map((r) => r.detail);
+    // Finalized: an EXPLAIN stays "in progress" until then, and a VACUUM of a later file on this connection fails.
+    using explain = db.prepare<{ detail: string }, [number, number]>(`EXPLAIN QUERY PLAN ${CHANGED_SINCE_SQL}`);
+    const plan = explain.all(0, 10).map((r) => r.detail);
     expect(plan.some((d) => /SEARCH task_revs USING (COVERING )?INDEX idx_task_revs_rev/.test(d))).toBe(true);
     expect(plan.some((d) => /^SCAN/.test(d))).toBe(false);
   });

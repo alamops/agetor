@@ -238,7 +238,7 @@ export function StepPanel({
               onCheckedChange={(on) => onChange({ ...step, browserOff: on ? undefined : true })}
             />
             <label className="text-xs text-muted-foreground" htmlFor="pipeline-step-browser-input">
-              May use the browser
+              May use the browser and simulators
             </label>
           </div>
           {!step.browserOff && profiles.some((p) => p.id === step.agentProfileId && p.browserOff) && (

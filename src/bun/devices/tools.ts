@@ -3,7 +3,7 @@
 // Agetor was tested with (docs/architecture/devices.md#the-tools).
 
 import { mkdirSync, statSync } from "node:fs";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { gunzip } from "node:zlib";
@@ -26,9 +26,10 @@ export const TOOL_PACKS: Record<DeviceTool, Pack[]> = {
     { name: "serve-sim", version: "0.1.50", sha512: "TOfpfTcXsyZ8BIZHK+2PTSQkKdrDXxl/M59wdrxszCks/APZx+5bccnoWlNfmZOqI4mqSNAXBgTv7e3lORBFWg==", into: "." },
     { name: "ws", version: "8.21.0", sha512: "Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==", into: "node_modules/ws" },
   ],
+  "agent-device": [{ name: "agent-device", version: "0.22.15", sha512: "Vi2lGi+HyRDiAHTahiWcoq1V9lomf9pR2QpupVIOGMb7kZksFf63FnKiY2ORv1SUPtpZXEQLqY9g+lYn+MYyzQ==", into: "." }],
 };
 
-const MAIN: Record<DeviceTool, string> = { "serve-sim": "dist/serve-sim.js" };
+const MAIN: Record<DeviceTool, string> = { "serve-sim": "dist/serve-sim.js", "agent-device": "bin/agent-device.mjs" };
 
 const REGISTRY = "https://registry.npmjs.org";
 /** Nothing came for this long. */
@@ -71,6 +72,8 @@ export async function downloadTool(tool: DeviceTool, onChange: () => void, regis
     for (const pack of TOOL_PACKS[tool]) await unpack(await fetchPack(pack, registry, onChange), path.join(making, pack.into));
     await rm(folderOf(tool), { recursive: true, force: true });
     await rename(making, folderOf(tool));
+    // An older version, with what was built with it, is of no use any more.
+    for (const name of await readdir(home)) if (name.startsWith(`${tool}-`) && path.join(home, name) !== folderOf(tool)) await rm(path.join(home, name), { recursive: true, force: true }).catch(() => {});
     return true;
   } catch (e) {
     failed = `${tool} could not be downloaded: ${(e as Error).message}`;

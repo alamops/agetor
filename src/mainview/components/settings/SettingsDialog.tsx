@@ -1522,11 +1522,11 @@ function GeneralSection({
         </section>
         <section className="space-y-1">
           <div className="flex items-center justify-between gap-4">
-            <label htmlFor="agent-browser" className="text-xs text-muted-foreground">Agents can use the browser</label>
+            <label htmlFor="agent-browser" className="text-xs text-muted-foreground">Agents can use the browser and simulators</label>
             <Switch id="agent-browser" checked={agentsBrowse === "on"} onCheckedChange={(on) => agentBrowser.choose(on ? "on" : "off")} />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            They open pages to test their work and take pictures, signed out of everything. For your accounts they ask first. This counts from the next turn of a task. You can also switch it off for one Agent or pipeline step. Tasks on Gemini can't use it.
+            They open pages and phone apps to test their work and take pictures, signed out of everything. For your accounts they ask first. This counts from the next turn of a task. You can also switch it off for one Agent or pipeline step. Tasks on Gemini can't use them.
           </p>
         </section>
       </SettingsGroup>

@@ -5,7 +5,7 @@
 //   AGETOR_REAL_IOS=<the name of a simulator, like "iPhone 17">
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
@@ -31,7 +31,7 @@ const PAGE = `<!doctype html><meta name=viewport content="width=device-width"><b
 
 test.skipIf(!name)("a real one: its picture, taps upright and on its side, typing, copying, and its end", async () => {
   const { findDevices, openScreen, settingsOf, stopDevices } = await import("./devices.ts");
-  const { createSimulator, endSimulator, listSimulators, simctl } = await import("./simctl.ts");
+  const { clipboardOf, createSimulator, endSimulator, listSimulators, simctl } = await import("./simctl.ts");
   const { downloadTool, toolDownload } = await import("./tools.ts");
   const t0 = Date.now();
   const say = (...what: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)} s]`, ...what);
@@ -45,7 +45,10 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
     throw new Error(`never: ${what}`);
   };
 
+  const older = path.join(DATA_DIR, "devices", "tools", "serve-sim-0.0.1");
+  mkdirSync(older, { recursive: true });
   expect([await downloadTool("serve-sim", () => {}), toolDownload().failed]).toEqual([true, null]);
+  expect(existsSync(older)).toBe(false);
   const found = (await findDevices()).find((f) => f.platform === "ios")!;
   say(`${found.devices.length} simulators`, found.missing);
   const device = found.devices.find((d) => d.name === name)!;
@@ -79,7 +82,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   const flat = (list: Part[]): Part[] => list.flatMap((p) => [p, ...flat(p.children)]);
   said = async () => {
     const { app, all } = await screen.parts();
-    return [app, ...flat(all).map((p) => `${p.kind} "${p.label}" ${Object.values(p.rect).join(",")}`)].join("\n");
+    return [app, `the clipboard: ${await clipboardOf(udid)}`, ...flat(all).map((p) => `${p.kind} "${p.label}" ${Object.values(p.rect).join(",")}`)].join("\n");
   };
   const on = async (label: RegExp, isWhat = /./) => {
     const { all } = await screen.parts().catch(() => ({ all: [] }));

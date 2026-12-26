@@ -83,3 +83,34 @@ export function mp4(video: Encoded): Buffer {
   const dataAt = head.length + moov(0).length + 8;
   return Buffer.concat([head, moov(dataAt), box("mdat", ...pictures.map((p) => p.data))]);
 }
+
+/** The boxes in one, or in a file. */
+function* boxes(data: Buffer): Generator<[name: string, body: Buffer]> {
+  for (let at = 0; at + 8 <= data.length; ) {
+    const short = data.readUInt32BE(at);
+    // A large one has its size behind its name.
+    const [size, head] = short === 1 && at + 16 <= data.length ? [Number(data.readBigUInt64BE(at + 8)), 16] : [short === 0 ? data.length - at : short, 8];
+    if (size < head) return;
+    yield [data.toString("latin1", at + 4, at + 8), data.subarray(at + head, at + size)];
+    at += size;
+  }
+}
+const inBox = (data: Buffer, name: string): Buffer[] => [...boxes(data)].filter(([n]) => n === name).map(([, body]) => body);
+
+/** How large and how long a video is that another program made. Null when there is nothing to see in it. */
+export function mp4Facts(file: Buffer): { width: number; height: number; seconds: number } | null {
+  const [moov] = inBox(file, "moov");
+  const [mvhd] = moov ? inBox(moov, "mvhd") : [];
+  if (!moov || !mvhd) return null;
+  const [scale, length] = mvhd[0] === 1 ? [mvhd.readUInt32BE(20), Number(mvhd.readBigUInt64BE(24))] : [mvhd.readUInt32BE(12), mvhd.readUInt32BE(16)];
+  for (const trak of inBox(moov, "trak")) {
+    // The last of what is said of a track is its size. One that is turned is as wide as it was high.
+    const [tkhd] = inBox(trak, "tkhd");
+    const [a, b] = tkhd ? [tkhd.readUInt32BE(tkhd.length - 8) >>> 16, tkhd.readUInt32BE(tkhd.length - 4) >>> 16] : [0, 0];
+    if (a > 0 && b > 0 && scale > 0) {
+      const isTurned = tkhd!.readInt32BE(tkhd!.length - 44) === 0;
+      return { width: isTurned ? b : a, height: isTurned ? a : b, seconds: Math.max(1, Math.round(length / scale)) };
+    }
+  }
+  return null;
+}

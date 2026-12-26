@@ -9234,9 +9234,9 @@ export function startApiServer(
           if (!pending) {
             return json({ ok: false }, { headers: corsHeaders(req) });
           }
-          // An agent can run the command line: whether it may use the accounts of the user is said in the app.
+          // An agent can run the command line: whether it may use the accounts of the user, or gets a program, is said in the app.
           if (pending.harness === "browser" && callerOf(req) === "cli" && body.optionId !== "reject") {
-            return json({ error: "answer this in the app: it is about the accounts in your browser", code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
+            return json({ error: "answer this in the app: it is about your accounts or your computer", code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
           }
           // Cancel is reserved for the internal Stop/delete sweep
           // (`cancelPendingForTask`) on an OpenCode card: the server keeps

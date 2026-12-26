@@ -145,6 +145,8 @@ export class IosScreen implements DeviceScreen {
     this.#turn.do(async () => {
       if (strokes) return strokes.forEach((s) => this.#stroke(s));
       await setClipboard(this.#sim.udid, typed);
+      // The app in front hears of it a moment later, and until then has nothing to paste.
+      await Bun.sleep(400);
       this.#stroke(strokeOf("v")!, true);
     });
   }
@@ -156,6 +158,9 @@ export class IosScreen implements DeviceScreen {
       return clipboardOf(this.#sim.udid);
     });
   }
+
+  /** It is always told. */
+  async refresh(): Promise<void> {}
 
   async parts(): Promise<Parts> {
     const { url } = this.#sim.server;

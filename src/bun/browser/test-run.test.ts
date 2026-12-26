@@ -215,12 +215,19 @@ test("only what a report says as expected counts", () => {
   const attempt = { startedAt: "2026-01-01T00:00:00.000Z", durationMs: 5, steps: [{ kind: "step", label: "pay", status: "failed" }] };
   const one = { id: "a", testId: "t", file: "x.e2e.ts", titlePath: ["pays"], targetId: "web", status: "failed", source: { line: 4 }, attempts: [{ ...attempt, durationMs: 1 }, attempt] };
   expect(read({ results: [one, { ...one, status: "exploded" }, { ...one, titlePath: [] }, null] })!.results).toEqual([
-    { from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 0, 1) + 5, picture: null, result: { id: "a", file: "web/x.e2e.ts", line: 4, title: ["pays"], target: "web", status: "failed", at: Date.UTC(2026, 0, 1), ms: 5, steps: [{ label: "pay", ok: false, ms: 0 }], error: null, url: null, size: null } },
+    { from: Date.UTC(2026, 0, 1), to: Date.UTC(2026, 0, 1) + 5, picture: null, video: null, platform: "", result: { id: "a", file: "web/x.e2e.ts", line: 4, title: ["pays"], target: "web", status: "failed", at: Date.UTC(2026, 0, 1), ms: 5, steps: [{ label: "pay", ok: false, ms: 0 }], error: null, url: null, size: null } },
   ]);
   // One of a serial group has its tries, and the picture, under the group.
   const { attempts: _, ...member } = one;
   const group = { id: "g", attempts: [{ members: [{ ...attempt, testId: "t" }], artifacts: [{ id: "s", kind: "screenshot", mediaType: "image/png", path: "s.png" }] }] };
   expect(read({ results: [{ ...member, serialGroupId: "g" }], serialGroups: [group] })!.results[0]).toMatchObject({ picture: "s.png", result: { ms: 5 } });
+});
+
+test("which phones a config leaves open", () => {
+  const config = (engines: string) => `import { mobile } from "@e2e-dev/mobile";\n${engines}`;
+  expect(tests.phonesIn(config(`const iphone = mobile({ platform: 'ios' });\nconst pixel = mobile({\n  platform: "android",\n  snapshot: "full" });`))).toEqual(["ios", "android"]);
+  expect(tests.phonesIn(config(`mobile({ platform: "ios", device: "iPhone 17" }); mobile({ platform: "android" }); mobile({ platform: "android" })`))).toEqual(["android"]);
+  expect(tests.phonesIn(`mobile({ platform: "ios" })`)).toEqual([]);
 });
 
 test("the lines of the list", () => {

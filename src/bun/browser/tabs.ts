@@ -8,8 +8,9 @@ import {
 import { type ChosenDevice, chosenDevice, DEVICE_LIMIT_PREF, type DeviceSettings, type DeviceTool, parseDeviceId, parseDeviceLimit, parseDeviceSettings, titleOfDevice } from "../../shared/device.ts";
 import { browser as saved, op, preferences } from "../db-async.ts";
 import type { BrowserStandard } from "../db-core/browser.ts";
-import { closeScreen, devicesInUse, findDevice, findDevices, openScreen, settingsOf } from "../devices/devices.ts";
+import { closeScreen, devicesInUse, findDevice, findDevices, openScreen, runningOf, settingsOf } from "../devices/devices.ts";
 import { PartPointer } from "../devices/parts.ts";
+import type { RunningDevice } from "../devices/running.ts";
 import type { DeviceScreen } from "../devices/screen.ts";
 import { downloadTool, toolDownload, ToolMissing } from "../devices/tools.ts";
 import type { CdpEvent } from "./cdp.ts";
@@ -52,6 +53,8 @@ interface TabDevice extends ChosenDevice {
   /** Null while nobody uses it. */
   screen: DeviceScreen | null;
   opening: Promise<DeviceScreen> | null;
+  /** An agent makes a video of it. */
+  filmed: boolean;
 }
 
 /** Where an incognito tab, and what it opened, keeps its sign-ins. It is gone with the last of them. */
@@ -217,6 +220,7 @@ function wakeDevice(tab: Tab, device: TabDevice): Promise<DeviceScreen> {
       throw new Error("the tab was closed, or has another device");
     }
     device.pointer = new PartPointer(screen, `${titleOfDevice(device)}, ${device.os}`);
+    if (screen.lacks) tell(tab, { t: "notice", text: screen.lacks, url: null });
     return (device.screen = screen);
   }).catch((e: Error) => {
     if (tab.device === device) loseScreen(tab, e instanceof ToolMissing ? { kind: "tool", tool: e.tool } : { kind: "device", text: e.message });
@@ -229,7 +233,7 @@ function wakeDevice(tab: Tab, device: TabDevice): Promise<DeviceScreen> {
   return device.opening;
 }
 
-const inTab = (device: ChosenDevice): TabDevice => ({ ...chosenDevice(device), screen: null, pointer: null, opening: null });
+const inTab = (device: ChosenDevice): TabDevice => ({ ...chosenDevice(device), screen: null, pointer: null, opening: null, filmed: false });
 
 function setDevice(tab: Tab, found: ChosenDevice): void {
   if (tab.device?.id === found.id && tab.device.fresh === found.fresh && !tab.problem) return;
@@ -353,7 +357,7 @@ function save(owner: Owner): void {
 
 const shape = ({ id, url, title, profile, page, waking, problem, agents, testSize, device }: Tab): BrowserTab => ({
   id, url, title, profile, agents,
-  recording: page?.recorder != null,
+  recording: page?.recorder != null || device?.filmed === true,
   size: device ? device.screen?.size ?? null : testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
   loading: page ? page.state.loading : (waking !== null || device?.opening != null || device?.screen?.ready === false) && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
@@ -737,6 +741,53 @@ export async function openAgentTab(owner: BrowserOwner, url: string, profile: st
   tab.agents = true;
   for (const p of o.panels) if (!p.shown || p.shown.agents) p.bring(tab);
   return forAgent(tab);
+}
+
+/** A tab with a phone or tablet, as an agent has it. */
+export interface AgentDevice {
+  id: string;
+  device: ChosenDevice;
+  /** Started now when it doesn't run. Somebody uses it from then on. */
+  open(): Promise<{ running: RunningDevice; screen: DeviceScreen }>;
+  /** What the user points at is read again. */
+  touched(): void;
+  film(on: boolean): void;
+  close(): void;
+}
+
+const deviceForAgent = (tab: Tab, device: TabDevice): AgentDevice => ({
+  id: tab.id,
+  device: chosenDevice(device),
+  open: async () => {
+    if (tab.device !== device || !tab.owner.tabs.includes(tab)) throw new Error("the tab was closed, or has another device");
+    const screen = await wakeDevice(tab, device);
+    const running = await runningOf({ device, user: tab.id });
+    if (!running) throw new Error("it was closed, or it crashed");
+    return { running, screen };
+  },
+  touched: () => device.pointer?.forget(),
+  film: (on) => {
+    device.filmed = on;
+    changed(tab.owner);
+  },
+  close: () => removeTab(tab),
+});
+
+export const agentDevices = async (owner: BrowserOwner): Promise<AgentDevice[]> => (await ownerOf(owner)).tabs.flatMap((t) => (t.device ? [deviceForAgent(t, t.device)] : []));
+
+/** Whether another task or project has it now. */
+export const isDeviceTaken = (owner: BrowserOwner, id: string): boolean =>
+  allTabs().some((t) => browserOwnerKey(t.owner.owner) !== browserOwnerKey(owner) && t.device?.id === id && !t.device.fresh && (t.device.screen !== null || t.device.opening !== null));
+
+/** As {@link openAgentTab}, with a device. */
+export async function openAgentDevice(owner: BrowserOwner, device: ChosenDevice): Promise<AgentDevice | null> {
+  const o = await ownerOf(owner);
+  if (o.tabs.length >= BROWSER_LIMITS.tabs) return null;
+  const tab = addTab(o, "", DEVICE_PROFILE);
+  tab.agents = true;
+  setDevice(tab, device);
+  for (const p of o.panels) if (!p.shown || p.shown.agents) p.bring(tab);
+  return deviceForAgent(tab, tab.device!);
 }
 
 // ── for a test ──────────────────────────────────────────────────────────────

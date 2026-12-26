@@ -128,8 +128,14 @@ export class AndroidScreen implements DeviceScreen {
       this.#hooks.onState();
       this.show(this.#view);
     }
+    if (!this.#view) return;
     const { width, height } = this.size;
     this.#hooks.onFrame(png, width, height, 0);
+  }
+
+  async refresh(): Promise<void> {
+    // Only a picture tells it. A tiny one will do.
+    if (!this.#view && !this.#closed) this.#took(await this.#emulator.grpc.call("getScreenshot", [...int(3, 16), ...int(4, 16)]));
   }
 
   input(m: DeviceInput): void {

@@ -134,6 +134,36 @@ test.skipIf(!phone)("an iPhone starts in a tab, shows its picture, takes what is
   await until("that nobody has to end it later", () => readFileSync(NOTE, "utf8") === "[]");
 }, 60_000);
 
+test.skipIf(!phone)("without its live picture an iPhone is still seen, and can be set and used by agents", async () => {
+  phone!.plantTool(dataDir, true);
+  const { done } = phone!;
+  const before = done().length;
+  const s = await Looker.open(tabs);
+  s.say({ t: "device", tab: null, device: TEST });
+  await until("it to be on", () => s.tab?.device?.power === "on");
+  expect(s.notices).toEqual([expect.stringMatching(/^The live picture of this simulator doesn't work on this Mac/)]);
+  await until("a picture", () => s.frames.at(-1)?.width === 400);
+  expect(s.tab).toMatchObject({ size: { width: 400, height: 800 }, problem: null });
+  s.frames.length = 0;
+  await until("the next one", () => s.frames.length > 0);
+  s.mouse("down", 200, 250);
+  const use = { device: { id: TEST }, user: "test" };
+  expect(await devices.settingsOf(use, { dark: true })).toMatchObject({ dark: true });
+  expect((await (await devices.runningOf(use))!.still()).readUInt32BE(16)).toBe(1200);
+  expect(done().slice(before).filter((l) => !l.startsWith("io "))).toEqual([`boot ${TEST_IPHONE}`, `bootstatus ${TEST_IPHONE}`, `ui ${TEST_IPHONE} appearance dark`]);
+
+  // Somebody ends it.
+  const file = path.join(DATA_DIR, "planted", "state.json");
+  writeFileSync(file, readFileSync(file, "utf8").replace(TEST_IPHONE, LEFT));
+  await until("that it is gone", () => s.tab?.problem);
+  expect(s.tab?.problem).toEqual({ kind: "device", text: "It was closed, or it crashed." });
+  await until("that nobody has to end it later", () => readFileSync(NOTE, "utf8") === "[]");
+  writeFileSync(file, readFileSync(file, "utf8").replace(LEFT, TEST_IPHONE).replace('"appearance":"dark"', '"appearance":"light"'));
+  s.say({ t: "close", tab: s.shown! });
+  s.panel.close();
+  await devices.stopDevices();
+}, 60_000);
+
 test.skipIf(!phone)("a fresh iPhone is made for its tab, is set as the user wants it, and is deleted afterwards", async () => {
   phone!.plantTool(dataDir);
   const { done } = phone!;
@@ -209,4 +239,15 @@ test("text is typed as an American keyboard has it, and what that lacks is not",
   expect(strokesOf("Éç€")).toEqual([{ usage: 8, shift: false, option: true }, { usage: 8, shift: true }, { usage: 6, shift: false, option: true }, { usage: 0x1f, shift: true, option: true }]);
   expect(strokesOf("e\u0301")).toEqual(strokesOf("é"));
   for (const none of ["日", "é日", "ẽ", "ệ", "🙂"]) expect(strokesOf(none)).toBeNull();
+});
+
+test("whether there are any is read from their folders", async () => {
+  const { hasSimulators } = await import("./simctl.ts");
+  const folder = path.join(DATA_DIR, "made");
+  expect(hasSimulators(folder)).toBe(false);
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, "device_set.plist"), "");
+  expect(hasSimulators(folder)).toBe(false);
+  mkdirSync(path.join(folder, TEST_IPHONE));
+  expect(hasSimulators(folder)).toBe(true);
 });

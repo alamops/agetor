@@ -17,13 +17,15 @@ A tab of [the browser panel](browser.md) can have a phone or a tablet in place o
 | serve-sim, which shows one | `src/bun/devices/serve-sim.ts` |
 | Its picture, touches and keys | `src/bun/devices/ios-screen.ts`, `hid.ts` |
 | What is on a screen, and pointing at it | `src/bun/devices/parts.ts`, `glass.ts` |
-| Getting serve-sim | `src/bun/devices/tools.ts` |
+| Getting serve-sim and agent-device | `src/bun/devices/tools.ts` |
+| Which device a task gets, for its agent and its tests | `src/bun/devices/pick.ts` |
+| What agents do on one | `src/shared/device-tools.ts`, `src/bun/devices/agent-tools.ts`, `agent-screen.ts`, `agent-device.ts`; with the browser's tools `src/bun/browser/agent-common.ts` |
 | A device in a tab | `src/bun/browser/tabs.ts` (`TabDevice`), migration 126 (`browser_tabs.device`) |
 | The panel | `components/browser/Devices.tsx`, `DeviceSettings.tsx`, `BrowserPanel.tsx`, `PageView.tsx` (`fitDevice`) |
 
 ## Which there are
 
-A new tab lists the devices under the address field (`findDevices`, asked with `devices` each time the page is shown), one part for each system this computer can have. Where something is missing the list says what, and where to get it. **Agetor installs none of it**: Xcode or an SDK is many gigabytes, has a license of its own, and belongs to the user's other tools too. The one exception is a small program of a third party, and only when the user asks for it ([the tools](#the-tools)).
+A new tab lists the devices under the address field (`findDevices`, asked with `devices` each time the page is shown), one part for each system this computer can have. Where something is missing the list says what, and where to get it. **Agetor installs none of it**: Xcode or an SDK is many gigabytes, has a license of its own, and belongs to the user's other tools too. The exceptions are two small programs of third parties, and only when the user asks for it ([the tools](#the-tools)).
 
 A device is named by its system and what the system's own tools call it (`DeviceId`, like `android:Pixel_9`, or `ios:` with a simulator's id). The tab keeps that with its name and version, so that it still says what it was when the device is gone.
 
@@ -93,11 +95,12 @@ Only on a Mac (`isMac`). The devices are the simulators Xcode has (`simctl list`
 - **A finger that starts at the lower edge** takes the bar there, and with it leaves the app (`HOME_BAR`).
 - **Keys are those of an American keyboard** (`hid.ts`), with the accents and signs it has with Option as on a Mac. What it lacks, and long text, goes over the clipboard and is pasted with Cmd+V, where iOS can put a space between that and the word before it, as it does for a person who pastes. The clipboard is reached with `devicectl`, and with `simctl` where that can't do it: since iOS 27 `simctl pbcopy` says yes and does nothing, so what was put there is read again before it is pasted (`setClipboard`).
 - **A point** is what the model's own profile in Xcode says (`scaleOf`).
+- **Without its live picture it still works** (`StillScreen`). serve-sim builds on parts of Xcode that Apple doesn't document, and a new Xcode can change them. When it doesn't start, the panel shows a picture from `simctl` about every second and says so, and the user can't tap in it. Agents go on, because agent-device taps through Apple's own test system.
 - **None is left behind.** A simulator goes on without the program that started it, so those Agetor starts are written down in `<dataDir>/devices/simulators.json`, and the next core ends what a crash left (`endLeftDevices`). It ends them by their id, through Xcode, and no others.
 
 ### The tools
 
-serve-sim is not part of Agetor. The first iPhone somebody opens says what is missing and has a button for it (`ToolOffer`); nothing is fetched before that. `downloadTool` gets the packages of `TOOL_PACKS` from npm's registry, at versions Agetor fixes, compares their checksums, unpacks them itself (`tar-read.ts`) into `<dataDir>/devices/tools/<name>-<version>/`, and runs no script of theirs. A new version is a change of that table, after the Devices workflow ran with it.
+serve-sim is not part of Agetor, and neither is [agent-device](#agents). The first iPhone somebody opens says what is missing and has a button for it (`ToolOffer`), and the first agent that needs one makes a card that asks; nothing is fetched before that. `downloadTool` gets the packages of `TOOL_PACKS` from npm's registry, at versions Agetor fixes, compares their checksums, unpacks them itself (`tar-read.ts`) into `<dataDir>/devices/tools/<name>-<version>/`, and runs no script of theirs. A new version is a change of that table, after the Devices workflow ran with it.
 
 ## Comments
 
@@ -110,12 +113,35 @@ The user points at a part of an app and writes to the agent about it, as [on a p
 - **What is typed in a field is never told, and is painted over in the picture** (`BrowserPicked.hide`).
 - **An iPhone app counts from its own top left**, and not every app turns with the device. `iosParts` sees that in the size the app gives, and turns the boxes. For an app that lies across on a device that stands, it can't tell the side, and takes the app for one that says nothing. serve-sim itself leaves out some parts of a web page that lies on its side: a comment there is about the whole screen. Taps are not concerned, and agents read the screen another way.
 
+## Agents
+
+Tasks with [the browser's tools](browser.md#agents) have those of devices too, while this computer has any (`agentsMayUseDevices`, `hasDevices`): on the same server, with the same switch in the settings, on an Agent and on a step. Every start of a task asks for that, so `hasDevices` only looks at the files of the devices and never asks Xcode, whose first answer can take a minute. They are `device_open`, `device_look`, `device_act` and `device_record`, and for the steps of a pipeline `device_comment` (`DEVICE_TOOLS`).
+
+**The work is done by agent-device**, an open source program (MIT) that reads a screen as text and taps by name. Agetor runs its command line for each step (`agent-device.ts`); a process it leaves behind holds the devices, ends by itself after some minutes, and is told to end with the app.
+
+- **A device of an agent is a tab of its task** (`openAgentDevice`), so the user sees what it does, and can do something there too. It starts, ends and is counted like any other.
+- **One device, one task.** An agent that names no device gets the one that is open, then the project's own, then the first there is. If another task has that one, it gets a [fresh](#fresh-ones) one like it and is told so (`isDeviceTaken`).
+- **A screen in words** (`linesOf`): one part on a line, with a name such as `e12`. What only holds other parts, the clock of the phone and the keys of its keyboard are left out; what is in a password field is not told. A name is of that one answer. After the first step a part is looked for by its name in the code or its words, if only one has them (`targetOf`), so that a tap never lands on what took its place. agent-device doesn't find an empty field by its hint: it is then looked for in a new reading of the screen (`shownAs`). A part that something lies over, or that still moves after a turn, is refused by agent-device before it taps; Agetor tries again for three seconds (`onceFree`). On an iPhone on its side agent-device looks for what a tap would reach at the wrong place and refuses every time, so there the middle of the part is tapped instead (`middleOf`); what lies over a part in the screen's own words still refuses.
+- **What an app says is marked as its words** and not an instruction (`fenced`), the screen as well as the log.
+- **The log is the app's own** (`app-log.ts`): its last 100 lines, from the file agent-device keeps, whose own `logs read` begins at the oldest line. In an iPhone app the parts of the system write there too, and Apple's test system so much that nothing else would be seen. Of them only faults, failed requests and what ended the app are kept, and of the test system nothing. What an app only `print`s is in no log of iOS.
+- **Places are told in percent of the screen**, for what has no name, and turned into what the system counts in (`RunningDevice.perPoint`).
+- **A step that fails ends the list**, and says why and what is on the screen. A part that isn't there yet is waited for, for five seconds.
+- **Slow things answer in time** (`patiently`): some harnesses give up on a tool after a minute, and a first start can take longer. After 40 seconds the answer says what is going on, and the same call again waits on.
+- **Pictures, videos and comments** are those of the browser: the same cards, folder and files, before and after, and in light, dark and each text size (which are set for the picture and set back). `devices` puts an iPhone and an Android phone side by side. A video is made by the system's own recorder, ends with the agent's turn at the latest, and has at most 170 seconds.
+- **On iOS the taps go through Apple's own test system**, with a small app Xcode builds once for each version (`readyFor`). It takes some minutes and stays in the tool's own folder, in `.tmp/runner`. agent-device would fetch a finished one; Agetor names the folder, so it doesn't. In any other folder agent-device refuses to make the app again when something is wrong with it. On a slow Mac it may not be up in the time agent-device gives it: what then never reached it is asked again, twice (`isUntold`). agent-device tells that by the errors of Node's `fetch`, which the Bun in the Mac app words in its own way, so it is started with a few lines that say them as Node does (`node-fetch.ts`, through `BUN_OPTIONS`; not in a data folder with a space in its path). A new version of a tool takes the place of the old one, with what was built (`downloadTool`).
+- **The process behind it ends when nobody needs it for some minutes.** The next command starts it again and opens the same app, which goes on where it was (`handOf`).
+- **It keeps to itself**: its state is in `<dataDir>/devices/agent-device`, and only its notes of who has which device are in the user's `~/.agent-device`, where one the user runs looks for them. It looks for no updates, and it doesn't read the `agent-device.json` of a repository. What is typed in a field in place of what was there goes to it on stdin and not as an argument.
+
+## Tests of a phone app
+
+A project's end-to-end tests with e2e's mobile engine run on the device in the task's tab: [browser.md](browser.md#tests-of-the-project). Tests with Maestro or XCUITest are a command an agent runs in its shell.
+
 ## The panel
 
 In a tab with a device the toolbar has the device's picker and the buttons of its case (`DeviceBar`, `buttonsOf`) in place of the address. The device lies in the middle of the panel, whole and never larger than it is. The keyboard goes to it as to a page; Cmd/Ctrl+L leaves it for the picker. `PageComment` counts in the points of the device, however small it is drawn (`fit`).
 
 ## Tests
 
-`src/bun/devices/{android,ios}.test.ts` and `e2e/devices.spec.ts` use stand-ins for Google's tools, for `xcrun` and for serve-sim (`src/test-devices.ts`, `src/bun/fixtures/devices/`), which speak the same protocols, show a red button that turns green, and write down what is done to them. `AGETOR_XCRUN_BIN` puts the one for `xcrun` in place, under `NODE_ENV=test` or `AGETOR_E2E_HARNESS_SEAMS=1` only; with it a Linux has iPhones too. There are none for Windows, where they can't be scripts.
+`src/bun/devices/{android,ios,agent-tools}.test.ts` and `e2e/devices.spec.ts` use stand-ins for Google's tools, for `xcrun`, for serve-sim and for agent-device (`src/test-devices.ts`, `src/bun/fixtures/devices/`), which speak the same protocols, show a red button that turns green, and write down what is done to them. `AGETOR_XCRUN_BIN` puts the one for `xcrun` in place, under `NODE_ENV=test` or `AGETOR_E2E_HARNESS_SEAMS=1` only; with it a Linux has iPhones too. There are none for Windows, where they can't be scripts.
 
-`src/bun/devices/real-android.test.ts` and `real-ios.test.ts` are the same with real ones. They run in the **Devices** workflow (`.github/workflows/devices.yml`) for changes to this code, on machines of GitHub's, and by hand with `AGETOR_REAL_ANDROID=<name>` or `AGETOR_REAL_IOS=<name>`.
+`src/bun/devices/real-android.test.ts` and `real-ios.test.ts` are the same with real ones. They run in the **Devices** workflow (`.github/workflows/devices.yml`) for changes to this code, on machines of GitHub's, and by hand with `AGETOR_REAL_ANDROID=<name>` or `AGETOR_REAL_IOS=<name>`. `real-agent.test.ts` runs there for both, over the real agent-device, the real e2e and a small app that is built for it (`src/bun/fixtures/devices/app/`), with `AGETOR_REAL_AGENT=<android|ios>` and `AGETOR_REAL_APP=<file>`.

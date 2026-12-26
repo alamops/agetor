@@ -55,6 +55,7 @@ async function xcrun([tool, verb, ...rest]: string[]): Promise<void> {
   const it = read().devices.find((d) => d.udid === rest[0]);
   if (!it) throw new Error(`Invalid device: ${rest[0]}`);
   if (verb === "boot" && it.name.startsWith("Broken")) throw new Error("Unable to boot device because it cannot be located on disk.");
+  if (verb === "io") writeFileSync(rest.at(-1)!, png(GLASS.width, GLASS.height, () => [240, 240, 235]));
   if (verb === "ui") change((s) => (s.devices.find((d) => d.udid === rest[0])!.ui[rest[1]!] = rest[2]!));
   if (verb === "delete") change((s) => (s.devices = s.devices.filter((d) => d.udid !== rest[0])));
   if (verb === "boot" || verb === "shutdown") change((s) => (s.devices.find((d) => d.udid === rest[0])!.state = verb === "boot" ? "Booted" : "Shutdown"));

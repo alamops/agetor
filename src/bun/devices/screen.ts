@@ -38,6 +38,8 @@ export interface ScreenHooks {
 export interface DeviceScreen {
   /** Its system runs, and not only the device. */
   readonly ready: boolean;
+  /** Why it can only be looked at. */
+  readonly lacks?: string;
   readonly landscape: boolean;
   readonly size: Size;
   /** Send pictures of it for this view, or none. */
@@ -48,6 +50,8 @@ export interface DeviceScreen {
   copy(cut: boolean): Promise<string>;
   /** What is on it now, for a comment. */
   parts(): Promise<Parts>;
+  /** How it is held is known, also while nobody looks at it. */
+  refresh(): Promise<void>;
   /** Let go of it. The device itself goes on. */
   close(): void;
 }

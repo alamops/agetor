@@ -7,7 +7,8 @@ import type { Crew } from "../../shared/crew.ts";
 import type { Task } from "../../shared/types.ts";
 import type { McpTool } from "../agent-mcp.ts";
 import { agentsMayBrowse } from "../browser/agent-access.ts";
-import { type BrowserAgent, browserTools } from "../browser/agent-tools.ts";
+import type { BrowserAgent } from "../browser/agent-common.ts";
+import { browserTools } from "../browser/agent-tools.ts";
 import { crews, op } from "../db-async.ts";
 import { digestOf, noteOutside, OUTSIDE_WAITS } from "./autonomy.ts";
 

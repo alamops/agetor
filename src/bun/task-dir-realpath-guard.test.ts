@@ -36,6 +36,13 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
     why: "resolves this process's own temp folder to tell a test's stand-in CLI from an installed one (N44), never a task's directory",
     sites: ['import { accessSync, constants, realpathSync, statSync } from "node:fs";', "real = realpathSync(tmp);"],
   },
+  "src/bun/devices/agent-device.ts": {
+    why: "resolves agent-device's own folder under the data directory, never a task's directory",
+    sites: [
+      'import { mkdirSync, realpathSync, statSync } from "node:fs";',
+      'AGENT_DEVICE_IOS_RUNNER_DERIVED_PATH: path.join(path.dirname(path.dirname(realpathSync(script))), ".tmp", "runner"),',
+    ],
+  },
   "src/bun/claude-trust.ts": {
     why: "folderRealPath resolves in-process on Windows only, which has no protected folders; everywhere else a child does it",
     sites: ['import { realpathSync } from "node:fs";', "return realpathSync.native(dir);"],

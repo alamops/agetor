@@ -1,26 +1,33 @@
 // The end-to-end tests a project has with the e2e framework: finding them,
-// running them in a browser the user can watch, and what came of them
-// (docs/architecture/browser.md#tests-of-the-project).
+// running them in a browser or on a phone the user can watch, and what came
+// of them (docs/architecture/browser.md#tests-of-the-project).
 
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, rename, rm } from "node:fs/promises";
+import { copyFile, mkdir, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { type LastWebTestRun, type TaskWebTests, testTitleOf, type WebTestAsk, type WebTestResult, type WebTestRun, type WebTestSuite } from "../../shared/web-tests.ts";
 import { posterOf } from "../../shared/browser-tools.ts";
+import { type DevicePlatform, platformOf } from "../../shared/device.ts";
 import type { Task } from "../../shared/types.ts";
 import { readFileBytes } from "../core-file-read.ts";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { taskDirExists, taskDirIsSymlink } from "../task-dir-fs.ts";
+import { findAndroidSdk } from "../devices/android-sdk.ts";
+import { handOf } from "../devices/agent-device.ts";
+import { deviceToOpen, isIn, whenOn } from "../devices/pick.ts";
+import type { RunningDevice } from "../devices/running.ts";
 import { shotsFolder } from "./agent-access.ts";
+import { inTurn } from "./agent-common.ts";
 import { type Chrome, startChrome } from "./chrome.ts";
 import { findBrowser } from "./find.ts";
+import { mp4Facts } from "./mp4.ts";
 import type { LivePage, PageView } from "./page.ts";
 import { Recorder, type Video } from "./recorder.ts";
 import { openTestAddress } from "./test-line.ts";
 import { doneLine, readReport, type Reported } from "./test-report.ts";
-import { openTestTab } from "./tabs.ts";
+import { type AgentDevice, openTestTab } from "./tabs.ts";
 
 /** Something the user or an agent has to change first. */
 export class TestsError extends Error {}
@@ -132,26 +139,33 @@ const live = new Map<string, Live>();
 /** It ends its own programs when it is asked. One that doesn't is ended after this long. */
 const STOP_MS = 10_000;
 
-/** Node puts this in front of what `e2e` loads: a config that starts Chromium gets the one that is already there. Nothing in the
- *  project is changed, and a config that names another browser or its own address keeps it. */
+/** Node puts this in front of what `e2e` loads: a config that starts Chromium gets the one that is already there, and one that
+ *  leaves open which phone gets the one in the task's tab. Nothing in the project is changed, and a config that names another
+ *  browser, its own address or its own phone keeps it. */
 const HOOK = `import * as nodeModule from "node:module";
 const at = process.env.AGETOR_TEST_BROWSER;
-const MARK = "?agetor";
-if (at) nodeModule.registerHooks?.({
-  resolve(name, context, next) {
-    const got = next(name, context);
-    return name === "@e2e-dev/web" && !context.parentURL?.endsWith(MARK) ? { ...got, url: got.url + MARK, format: "module", shortCircuit: true } : got;
-  },
-  load(url, context, next) {
-    if (!url.endsWith(MARK)) return next(url, context);
-    const real = JSON.stringify(url.slice(0, -MARK.length));
-    const source = \`export * from \${real};
+const phones = process.env.AGETOR_TEST_PHONES;
+const OURS = {
+  "@e2e-dev/web": at && ((real) => \`export * from \${real};
 import { web as own } from \${real};
 export const web = (options = {}) => {
   const { browser = "chromium", chromiumSandbox, ...rest } = options;
   return browser !== "chromium" || rest.connect ? own(options) : own({ ...rest, connect: { cdpEndpoint: () => \${JSON.stringify(at)} } });
-};\`;
-    return { format: "module", shortCircuit: true, source };
+};\`),
+  "@e2e-dev/mobile": phones && ((real) => \`export * from \${real};
+import { mobile as own } from \${real};
+const phones = \${phones};
+export const mobile = (options) => own(options?.device === undefined && phones[options?.platform] ? { ...options, device: phones[options.platform] } : options);\`),
+};
+const MARK = "?agetor=";
+nodeModule.registerHooks?.({
+  resolve(name, context, next) {
+    const got = next(name, context);
+    return Object.hasOwn(OURS, name) && OURS[name] && !context.parentURL?.includes(MARK) ? { ...got, url: got.url + MARK + name, format: "module", shortCircuit: true } : got;
+  },
+  load(url, context, next) {
+    const [real, name] = url.split(MARK);
+    return name ? { format: "module", shortCircuit: true, source: OURS[name](JSON.stringify(real)) } : next(url, context);
   },
 });
 `;
@@ -242,6 +256,32 @@ async function watched(task: Task, byUser: boolean): Promise<Watched> {
   };
 }
 
+/** The systems of the phones a config tests on, where it leaves open which phone. Read and not run, like the tests. */
+export function phonesIn(config: string): DevicePlatform[] {
+  if (!config.includes("@e2e-dev/mobile")) return [];
+  const named = [...config.matchAll(/\bmobile\(\s*\{([^{}]*)/g)].flatMap(([, options = ""]) => (/\bdevice\s*:/.test(options) ? [] : (/\bplatform\s*:\s*["'`](ios|android)["'`]/.exec(options)?.[1] as DevicePlatform | undefined) ?? []));
+  return [...new Set(named)];
+}
+
+/** A phone the tests run on, in a tab of the task. */
+interface Phone {
+  device: AgentDevice;
+  platform: DevicePlatform;
+  running: RunningDevice;
+}
+
+/** Without one, e2e looks for a phone itself, and says what is missing. */
+async function phoneFor(task: Task, platform: DevicePlatform, says: (now: string) => void): Promise<Phone | null> {
+  try {
+    const { device } = await deviceToOpen({ kind: "task", id: task.id }, platform, false);
+    says(`${isIn(device.device)} starts`);
+    return { device, platform: platformOf(device.device.id), running: (await whenOn(device)).running };
+  } catch (e) {
+    console.warn(`[agetor:devices] tests run on a phone of their own: ${(e as Error).message}`);
+    return null;
+  }
+}
+
 /** The command of the project's own `e2e`: in the folder of the config or one above it. */
 async function commandIn(dir: string, root: string): Promise<string> {
   for (let at = dir; ; at = path.dirname(at)) {
@@ -284,23 +324,58 @@ export const runningTests = (taskId: string): { run: WebTestRun; over: Promise<v
 
 const lastOf = ({ run, stopped }: Live, problem: string | null): LastWebTestRun => ({ config: run.config, at: run.startedAt, ms: Date.now() - run.startedAt, by: run.by, stopped, problem });
 
-async function work(task: Task, me: Live, { bin, dir, config, only, inFolder }: { bin: string; dir: string; config: string; only: string[]; inFolder: (file: string) => string }): Promise<void> {
+interface How {
+  bin: string;
+  dir: string;
+  config: string;
+  only: string[];
+  inFolder: (file: string) => string;
+}
+
+async function work(task: Task, me: Live, how: How): Promise<void> {
+  const read = await readFileBytes(how.config, { followSymlinks: false, maxBytes: 1024 * 1024 });
+  const text = read.kind === "ok" ? Buffer.from(read.bytes).toString() : "";
+  const isMobile = text.includes("@e2e-dev/mobile");
+  // A phone can take minutes to start, and an agent may still do something on it.
+  const stopped = new Promise<null>((resolve) => (me.stop = () => resolve(null)));
+  const phones = ((await Promise.race([stopped, Promise.all(phonesIn(text).map((p) => phoneFor(task, p, (now) => (me.run.says = now))))])) ?? []).filter((p) => p !== null);
+  let begun = false;
+  const begin = async (): Promise<void> => {
+    if (me.stopped) return;
+    begun = true;
+    me.stop = () => {};
+    await runOn(task, me, how, { phones, isMobile, isWeb: !isMobile || text.includes("@e2e-dev/web") });
+  };
+  await Promise.race([stopped, phones.reduceRight<() => Promise<void>>((next, { device }) => () => inTurn(device.id, next), begin)()]);
+  if (!begun) await keepStopped(task, me);
+}
+
+const keepStopped = async (task: Task, me: Live): Promise<void> => void (me.dropped || (await keep(task.id, { ...(await kept(task.id)), last: lastOf(me, null) })));
+
+async function runOn(task: Task, me: Live, { bin, dir, config, only, inFolder }: How, { phones, isMobile, isWeb }: { phones: Phone[]; isMobile: boolean; isWeb: boolean }): Promise<void> {
   const { run } = me;
-  const seen = findBrowser() ? await watched(task, run.by === null) : null;
+  const seen = isWeb && findBrowser() ? await watched(task, run.by === null) : null;
   try {
+    const isHooked = seen !== null || phones.length > 0;
     const hook = path.join(dataDir, "browser", "test-hook.mjs");
-    if (seen) await Bun.write(hook, HOOK);
+    if (isHooked) await Bun.write(hook, HOOK);
+    // The tests bring an agent-device of their own.
+    await Promise.all(phones.map(({ running, platform }) => handOf(running, platform).letGo()));
+    const sdk = isMobile ? findAndroidSdk() : null;
     // Out of the way of what git sees, unless the packages are those of another folder: e2e keeps to its own.
     const output = path.join((await taskDirIsSymlink(path.join(dir, "node_modules"))) === true ? "" : path.join("node_modules", ".cache"), ".e2e");
-    if (me.stopped) return void (me.dropped || (await keep(task.id, { ...(await kept(task.id)), last: lastOf(me, null) })));
+    if (me.stopped) return void (await keepStopped(task, me));
     const proc = coreSpawn(
       // One at a time when they are watched: else nobody could follow them, nor tell which video is whose.
-      [bin, "run", "--config", path.basename(config), "--output", output, "--reporter", "list,json", "--video", "off", ...(seen ? ["--workers", "1"] : []), "--", ...only],
+      [bin, "run", "--config", path.basename(config), "--output", output, "--reporter", "list,json", "--video", isMobile ? "on" : "off", ...(isHooked ? ["--workers", "1"] : []), "--", ...only],
       {
         cwd: dir, stdin: "ignore", stdout: "pipe", stderr: "pipe",
         env: childEnv({
           NO_COLOR: "1", FORCE_COLOR: undefined, E2E_TELEMETRY_DISABLED: "1", E2E_UPDATE_CHECK_DISABLED: "1",
-          ...(seen ? { AGETOR_TEST_BROWSER: seen.address, NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(hook).href}`].filter(Boolean).join(" ") } : {}),
+          ...(seen && { AGETOR_TEST_BROWSER: seen.address }),
+          ...(phones.length && { AGETOR_TEST_PHONES: JSON.stringify(Object.fromEntries(phones.map((p) => [p.platform, p.running.name]))) }),
+          ...(isHooked && { NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(hook).href}`].filter(Boolean).join(" ") }),
+          ...(sdk && { ANDROID_HOME: sdk.home, PATH: [path.dirname(sdk.adb), process.env.PATH].filter(Boolean).join(path.delimiter) }),
         }),
       },
     );
@@ -310,6 +385,7 @@ async function work(task: Task, me: Live, { bin, dir, config, only, inFolder }: 
       void proc.exited.then(() => clearTimeout(forced));
     };
     const said: string[] = [];
+    const stills: Promise<Still | null>[] = [];
     // An error of the framework can name it.
     const withoutAddress = (text: string) => (seen ? text.replaceAll(seen.address, "ws://127.0.0.1/…") : text);
     const [stdout] = await Promise.all([
@@ -317,7 +393,10 @@ async function work(task: Task, me: Live, { bin, dir, config, only, inFolder }: 
       eachLine(proc.stderr as ReadableStream<Uint8Array>, (raw) => {
         const line = withoutAddress(raw);
         const done = doneLine(line);
-        if (done) run.done.push({ ...done, file: inFolder(done.file) });
+        if (done) {
+          run.done.push({ ...done, file: inFolder(done.file) });
+          for (const p of phones) stills.push(stillOf(task.id, p));
+        }
         if (!line.trim()) return;
         run.says = line.trim().slice(0, 300);
         said.push(line.slice(0, 1000));
@@ -329,7 +408,15 @@ async function work(task: Task, me: Live, { bin, dir, config, only, inFolder }: 
     const results: WebTestResult[] = [];
     if (report && !me.dropped) {
       await mkdir(shotsFolder(task.id), { recursive: true, mode: 0o700 });
-      for (const r of report.results) results.push({ ...r.result, config: run.config, picture: await pictureOf(task.id, path.join(dir, output, "results"), r), video: await videoOf(task.id, seen?.films ?? [], r) });
+      const from = path.join(dir, output, "results");
+      const shown = (await Promise.all(stills)).filter((s) => s !== null);
+      for (const r of report.results) {
+        const phone = phones.find((p) => p.platform === r.platform);
+        const device = phone ? isIn(phone.device.device) : r.platform === "ios" ? "iOS" : r.platform === "android" ? "Android" : null;
+        const picture = await pictureOf(task.id, from, r);
+        const video = (await videoOf(task.id, seen?.films ?? [], r)) ?? (await deviceVideoOf(task.id, from, r, shown, picture));
+        results.push({ ...r.result, ...(device && { device }), config: run.config, picture, video });
+      }
     }
     if (me.dropped) return;
     // A run that never got to its tests changes nothing about them.
@@ -380,6 +467,41 @@ async function videoOf(taskId: string, films: Film[], { from, to }: Reported): P
   const file = newFile(taskId, "mp4");
   await Promise.all([Bun.write(file, video.mp4, { mode: 0o600 }), Bun.write(posterOf(file), video.poster, { mode: 0o600 })]);
   return { path: file, width: video.width, height: video.height, seconds: video.seconds };
+}
+
+interface Still {
+  platform: DevicePlatform;
+  at: number;
+  file: string;
+}
+
+/** What a phone shows when a test is done stands for the video of that test. */
+async function stillOf(taskId: string, { platform, running }: Phone): Promise<Still | null> {
+  try {
+    const at = Date.now();
+    const png = await running.still();
+    const file = newFile(taskId, "png");
+    await mkdir(shotsFolder(taskId), { recursive: true, mode: 0o700 });
+    await Bun.write(file, png, { mode: 0o600 });
+    return { platform, at, file };
+  } catch {
+    return null;
+  }
+}
+
+const LARGEST_VIDEO = 200 * 1024 * 1024;
+
+/** The one e2e made with the phone's own recorder. */
+async function deviceVideoOf(taskId: string, folder: string, { video, platform, to }: Reported, stills: Still[], picture: WebTestResult["picture"]): Promise<WebTestResult["video"]> {
+  if (!video || path.isAbsolute(video) || path.normalize(video).startsWith("..")) return null;
+  const got = await readFileBytes(path.join(folder, video), { followSymlinks: false, maxBytes: LARGEST_VIDEO });
+  const facts = got.kind === "ok" ? mp4Facts(Buffer.from(got.bytes)) : null;
+  if (got.kind !== "ok" || !facts) return null;
+  const file = newFile(taskId, "mp4");
+  await Bun.write(file, got.bytes, { mode: 0o600 });
+  const still = stills.filter((s) => s.platform === platform).sort((a, b) => Math.abs(a.at - to) - Math.abs(b.at - to))[0]?.file ?? picture?.path;
+  if (still) await copyFile(still, posterOf(file));
+  return { path: file, ...facts };
 }
 
 /** The user has seen enough, or the task's folder goes (`drop`). Resolves when nothing of the run is left. */

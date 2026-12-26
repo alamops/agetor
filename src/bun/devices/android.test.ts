@@ -188,6 +188,19 @@ test.skipIf(!phone)("a shell that stays open runs one command after the other, a
   await expect(shell.run("true")).rejects.toThrow();
 });
 
+test.skipIf(!phone)("a shell waits for the server of adb when somebody else starts it at the same moment", async () => {
+  const { AdbShell } = await import("./adb-shell.ts");
+  const adb = path.join(DATA_DIR, "adb");
+  const first = path.join(DATA_DIR, "first");
+  writeFileSync(adb, `#!/bin/sh\nif [ ! -e "${first}" ]; then touch "${first}"; echo "ADB server didn't ACK" >&2; exit 1; fi\nexec /bin/sh\n`, { mode: 0o755 });
+  const shell = new AdbShell(adb, "emulator-5554");
+  const early = [shell.run("echo one"), shell.run("echo two")];
+  await until("the first to have failed", () => existsSync(first));
+  await Bun.sleep(200);
+  expect(await Promise.all([...early, shell.run("echo three")])).toEqual(["one\n", "two\n", "three\n"]);
+  shell.close();
+});
+
 test("a device is what its files say it is", () => {
   const ini = "hw.lcd.width = 1080\r\nhw.lcd.height=2400\nhw.lcd.density=420\nimage.sysdir.1=system-images/android-36.1/google_apis_playstore/arm64-v8a/\n";
   expect(avdFrom("Pixel_9", parseIni(ini))).toEqual({ name: "Pixel_9", title: "Pixel 9", os: "Android 16", width: 1080, height: 2400, density: 420 });
