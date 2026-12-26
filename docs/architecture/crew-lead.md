@@ -379,7 +379,7 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 - `push` and `open_pull` are for the branch of its own checkout only, named or not. The lead names a task. The main branch and the one a task started from are refused.
 - `open_pull` pushes, opens the pull request against the branch the task started from, and records it on the task (`recordTaskPr`). A branch that has one is only pushed. Changes that are not committed are mentioned.
 - A step of a pipeline acts as its pipeline's task.
-- When the project tools can't be registered, the task runs without them, and its chat says so.
+- When the project tools can't be registered, the task runs without them, and its chat says so once in a session.
 
 **Not everywhere:** resolving a thread, asking for a review, releases and deleting a comment work only on GitHub. GitLab has no verdict that asks for changes, so there it is refused before anything is posted. On Bitbucket a pull request has only a title and a text to edit. Elsewhere a review with comments on lines is posted as single comments, then the verdict.
 

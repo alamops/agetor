@@ -2367,13 +2367,15 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
   const has = await taskServerOf(task, kind);
   if (!task || !has) return undefined;
   const { server, delegates } = has;
+  // An ordinary task can do without: that is said once in a session, and not with every message.
+  const say = (text: string) => (delegates || !args.opts?.resumeSessionId) && args.onChunk("status", text);
   if (!delegates && kind === "claude-code" && claudeArgsSetMcp()) return undefined;
   const onRun = kind === "opencode" && opencodeTransportOfTurn(args.opts?.cliVersion) === "run";
   // Its settings file is written for OpenCode 1.x, and a launch can name one.
   if (onRun && (opencodeMajor(args.opts?.cliVersion) === 2 || (args.harness.env?.OPENCODE_CONFIG ?? process.env.OPENCODE_CONFIG))) return undefined;
   const blocker = await agentMcpBlocker(args, server);
   if (blocker) {
-    args.onChunk("status", delegates ? `${blocker}; delegate with a block instead` : blocker);
+    say(delegates ? `${blocker}; delegate with a block instead` : blocker);
     return undefined;
   }
   try {
@@ -2382,7 +2384,7 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
     return { ...mcp, server, ...pieces };
   } catch (err) {
     console.warn(`[agetor] could not register the tools for task ${task.id}:`, err);
-    args.onChunk("status", delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);
+    say(delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);
     return undefined;
   }
 }

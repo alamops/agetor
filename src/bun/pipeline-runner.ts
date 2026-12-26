@@ -2411,6 +2411,13 @@ export async function advancePipeline(
   });
 }
 
+/** What a finished execution handed on: a review hands on what it reviewed. */
+function handedOn(run: PipelineRunState, last: PipelineRunState["history"][number]): Handoff | null {
+  if (!last.human) return last.handoff;
+  const reviewed = run.history.findLast((h) => h.seq < last.seq && h.nextStepIds?.includes(last.stepId));
+  return reviewed ? handedOn(run, reviewed) : null;
+}
+
 /**
  * The arrivals a sent-back run still needs at its joins. A `join: "all"` step
  * after `fromStepId` waits for every incoming source, but a source outside the
@@ -2419,17 +2426,24 @@ export async function advancePipeline(
  * join then blocks as incomplete, which is true.
  */
 function carriedJoins(run: PipelineRunState, graph: PipelineGraph, fromStepId: string): PipelineRunState["joins"] {
-  const again = reachableStepIds(graph, fromStepId);
+  const next = reachableStepIds(graph, fromStepId);
   const joins: PipelineRunState["joins"] = {};
   for (const step of graph.steps) {
-    if (step.id === fromStepId || step.join !== "all" || !again.has(step.id)) continue;
+    if (step.id === fromStepId || step.join !== "all" || !next.has(step.id)) continue;
+    // What only comes round again after the join can't arrive before it.
+    const again = reachableStepIds(graph, fromStepId, step.id);
     const arrivals: PipelineJoinArrival[] = [];
     for (const source of joinSources(graph, step.id)) {
       if (again.has(source)) continue;
       const last = run.history.findLast(
         (h) => h.stepId === source && (h.outcome === "succeeded" || h.outcome === "advanced-manually"),
       );
-      if (last) arrivals.push({ fromStepId: source, seq: last.seq, handoff: last.handoff, carried: true });
+      if (!last) continue;
+      const { human } = last;
+      arrivals.push({
+        fromStepId: source, seq: last.seq, handoff: handedOn(run, last), carried: true,
+        ...(human?.comment ? { comment: human.comment, ...(human.by ? { commentBy: human.by } : {}) } : {}),
+      });
     }
     if (arrivals.length > 0) joins[step.id] = { arrivals };
   }

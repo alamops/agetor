@@ -61,7 +61,7 @@ const edge = (from: PipelineStep, to: PipelineStep): PipelineEdge => ({ id: rand
 
 /** A finished run of `graph`, started from a saved pipeline or, with
  *  `saved: false`, from steps that were never saved. */
-async function finished(graph: { steps: PipelineStep[]; edges: PipelineEdge[]; startStepId: string }, opts: { saved?: boolean; maxSteps?: number } = {}): Promise<Task> {
+async function finished(graph: { steps: PipelineStep[]; edges: PipelineEdge[]; startStepId: string }, opts: { saved?: boolean; maxSteps?: number; meanwhile?: (id: string) => Promise<void> } = {}): Promise<Task> {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { pipelines } = await import("./db.ts");
   const maxSteps = opts.maxSteps ?? 25;
@@ -73,6 +73,7 @@ async function finished(graph: { steps: PipelineStep[]; edges: PipelineEdge[]; s
   parents.push(created.task.id);
   const started = await startTask(created.task.id);
   if ("error" in started) throw new Error(started.error);
+  await opts.meanwhile?.(created.task.id);
   return await until(created.task.id, (run) => run.status === "done");
 }
 
@@ -152,6 +153,33 @@ suite("sending a finished pipeline back to a step", () => {
     const joined = tasks.get(after.pipelineRun!.history.at(-1)!.taskId!)!;
     expect(joined.prompt).toContain('### From "B"');
     expect(joined.prompt).toContain('### From "C"');
+  });
+
+  test("a branch that comes round again only after the join is carried over too, with what a review of it said", async () => {
+    const { tasks } = await import("./db.ts");
+    const { reviewHumanStep, sendBackPipeline } = await import("./pipeline-runner.ts");
+    const { A, B, Look, D, R, End } = await steps((await profile()).id, {
+      A: { transition: "all", ends: "all" }, B: {}, Look: { type: "human", agentProfileId: null }, D: { join: "all" }, R: { ends: "End" }, End: {},
+    }) as Record<"A" | "B" | "Look" | "D" | "R" | "End", PipelineStep>;
+    // R can send the work back to A, so A and the review come after D as well as before it.
+    const task = await finished(
+      { steps: [A, B, Look, D, R, End], edges: [edge(A, B), edge(A, Look), edge(B, D), edge(Look, D), edge(D, R), edge(R, A), edge(R, End)], startStepId: A.id },
+      { meanwhile: async (id) => {
+        const { pipelineRun } = await until(id, (run) => run.humanSteps?.length === 1);
+        const accepted = await reviewHumanStep(id, { stepId: Look.id, seq: pipelineRun!.humanSteps![0]!.seq, decision: "accept", comment: "Keep the name." });
+        if ("error" in accepted) throw new Error(accepted.error);
+      } },
+    );
+    const sent = await sendBackPipeline(task.id, { stepId: B.id, message: "again", by: "user" });
+    if ("error" in sent) throw new Error(sent.error);
+    const after = await until(task.id, (run) => run.status !== "running");
+    expect(after.pipelineRun!.status).toBe("done");
+    expect(ran(after).slice(-4)).toEqual(["B", "D", "R", "End"]);
+    const { prompt } = tasks.get(after.pipelineRun!.history.at(-3)!.taskId!)!;
+    expect(prompt).toContain('### From "B"');
+    expect(prompt).toContain('### From "Look"');
+    expect(prompt).toContain("Keep the name.");
+    expect(prompt).not.toContain("no handoff");
   });
 
   test("a join the new round never comes to does not block the end", async () => {

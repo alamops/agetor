@@ -19,6 +19,7 @@ import path from "node:path";
 import {
   dropFxSession,
   FX_MCP_UNSUPPORTED_STATUS,
+  FX_TOOLS_UNSUPPORTED_STATUS,
   FX_STEER_DROPPED_STATUS,
   fxSessionActive,
   fxSessionNotFoundStatus,
@@ -2478,6 +2479,16 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("per-launch HTTP MCP server", () => {
     expect(await fresh.agent.done).toBe(0);
     expect(paramsOf(fresh.captureFile, "session/new")?.mcpServers).toEqual([]);
     expect(fresh.chunks.filter((c) => c.stream === "status" && c.data === FX_MCP_UNSUPPORTED_STATUS)).toHaveLength(1);
+
+    // The tools of an ordinary task are not missed with every message.
+    const others = { mcpServers: [{ ...entry, name: "project_tools" }], env: { FX_FAKE_MCP_HTTP: "0" } };
+    const says = async (scenario: string, more: object) => {
+      const { agent, chunks } = spawnFake(scenario, { ...others, ...more });
+      expect(await agent.done).toBe(0);
+      return chunks.filter((c) => c.data === FX_TOOLS_UNSUPPORTED_STATUS || c.data === FX_MCP_UNSUPPORTED_STATUS).map((c) => c.data);
+    };
+    expect(await says("happy", {})).toEqual([FX_TOOLS_UNSUPPORTED_STATUS]);
+    expect(await says("resume", { resumeSessionId: "resume-mcp-4" })).toEqual([]);
 
     const resumed = spawnFake("resume", {
       resumeSessionId: "resume-mcp-3",
