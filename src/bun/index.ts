@@ -16,6 +16,7 @@ import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { revealPath } from "./reveal-path.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
@@ -825,6 +826,7 @@ const quitSequencer = createQuitSequencer({
         // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
         // Beside it Agetor's own browser, which writes down what its pages kept; it ends with this process in any case.
+        stopAllTests();
         await Promise.race([Promise.allSettled([closeDictation(), stopBrowser()]), Bun.sleep(QUIT_DICTATION_MS)]);
         await extSettled;
         const { completely, stopSupervisor, backgroundArmed } = decision;

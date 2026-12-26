@@ -6,6 +6,7 @@ import {
   extensionAsk,
   interactionAsk,
   stepTaskPanelTab,
+  taskPanelTabs,
   taskPanelStatus,
   type TaskPanelStatusInput,
 } from "./task-panel-view.ts";
@@ -70,9 +71,9 @@ describe("formatElapsed", () => {
 
 describe("stepTaskPanelTab", () => {
   test("wraps both ways", () => {
-    expect(stepTaskPanelTab("conversation", 1)).toBe("changes");
-    expect(stepTaskPanelTab("conversation", -1)).toBe("details");
-    expect(stepTaskPanelTab("details", 1)).toBe("conversation");
+    expect(stepTaskPanelTab(taskPanelTabs(false), "conversation", 1)).toBe("changes");
+    expect(stepTaskPanelTab(taskPanelTabs(false), "conversation", -1)).toBe("details");
+    expect(stepTaskPanelTab(taskPanelTabs(false), "details", 1)).toBe("conversation");
   });
 });
 

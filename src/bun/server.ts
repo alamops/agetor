@@ -331,6 +331,8 @@ import { isBrowserVideo } from "./browser/agent-access.ts";
 import { findBrowser } from "./browser/find.ts";
 import { addProfile, removeProfile, updateProfile } from "./browser/profiles.ts";
 import { closeBrowserOf, profilesChanged, signOutProfile } from "./browser/tabs.ts";
+import { startTests, stopTests, TestsError, testsOf } from "./browser/test-run.ts";
+import { parseWebTestAsk } from "../shared/web-tests.ts";
 import { MAIN_PROFILE, parseBrowserOwner, parseProfilePatch } from "../shared/browser.ts";
 import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
 import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
@@ -1077,6 +1079,12 @@ function parsePurpose(body: Record<string, unknown>): { value: string | undefine
   if (value.length > PIPELINE_LIMITS.purpose) return { error: `purpose must be ${PIPELINE_LIMITS.purpose} characters or fewer` };
   const lone = loneSurrogateError(value, "purpose");
   return lone ? { error: lone } : { value };
+}
+
+/** The task the user sees: for a pipeline step the one of its pipeline. */
+async function shownTask(id: string): Promise<Task | null> {
+  const task = await tasks.get(id);
+  return task?.pipelineParentId ? tasks.get(task.pipelineParentId) : task;
 }
 
 /** Whether an Agent's tasks go without the browser, when the body says so. */
@@ -8272,6 +8280,37 @@ export function startApiServer(
             return json({ error: `unknown repository "${repo}"` }, { status: 400, headers: corsHeaders(req) });
           }
           return json(await getTaskDiff(t, repo, { caller: callerOf(req) }), { headers: corsHeaders(req) });
+        }),
+      },
+
+      // The project's own end-to-end tests (docs/architecture/browser.md#tests-of-the-project). A step's are those of its pipeline's task.
+      "/tasks/:id/tests": {
+        GET: authed(async (req) => {
+          const task = await shownTask(req.params.id);
+          return task ? json(await testsOf(task), { headers: corsHeaders(req) }) : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+      "/tasks/:id/tests/run": {
+        POST: authed(async (req) => {
+          const task = await shownTask(req.params.id);
+          if (!task) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          if (task.archivedAt !== null) return json({ error: "The task is archived." }, { status: 409, headers: corsHeaders(req) });
+          const ask = parseWebTestAsk(await req.json().catch(() => null));
+          if (!ask) return json({ error: "config, and only as a list of files with a line, required" }, { status: 400, headers: corsHeaders(req) });
+          try {
+            await startTests(task, ask);
+          } catch (e) {
+            if (e instanceof TestsError) return json({ error: e.message }, { status: 409, headers: corsHeaders(req) });
+            throw e;
+          }
+          return json(await testsOf(task), { status: 202, headers: corsHeaders(req) });
+        }),
+      },
+      "/tasks/:id/tests/stop": {
+        POST: authed(async (req) => {
+          const task = await shownTask(req.params.id);
+          if (task) await stopTests(task.id);
+          return json({ ok: task !== null }, { status: task ? 200 : 404, headers: corsHeaders(req) });
         }),
       },
 

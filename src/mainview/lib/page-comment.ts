@@ -25,18 +25,24 @@ export const stepOf = (e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "a
 export async function savePicture({ rect, picture }: BrowserPicked): Promise<string | null> {
   if (!picture) return null;
   const bytes = Uint8Array.from(atob(picture.png), (c) => c.charCodeAt(0));
-  const image = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
+  return saveMarked(await createImageBitmap(new Blob([bytes], { type: "image/png" })), rect, picture.shows);
+}
+
+/** `rect` and `shows`, the part of the page that is in the picture, are in the page's own pixels. */
+export async function saveMarked(image: ImageBitmap, rect: BrowserRect | null, shows: BrowserRect): Promise<string | null> {
   const canvas = document.createElement("canvas");
   Object.assign(canvas, { width: image.width, height: image.height });
   const c = canvas.getContext("2d")!;
   c.drawImage(image, 0, 0);
   image.close();
-  // The one color a page has least often, in both themes.
-  const scale = canvas.width / picture.shows.width;
-  c.scale(scale, scale);
-  c.lineWidth = 2;
-  c.strokeStyle = "#f0f";
-  c.strokeRect(rect.x - picture.shows.x - 2, rect.y - picture.shows.y - 2, rect.width + 4, rect.height + 4);
+  if (rect) {
+    // The one color a page has least often, in both themes.
+    const scale = canvas.width / shows.width;
+    c.scale(scale, scale);
+    c.lineWidth = 2;
+    c.strokeStyle = "#f0f";
+    c.strokeRect(rect.x - shows.x - 2, rect.y - shows.y - 2, rect.width + 4, rect.height + 4);
+  }
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   return blob && (await api.uploadAttachment(blob, "page-comment.png")).path;
 }

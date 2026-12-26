@@ -4,7 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import { coreSpawn } from "../core-spawn.ts";
-import { CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
+import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
 import { findBrowser } from "./find.ts";
 
 export class BrowserStartError extends Error {
@@ -30,11 +30,18 @@ export interface Chrome {
   /** A place of its own for accounts and site data, kept in memory only. */
   makeContext(): Promise<string>;
   dropContext(context: string): void;
+  /** A line of its own for a test: what it attaches to and hears of is its alone. `onEvent` gets that as Chrome says it. */
+  share(onEvent: (e: CdpEvent) => void): Promise<SharedChrome>;
   close(): void;
   /** Resolves when it answers nothing any more, however that came. */
   gone: Promise<void>;
   /** Resolves when its program has ended too, and let go of its folder. On Windows that can be seconds later. */
   ended: Promise<void>;
+}
+
+export interface SharedChrome {
+  ask(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Omit<CdpAnswer, "id">>;
+  close(): void;
 }
 
 interface Hooks {
@@ -118,6 +125,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   const conn = new CdpConnection(
     (text) => void toChrome.write(text),
     (event) => {
+      for (const line of shared) if (line(event)) return;
       if (event.method === "Target.attachedToTarget") return onAttached(event.params as never);
       if (event.method === "Target.detachedFromTarget") {
         const { sessionId } = event.params as { sessionId: string };
@@ -133,12 +141,16 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
       hooks.onEvent(event);
     },
   );
+  /** Those take the events of their own sessions. */
+  const shared = new Set<(e: CdpEvent) => boolean>();
   let version = "";
   let closing = false;
   const send: Chrome["send"] = (method, params, sessionId) => conn.send(method, params, sessionId);
 
   function onAttached({ sessionId, targetInfo }: { sessionId: string; targetInfo: { targetId: string; type: string; url: string; openerId?: string } }): void {
     const go = () => send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
+    // Asked for by `share`.
+    if (targetInfo.type === "browser") return;
     if (targetInfo.type !== "page") {
       void go().then(() => send("Target.detachFromTarget", { sessionId }).catch(() => {}));
       return;
@@ -209,6 +221,37 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
       const { page, ready } = pages.get(targetId)!;
       await ready;
       return page;
+    },
+    async share(onEvent) {
+      const { sessionId: root } = await send<{ sessionId: string }>("Target.attachToBrowserTarget");
+      const sessions = new Set([root]);
+      const line = (e: CdpEvent): boolean => {
+        if (!e.sessionId || !sessions.has(e.sessionId)) return false;
+        const { sessionId, targetInfo } = e.params as { sessionId?: string; targetInfo?: { targetId: string; url: string } };
+        if (e.method === "Target.attachedToTarget") {
+          // A page made here, such as the one that makes a video, is none of its business.
+          if (targetInfo!.url.startsWith(OURS) || pages.get(targetInfo!.targetId)?.page.ours) {
+            void send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
+            void send("Target.detachFromTarget", { sessionId }, e.sessionId).catch(() => {});
+            return true;
+          }
+          sessions.add(sessionId!);
+        }
+        if (e.method === "Target.detachedFromTarget") {
+          conn.endSession(sessionId!);
+          if (!sessions.delete(sessionId!)) return true;
+        }
+        onEvent(e.sessionId === root ? { method: e.method, params: e.params } : e);
+        return true;
+      };
+      shared.add(line);
+      return {
+        ask: (method, params, sessionId = root) => conn.relay(method, params, sessionId),
+        close() {
+          shared.delete(line);
+          void send("Target.detachFromTarget", { sessionId: root }).catch(() => {});
+        },
+      };
     },
     close() {
       closing = true;

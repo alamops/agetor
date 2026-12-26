@@ -87,23 +87,26 @@ export function formatElapsed(ms: number): string {
 }
 
 /** The panel's tabs, in display order. */
-export const TASK_PANEL_TABS = ["conversation", "changes", "terminal", "runs", "details"] as const;
+export const TASK_PANEL_TABS = ["conversation", "changes", "tests", "terminal", "runs", "details"] as const;
 export type TaskPanelTab = (typeof TASK_PANEL_TABS)[number];
 
 export const TASK_PANEL_TAB_LABEL: Record<TaskPanelTab, string> = {
   conversation: "Conversation",
   changes: "Changes",
+  tests: "Tests",
   terminal: "Terminal",
   runs: "Runs",
   details: "Details",
 };
 
+/** The ones a task has: Tests only where its project has end-to-end tests. */
+export const taskPanelTabs = (hasTests: boolean): readonly TaskPanelTab[] => TASK_PANEL_TABS.filter((t) => hasTests || t !== "tests");
+
 /** The tab after (`+1`) or before (`-1`) `tab`, wrapping, for arrow-key moves
  *  in the tab list. */
-export function stepTaskPanelTab(tab: TaskPanelTab, delta: 1 | -1): TaskPanelTab {
-  const i = TASK_PANEL_TABS.indexOf(tab);
-  const n = TASK_PANEL_TABS.length;
-  return TASK_PANEL_TABS[(i + delta + n) % n]!;
+export function stepTaskPanelTab(tabs: readonly TaskPanelTab[], tab: TaskPanelTab, delta: 1 | -1): TaskPanelTab {
+  const n = tabs.length;
+  return tabs[(tabs.indexOf(tab) + delta + n) % n]!;
 }
 
 export interface DiffTotals {

@@ -5,13 +5,14 @@
  * profiles it gets only when they said so.
  */
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { BROWSER_LIMITS, type BrowserOwner, type BrowserProfile, browserUrl, INCOGNITO, MAIN_PROFILE } from "../../shared/browser.ts";
 import { BROWSER_TOOLS, type BrowserShot, type BrowserShots, browserShotsStatus, posterOf } from "../../shared/browser-tools.ts";
 import { MAX_PINNED, PINNED_LENGTH } from "../../shared/page-comment.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
+import { countResults, failedStep, isFailed, type WebTestAsk, type WebTestResult } from "../../shared/web-tests.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browser as saved, op, runs } from "../db-async.ts";
 import { registerFxPermission } from "../interactions.ts";
@@ -22,6 +23,7 @@ import { clipLines, OUTLINE_CHARS, readOutline } from "./outline.ts";
 import type { LivePage, PageView } from "./page.ts";
 import { LONGEST_VIDEO_MS } from "./recorder.ts";
 import { type AgentTab, agentTabs, commentsChanged, openAgentTab } from "./tabs.ts";
+import { runningTests, startTests, TestsError, testsOf } from "./test-run.ts";
 
 /** Who uses it. */
 export interface BrowserAgent {
@@ -35,6 +37,8 @@ export interface BrowserAgent {
   outside?: Record<"held" | "read", (url: string) => Promise<string | null>>;
   /** Only `open` and `look`. */
   looksOnly?: boolean;
+  /** The project has end-to-end tests. */
+  tests?: boolean;
 }
 
 const SIZES: Record<string, PageView> = {
@@ -264,6 +268,16 @@ const COMMENT_ARGS = {
   required: ["text"],
 };
 
+const TEST_ARGS = {
+  type: "object",
+  properties: {
+    config: { type: "string", description: "Which e2e.config file, from the top of the task's folder. Only needed when there are several." },
+    file: { type: "string", description: "Only the tests of this file, from the top of the task's folder." },
+    line: { type: "integer", minimum: 1, description: "Only the test that begins on this line of the file." },
+    failed: { type: "boolean", description: "Only the tests that failed when they last ran." },
+  },
+};
+
 const on = { type: "string", description: "The element: its name, such as e12, or a CSS selector." };
 const ACT_ARGS = {
   type: "object",
@@ -451,6 +465,9 @@ async function record(args: Record<string, unknown>, agent: BrowserAgent): Promi
 
 // ── comments ────────────────────────────────────────────────────────────────
 
+/** What the user calls it. */
+const nameFor = ({ who, speaker }: BrowserAgent): string => who.pipelineRun?.snapshot?.graph.steps.find((s) => s.id === speaker.pipelineStepId)?.name ?? speaker.agentProfile?.name ?? speaker.title;
+
 async function comment(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
   const { speaker, who } = agent;
   const words = text(args.text, "text") ?? refuse("text is missing: say what is to change");
@@ -466,14 +483,103 @@ async function comment(args: Record<string, unknown>, agent: BrowserAgent): Prom
     const { spot, selector, png } = marked;
     const picture = png ? await newFile(agent, "png") : null;
     if (picture) await Bun.write(picture, Buffer.from(png!, "base64"));
-    const step = who.pipelineRun?.snapshot?.graph.steps.find((s) => s.id === speaker.pipelineStepId);
-    const by = step?.name ?? speaker.agentProfile?.name ?? speaker.title;
+    const by = nameFor(agent);
     if (!(await op("browser.pinComment", [who.id, speaker.id, { by, text: words, place: { ...spot, picture }, selector }]))) refuse(`you have ${MAX_PINNED} comments on pages, which is the most there can be. Put the rest in your answer`);
     commentsChanged(who.id);
     const size = png ? pngSize(Buffer.from(png, "base64")) : null;
     await tell(agent, { label: inlineText(spot.what, randomHandoffNonce(), 200), url: spot.url, comment: words, shots: picture ? [{ path: picture, as: "", ...size! }] : [] });
     return toolText(`Pinned on ${inlineText(spot.what, randomHandoffNonce(), 200)}. ${speaker.helperOfTaskId ? "The agent that asked you gets it with your result." : "The step after yours gets it with your handoff: name there the comments that matter most."}`);
   });
+}
+
+// ── the project's tests ─────────────────────────────────────────────────────
+
+/** Runs that were still going when the agent was answered: the next call is about them. */
+const owed = new Map<string, number>();
+const MAX_FAILED = 10;
+
+async function runTests(args: Record<string, unknown>, agent: BrowserAgent): Promise<ToolAnswer> {
+  const { speaker, who } = agent;
+  const by = nameFor(agent);
+  let run = runningTests(who.id);
+  if (run && owed.get(speaker.id) !== run.run.startedAt) refuse(`${run.run.by === null ? "the user" : "another agent"} is running tests here now. Try again when that is over`);
+  if (!run && !owed.has(speaker.id)) {
+    try {
+      await startTests(who, await askFor(args, agent), { by, at: speaker });
+    } catch (e) {
+      if (e instanceof TestsError) refuse(e.message.replace(/\.$/, ""));
+      throw e;
+    }
+    run = runningTests(who.id);
+    if (run) owed.set(speaker.id, run.run.startedAt);
+  }
+  if (run && (await Promise.race([run.over.then(() => true), Bun.sleep(ASK_MS).then(() => false)])) === false) {
+    const { done, says } = run.run;
+    return toolText(`The tests are still running: ${done.length} done, ${done.filter((d) => !d.ok).length} failed so far.${says ? ` It says: ${says}` : ""}\nCall ${BROWSER_TOOLS.test.name} again to wait for the rest.`);
+  }
+  const since = owed.get(speaker.id) ?? 0;
+  owed.delete(speaker.id);
+  return reportTests(agent, since);
+}
+
+async function askFor(args: Record<string, unknown>, { who, speaker }: BrowserAgent): Promise<WebTestAsk> {
+  const { suites } = await testsOf(speaker);
+  const { results } = await testsOf(who);
+  const file = text(args.file, "file");
+  const named = text(args.config, "config") ?? suites.find((s) => file && s.tests.some((t) => t.file === file))?.config;
+  if (!named && suites.length > 1) refuse(`config is missing. There are ${suites.map((s) => s.config).join(", ")}`);
+  const config = named ?? suites[0]?.config ?? refuse("there is no e2e.config in this task's folder");
+  if (args.failed === true) {
+    const failed = results.filter((r) => r.config === config && isFailed(r.status) && (!file || r.file === file));
+    if (failed.length === 0) refuse("no test failed when they last ran");
+    return { config, only: failed.map((r) => ({ file: r.file, line: r.line })) };
+  }
+  if (args.line !== undefined && (!file || !Number.isInteger(args.line) || (args.line as number) < 1)) refuse("line must be a line of file");
+  return { config, only: file ? [{ file, ...(args.line === undefined ? {} : { line: args.line as number }) }] : null };
+}
+
+async function reportTests(agent: BrowserAgent, since: number): Promise<ToolAnswer> {
+  const { results, last } = await testsOf(agent.who);
+  if (!last || last.at < since) return toolText("The run was given up.", true);
+  if (last.stopped) return toolText("The user stopped the tests. Ask before you run them again.", true);
+  const ran = results.filter((r) => r.config === last.config && r.at >= last.at);
+  const { passed, failed, skipped } = countResults(ran);
+  const problem = last.problem ? `\n${last.problem}` : "";
+  if (ran.length === 0) return toolText(`No test ran.${problem}`, true);
+  const label = [`${passed} passed`, `${failed} failed`, ...(skipped ? [`${skipped} skipped`] : [])].join(", ");
+  const bad = ran.filter((r) => isFailed(r.status));
+  const shots: BrowserShot[] = [];
+  for (const r of bad) if (shots.length < MAX_SHOTS) shots.push(...(await shotsOf(agent, r)));
+  await tell(agent, { label: `Ran ${ran.length === 1 ? "a test" : `${ran.length} tests`}: ${label}`, url: last.config, shots, tests: true });
+  return toolText([
+    `${label}, in ${Math.round(last.ms / 1000)} s.${problem}`,
+    ...bad.slice(0, MAX_FAILED).map((r) => [
+      "", `${r.title.join(" > ")} (${r.target}), ${r.file}:${r.line}: ${r.status}`,
+      ...(failedStep(r) ? [`Step: ${failedStep(r)!.label}`] : []),
+      ...(r.error ? [`${r.error.message}${r.error.file ? `\nat ${r.error.file}:${r.error.line}` : ""}`] : []),
+      ...(r.url ? [`On the page ${r.url}`] : []),
+      ...(r.picture ? [`Picture: ${r.picture.path}`] : []),
+      ...(r.video ? [`Video: ${r.video.path}`] : []),
+    ].join("\n")),
+    ...(bad.length > MAX_FAILED ? [`And ${bad.length - MAX_FAILED} more that failed.`] : []),
+  ].join("\n"));
+}
+
+/** Copies, because the next run replaces those of the task. */
+async function shotsOf(agent: BrowserAgent, { title, picture, video }: WebTestResult): Promise<BrowserShot[]> {
+  const as = title.at(-1)!.slice(0, 80);
+  const copied: BrowserShot[] = [];
+  if (picture) {
+    const file = await newFile(agent, "png");
+    copied.push({ ...picture, path: file, as });
+    await copyFile(picture.path, file);
+  }
+  if (video) {
+    const file = await newFile(agent, "mp4");
+    copied.push({ ...video, path: file, as });
+    await Promise.all([copyFile(video.path, file), copyFile(posterOf(video.path), posterOf(file))]);
+  }
+  return copied;
 }
 
 /** From its first bytes. */
@@ -532,6 +638,7 @@ export function browserTools(agent: BrowserAgent): McpTool[] {
     { ...BROWSER_TOOLS.open, inputSchema: OPEN_ARGS, call: safely(open) },
     { ...BROWSER_TOOLS.look, inputSchema: LOOK_ARGS, call: safely(look) },
     ...(agent.looksOnly ? [] : [{ ...BROWSER_TOOLS.act, inputSchema: ACT_ARGS, call: safely(act) }, { ...BROWSER_TOOLS.record, inputSchema: RECORD_ARGS, call: safely(record) }]),
+    ...(agent.tests ? [{ ...BROWSER_TOOLS.test, inputSchema: TEST_ARGS, call: safely(runTests) }] : []),
     ...(agent.speaker.pipelineParentId ? [{ ...BROWSER_TOOLS.comment, inputSchema: COMMENT_ARGS, call: safely(comment) }] : []),
   ];
 }

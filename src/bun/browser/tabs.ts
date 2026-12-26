@@ -3,7 +3,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
-  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserPin, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame,
+  BROWSER_LIMITS, browserOwnerKey, type BrowserClientMessage, type BrowserOwner, type BrowserPin, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, browserUrl, INCOGNITO, MAIN_PROFILE, packBrowserFrame, TEST_PROFILE,
 } from "../../shared/browser.ts";
 import { browser as saved, op } from "../db-async.ts";
 import type { CdpEvent } from "./cdp.ts";
@@ -12,7 +12,7 @@ import type { Chrome, ChromePage } from "./chrome.ts";
 import { downloadBrowser, downloadState } from "./download.ts";
 import { needsDownload } from "./find.ts";
 import { Recorder } from "./recorder.ts";
-import { LivePage, type PageHooks, type PageView, setUpPage, START_VIEW } from "./page.ts";
+import { LivePage, type PageHooks, type PageView, setUpPage, setUpWatched, START_VIEW } from "./page.ts";
 import { commentsOnPage, type ShownComment, shownComments } from "./pins.ts";
 
 interface Tab {
@@ -34,6 +34,8 @@ interface Tab {
   context: Context | null;
   /** An agent opened it. */
   agents: boolean;
+  /** Of the page a test had last. */
+  testSize: { width: number; height: number } | null;
 }
 
 /** Where an incognito tab, and what it opened, keeps its sign-ins. It is gone with the last of them. */
@@ -152,13 +154,15 @@ function putToSleep(tab: Tab): void {
   const { page } = tab;
   if (!page) return;
   losePage(tab);
-  void page.close();
+  // A test goes on without anybody watching.
+  void (tab.profile === TEST_PROFILE ? page.show(null) : page.close())?.catch(() => {});
 }
 
 /** Its page, made now when it has none, at its last address. */
 function wake(tab: Tab): Promise<LivePage> {
   tab.usedAt = Date.now();
   if (tab.page) return Promise.resolve(tab.page);
+  if (tab.profile === TEST_PROFILE) return Promise.reject(new Error("the test has no page open"));
   tab.waking ??= makePage(tab).finally(() => {
     tab.waking = null;
   });
@@ -213,6 +217,10 @@ const hooksOf = (tab: Tab): PageHooks => ({
     changed(tab.owner);
   },
   onFrame: (image, width, height) => {
+    if (tab.profile === TEST_PROFILE && (tab.testSize?.width !== width || tab.testSize.height !== height)) {
+      tab.testSize = { width, height };
+      changed(tab.owner);
+    }
     const bytes = (tab.picture = packBrowserFrame({ tab: tab.id, width, height, image }));
     for (const p of tab.owner.panels) if (p.shown === tab) {
       p.picture(bytes);
@@ -231,7 +239,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
       const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, comments: [] };
-      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false }));
+      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, testSize: null }));
       loaded.add(o);
       return o;
     });
@@ -242,7 +250,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
 }
 
 function addTab(owner: Owner, url: string, profile: string, after?: Tab): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false };
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false, testSize: null };
   owner.tabs.splice(after ? owner.tabs.indexOf(after) + 1 : owner.tabs.length, 0, tab);
   save(owner);
   changed(owner);
@@ -265,15 +273,15 @@ function save(owner: Owner): void {
   owner.saving ??= setTimeout(() => {
     owner.saving = null;
     // Incognito leaves nothing on the disk.
-    const tabs = owner.tabs.filter((t) => t.profile !== INCOGNITO).map(({ id, url, title, profile }) => ({ id, url, title, profile }));
+    const tabs = owner.tabs.filter((t) => t.profile !== INCOGNITO && t.profile !== TEST_PROFILE).map(({ id, url, title, profile }) => ({ id, url, title, profile }));
     op("browser.saveTabs", [owner.owner, tabs]).catch((e: Error) => console.warn(`[agetor:browser] tabs were not saved: ${e.message}`));
   }, SAVE_MS);
 }
 
-const shape = ({ id, url, title, profile, page, waking, problem, agents }: Tab): BrowserTab => ({
+const shape = ({ id, url, title, profile, page, waking, problem, agents, testSize }: Tab): BrowserTab => ({
   id, url, title, profile, agents,
   recording: page?.recorder != null,
-  size: page?.size ? { width: page.size.width, height: page.size.height } : null,
+  size: testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
   loading: page ? page.state.loading : waking !== null && problem === null,
   canGoBack: page?.state.canGoBack ?? false,
   canGoForward: page?.state.canGoForward ?? false,
@@ -282,7 +290,7 @@ const shape = ({ id, url, title, profile, page, waking, problem, agents }: Tab):
 
 /** The same address with other accounts. */
 function setProfile(tab: Tab, profile: string): void {
-  if (tab.profile === profile) return;
+  if (tab.profile === profile || tab.profile === TEST_PROFILE) return;
   putToSleep(tab);
   leaveContext(tab);
   tab.profile = profile;
@@ -304,6 +312,9 @@ function tell(tab: Tab, message: BrowserServerMessage): void {
 }
 
 // ── a panel ─────────────────────────────────────────────────────────────────
+
+/** What the user can still do in a tab a test runs in. */
+const WHILE_TESTED: ReadonlySet<BrowserClientMessage["t"]> = new Set(["show", "drawn", "open", "close", "download"]);
 
 /** The browser on somebody's screen, over the tabs of one owner. */
 export class Panel {
@@ -381,7 +392,7 @@ export class Panel {
 
   async #pins(): Promise<void> {
     const tab = this.shown;
-    const page = tab?.page;
+    const page = tab?.profile === TEST_PROFILE ? null : tab?.page;
     const here = page ? commentsOnPage(this.#owner.comments, page.state.url) : [];
     const { width, height } = page?.view ?? START_VIEW;
     const named = here.filter((c) => c.selector !== null);
@@ -427,6 +438,9 @@ export class Panel {
   receive(m: BrowserClientMessage): void {
     const find = (id: string) => this.#owner.tabs.find((t) => t.id === id);
     const done = (work: Promise<unknown> | undefined) => void work?.catch(() => {});
+    const about = "tab" in m && m.tab !== null ? find(m.tab) : this.shown;
+    // The page is the test's.
+    if (about?.profile === TEST_PROFILE && !WHILE_TESTED.has(m.t)) return;
     const page = this.shown?.page;
     switch (m.t) {
       case "show": {
@@ -571,6 +585,47 @@ export async function openAgentTab(owner: BrowserOwner, url: string, profile: st
   return forAgent(tab);
 }
 
+// ── for a test ──────────────────────────────────────────────────────────────
+
+/** The tab in which the user sees the pages of a run, one after the other. */
+export interface TestTab {
+  /** A page the test opened. It is on the screen until the next one. */
+  watch(chrome: Pick<Chrome, "send" | "version">, made: ChromePage, onPicture: (jpeg: string, view: PageView) => void): LivePage;
+  gone(page: LivePage): void;
+  close(): void;
+}
+
+/** `byUser`: they pressed Run, and want to see it. */
+export async function openTestTab(owner: BrowserOwner, byUser: boolean): Promise<TestTab> {
+  const o = await ownerOf(owner);
+  const tab = addTab(o, "", TEST_PROFILE);
+  tab.usedAt = Infinity;
+  const open: LivePage[] = [];
+  const bring = (page: LivePage | null) => {
+    if (!o.tabs.includes(tab) || tab.page === page) return;
+    void tab.page?.show(null).catch(() => {});
+    tab.page = page;
+    // The last picture stays until there is another.
+    if (page) for (const p of o.panels) if (p.shown === tab) p.again();
+    changed(o);
+  };
+  for (const p of o.panels) if (!p.shown || p.shown.agents || byUser) p.bring(tab);
+  return {
+    watch(chrome, made, onPicture) {
+      const page = new LivePage(chrome, made, { ...hooksOf(tab), onWatched: onPicture }, true);
+      open.push(page);
+      void setUpWatched(chrome, made).then(() => Promise.all([page.begin(), page.film()])).catch(() => {});
+      bring(page);
+      return page;
+    },
+    gone(page) {
+      open.splice(open.indexOf(page), 1);
+      if (tab.page === page) bring(open.at(-1) ?? null);
+    },
+    close: () => removeTab(tab),
+  };
+}
+
 // ── from outside ────────────────────────────────────────────────────────────
 
 /** A download is the user's: it goes on without the panel that asked for it. */
@@ -603,7 +658,7 @@ export function commentsChanged(taskId: string): void {
 /** After a profile, or the default of a project, was changed. */
 export async function profilesChanged(): Promise<void> {
   const profiles = await saved.profiles();
-  for (const tab of allTabs()) if (tab.profile !== INCOGNITO && !profiles.some((p) => p.id === tab.profile)) setProfile(tab, MAIN_PROFILE);
+  for (const tab of allTabs()) if (tab.profile !== INCOGNITO && tab.profile !== TEST_PROFILE && !profiles.some((p) => p.id === tab.profile)) setProfile(tab, MAIN_PROFILE);
   await Promise.all([...loaded].filter((o) => o.panels.size > 0).map(async (o) => {
     const standard = await saved.standardOf(o.owner);
     for (const p of o.panels) p.setProfiles(profiles, standard);

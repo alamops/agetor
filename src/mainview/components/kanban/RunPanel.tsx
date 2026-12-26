@@ -58,6 +58,9 @@ import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
 import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
 import { openLink } from "@/lib/open-link";
 import { useOfferMessageTarget } from "@/lib/message-target";
+import { useTaskTests } from "@/lib/task-tests";
+import { isFailed } from "../../../shared/web-tests.ts";
+import { TaskTestsPane } from "@/components/browser/TaskTests";
 import { appendQuote, replyPictures, withReplies } from "@/lib/quote-selection";
 import { multiScopesOrNull, useProjectFiles, useProjectFileScopes, type FileScope, type NamedFileScope } from "@/lib/use-project-files";
 import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scope.ts";
@@ -105,7 +108,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { Notice } from "@/components/ui/notice";
 import { TaskChangesPane } from "./TaskChangesPane";
 import {
-  TASK_PANEL_TABS,
+  taskPanelTabs,
   TASK_PANEL_TAB_LABEL,
   formatElapsed,
   extensionAsk,
@@ -1639,7 +1642,11 @@ function RunPanelBody({
   const panelTabTaskRef = useRef(task.id);
   panelTabTaskRef.current = task.id;
   const [panelTabState, setPanelTabState] = useState<{ taskId: string; tab: TaskPanelTab }>({ taskId: task.id, tab: "conversation" });
-  const panelTab: TaskPanelTab = panelTabState.taskId === task.id ? panelTabState.tab : "conversation";
+  // Read for the tab to be there at all: only a project with end-to-end tests has it.
+  const testsOwner = { kind: "task", id: task.pipelineParentId ?? task.id } as const;
+  const tests = useTaskTests(chat || task.archivedAt != null || (task.isolation === "worktree" && !task.worktreePath) ? null : testsOwner.id, open);
+  const askedTab: TaskPanelTab = panelTabState.taskId === task.id ? panelTabState.tab : "conversation";
+  const panelTab: TaskPanelTab = askedTab === "tests" && !tests ? "conversation" : askedTab;
   const setPanelTab = useCallback((tab: TaskPanelTab) => {
     setPanelTabState({ taskId: panelTabTaskRef.current, tab });
   }, []);
@@ -6094,7 +6101,9 @@ function RunPanelBody({
 
       {!chat && <TaskPanelTabs
         tab={panelTab}
+        tabs={taskPanelTabs(tests !== null)}
         onSelect={setPanelTab}
+        testsFailed={tests !== null && tests.tests.results.some((r) => isFailed(r.status))}
         counts={{
           terminal: task.openTerminalCount,
           runs: runs.length,
@@ -6417,6 +6426,8 @@ function RunPanelBody({
           onShowDiff={onShowDiff}
         />
       )}
+
+      {panelTab === "tests" && tests && <TaskTestsPane key={`tests-${task.id}`} owner={testsOwner} tests={tests} />}
 
       {panelTab === "runs" && (
         <RunsPane runs={runs} runsLoaded={runsLoaded} usageByRun={usageByRunId} providerByRun={providerByRunId} titleByRun={titleByRunId} />
@@ -7689,6 +7700,8 @@ function TaskStatusPill({ status, todo }: { status: TaskPanelStatus; todo: TodoP
 /** The panel's tab list (WAI-ARIA tabs: arrow keys move, Home/End jump). */
 function TaskPanelTabs({
   tab,
+  tabs,
+  testsFailed,
   onSelect,
   counts,
   changesDot,
@@ -7696,6 +7709,8 @@ function TaskPanelTabs({
   waitingSaid,
 }: {
   tab: TaskPanelTab;
+  tabs: readonly TaskPanelTab[];
+  testsFailed: boolean;
   onSelect: (tab: TaskPanelTab) => void;
   counts: Partial<Record<TaskPanelTab, number>>;
   /** The checkout has uncommitted or unpushed work. */
@@ -7713,7 +7728,7 @@ function TaskPanelTabs({
   };
   return (
     <div role="tablist" aria-label="Task views" className="flex shrink-0 items-end gap-1 overflow-x-auto border-b border-border/60 px-3" data-testid="task-panel-tabs">
-      {TASK_PANEL_TABS.map((t) => {
+      {tabs.map((t) => {
         const selected = t === tab;
         const count = counts[t];
         return (
@@ -7729,10 +7744,10 @@ function TaskPanelTabs({
             data-testid={`task-panel-tab-${t}`}
             onClick={() => onSelect(t)}
             onKeyDown={(e) => {
-              if (e.key === "ArrowRight") { e.preventDefault(); move(stepTaskPanelTab(t, 1)); }
-              else if (e.key === "ArrowLeft") { e.preventDefault(); move(stepTaskPanelTab(t, -1)); }
-              else if (e.key === "Home") { e.preventDefault(); move(TASK_PANEL_TABS[0]); }
-              else if (e.key === "End") { e.preventDefault(); move(TASK_PANEL_TABS[TASK_PANEL_TABS.length - 1]!); }
+              if (e.key === "ArrowRight") { e.preventDefault(); move(stepTaskPanelTab(tabs, t, 1)); }
+              else if (e.key === "ArrowLeft") { e.preventDefault(); move(stepTaskPanelTab(tabs, t, -1)); }
+              else if (e.key === "Home") { e.preventDefault(); move(tabs[0]!); }
+              else if (e.key === "End") { e.preventDefault(); move(tabs.at(-1)!); }
             }}
             className={cn(
               "relative -mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-2 py-2 text-xs font-medium outline-none transition-colors",
@@ -7747,6 +7762,7 @@ function TaskPanelTabs({
             {t === "changes" && changesDot && (
               <span className="size-1.5 rounded-full bg-warning" aria-label="uncommitted or unpushed work" />
             )}
+            {t === "tests" && testsFailed && <span className="size-1.5 rounded-full bg-danger" aria-label="a test failed" />}
             {count != null && count > 0 && (
               <span className="rounded-full bg-muted px-1.5 font-mono text-[10px] text-muted-foreground">{count}</span>
             )}

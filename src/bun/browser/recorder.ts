@@ -180,6 +180,11 @@ export class Recorder {
     }
   }
 
+  /** Take up all that happens from now on. */
+  always(): void {
+    this.#wake(Infinity);
+  }
+
   #wake(until: number): void {
     this.#awakeUntil = Math.max(this.#awakeUntil, until);
     if (this.#new) this.#soon();

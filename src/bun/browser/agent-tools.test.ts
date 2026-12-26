@@ -259,7 +259,8 @@ test("which tasks get the tools", async () => {
   process.env.AGETOR_BROWSER_BIN = process.execPath;
   try {
     expect((await taskServerOf(task))?.server).toMatchObject({ name: "project_tools", tools: browserToolNames(false) });
-    expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual(browserToolNames(false));
+    // Its folder has no end-to-end tests.
+    expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual(browserToolNames(false).filter((n) => n !== "browser_test"));
     expect((await taskServerOf({ ...task, agent: "opencode" }))?.browser).toBe(true);
     expect(await taskServerOf({ ...task, agent: "gemini" })).toBeNull();
     // Switched off for the Agent, or for a step and with it for its helpers.

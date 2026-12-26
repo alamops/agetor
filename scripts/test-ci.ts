@@ -190,6 +190,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   // A real Chrome.
   "src/bun/browser/agent-tools.test.ts",
   "src/bun/browser/tabs.test.ts",
+  "src/bun/browser/test-run.test.ts",
   "src/bun/orchestrator-send-budget.test.ts",
   "src/bun/event-loop-lag.test.ts",
   "src/bun/subagent-watcher-drift.test.ts",

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bot, ExternalLink, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,7 +13,7 @@ import { useMessageTarget } from "@/lib/message-target";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
-  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel,
+  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel, TEST_PROFILE,
   unpackBrowserFrame,
 } from "../../../shared/browser.ts";
 import { BrowserOffer, OldBrowser } from "./BrowserOffer";
@@ -201,8 +201,10 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const problem = tab?.problem ? problemText(tab.problem, tab.url) : null;
   const site = tab && URL.canParse(tab.url) ? new URL(tab.url).host : "This page";
   const waiting = tab !== null && tab.url !== "" && !problem && drawn !== tab.id;
+  /** A test has the page: the user only watches. */
+  const tested = tab?.profile === TEST_PROFILE;
   const fit = tab?.size && size ? fitPage(tab.size, size) : null;
-  const uncommentable = tab?.size ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
+  const uncommentable = tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : ask ? "Answer the page first" : null);
   const comments = commenting && uncommentable === null && size !== null;
   const stopCommenting = () => {
     setCommenting(false);
@@ -243,7 +245,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Forward" blocked={!tab?.canGoForward} onClick={() => move("forward")}><ArrowRight className="size-4" /></Button>
         </Tooltip>
         <Tooltip label={tab?.loading ? "Stop loading" : `Reload (${COMMAND}R)`}>
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={tab?.loading ? "Stop loading" : "Reload"} blocked={!tab?.url} onClick={() => move(tab?.loading ? "stop" : "reload")}>
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label={tab?.loading ? "Stop loading" : "Reload"} blocked={!tab?.url || tested} onClick={() => move(tab?.loading ? "stop" : "reload")}>
             {tab?.loading ? <X className="size-4" /> : <RotateCw className="size-3.5" />}
           </Button>
         </Tooltip>
@@ -256,6 +258,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
+          readOnly={tested}
           value={typed ?? (tab ? shownAddress(tab.url) : "")}
           onChange={(e) => setTyped(e.target.value)}
           onFocus={() => {
@@ -283,7 +286,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             e.preventDefault();
           }}
         />
-        {profiles.length > 0 && (
+        {profiles.length > 0 && !tested && (
           <ProfileButton
             profiles={profiles}
             current={tab?.profile ?? next}
@@ -312,7 +315,13 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         {tab?.loading && <div aria-hidden className="absolute inset-x-0 -bottom-px h-0.5 animate-pulse bg-info" />}
       </div>
       {download?.offer === "old" && <OldBrowser download={download} onDownload={() => send({ t: "download" })} />}
-      {tab?.size && !problem && (
+      {tested && (
+        <div data-testid="browser-tested" className="flex h-7 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-2.5 text-2xs text-muted-foreground">
+          <FlaskConical className="size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 truncate">A test runs here{tab.size && `, at ${tab.size.width} × ${tab.size.height}`}. You can watch it.</span>
+        </div>
+      )}
+      {tab?.size && !tested && !problem && (
         <div data-testid="browser-size" className="flex h-7 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-2.5 text-2xs text-muted-foreground">
           <Bot className="size-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">An agent keeps this page at {tab.size.width} × {tab.size.height}</span>
@@ -409,13 +418,14 @@ function Middle({ testId, children }: { testId?: string; children: React.ReactNo
 
 function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: BrowserTab; profiles: BrowserProfile[]; on: boolean; controls: string; onShow: () => void; onClose: () => void }) {
   const label = tabLabel(tab);
+  const tested = tab.profile === TEST_PROFILE;
   return (
     <div
       className={cn("group flex h-7 w-40 min-w-16 shrink items-center rounded-md border text-xs", on ? "border-border bg-background" : "border-transparent text-muted-foreground hover:bg-accent")}
       onAuxClick={(e) => e.button === 1 && onClose()}
     >
-      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\nProfile: ${profileName(profiles, tab.profile)}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
-        {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
+      <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={`${label}\n${tab.url}\n${tested ? "A test runs here" : `Profile: ${profileName(profiles, tab.profile)}`}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
+        {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : tested ? <FlaskConical className="size-3.5 shrink-0" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}
         <span className="truncate">{label}</span>
         {tab.recording && <span role="img" aria-label="An agent makes a video of it" title="An agent makes a video of it" className="size-2 shrink-0 animate-pulse rounded-full bg-danger" />}
         {tab.agents && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Opened by an agent" />}
