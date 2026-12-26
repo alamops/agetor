@@ -103,6 +103,11 @@ export class InTurn {
     this.#last = this.#last.then(work).catch(() => {});
   }
 
+  /** The same, for what somebody waits for. */
+  ask<T>(work: () => Promise<T>): Promise<T> {
+    return new Promise((resolve, reject) => this.do(() => work().then(resolve, reject)));
+  }
+
   /** Of moves that wait with nothing between them, only the newest is done. */
   move(work: () => Promise<unknown>): void {
     this.#joined("move", work, (_, newest) => newest, (newest) => newest());

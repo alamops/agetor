@@ -66,9 +66,14 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   const { shell } = await emulatorOf(avd);
   const scale = avd.density / 160;
 
+  // On a slow machine Android asks again and again whether to wait for one of its own apps, over the one that is tried.
+  await shell.run("settings put global hide_error_dialogs 1");
+
   // What is on it and where, from Android itself.
+  const dump = () => shell.run("rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml 2>&1; cat /sdcard/ui.xml");
+  said = async () => `${await shell.run("dumpsys window | grep mCurrentFocus")}\n${(await dump()).replace(/ (?!text|content-desc|resource-id|bounds)[a-z-]+="[^"]*"/g, "")}`;
   const on = async (what: RegExp): Promise<{ x: number; y: number } | null> => {
-    const xml = await shell.run("uiautomator dump /sdcard/ui.xml >/dev/null; cat /sdcard/ui.xml").catch(() => "");
+    const xml = await dump().catch(() => "");
     const node = (xml.match(/<node [^>]*>/g) ?? []).find((n) => what.test(/ text="([^"]*)"/.exec(n)?.[1] ?? "") || what.test(/ resource-id="([^"]*)"/.exec(n)?.[1] ?? ""));
     const [, x1, y1, x2, y2] = /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node ?? "") ?? [];
     return x1 === undefined ? null : { x: (Number(x1) + Number(x2)) / 2 / scale, y: (Number(y1) + Number(y2)) / 2 / scale };
@@ -104,19 +109,18 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
 
   await shell.run("am start -W -a android.settings.APP_SEARCH_SETTINGS");
   await until("a field", () => on(/^Search settings$/));
-  screen.input({ t: "text", text: "wall" });
-  await until("what was typed", () => on(/^wall$/));
-  screen.input({ t: "text", text: "é日" });
-  await until("what can't be typed", () => on(/^wallé日$/));
-  let copied = "";
-  await until("the copied text", async () => {
+  // By what is copied from it: this screen moves for so long on a slow machine that its parts are not always told.
+  const isWritten = async (what: string) => {
     screen.input({ t: "key", down: true, key: "a", code: "KeyA", keyCode: 65, text: "", modifiers: 2, location: 0, repeat: false });
-    copied = await screen.copy(false);
-    return copied === "wallé日";
-  }).catch((e) => {
-    say("instead it copied", copied);
-    throw e;
-  });
+    const copied = await screen.copy(false);
+    if (copied !== what) say("copied until now", copied);
+    return copied === what;
+  };
+  screen.input({ t: "text", text: "wall" });
+  await until("what was typed", () => isWritten("wall"));
+  screen.input({ t: "key", down: true, key: "End", code: "End", keyCode: 35, text: "", modifiers: 0, location: 0, repeat: false });
+  screen.input({ t: "text", text: "é日" });
+  await until("what can't be typed", () => isWritten("wallé日"));
   say("typing and copying work");
 
   await shell.run("settings put system accelerometer_rotation 1");

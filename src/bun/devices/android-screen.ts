@@ -180,10 +180,12 @@ export class AndroidScreen implements DeviceScreen {
     });
   }
 
-  async copy(cut: boolean): Promise<string> {
-    await this.#press(cut ? CUT : COPY);
-    await Bun.sleep(CLIPBOARD_MS);
-    return (await this.#emulator.grpc.call("getClipboard")).text(1);
+  copy(cut: boolean): Promise<string> {
+    return this.#turn.ask(async () => {
+      await this.#press(cut ? CUT : COPY);
+      await Bun.sleep(CLIPBOARD_MS);
+      return (await this.#emulator.grpc.call("getClipboard")).text(1);
+    });
   }
 
   async parts(): Promise<Parts> {

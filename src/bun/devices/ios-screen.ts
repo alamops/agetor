@@ -149,10 +149,12 @@ export class IosScreen implements DeviceScreen {
     });
   }
 
-  async copy(cut: boolean): Promise<string> {
-    this.#stroke(strokeOf(cut ? "x" : "c")!, true);
-    await Bun.sleep(400);
-    return clipboardOf(this.#sim.udid);
+  copy(cut: boolean): Promise<string> {
+    return this.#turn.ask(async () => {
+      this.#stroke(strokeOf(cut ? "x" : "c")!, true);
+      await Bun.sleep(400);
+      return clipboardOf(this.#sim.udid);
+    });
   }
 
   async parts(): Promise<Parts> {
