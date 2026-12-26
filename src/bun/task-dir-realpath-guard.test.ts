@@ -114,7 +114,7 @@ const ALLOWED: Record<string, { why: string; sites: string[] }> = {
   },
   "src/bun/browser/find.ts": {
     why: "resolves the Chrome program itself, to leave out one installed as a snap",
-    sites: ['import { realpathSync, statSync } from "node:fs";', 'return bin.startsWith("/snap/") || /\\/snap(\\/|$)/.test(realpathSync(bin));'],
+    sites: ['import { readFileSync, realpathSync, statSync } from "node:fs";', 'return bin.startsWith("/snap/") || /\\/snap(\\/|$)/.test(realpathSync(bin));'],
   },
   "src/bun/devices/android-sdk.ts": {
     why: "resolves the `adb` or `emulator` program on the PATH, to find the Android SDK it is in",
