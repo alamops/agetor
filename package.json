@@ -1,7 +1,7 @@
 {
   "name": "agetor",
   "version": "1.3.1",
-  "description": "Local agent orchestrator with a kanban view — runs Claude Code, Codex and other CLI agents on tasks you create.",
+  "description": "Local orchestrator for coding agents: talk to one orchestrator per project, and it runs Claude Code, Codex and other CLI agents on tasks in parallel.",
   "type": "module",
   "private": true,
   "scripts": {

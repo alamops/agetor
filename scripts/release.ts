@@ -214,7 +214,12 @@ async function previousTag(currentTag: string): Promise<string | null> {
 // subject line, dropping merge commits and the script's own `release vX.Y.Z`
 // bump commits. If there's no previous tag (first ever release) we list every
 // commit on the current branch.
+//
+// A release that needs more than a list has a file of its own,
+// docs/release-notes/<tag>.md, which goes in front of it.
 async function generateNotes(currentTag: string): Promise<string> {
+  const file = `${import.meta.dir}/../docs/release-notes/${currentTag}.md`;
+  const intro = existsSync(file) ? `${(await readFile(file, "utf8")).trim()}\n\n` : "";
   const prev = await previousTag(currentTag);
   const range = prev ? `${prev}..HEAD` : "HEAD";
   const log = await run(
@@ -228,9 +233,9 @@ async function generateNotes(currentTag: string): Promise<string> {
   // When prev is null, range = HEAD covers every commit in the repo, so
   // `lines` is only ever empty on the no-bump re-cut path where prev..HEAD has
   // nothing new — hence the message references `prev` directly.
-  if (!lines.length) return `No changes since ${prev ?? "previous release"}.`;
+  if (!lines.length) return `${intro}No changes since ${prev ?? "previous release"}.`;
   const header = prev ? `Changes since ${prev}:` : "Changes:";
-  return `${header}\n\n${lines.join("\n")}`;
+  return `${intro}${header}\n\n${lines.join("\n")}`;
 }
 
 const WORKFLOWS: Record<"windows" | "linux", { name: string; file: string }> = {
