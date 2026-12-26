@@ -3166,6 +3166,13 @@ test("opencode --title is cut to OPENCODE_TITLE_MAX_CHARS code points, never mid
   expect(value).toBe("😀".repeat(OPENCODE_TITLE_MAX_CHARS));
 });
 
+test("opencode run reads the task's tools from the settings file OPENCODE_CONFIG names", () => {
+  const pipelineMcp = { url: "u", token: "secret", stepTaskId: "t", configPath: "/data/pipeline-mcp.t.opencode.json" };
+  const built = buildCommand(builtin("opencode"), "p", { ...opencodeDefaults, pipelineMcp });
+  expect(built.env).toMatchObject({ OPENCODE_CONFIG: "/data/pipeline-mcp.t.opencode.json" });
+  expect(JSON.stringify(built)).not.toContain("secret");
+});
+
 test("opencode env: OPENCODE_DISABLE_AUTOUPDATE defaults to 1; a harness env value wins", () => {
   expect(buildCommand(builtin("opencode"), "p", { ...opencodeDefaults, cliVersion: V2 }).env).toEqual({ OPENCODE_DISABLE_AUTOUPDATE: "1" });
   const env = buildCommand(alias("opencode", { home: "/h", env: { OPENCODE_DISABLE_AUTOUPDATE: "0" } }), "p", { ...opencodeDefaults, cliVersion: V2 }).env;

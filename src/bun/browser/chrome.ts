@@ -31,7 +31,9 @@ export interface Chrome {
   makeContext(): Promise<string>;
   dropContext(context: string): void;
   close(): void;
-  /** Resolves when Chrome has ended, however it did. */
+  /** Resolves when it answers nothing any more, however that came. */
+  gone: Promise<void>;
+  /** Resolves when its program has ended too, and let go of its folder. On Windows that can be seconds later. */
   ended: Promise<void>;
 }
 
@@ -76,6 +78,8 @@ const OURS = "about:blank#ours";
 const NO_DOWNLOADS = { behavior: "deny", eventsEnabled: true };
 
 const START_MS = 20_000;
+/** One that was asked to close, or says nothing any more, and is still there after this long is ended. */
+const END_MS = 10_000;
 
 /**
  * Every Chrome that was started, also after it ended. When Bun 1.3 throws away a process, it closes the numbers of its pipes
@@ -121,7 +125,8 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
         for (const [targetId, { page }] of pages) {
           if (page.sessionId !== sessionId) continue;
           pages.delete(targetId);
-          hooks.onPageGone(targetId);
+          // All of them go when Chrome was asked to close. That closes nobody's tab.
+          if (!closing) hooks.onPageGone(targetId);
         }
         return;
       }
@@ -129,6 +134,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
     },
   );
   let version = "";
+  let closing = false;
   const send: Chrome["send"] = (method, params, sessionId) => conn.send(method, params, sessionId);
 
   function onAttached({ sessionId, targetInfo }: { sessionId: string; targetInfo: { targetId: string; type: string; url: string; openerId?: string } }): void {
@@ -146,7 +152,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
     attached.get(page.targetId)?.();
   }
 
-  const ended = (async () => {
+  const gone = (async () => {
     try {
       const split = messageSplitter((text) => conn.receive(text));
       for await (const chunk of fromChrome) split(chunk as Uint8Array);
@@ -155,8 +161,15 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
     }
     conn.end();
     toChrome.destroy();
-    await proc.exited;
   })();
+  const ended = gone.then(() => proc.exited).then(() => {});
+  let lastWait: ReturnType<typeof setTimeout> | null = null;
+  const endSoon = (): void => {
+    lastWait ??= setTimeout(() => proc.kill(9), END_MS);
+    lastWait.unref();
+  };
+  void gone.then(endSoon);
+  void ended.then(() => clearTimeout(lastWait ?? undefined));
 
   const failed = ended.then(() => {
     throw Object.assign(new BrowserStartError(`${found.name} ended as it started${proc.exitCode ? ` (code ${proc.exitCode})` : ""}.`), { busy: true });
@@ -179,6 +192,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   return {
     version,
     send,
+    gone,
     ended,
     async makeContext() {
       const { browserContextId } = await send<{ browserContextId: string }>("Target.createBrowserContext", { disposeOnDetach: true });
@@ -197,7 +211,9 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
       return page;
     },
     close() {
+      closing = true;
       void send("Browser.close").catch(() => {});
+      endSoon();
     },
   };
 }

@@ -552,6 +552,7 @@ export function pipelineShowLines(p: Pipeline, profiles: AgentProfile[] | null =
           `  ${c.dim(`(${cap})`)}`,
       );
     }
+    if (step.browserOff) lines.push(`     ${label("browser")} off`);
     const outgoing = outgoingSteps(p.graph, step.id);
     if (outgoing.length === 0) {
       lines.push(`     ${c.dim("(terminal — no outgoing edges)")}`);

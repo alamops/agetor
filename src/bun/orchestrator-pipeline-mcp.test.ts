@@ -217,6 +217,28 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     await releasePipelineMcp(step.id);
   });
 
+  // docs/architecture/harness-opencode.md
+  test.skipIf(AGETOR_WINDOWS_SKIP)("OpenCode 2 gets the browser from its own server and OpenCode 1 from a settings file, unless the user names one", async () => {
+    const task = makeTask({ agent: "opencode" });
+    const saved = process.env.AGETOR_BROWSER_BIN;
+    process.env.AGETOR_BROWSER_BIN = "/bin/echo";
+    const file = mcpFile(`${task.id}.opencode.json`);
+    const launch = (cliVersion: string, env: Record<string, string> = {}) =>
+      __testing.pipelineMcpFor({ taskId: task.id, harness: { kind: "opencode", env }, cwd: WORKDIR, onChunk: () => {}, opts: { cliVersion } } as unknown as Parameters<typeof __testing.pipelineMcpFor>[0]);
+    try {
+      const onServer = await launch("opencode v2.1.3");
+      expect(onServer).toMatchObject({ token: stepTokenFor(task.id), server: { name: "project_tools" } });
+      expect(onServer!.configPath).toBeUndefined();
+      expect(existsSync(file)).toBe(false);
+      expect((await launch("1.19.6"))!.configPath).toBe(file);
+      expect(await launch("1.19.6", { OPENCODE_CONFIG: "/their/own.json" })).toBeUndefined();
+    } finally {
+      if (saved === undefined) delete process.env.AGETOR_BROWSER_BIN;
+      else process.env.AGETOR_BROWSER_BIN = saved;
+      await releasePipelineMcp(task.id);
+    }
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a claude step with personas is given the server on the core's port, with its step token in a 0600 file", async () => {
     const step = makeStep(makeParent());
     const { status, text } = await runToEnd(step.id);

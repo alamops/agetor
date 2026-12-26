@@ -893,3 +893,13 @@ test("purpose: stored trimmed, kept by another edit, cleared with an empty text,
   expect(((await (await call(`/agent-profiles/${made.id}`)).json()) as AgentProfile).purpose).toBe(made.purpose!);
   expect(((await (await patch({ purpose: "" })).json()) as AgentProfile).purpose).toBe("");
 });
+
+test("browserOff: off for its tasks until it is switched on again, kept by another edit, refused when it is not true or false", async () => {
+  expect((await createProfile({ name: "Sees pages" })).browserOff).toBeUndefined();
+  const made = await createProfile({ name: "Reads code only", browserOff: true });
+  expect(made.browserOff).toBe(true);
+  const patch = (body: unknown) => call(`/agent-profiles/${made.id}`, { method: "PATCH", body: JSON.stringify(body) });
+  expect(((await (await patch({ instructions: "Be brief." })).json()) as AgentProfile).browserOff).toBe(true);
+  expect((await patch({ browserOff: "yes" })).status).toBe(400);
+  expect(((await (await patch({ browserOff: false })).json()) as AgentProfile).browserOff).toBeUndefined();
+});

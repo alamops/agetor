@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAIN_PROFILE } from "../../shared/browser.ts";
 import { BROWSER_TOOL_NAMES, parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
+import { newStep } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import type { ToolAnswer } from "../agent-mcp.ts";
 import { rmTestDataDir, snapshotTestEnv, snapshotTestTasks } from "../test-data-dir.ts";
@@ -197,7 +198,19 @@ test("which tasks get the tools", async () => {
   try {
     expect((await taskServerOf(task))?.server).toMatchObject({ name: "project_tools", tools: BROWSER_TOOL_NAMES });
     expect((await taskTools(task.id)).tools.map((t) => t.name)).toEqual([...BROWSER_TOOL_NAMES]);
+    expect((await taskServerOf({ ...task, agent: "opencode" }))?.browser).toBe(true);
     expect(await taskServerOf({ ...task, agent: "gemini" })).toBeNull();
+    // Switched off for the Agent, or for a step and with it for its helpers.
+    const profile = { id: "p", name: "P", harness: "claude-code", harnessKind: "claude-code", harnessLabel: "Claude", model: "m", effort: null, mode: null, speed: "off", maxMode: false, instructions: "", skills: [], capturedAt: 1 } as const;
+    expect((await taskServerOf({ ...task, agentProfile: { ...profile, skills: [] } }))?.browser).toBe(true);
+    expect(await taskServerOf({ ...task, agentProfile: { ...profile, skills: [], browserOff: true } })).toBeNull();
+    const graph = { steps: [newStep({ id: "sees" }), newStep({ id: "blind", browserOff: true })], edges: [], startStepId: "sees" };
+    const parent = await newTask("Pipeline");
+    db.tasks.setPipelineRun(parent.id, { pipelineId: "x", pipelineName: "x", snapshot: { graph, maxSteps: 5, profiles: {}, capturedAt: 1 }, status: "running", active: [], joins: {}, blocked: [], history: [] } as never);
+    const asked = { ...task, id: crypto.randomUUID(), runId: null, pipelineParentId: parent.id, pipelineStepId: "blind" };
+    db.tasks.insert(asked);
+    expect((await taskServerOf({ ...asked, pipelineStepId: "sees" }))?.browser).toBe(true);
+    for (const none of [asked, { ...asked, pipelineStepId: null, helperOfTaskId: asked.id }]) expect(await taskServerOf(none)).toBeNull();
     db.preferences.set("agentBrowser", "off");
     expect(await taskServerOf(task)).toBeNull();
     db.preferences.set("agentBrowser", "on");

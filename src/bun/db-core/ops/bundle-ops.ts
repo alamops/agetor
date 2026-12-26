@@ -148,6 +148,7 @@ export const bundleOps = {
           opencodeServer: a.opencodeServer,
           instructions: a.instructions,
           purpose: a.purpose,
+          browserOff: a.browserOff,
           skills: a.skills,
         });
         idByKey.set(a.key, profile.id);

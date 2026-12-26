@@ -84,7 +84,7 @@ export function StepPanel({
    *  back leaves the step agent-less until an Agent is picked. */
   const setType = (type: "agent" | "human") => {
     if (type === "human") {
-      onChange({ ...step, type, agentProfileId: null, subagents: { profileIds: [], cap: null }, join: "any" });
+      onChange({ ...step, type, agentProfileId: null, subagents: { profileIds: [], cap: null }, browserOff: undefined, join: "any" });
     } else {
       onChange({ ...step, type: "agent" });
     }
@@ -225,6 +225,27 @@ export function StepPanel({
               />
             )}
           </div>
+        </div>
+      )}
+
+      {!human && (
+        <div>
+          <div className="flex items-center gap-2">
+            <Switch
+              id="pipeline-step-browser-input"
+              data-testid="pipeline-step-browser"
+              checked={!step.browserOff}
+              onCheckedChange={(on) => onChange({ ...step, browserOff: on ? undefined : true })}
+            />
+            <label className="text-xs text-muted-foreground" htmlFor="pipeline-step-browser-input">
+              May use the browser
+            </label>
+          </div>
+          {!step.browserOff && profiles.some((p) => p.id === step.agentProfileId && p.browserOff) && (
+            <p data-testid="pipeline-step-browser-agent-off" className="mt-1 text-xs text-muted-foreground">
+              It's switched off for this Agent.
+            </p>
+          )}
         </div>
       )}
 

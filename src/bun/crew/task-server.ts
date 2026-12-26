@@ -27,7 +27,7 @@ export interface TaskServer {
 }
 
 /** The harnesses a launch can tell of a server for the tools of a task. */
-const TAKES_SERVER: ReadonlySet<AgentKind> = new Set(["claude-code", "codex", "copilot", "fx", "antigravity", "cursor", "rovo"]);
+const TAKES_SERVER: ReadonlySet<AgentKind> = new Set(["claude-code", "codex", "copilot", "fx", "antigravity", "cursor", "rovo", "opencode"]);
 
 /** Null: none. An orchestrator has its own. A launch says which harness it is on. */
 export async function taskServerOf(task: Task | null, launched?: AgentKind): Promise<TaskServer | null> {
@@ -43,7 +43,10 @@ export async function taskServerOf(task: Task | null, launched?: AgentKind): Pro
   const who = parent ?? task;
   const crew = who.crewId && !helper ? await crews.get(who.crewId) : null;
   const git = crew && GIT_GRANTS.some((g) => crew.git[g] !== "off") ? { crew, who } : null;
-  const browser = await agentsMayBrowse();
+  // A helper goes by the step that asked for it.
+  const asking = helper ? (await tasks.get(task.helperOfTaskId!))?.pipelineStepId : task.pipelineStepId;
+  const off = task.agentProfile?.browserOff || snapshot?.graph.steps.find((s) => s.id === asking)?.browserOff;
+  const browser = !off && (await agentsMayBrowse());
   if (!delegates && !git && !browser) return null;
   return {
     delegates,

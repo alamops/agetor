@@ -100,6 +100,8 @@ export interface BundleAgent {
   /** "What it's for". Written only when there is one, so a file without any
    *  stays as it was before 2.0; an older agetor ignores the key. */
   purpose?: string;
+  /** Written only when true, like {@link BundleStep.browserOff}. */
+  browserOff?: boolean;
   skills: string[];
 }
 
@@ -114,6 +116,8 @@ export interface BundleStep {
   agent: string | null;
   position: { x: number; y: number };
   subagents: { agents: string[]; cap: number | null };
+  /** The step does not get the browser. Written only when true; an older agetor ignores it. */
+  browserOff?: boolean;
   transition: "choose" | "all";
   join: "any" | "all";
 }
@@ -824,6 +828,7 @@ export function buildBundle(input: {
       ...(p.opencodeServer && p.opencodeServer !== "shared" ? { opencodeServer: p.opencodeServer } : {}),
       instructions: exportText(p.instructions, { multiline: true }, "instructions", changes),
       ...exportPurpose(p.purpose, changes),
+      ...(p.browserOff ? { browserOff: true } : {}),
       // Cleaning can make two skills equal (`A\u200b` and `A`); keep one.
       skills: [
         ...new Set(p.skills.map((s) => exportText(s, {}, "skills", changes)).filter((s) => s.length > 0)),
@@ -939,6 +944,7 @@ export function buildBundle(input: {
         agent,
         position: { x: step.position.x, y: step.position.y },
         subagents: { agents: delegated, cap: step.subagents.cap },
+        ...(step.browserOff ? { browserOff: true } : {}),
         transition: step.transition,
         join: step.join,
       };
@@ -1295,6 +1301,7 @@ function parseAgent(raw: unknown, index: number, keys: Set<string>): BundleAgent
     ...opencodeServerField(raw.opencodeServer, label),
     instructions: textField(raw.instructions, `${label} instructions`, AGENT_PROFILE_LIMITS.instructions),
     ...purposeField(raw.purpose, label),
+    ...(boolField(raw.browserOff, `${label} browserOff`) ? { browserOff: true } : {}),
     skills: skillsField(raw.skills, `${label} skills`),
   };
 }

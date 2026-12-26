@@ -364,12 +364,15 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("duplicate: field flags like --harness are reje
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("--purpose: set and cleared on a profile and a pipeline, and shown by both", async () => {
-  await cmdAgentProfile(["add", "Fixer", "--harness", "claude-code", "--model", CURATED_CLAUDE_MODEL, "--purpose", "Small bugs."], flags());
+  await cmdAgentProfile(["add", "Fixer", "--harness", "claude-code", "--model", CURATED_CLAUDE_MODEL, "--purpose", "Small bugs.", "--browser", "off"], flags());
   reset();
   await cmdAgentProfile(["show", "Fixer"], flags());
   expect(outputs.join("\n")).toContain("what it's for: Small bugs.");
-  await cmdAgentProfile(["edit", "Fixer", "--purpose", ""], flags({ json: true }));
+  expect(outputs.join("\n")).toContain("browser: off");
+  await expect(cmdAgentProfile(["edit", "Fixer", "--browser", "no"], flags())).rejects.toThrow("--browser is on or off");
+  await cmdAgentProfile(["edit", "Fixer", "--purpose", "", "--browser", "on"], flags({ json: true }));
   expect((jsonOutputs[0] as AgentProfile).purpose).toBe("");
+  expect((jsonOutputs[0] as AgentProfile).browserOff).toBeUndefined();
 
   await currentClient!.createPipeline({
     name: "Ship",

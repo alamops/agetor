@@ -10,10 +10,10 @@ import { BrowserStartError, type Chrome, startChrome } from "./chrome.ts";
 import { clearOldDownloads } from "./download.ts";
 
 const running = new Map<string, Promise<Chrome>>();
-/** Folders that are being emptied: nobody starts on them meanwhile. */
-const emptying = new Map<string, Promise<void>>();
+/** Folders a Chrome that ends still has, or that are being emptied: nobody starts on them meanwhile. */
+const taken = new Map<string, Promise<void>>();
 
-/** Chrome lets go of its folder a moment after it was asked to end. */
+/** Something else can have the folder: another Agetor, or what is left of a Chrome that crashed. */
 const START_TRIES = 4;
 
 /** An id comes from the database, never from a request. */
@@ -21,23 +21,49 @@ const folderOf = (profile: string): string => (profile === INCOGNITO ? path.join
 
 const removeFolder = (profile: string) => rm(folderOf(profile), { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
+/** From now on whoever wants this profile gets a new Chrome, which starts when `work` is done with the folder. */
+function leave(profile: string, work: Promise<unknown>): void {
+  running.delete(profile);
+  const done = Promise.allSettled([taken.get(profile), work]).then(() => {
+    if (taken.get(profile) === done) taken.delete(profile);
+  });
+  taken.set(profile, done);
+}
+
+/** Its program is gone, and what it must not keep. */
+async function over(profile: string, chrome: Chrome): Promise<void> {
+  await chrome.ended;
+  if (profile === INCOGNITO) await removeFolder(profile);
+}
+
+/** Ask one that runs, or is about to, to end. */
+function end(profile: string): Promise<void> {
+  const last = runningChrome(profile);
+  const work = last.then((chrome) => {
+    chrome?.close();
+    return chrome ? over(profile, chrome) : undefined;
+  });
+  leave(profile, work);
+  return work;
+}
+
 export interface ChromeHooks extends Omit<Parameters<typeof startChrome>[1], "onPage"> {
   onPage: (profile: string, ...args: Parameters<Parameters<typeof startChrome>[1]["onPage"]>) => Promise<void>;
   onEnd: (profile: string) => void;
 }
 
 async function start(profile: string, hooks: ChromeHooks, self: Promise<Chrome>): Promise<Chrome> {
-  await emptying.get(profile);
-  if (running.size <= 1) await clearOldDownloads();
+  await taken.get(profile);
+  if (running.size <= 1 && taken.size === 0) await clearOldDownloads();
   // What a crash may have left.
   if (profile === INCOGNITO) await removeFolder(profile);
   for (let n = 1; ; n++) {
     try {
       const chrome = await startChrome(folderOf(profile), { ...hooks, onPage: (sender, page) => hooks.onPage(profile, sender, page) });
-      void chrome.ended.then(() => {
-        if (running.get(profile) === self) running.delete(profile);
+      void chrome.gone.then(() => {
+        // Not when it was asked to: then somebody else may have the profile by now, or waits for it.
+        if (running.get(profile) === self) leave(profile, over(profile, chrome));
         hooks.onEnd(profile);
-        if (profile === INCOGNITO) return removeFolder(profile).catch(() => {});
       });
       return chrome;
     } catch (e) {
@@ -54,37 +80,30 @@ export function chromeOf(profile: string, hooks: ChromeHooks): Promise<Chrome> {
     const made = Promise.withResolvers<Chrome>();
     got = made.promise;
     running.set(profile, got);
-    got.catch(() => running.delete(profile));
+    got.catch(() => {
+      if (running.get(profile) === made.promise) running.delete(profile);
+    });
     start(profile, hooks, got).then(made.resolve, made.reject);
   }
   return got;
 }
 
-export const runningChrome = (profile: string): Promise<Chrome | null> => running.get(profile)?.catch(() => null) ?? Promise.resolve(null);
+const runningChrome = (profile: string): Promise<Chrome | null> => running.get(profile)?.catch(() => null) ?? Promise.resolve(null);
 
 /** Sign out everywhere: end its Chrome and throw away all it kept. */
 export function emptyProfile(profile: string): Promise<void> {
-  const last = runningChrome(profile);
-  // Whoever wants it from now on waits for a new one.
-  running.delete(profile);
-  const work = (async () => {
-    const chrome = await last;
-    chrome?.close();
-    await chrome?.ended;
-    await removeFolder(profile);
-  })();
-  emptying.set(profile, work.catch(() => {}).then(() => void emptying.delete(profile)));
+  const work = end(profile).then(() => removeFolder(profile));
+  leave(profile, work);
   return work;
 }
 
 /** They end with this process anyway. Asked first, they also write down what their pages kept. */
 export async function stopBrowser(): Promise<void> {
-  const all = await Promise.all([...running.keys()].map(runningChrome));
-  for (const chrome of all) chrome?.close();
-  await Promise.race([Promise.all(all.flatMap((chrome) => (chrome ? [chrome.ended] : []))), Bun.sleep(2000)]);
+  for (const profile of running.keys()) void end(profile).catch(() => {});
+  await Promise.race([Promise.all(taken.values()), Bun.sleep(2000)]);
 }
 
 /** Close the ones nobody uses. */
 export function closeUnused(used: ReadonlySet<string>): void {
-  for (const profile of running.keys()) if (!used.has(profile)) void runningChrome(profile).then((chrome) => chrome?.close());
+  for (const profile of running.keys()) if (!used.has(profile)) void end(profile).catch(() => {});
 }

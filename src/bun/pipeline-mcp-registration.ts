@@ -14,9 +14,12 @@
  *     0600 env file and deletes before it starts codex (codex-exec.ts);
  *   - fx takes it in the ACP session params, on the child's stdin
  *     (`acp-mcp.ts`), and so do Antigravity, Cursor and Rovo CLI;
- *   - Gemini and OpenCode read it from a settings file in the orchestrator's
- *     own folder (`crew/lead-config.ts`). A step works in the user's folders,
- *     where no such file can be put, so it delegates with the block there.
+ *   - OpenCode 2.x gets it over its server's API (`opencode-driver.ts`), 1.x
+ *     from a 0600 settings file that `OPENCODE_CONFIG` names. A step on it
+ *     delegates with the block all the same;
+ *   - Gemini, and the orchestrator on OpenCode, read it from a settings file in
+ *     the orchestrator's own folder (`crew/lead-config.ts`). A task works in the
+ *     user's folders, where no such file can be put, so on Gemini it gets none.
  *
  * The files are `<dataDir>/pipeline-mcp.<stepTaskId>.…`, rewritten at every
  * launch and removed by `releasePipelineMcp`; boot reconciliation sweeps what a
@@ -157,18 +160,18 @@ export function copilotMcpArgs(configPath: string, server = PIPELINE_MCP_SERVER,
 
 /** The files a launch needs on disk; empty for a kind that needs none. */
 export interface PipelineMcpLaunchPieces {
-  /** claude-code and copilot. */
+  /** claude-code, copilot, and a task on `opencode run`. */
   configPath?: string;
   /** codex. */
   envFile?: string;
 }
 
-/** The two files one step can have. The id becomes a file name and comes from
+/** The files one step can have. The id becomes a file name and comes from
  *  the database, which any same-user process can write. */
-function registrationPaths(stepTaskId: string): { config: string; codex: string } {
+function registrationPaths(stepTaskId: string): { config: string; codex: string; opencode: string } {
   if (!/^[A-Za-z0-9_-]+$/.test(stepTaskId)) throw new Error("the step task id can't name a file");
   const stem = path.join(dataDir, `pipeline-mcp.${stepTaskId}`);
-  return { config: `${stem}.claude.json`, codex: `${stem}.codex.env` };
+  return { config: `${stem}.claude.json`, codex: `${stem}.codex.env`, opencode: `${stem}.opencode.json` };
 }
 
 /** Write a new 0600 file and rename it into place, so a link planted at the
@@ -215,6 +218,15 @@ export function pipelineMcpRegistration(
   return {};
 }
 
+/** The settings file of a task on `opencode run` (OpenCode 1.x), named in `OPENCODE_CONFIG`. */
+export function opencodeRunRegistration(mcp: { url: string; token: string; stepTaskId: string }, server: AgentMcpServer): PipelineMcpLaunchPieces {
+  registerLogSecret(mcp.token);
+  const file = registrationPaths(mcp.stepTaskId).opencode;
+  const remote = { type: "remote", url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` }, oauth: false };
+  writePrivateFile(file, JSON.stringify({ mcp: { [server.name]: remote } }));
+  return { configPath: file };
+}
+
 /**
  * Remove a step's token files. Never throws, and does its work before it
  * returns, so a release that is not awaited can't delete the files of a launch
@@ -237,7 +249,7 @@ export async function sweepPipelineMcpFiles(isLive: (stepTaskId: string) => Prom
   try {
     for (const name of readdirSync(dataDir)) {
       // The token key (`pipeline-mcp.key`) has no such suffix and is kept.
-      const match = /^pipeline-mcp\.([A-Za-z0-9_-]+)\.(?:claude\.json|codex\.env)(?:\.[0-9a-f]+\.tmp)?$/.exec(name);
+      const match = /^pipeline-mcp\.([A-Za-z0-9_-]+)\.(?:claude\.json|codex\.env|opencode\.json)(?:\.[0-9a-f]+\.tmp)?$/.exec(name);
       if (!match || await isLive(match[1]!)) continue;
       rmSync(path.join(dataDir, name), { force: true });
     }

@@ -110,6 +110,7 @@ import {
   PROJECT_TOOLS_SETUP_FAILED_STATUS,
   pipelineMcpRegistration,
   pipelineMcpUrl,
+  opencodeRunRegistration,
   releasePipelineMcp,
 } from "./pipeline-mcp-registration.ts";
 import { HARNESS_LIMIT_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, RECONNECTING_STATUS_MARKER, type HarnessLimitSignal, type HarnessMemberReason, type HarnessStack, type HarnessStackMember, type HarnessSwapEvent, type HarnessSwapNotice, type SwitchAccountRefusal, type SwitchAccountResult, type TaskHarnessState } from "../shared/types.ts";
@@ -2364,6 +2365,9 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
   if (!task || !has) return undefined;
   const { server, delegates } = has;
   if (!delegates && kind === "claude-code" && claudeArgsSetMcp()) return undefined;
+  const onRun = kind === "opencode" && opencodeTransportOfTurn(args.opts?.cliVersion) === "run";
+  // Its settings file is written for OpenCode 1.x, and a launch can name one.
+  if (onRun && (opencodeMajor(args.opts?.cliVersion) === 2 || (args.harness.env?.OPENCODE_CONFIG ?? process.env.OPENCODE_CONFIG))) return undefined;
   const blocker = await agentMcpBlocker(args, server);
   if (blocker) {
     args.onChunk("status", delegates ? `${blocker}; delegate with a block instead` : blocker);
@@ -2371,7 +2375,8 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
   }
   try {
     const mcp = { url: pipelineMcpUrl(task.id), token: stepTokenFor(task.id), stepTaskId: task.id };
-    return { ...mcp, server, ...pipelineMcpRegistration(kind, mcp, server) };
+    const pieces = kind === "opencode" && onRun ? opencodeRunRegistration(mcp, server) : pipelineMcpRegistration(kind, mcp, server);
+    return { ...mcp, server, ...pieces };
   } catch (err) {
     console.warn(`[agetor] could not register the tools for task ${task.id}:`, err);
     args.onChunk("status", delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);

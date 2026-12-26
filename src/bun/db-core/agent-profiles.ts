@@ -20,6 +20,7 @@ export type AgentProfileRow = {
   opencode_server: string;
   instructions: string;
   purpose: string;
+  browser_off: number;
   skills_json: string;
   created_at: number;
   updated_at: number;
@@ -50,6 +51,7 @@ export const toAgentProfile = (r: AgentProfileRow): AgentProfile => ({
   opencodeServer: readOpencodeServer(r.opencode_server),
   instructions: r.instructions,
   purpose: r.purpose,
+  ...(r.browser_off === 1 ? { browserOff: true } : {}),
   skills: parseSkillsJson(r.skills_json),
   createdAt: r.created_at,
   updatedAt: r.updated_at,
@@ -67,6 +69,7 @@ export interface AgentProfileInsertInput {
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
   purpose?: string;
+  browserOff?: boolean;
   skills?: string[];
 }
 
@@ -82,6 +85,7 @@ export interface AgentProfilePatch {
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
   purpose?: string;
+  browserOff?: boolean;
   skills?: string[];
 }
 
@@ -171,13 +175,13 @@ export function makeAgentProfiles(conn: Database) {
       try {
         conn.run(
           `INSERT INTO agent_profiles
-           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, purpose, skills_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, purpose, browser_off, skills_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id, name, nameKey, input.harness, input.model,
             input.effort ?? null, input.mode ?? null,
             input.speed ?? "off", input.maxMode ? 1 : 0, opencodeServer,
-            instructions, purpose, JSON.stringify(skills), now, now,
+            instructions, purpose, input.browserOff ? 1 : 0, JSON.stringify(skills), now, now,
           ],
         );
       } catch (e) {
@@ -207,17 +211,18 @@ export function makeAgentProfiles(conn: Database) {
         maxMode: patch.maxMode ?? current.maxMode,
         opencodeServer: validateOpencodeServer(patch.opencodeServer) ?? current.opencodeServer,
         purpose: patch.purpose !== undefined ? validateAgentProfilePurpose(patch.purpose) : current.purpose ?? "",
+        browserOff: patch.browserOff ?? current.browserOff,
         skills: patch.skills !== undefined ? sanitizeSkillsList(patch.skills) : current.skills,
       };
 
       try {
         conn.run(
           `UPDATE agent_profiles SET
-           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, purpose = ?, skills_json = ?, updated_at = ?
+           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, purpose = ?, browser_off = ?, skills_json = ?, updated_at = ?
          WHERE id = ?`,
           [
             name, nameKey, next.harness, next.model, next.effort, next.mode,
-            next.speed, next.maxMode ? 1 : 0, next.opencodeServer, nextInstructions, next.purpose, JSON.stringify(next.skills),
+            next.speed, next.maxMode ? 1 : 0, next.opencodeServer, nextInstructions, next.purpose, next.browserOff ? 1 : 0, JSON.stringify(next.skills),
             Date.now(), id,
           ],
         );

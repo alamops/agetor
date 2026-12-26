@@ -1079,6 +1079,12 @@ function parsePurpose(body: Record<string, unknown>): { value: string | undefine
   return lone ? { error: lone } : { value };
 }
 
+/** Whether an Agent's tasks go without the browser, when the body says so. */
+function parseBrowserOff(body: Record<string, unknown>): { value: boolean | undefined } | { error: string } {
+  if (body.browserOff === undefined || typeof body.browserOff === "boolean") return { value: body.browserOff };
+  return { error: "browserOff must be true or false" };
+}
+
 /** The `effort`/`mode` body check shared by `POST`/`PATCH /agent-profiles`:
  *  a string within its cap, or null. Returns the error, or null when valid. */
 function agentProfileOptionalFieldError(value: unknown, field: "effort" | "mode"): string | null {
@@ -5914,6 +5920,8 @@ export function startApiServer(
 
           const purpose = parsePurpose(body);
           if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
+          const browserOff = parseBrowserOff(body);
+          if ("error" in browserOff) return json({ error: browserOff.error }, { status: 400, headers: corsHeaders(req) });
 
           let skills: string[] = [];
           if (body.skills !== undefined) {
@@ -5951,6 +5959,7 @@ export function startApiServer(
               ...(opencodeServer !== undefined ? { opencodeServer } : {}),
               instructions,
               purpose: purpose.value,
+              browserOff: browserOff.value,
               skills,
             });
             return json(await withTaskCount(created), { headers: corsHeaders(req) });
@@ -6020,6 +6029,8 @@ export function startApiServer(
           if (instructionsError) return bad(instructionsError);
           const purpose = parsePurpose(body);
           if ("error" in purpose) return bad(purpose.error);
+          const browserOff = parseBrowserOff(body);
+          if ("error" in browserOff) return bad(browserOff.error);
 
           let skills = source.skills;
           if ("skills" in body) {
@@ -6057,6 +6068,7 @@ export function startApiServer(
                 ...picks,
                 instructions,
                 purpose: purpose.value ?? source.purpose,
+                browserOff: browserOff.value ?? source.browserOff,
                 skills,
               },
               body.copyTasks === true,
@@ -6164,6 +6176,9 @@ export function startApiServer(
           const purpose = parsePurpose(body);
           if ("error" in purpose) return json({ error: purpose.error }, { status: 400, headers: corsHeaders(req) });
           if (purpose.value !== undefined) patch.purpose = purpose.value;
+          const browserOff = parseBrowserOff(body);
+          if ("error" in browserOff) return json({ error: browserOff.error }, { status: 400, headers: corsHeaders(req) });
+          if (browserOff.value !== undefined) patch.browserOff = browserOff.value;
           if ("skills" in body) {
             const parsedSkills = parseSkillsBody(body.skills);
             if ("error" in parsedSkills) {

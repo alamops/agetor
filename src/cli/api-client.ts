@@ -1377,6 +1377,7 @@ export interface AgentProfileInput {
   maxMode: boolean;
   instructions: string;
   purpose?: string;
+  browserOff?: boolean;
   skills: string[];
 }
 

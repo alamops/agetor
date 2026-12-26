@@ -191,6 +191,7 @@ import {
 } from "./opencode-subagents.ts";
 import { isRec, str, type Rec } from "./opencode-map-helpers.ts";
 import type { SpawnedAgent } from "./agent-types.ts";
+import { LEAD_MCP_SERVER_NAME } from "../shared/crew-lead.ts";
 import { OPENCODE_DEFAULT_MODEL, opencodeResumeFailedStatusLine } from "../shared/opencode.ts";
 import type { RunEventStream } from "../shared/types.ts";
 
@@ -218,6 +219,8 @@ export interface OpencodeServerTurnArgs {
   /** The orchestrator of a project (docs/architecture/crew-lead.md): the agent of its folder's settings file, whose own rules
    *  say what it may do, and the MCP server that file names. */
   lead?: { agent: string; server: string; url: string };
+  /** Agetor's own tools for this task (docs/architecture/crew-lead.md#acting-in-git): an MCP server of its folder, under a name of its own. */
+  tools?: { server: string; url: string; token: string; names: readonly string[] };
   /** Used only when a fresh session is created (at most 100 code points). */
   title?: string | null;
   resumeSessionId?: string | null;
@@ -443,6 +446,11 @@ export const STALE_PERMISSION_ANSWER_STATUS = "OpenCode had already settled this
 export const STALE_FORM_ANSWER_STATUS = "OpenCode had already settled this question, so this answer was not applied";
 
 const ASK_RULE: OpencodePermissionRule = { action: "*", resource: "*", effect: "ask" };
+/** Every server of {@link OpencodeServerTurnArgs.tools} starts with it. */
+export const OWN_TOOLS_PREFIX = `${LEAD_MCP_SERVER_NAME}_`;
+export const OWN_TOOLS_FAILED_STATUS = "OpenCode could not connect to the task's tools (its browser and its project's Git), so this turn goes on without them";
+/** What each OpenCode server was told of the tasks' tools: another address or list of tools means telling it again. */
+const toldTools = new Map<string, string>();
 const TITLE_MAX_CODE_POINTS = 100;
 /** Stop: how long to wait for OpenCode's `interrupted` terminal before settling anyway. */
 const DEFAULT_STOP_CONFIRM_MS = 10_000;
@@ -659,6 +667,17 @@ function messageTime(m: unknown): number {
   const t = isRec(m) && isRec(m.time) ? m.time.created : undefined;
   return typeof t === "number" && Number.isFinite(t) ? t : 0;
 }
+
+/** OpenCode shows the tools of a folder to all of its sessions, so each session is kept to its own. */
+const ownToolRules = (server: string | null): OpencodePermissionRule[] => [
+  { action: `${OWN_TOOLS_PREFIX}*`, resource: "*", effect: "deny" },
+  ...(server ? [{ action: `${server}_*`, resource: "*", effect: "allow" } as const] : []),
+];
+const isOwnToolRule = (r: unknown): boolean => isRec(r) && typeof r.action === "string" && r.action.startsWith(OWN_TOOLS_PREFIX);
+const sameRules = (a: readonly unknown[], b: readonly unknown[]): boolean => {
+  const text = (rules: readonly unknown[]) => JSON.stringify(rules.map((r) => (isRec(r) ? [r.action, r.resource, r.effect] : r)));
+  return text(a) === text(b);
+};
 
 function hasAskRule(rules: unknown): boolean {
   return Array.isArray(rules) && rules.some((r) => isRec(r) && r.action === "*" && r.resource === "*" && r.effect === "ask");
@@ -2395,32 +2414,72 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     }
   }
 
+  /**
+   * Give the folder the task's tools, and say what its session may use of them. Never fails the turn: without them it
+   * goes on, and says so.
+   */
+  async function setUpTools(c: OpencodeClient, serverUrl: string): Promise<OpencodePermissionRule[]> {
+    let there: string[] = [];
+    try {
+      there = (await c.mcpServers(a.cwd)).filter((name) => name.startsWith(OWN_TOOLS_PREFIX));
+      if (!a.tools) return there.length > 0 ? ownToolRules(null) : [];
+      const { server, url, token, names } = a.tools;
+      const key = JSON.stringify([serverUrl, a.cwd, server]);
+      const told = JSON.stringify([url, token, names]);
+      if (there.includes(server)) {
+        if (toldTools.get(key) === told && (await c.mcpStatus(a.cwd, server)) === "connected") return ownToolRules(server);
+        await c.removeMcpServer(a.cwd, server);
+      }
+      await c.addMcpServer(a.cwd, server, a.tools);
+      toldTools.set(key, told);
+      const until = Date.now() + timings.leadSetupMs;
+      for (;;) {
+        const state = await c.mcpStatus(a.cwd, server);
+        if (state === "connected") {
+          // As in `awaitLeadSetup`: the agent gets the tools a moment after the connection.
+          await new Promise((resolve) => setTimeout(resolve, timings.leadSettleMs));
+          return ownToolRules(server);
+        }
+        if (inactive()) return [];
+        if (state === "failed" || Date.now() > until) throw new Error(`the server is ${state ?? "not there"}`);
+        activity();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    } catch (e) {
+      console.warn(`[opencode] the tools of task ${a.taskId}: ${errText(e)}`);
+      if (a.tools && !inactive()) status(OWN_TOOLS_FAILED_STATUS);
+      return there.length > 0 ? ownToolRules(null) : [];
+    }
+  }
+
   /** The session this turn runs in: resumed, reconciled with the task's settings, or fresh. */
-  async function ensureSession(c: OpencodeClient, s: Extract<StartSpec, { kind: "spawn" }>): Promise<string> {
+  async function ensureSession(c: OpencodeClient, serverUrl: string, s: Extract<StartSpec, { kind: "spawn" }>): Promise<string> {
     if (a.lead) await awaitLeadSetup(c, a.lead);
+    const toolRules = a.lead ? [] : await setUpTools(c, serverUrl);
     const agent = a.lead?.agent ?? (mode === "plan" ? "plan" : "build");
     if (s.resumeSessionId) {
       const existing = await c.getSession(s.resumeSessionId);
       if (existing) {
-        await reconcileSession(c, s.resumeSessionId, existing, agent);
+        await reconcileSession(c, s.resumeSessionId, existing, agent, toolRules);
         return s.resumeSessionId;
       }
       status(opencodeResumeFailedStatusLine(s.resumeSessionId));
     }
     const title = clampTitle(s.title);
+    const permissions = [...(mode === "ask" && !a.lead ? [ASK_RULE] : []), ...toolRules];
     const created = await c.createSession({
       directory: a.cwd,
       ...(title ? { title } : {}),
       agent,
       ...(modelRef ? { model: modelRef } : {}),
-      ...(mode === "ask" && !a.lead ? { permissions: [ASK_RULE] } : {}),
+      ...(permissions.length > 0 ? { permissions } : {}),
     });
     const id = str(isRec(created) ? created.id : null);
     if (!id) throw new Error("OpenCode returned a session without an id");
     return id;
   }
 
-  async function reconcileSession(c: OpencodeClient, id: string, existing: unknown, agent: string): Promise<void> {
+  async function reconcileSession(c: OpencodeClient, id: string, existing: unknown, agent: string, toolRules: OpencodePermissionRule[]): Promise<void> {
     const cur = isRec(existing) ? existing : {};
     if (cur.agent !== agent) await c.switchAgent(id, agent);
     // A task whose model went back to the default (`modelRef` null) leaves the session's model as it is and
@@ -2431,14 +2490,13 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
       if (!same) await c.switchModel(id, modelRef);
     }
     if (a.lead) return;
-    const asking = hasAskRule(cur.permissions);
-    if (mode === "ask" && !asking) {
-      const rules = Array.isArray(cur.permissions) ? (cur.permissions as OpencodePermissionRule[]) : [];
-      await c.updateSession(id, { permissions: [...rules, ASK_RULE] });
-    } else if (mode !== "ask" && asking) {
-      const rules = (cur.permissions as unknown[]).filter((r) => !(isRec(r) && r.action === "*" && r.resource === "*" && r.effect === "ask"));
-      await c.updateSession(id, { permissions: rules as OpencodePermissionRule[] });
-    }
+    const before = Array.isArray(cur.permissions) ? (cur.permissions as OpencodePermissionRule[]) : [];
+    // The last rule that fits counts, so those of the tools stay behind "ask for everything".
+    let rules = before.filter((r) => !isOwnToolRule(r));
+    if (mode !== "ask") rules = rules.filter((r) => !hasAskRule([r]));
+    else if (!hasAskRule(rules)) rules = [...rules, ASK_RULE];
+    rules = [...rules, ...toolRules];
+    if (!sameRules(before, rules)) await c.updateSession(id, { permissions: rules });
   }
 
   async function runSpawn(s: Extract<StartSpec, { kind: "spawn" }>): Promise<void> {
@@ -2447,7 +2505,7 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     const c = client;
     let sid: string;
     try {
-      sid = await ensureSession(c, s);
+      sid = await ensureSession(c, ref.url, s);
     } catch (e) {
       if (!inactive()) {
         status(`couldn't open the OpenCode session: ${errText(e)}`);

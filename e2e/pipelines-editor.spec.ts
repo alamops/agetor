@@ -215,6 +215,37 @@ test.afterAll(async ({ backend }) => {
 });
 
 test.describe("pipelines editor", () => {
+  // docs/architecture/browser.md#agents
+  test("the browser is switched off for an Agent and for a step, and both are kept", async ({ page, backend }) => {
+    const { editor, panel, dialog } = await openNewAgentDialog(page, backend);
+    const name = `Reads code only ${Date.now()}`;
+    await dialog.getByTestId("agent-profile-name").fill(name);
+    const agents = dialog.getByRole("switch", { name: "May use the browser" });
+    await expect(agents).toBeChecked();
+    await agents.click();
+    await dialog.getByTestId("agent-profile-save").click();
+    await expect(dialog).toHaveCount(0);
+    const list = (await (await fetch(`${backend.apiBase}/agent-profiles`, { headers: auth(backend) })).json()) as { id: string; name: string; browserOff?: boolean }[];
+    const made = list.find((p) => p.name === name)!;
+    createdProfileIds.push(made.id);
+    expect(made.browserOff).toBe(true);
+
+    const step = panel.getByRole("switch", { name: "May use the browser" });
+    await expect(step).toBeChecked();
+    // Its Agent goes without anyway.
+    const agentOff = panel.getByTestId("pipeline-step-browser-agent-off");
+    await expect(agentOff).toBeVisible();
+    await step.click();
+    await expect(step).not.toBeChecked();
+    await expect(agentOff).toHaveCount(0);
+    await editor.getByTestId("pipeline-name").fill(name);
+    const saved = page.waitForResponse((r) => /\/pipelines(\/|$)/.test(r.url()) && ["POST", "PATCH"].includes(r.request().method()));
+    await editor.getByTestId("pipeline-save").click();
+    const pipeline = (await (await saved).json()) as { id: string; graph: { steps: { browserOff?: boolean }[] } };
+    createdPipelineIds.push(pipeline.id);
+    expect(pipeline.graph.steps[0]!.browserOff).toBe(true);
+  });
+
   test("header button swaps board for the pipelines page; New pipeline opens the editor with one default step", async ({
     page,
     backend,
