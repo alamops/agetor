@@ -77,6 +77,7 @@ The wheel is a finger (`WheelFinger`): it goes down where the pointer is, follow
 - **It ends properly** (`setVmState`), which keeps its state for a faster start the next time. Until its program is gone the same device isn't started again (`ending`), because the emulator refuses two of one device.
 - **What it says when it doesn't start** goes to `<dataDir>/devices/<name>.log`, from which `whyNot` takes the line that counts.
 - **Turned on its side**, its picture comes turned, but a touch is still counted from the top left of the upright glass (`onGlass`).
+- **Handwriting is turned off on it** (`stylus_handwriting_enabled`) once it has started. Android takes the touches of the emulator's line for those of a pen, and a pen that taps a field opens a lesson in handwriting over the app, which gets what is typed.
 - **Keys go through its shell** (`input`), over one `adb shell` that stays open (`AdbShell`). The line has `sendKey`, but a device that was made without a keyboard (`hw.keyboard=no`) says yes to that and does nothing. A key takes about a tenth of a second, so letters that wait are typed together (`InTurn.type`).
 - **Typing:** plain letters are typed; anything else, and long text, goes over the clipboard and is pasted. Escape is Back, and Cmd or Ctrl with a letter is Ctrl with it.
 - **Android Studio starts its own emulators another way**, with keys in place of the token. Agetor says so, and does not use them (`Announced.locked`).

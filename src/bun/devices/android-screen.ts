@@ -91,6 +91,8 @@ export class AndroidScreen implements DeviceScreen {
     // Its third field: it has started.
     if (status?.int(3)) {
       this.ready = true;
+      // It takes the emulator's touches for those of a pen. Without this a tap on a field opens a lesson in handwriting, which gets what is typed.
+      this.#emulator.shell.run("settings put secure stylus_handwriting_enabled 0").catch(() => {});
       return this.#hooks.onState();
     }
     this.#waiting = setTimeout(() => void this.#start(), STATE_MS);

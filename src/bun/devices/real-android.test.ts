@@ -8,7 +8,6 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PartPointer } from "./parts.ts";
-import { int } from "./grpc.ts";
 import type { ScreenHooks } from "./screen.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
 
@@ -101,13 +100,10 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("the way back", () => on(/^Connected devices$/));
   say("back works");
   const network = await until("the first of the list again", () => on(/^Network &amp; internet$/));
-  if (process.env.WHO !== "2") {
   const picked = await new PartPointer(screen, name!).pick({ x: Math.round(network.x), y: Math.round(network.y) });
   say("a comment is told", picked?.rect, picked?.spot);
   expect(picked?.spot).toMatchObject({ what: 'text "Network & internet"', app: "com.android.settings" });
-  }
 
-  if (process.env.WHO !== "3") {
   const before = frames;
   const from = Date.now();
   size = 0;
@@ -119,14 +115,13 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   }
   say(`${((frames - before) / 4).toFixed(1)} pictures a second of ${Math.round(size / (frames - before) / 1024)} KB while it scrolls`);
   expect(frames - before).toBeGreaterThan(8);
-  }
 
   await shell.run("am start -W -a android.settings.APP_SEARCH_SETTINGS");
   // What is written before a field has the focus goes nowhere.
   tap(await until("a field", () => on(/:id\/open_search_view_edit_text$/)));
   await until("the field to have the focus", async () => /:id\/open_search_view_edit_text"[^>]* focused="true"/.test(await dump()));
   const key = (name: string, code: number, modifiers = 0) => screen.input({ t: "key", down: true, key: name, code: "", keyCode: code, text: "", modifiers, location: 0, repeat: false });
-  // Told by what is copied from it. On a slow machine this field sometimes empties itself some seconds after the search has started, so it is written again.
+  // Told by what is copied from it. An app that is still starting may lose letters, so they are written again.
   const writes = async (...parts: string[]) => {
     key("a", 65, 2);
     for (const part of parts) {
@@ -141,29 +136,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
     await on(/^$/);
     return false;
   };
-  const { grpc: g } = await emulatorOf(avd);
-  const real = shell.run.bind(shell);
-  shell.run = async (c: string) => { const s = Date.now(); const out = await real(c).catch((e) => { say("   >", c, "FAILED", String(e)); throw e; }); if (!c.includes("uiautomator")) say(`   > ${c} (${Date.now() - s} ms)`, out.trim().slice(0, 3000)); return out; };
-  const state = async (when: string) => {
-    say("=====", when);
-    await shell.run("dumpsys input_method | grep -E 'mServedView|mServedInputConnection=|mInputShown|mCurFocusedWindow|mBoundToMethod|mCurClient|mImeWindowVis|mShowRequested|mHasFocus|mActive=' | head -20");
-    await shell.run("dumpsys input | grep -E -A3 'FocusedApplications|FocusedWindows' | head -20");
-    await shell.run("dumpsys activity activities | grep -E 'Hist|ResumedActivity|topResumed' | head -20");
-    const xml = await dump().catch(String);
-    say("field", (xml.match(/<node [^>]*>/g) ?? []).filter((n) => /edit_text|EditText|focused="true"|aerr/.test(n)).join("\n   ") || xml.slice(0, 200));
-    console.log("PICTURE", when, Buffer.from((await g.call("getScreenshot", [...int(3, 270), ...int(4, 600)])).bytes(4)).toString("base64"));
-  };
-  await state("before");
-  const good = await writes("wall");
-  await state(`after ${good}`);
-  for (const c of ["input text x", "input keyevent 29", "input keycombination 113 29", "input keyevent 278", "input keyevent 67", "input text wall"]) {
-    await shell.run(c);
-    await Bun.sleep(1500);
-    await state(c);
-  }
-  say("again", await writes("wall"), await writes("wall"));
-  await shell.run("logcat -d | grep -iE 'ANR|InputDispatcher|InputManager|InputMethod|LatinIme|settings.intel|freez' | tail -120 | cut -c1-260");
-  throw new Error("the trial's end");
+  await until("what was typed", () => writes("wall"));
   await until("what can't be typed", () => writes("wall", "é日"));
   say("typing and copying work");
 
