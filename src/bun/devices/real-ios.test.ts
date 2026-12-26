@@ -163,23 +163,10 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await screen.press("turn");
   await until("the page to turn", () => did.some((d) => /^size (\d+) (\d+)$/.test(d) && Number(d.split(" ")[1]) > Number(d.split(" ")[2])));
   await Bun.sleep(3000);
-  // TRIAL
-  const real = globalThis.fetch;
-  if (!(await until("DBG its button", () => on(/^Pay now$/, /^button$/), 20_000).catch(() => null))) {
-    globalThis.fetch = (async (...a: Parameters<typeof fetch>) => {
-      const res = await real(...a);
-      if (String(a[0]).endsWith("/ax")) say("DBG", (await res.clone().text()).slice(0, 12000));
-      return res;
-    }) as typeof fetch;
-    await on(/^x$/);
-    const ok = await on(/^Done$/, /^button$/);
-    if (ok) tap(ok);
-    await Bun.sleep(4000);
-    say("DBG after Done", await on(/^Pay now$/));
-    globalThis.fetch = real;
-  }
-  tap((await until("its button on its side", () => on(/^Pay now$/, /^button$/)).catch(() => null)) ?? { x: 160, y: 124 });
-  await until("it to be pressed there", () => did.includes("pressed")).catch((e) => say("DBG", e.message, did));
+  // serve-sim can leave out parts of a web page on its side, as it does this button. It is above the field.
+  const field = await until("its field on its side", () => on(/^Words$/));
+  tap({ x: 160, y: field.y - 142 });
+  await until("it to be pressed there", () => did.includes("pressed"));
   say("a tap on its side works, in an app that turns with it", last);
   await screen.press("turn");
   await site.stop(true);

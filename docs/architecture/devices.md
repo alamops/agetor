@@ -107,7 +107,7 @@ The user points at a part of an app and writes to the agent about it, as [on a p
 - **An app that says nothing about itself**, as games do, still takes a comment: on the place, with the picture.
 - **Its picture** is the one the panel shows, whole and with a line around the part, kept from the moment it was picked (`PageHandle.still`).
 - **What is typed in a field is never told, and is painted over in the picture** (`BrowserPicked.hide`).
-- **An iPhone app counts from its own top left**, and not every app turns with the device. `iosParts` sees that in the size the app gives, and turns the boxes. For an app that lies across on a device that stands, it can't tell the side, and takes the app for one that says nothing.
+- **An iPhone app counts from its own top left**, and not every app turns with the device. `iosParts` sees that in the size the app gives, and turns the boxes. For an app that lies across on a device that stands, it can't tell the side, and takes the app for one that says nothing. serve-sim itself leaves out some parts of a web page that lies on its side: a comment there is about the whole screen. Taps are not concerned, and agents read the screen another way.
 
 ## The panel
 
