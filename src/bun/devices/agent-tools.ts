@@ -31,6 +31,8 @@ const STEPS_MS = 25_000;
 /** What a step waits for something to appear, unless it says how long. */
 const WAIT_MS = 10_000;
 const MAX_WAIT_MS = 30_000;
+/** So long what is on a device may take to turn with it. */
+const TURN_MS = 3000;
 /** Longer sides cost an agent more and show it nothing more. */
 const PICTURE_EDGE = 1600;
 /** Android's own recorder ends after three minutes. */
@@ -408,6 +410,12 @@ async function doStep({ device, running, screen, hand }: Used, step: Step, isFir
       await screen.press("turn");
       for (const end = Date.now() + 5000; screen.landscape === was && Date.now() < end; await screen.refresh()) await Bun.sleep(100);
       if (screen.landscape === was) refuse("it did not turn");
+      // What is on it turns a moment later, and until then a place is one of the old screen. An app that only knows one way stays as it is.
+      for (const end = Date.now() + TURN_MS; Date.now() < end; await Bun.sleep(200)) {
+        const { nodes } = readScreen(await hand.do(["snapshot"]));
+        const whole = nodes.find((n) => n.rect)?.rect;
+        if (whole && whole.width > whole.height === screen.landscape) return;
+      }
       return;
     }
     case "answer": return void (await hand.do(["alert", step.accept === true ? "accept" : "dismiss", ...(step.text ? ["--label", step.text as string] : [])]));

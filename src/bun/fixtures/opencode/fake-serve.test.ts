@@ -225,7 +225,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sessions and the plain turn", () => {
     // and at the default speed (0.02) a loaded machine finishes the turn before the GET arrives.
     const { client, sub } = await boot({ speed: 3 });
     const sid = await client.session();
-    const created = sub.events.find((e) => e.type === "session.created")!;
+    const created = await sub.waitFor((e) => e.type === "session.created");
     expect(created.data.sessionID).toBe(sid);
     expect(created.data.parentID).toBeUndefined();
 
@@ -302,13 +302,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sessions and the plain turn", () => {
     expect((await client.req("GET", `/api/session/${sid}`)).json.data.title).toBe("renamed");
     const child = await client.session({ parentID: sid, title: "kid" });
     expect((await client.req("GET", `/api/session?parentID=${sid}`)).json.data.map((s: any) => s.id)).toEqual([child]);
-    expect(sub.events.find((e) => e.type === "session.created" && e.data.sessionID === child)!.data.parentID).toBe(sid);
+    expect((await sub.waitFor((e) => e.type === "session.created" && e.data.sessionID === child)).data.parentID).toBe(sid);
 
     expect((await client.req("POST", `/api/session/${sid}/model`, { model: { providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "max" } })).status).toBe(204);
     expect((await client.req("POST", `/api/session/${sid}/model`, { model: { providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "max" } })).status).toBe(204);
     expect((await client.req("POST", `/api/session/${sid}/agent`, { agent: "plan" })).status).toBe(204);
+    // An event can come after the answer to what caused it. This one is the last of them.
+    expect((await sub.waitFor((e) => e.type === "session.agent.selected")).data).toMatchObject({ agent: "plan", previous: "build" });
     expect(sub.events.filter((e) => e.type === "session.model.selected")).toHaveLength(1);
-    expect(sub.events.find((e) => e.type === "session.agent.selected")!.data).toMatchObject({ agent: "plan", previous: "build" });
     expect((await client.req("GET", `/api/session/${sid}`)).json.data).toMatchObject({ agent: "plan", model: { variant: "max" } });
     expect((await messages(client, sid)).map((m) => m.type)).toEqual(["model-switched", "agent-switched"]);
 

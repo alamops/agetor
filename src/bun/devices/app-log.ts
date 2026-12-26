@@ -11,19 +11,29 @@ const LINES = 100;
 const LINE_LENGTH = 500;
 /** The emulator writes this to the log of every app, each second. */
 const EMULATOR_SAYS = /EGL_emulation\b.*app_time_stats/;
-/** `2026-12-26 10:30:37.080 Df Shop[38600:1c604] [com.acme.shop:shop] paid`, with what kind of line it is and who wrote it. */
-const IOS_LINE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\w+)\s.*?\[\d+:[0-9a-f]+\]\s+(?:\([^)]*\)\s+)?(?:\[([\w.-]+))?/;
+/** `2026-12-26 10:30:37.080 Df Shop[38600:1c604] (UIKitCore) [com.apple.UIKit:Focus] looked`: what kind of line it is, the app, the library that wrote it if not the app itself, and for whom. */
+const IOS_LINE = /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d+\s+(\w+)\s+(.*?)\[\d+:[0-9a-f]+\]\s+(?:\(([^)]*)\)\s+)?(?:\[([\w.-]+):)?/;
+/** Through these an app writes itself: NSLog, a build made for debugging, and Flutter. */
+const WRITES_FOR_APP = /^(Foundation|Flutter)$|\.debug\.dylib$/;
+const ENDS_APP = /Terminating app due to|Fatal error/;
 
-/** Its last lines. On iOS the parts of the system inside an app write there too, and Apple's test system very much: of them only what went wrong is kept. */
+function isOfApp(line: string, [, kind, app, library, by = ""]: RegExpExecArray): boolean {
+  if (by.startsWith("com.apple.dt.")) return false;
+  if (kind === "F" || ENDS_APP.test(line)) return true;
+  if (by.startsWith("com.apple.")) return kind === "E" && by === "com.apple.CFNetwork";
+  return by !== "" || !library || library === app || WRITES_FOR_APP.test(library);
+}
+
+/** Its last lines. On iOS the parts of the system inside an app write there too, and Apple's test system very much: of them only what a developer has to know is kept. */
 export function appLines(log: string, platform: DevicePlatform): string[] {
   const lines = log.split(/\r?\n/);
-  let mine = platform === "android";
+  let mine = false;
   const kept = platform === "android"
     ? lines.filter((l) => !EMULATOR_SAYS.test(l))
     : lines.filter((l) => {
       // One without a time goes on with the one before it.
-      const [, kind, by = ""] = IOS_LINE.exec(l) ?? [];
-      if (kind) mine = !by.startsWith("com.apple.") || (/^[EF]$/.test(kind) && !by.startsWith("com.apple.dt."));
+      const facts = IOS_LINE.exec(l);
+      if (facts) mine = isOfApp(l, facts);
       return mine;
     });
   return kept.filter((l) => l.trim()).slice(-LINES).map((l) => l.slice(0, LINE_LENGTH));
