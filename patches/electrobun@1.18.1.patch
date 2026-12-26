@@ -1,5 +1,5 @@
 diff --git a/dist/api/bun/core/Updater.ts b/dist/api/bun/core/Updater.ts
-index 39daf6d341780af8e30c2c50327162863f5977ec..790b0afc2f8f56b615f67ba0066ee8f06841c10b 100644
+index 39daf6d341780af8e30c2c50327162863f5977ec..aaa9fd3fc1fa04834b2a99917a9887b83ab8e431 100644
 --- a/dist/api/bun/core/Updater.ts
 +++ b/dist/api/bun/core/Updater.ts
 @@ -973,16 +973,33 @@ const Updater = {
@@ -42,3 +42,109 @@ index 39daf6d341780af8e30c2c50327162863f5977ec..790b0afc2f8f56b615f67ba0066ee8f0
  timeout /t 1 /nobreak >nul
  goto waitloop
  :waitdone
+diff --git a/dist/api/bun/proc/native.ts b/dist/api/bun/proc/native.ts
+index f0f6c2532ba2eb467ec1d452a25c835b6db72661..c02e134798629760dade85e13a8e3d0867ea3ab4 100644
+--- a/dist/api/bun/proc/native.ts
++++ b/dist/api/bun/proc/native.ts
+@@ -2034,9 +2034,17 @@ const windowKeyCallback = new JSCallback(
+ 	},
+ );
+ 
++// Bun 1.4.5+ delivers FFIType.cstring JSCallback parameters as already-decoded
++// JS strings rather than numeric pointers, whereas older Bun passes a Pointer.
++function readCString(value: unknown): string {
++	if (typeof value === "string") return value;
++	if (!value) return "";
++	return new CString(value as Pointer).toString();
++}
++
+ const getMimeType = new JSCallback(
+ 	(filePath) => {
+-		const _filePath = new CString(filePath).toString();
++		const _filePath = readCString(filePath);
+ 		const mimeType = Bun.file(_filePath).type; // || "application/octet-stream";
+ 
+ 		// For this usecase we generally don't want the charset included in the mimetype
+@@ -2074,7 +2082,7 @@ const globalShortcutHandlers = new Map<string, () => void>();
+ if (native) {
+ 	const urlOpenCallback = new JSCallback(
+ 		(urlPtr) => {
+-			const url = new CString(urlPtr).toString();
++			const url = readCString(urlPtr);
+ 			const handler = electrobunEventEmitter.events.app.openUrl;
+ 			const event = handler({ url });
+ 			electrobunEventEmitter.emitEvent(event);
+@@ -2111,7 +2119,7 @@ if (native) {
+ 
+ 	const globalShortcutCallback = new JSCallback(
+ 		(acceleratorPtr) => {
+-			const accelerator = new CString(acceleratorPtr).toString();
++			const accelerator = readCString(acceleratorPtr);
+ 			const handler = globalShortcutHandlers.get(accelerator);
+ 			if (handler) handler();
+ 		},
+@@ -2505,8 +2513,8 @@ const webviewEventJSCallback = new JSCallback(
+ 
+ 		try {
+ 			// Convert cstring pointers to actual strings
+-			eventName = new CString(_eventName).toString();
+-			detail = new CString(_detail).toString();
++			eventName = readCString(_eventName);
++			detail = readCString(_detail);
+ 		} catch (err) {
+ 			console.error("[webviewEventJSCallback] Error converting strings:", err);
+ 			console.error("[webviewEventJSCallback] Raw values:", {
+@@ -2528,7 +2536,7 @@ const webviewEventJSCallback = new JSCallback(
+ const bunBridgePostmessageHandler = new JSCallback(
+ 	(id, msg) => {
+ 		try {
+-			const msgStr = new CString(msg);
++			const msgStr = readCString(msg);
+ 
+ 			if (!msgStr.length) {
+ 				return;
+@@ -2564,7 +2572,7 @@ const bunBridgePostmessageHandler = new JSCallback(
+ const eventBridgeHandler = new JSCallback(
+ 	(_id: number, msg: number) => {
+ 		try {
+-			const message = new CString(msg as unknown as Pointer);
++			const message = readCString(msg);
+ 			const rawMessage = message.toString().trim();
+ 			if (!rawMessage || (rawMessage[0] !== "{" && rawMessage[0] !== "[")) {
+ 				return;
+@@ -2593,7 +2601,7 @@ const eventBridgeHandler = new JSCallback(
+ const internalBridgeHandler = new JSCallback(
+ 	(_id: number, msg: number) => {
+ 		try {
+-			const batchMessage = new CString(msg as unknown as Pointer);
++			const batchMessage = readCString(msg);
+ 			const jsonBatch = JSON.parse(batchMessage.toString());
+ 
+ 			if (jsonBatch.id === "webviewEvent") {
+@@ -2664,7 +2672,7 @@ const trayItemHandler = new JSCallback(
+ 	(id, action) => {
+ 		// Note: Some invisible character that doesn't appear in .length
+ 		// is causing issues
+-		const actionString = (new CString(action).toString() || "").trim();
++		const actionString = readCString(action).trim();
+ 
+ 		// Use shared deserialization method
+ 		const { action: actualAction, data } = deserializeMenuAction(actionString);
+@@ -2688,7 +2696,7 @@ const trayItemHandler = new JSCallback(
+ 
+ const applicationMenuHandler = new JSCallback(
+ 	(id, action) => {
+-		const actionString = new CString(action).toString();
++		const actionString = readCString(action);
+ 
+ 		// Use shared deserialization method
+ 		const { action: actualAction, data } = deserializeMenuAction(actionString);
+@@ -2711,7 +2719,7 @@ const applicationMenuHandler = new JSCallback(
+ 
+ const contextMenuHandler = new JSCallback(
+ 	(_id, action) => {
+-		const actionString = new CString(action).toString();
++		const actionString = readCString(action);
+ 
+ 		// Use shared deserialization method
+ 		const { action: actualAction, data } = deserializeMenuAction(actionString);

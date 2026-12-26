@@ -27,8 +27,9 @@ import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
  */
 
 export interface AcquireApiPortDeps<S> {
-  /** Bind the API server; throws when the port is held. */
-  start: () => S;
+  /** Bind the API server; throws (or rejects) when the port is held. On Windows it goes through `startOnFreePort`, because
+   *  the bind itself can succeed there on a port another process holds. */
+  start: () => S | Promise<S>;
   /** The creds file of whichever core currently owns the port, or null. */
   readCreds: () => CoreCreds | null;
   /** True when `creds` names a live, authenticated core (`probeLiveCore`). */
@@ -43,6 +44,9 @@ export interface AcquireApiPortDeps<S> {
   /** Does anything accept a loopback TCP connect on `port`
    *  (`portAcceptsConnections`)? Omitted = never extend the wait. */
   portListening?: (port: number) => Promise<boolean>;
+  /** Look for a live core of this data folder before the first bind (Windows). It can serve on another port than ours, so a
+   *  free port alone does not mean the folder has no owner. */
+  checkOwnerFirst?: boolean;
   log?: (msg: string) => void;
 }
 
@@ -63,10 +67,52 @@ export const TAKEOVER_PORT_FREE_TIMEOUT_MS = HANDOFF_LAUNCH_SETTLE_MS + 10_000;
  *  parks or exits, so a normal answer never takes this long. */
 const HANDOFF_REQUEST_TIMEOUT_MS = 5_000;
 
+export class PortInUseError extends Error {
+  constructor(readonly port: number) {
+    super(`port ${port} is already in use`);
+    this.name = "PortInUseError";
+  }
+}
+
+/** Bound on the connect below. A loopback listener accepts within a few ms, its kernel does it even while its process is
+ *  busy, and Windows can take about two seconds to report a refused connect. */
+const PORT_CHECK_TIMEOUT_MS = 300;
+
+/**
+ * Run `start` (a `Bun.serve`) only when nothing accepts connections on 127.0.0.1:`port`. On Windows a second listener can bind
+ * a port that is already held, and requests then reach whichever process the system picks, with the other one's token (401).
+ * macOS and Linux refuse the second bind themselves and need no check.
+ */
+export async function startOnFreePort<S>(port: number, start: () => S): Promise<S> {
+  if (await portIsOpen(port, PORT_CHECK_TIMEOUT_MS)) throw new PortInUseError(port);
+  return start();
+}
+
+/** Unlike `portAcceptsConnections`, a connect that is still pending at the timeout counts as closed: see above. */
+async function portIsOpen(port: number, timeoutMs: number): Promise<boolean> {
+  const attempt = Bun.connect({
+    hostname: "127.0.0.1",
+    port,
+    socket: {
+      open(socket) {
+        socket.end();
+      },
+      data() {},
+      error() {},
+    },
+  }).then(
+    () => true,
+    () => false,
+  );
+  return Promise.race([attempt, Bun.sleep(timeoutMs).then(() => false)]);
+}
+
 export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S> {
+  if (deps.checkOwnerFirst) await releaseOwner(deps);
+
   let firstError: unknown;
   try {
-    return deps.start();
+    return await deps.start();
   } catch (e) {
     firstError = e;
   }
@@ -104,11 +150,19 @@ export async function acquireApiPort<S>(deps: AcquireApiPortDeps<S>): Promise<S>
     // The holder may have been a daemon between its bind and its creds write,
     // or a core that has just exited: bind again before re-reading the creds.
     try {
-      return deps.start();
+      return await deps.start();
     } catch {
       /* still held — loop and look at the creds again */
     }
   }
+}
+
+/** A live daemon hands the data folder over; a live app keeps it, and this throws. Anything else is left to the bind. */
+async function releaseOwner<S>(deps: AcquireApiPortDeps<S>): Promise<void> {
+  const owner = deps.readCreds();
+  if (!owner || !(await deps.probe(owner).catch(() => false))) return;
+  if (owner.kind === "cli-daemon" && (await requestHandoff(deps, owner))) return;
+  throw new Error(`a running Agetor (pid ${owner.pid}) already serves this data folder on port ${owner.port}`);
 }
 
 /** The creds' core is running and its port is listening, so a failed probe
@@ -123,11 +177,8 @@ async function isBlockedCore<S>(deps: AcquireApiPortDeps<S>, creds: CoreCreds): 
   }
 }
 
-async function handOff<S>(
-  deps: AcquireApiPortDeps<S>,
-  creds: CoreCreds,
-  firstError: unknown,
-): Promise<S> {
+/** Ask the daemon to hand off; true once its port is free. */
+async function requestHandoff<S>(deps: AcquireApiPortDeps<S>, creds: CoreCreds): Promise<boolean> {
   deps.log?.("[agetor] a CLI daemon owns the API port — requesting handoff…");
   try {
     const res = await deps.fetch(`http://127.0.0.1:${creds.port}/daemon/shutdown`, {
@@ -143,11 +194,17 @@ async function handOff<S>(
   } catch {
     /* the daemon drops the connection as it parks or exits — expected */
   }
-  if (!(await deps.waitForPortFree(creds.port, TAKEOVER_PORT_FREE_TIMEOUT_MS))) {
-    throw firstError;
-  }
+  return deps.waitForPortFree(creds.port, TAKEOVER_PORT_FREE_TIMEOUT_MS);
+}
+
+async function handOff<S>(
+  deps: AcquireApiPortDeps<S>,
+  creds: CoreCreds,
+  firstError: unknown,
+): Promise<S> {
+  if (!(await requestHandoff(deps, creds))) throw firstError;
   try {
-    return deps.start();
+    return await deps.start();
   } catch {
     // Released the port but something else took it first: report the bind
     // problem the user would otherwise have hit.

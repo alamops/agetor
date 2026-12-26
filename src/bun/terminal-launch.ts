@@ -31,12 +31,14 @@ export const TERMINAL_LAUNCH_WAIT_MS = 5000;
  * (`wt.exe`, installed by default on Windows 11); falls back to a new
  * `cmd.exe` console via `start`, which keeps the window open on an attach
  * failure so the user can read the error. Exported for the route and tests.
+ * `opts.env` is the whole environment: merging the core's own under it would
+ * bring back its `Path` next to a `PATH` the caller changed.
  */
 export function spawnWindowsTerminal(
   command: readonly string[],
   opts: { env?: Record<string, string | undefined> } = {},
 ): ReturnType<typeof coreSpawn> {
-  const env = childEnv(opts.env);
+  const env = childEnv(undefined, opts.env);
   const comspec = process.env.COMSPEC || "cmd.exe";
   const wt = Bun.which("wt.exe", { PATH: process.env.PATH }) ?? Bun.which("wt", { PATH: process.env.PATH });
   if (wt) {

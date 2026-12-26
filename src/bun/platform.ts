@@ -31,6 +31,15 @@ export function joinPathList(entries: readonly string[]): string {
   return entries.filter((e) => e.length > 0).join(pathListSeparator());
 }
 
+/** Put `dir` first on the PATH of `env`, in place, keeping the PATH it already has. Windows ignores the case of the name: when
+ *  layers merged into `env` spelled it differently (`Path`, `PATH`), the last one counts and one name is left. */
+export function prependToPath(env: Record<string, string | undefined>, dir: string): void {
+  const names = Object.keys(env).filter((k) => (IS_WINDOWS ? k.toUpperCase() : k) === "PATH");
+  const current = names.length > 0 ? env[names[names.length - 1]!] : undefined;
+  for (const name of names) delete env[name];
+  env.PATH = joinPathList([dir, current ?? ""]);
+}
+
 /** The user's home directory (the value node considers one on every host). */
 export function homeDir(): string {
   return homedir();

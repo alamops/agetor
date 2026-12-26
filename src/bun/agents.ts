@@ -36,6 +36,7 @@ import { claudeProjectDirName, jsonlPathFor, rememberClaudeCwd } from "./claude-
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
+import { findWindowsCodexBin } from "./windows-codex.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
 import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
@@ -399,7 +400,21 @@ export function resolveBin(harness: Harness): string {
       break;
   }
   if (override) return override;
-  return Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
+  const onPath = Bun.which(fallback, { PATH: process.env.PATH });
+  if (onPath) return onPath;
+  if (harness.kind === "codex") return findWindowsCodexBin() ?? fallback;
+  return fallback;
+}
+
+/**
+ * The folder a shell needs on its PATH to find this harness's CLI by name, or null when the CLI is already there. Set for an
+ * absolute `bin` override, and for a Codex found inside the Codex desktop app on Windows, which is on nobody's PATH.
+ */
+export function harnessBinDir(harness: Harness): string | null {
+  if (harness.bin) return path.isAbsolute(harness.bin) ? path.dirname(harness.bin) : null;
+  if (harness.kind !== "codex") return null;
+  const found = findWindowsCodexBin();
+  return found !== null && resolveBin(harness) === found ? path.dirname(found) : null;
 }
 
 const warnedUnknownKinds = new Set<string>();

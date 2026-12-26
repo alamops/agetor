@@ -50,6 +50,9 @@ import {
   probeLiveCore,
 } from "./core-creds.ts";
 import { daemonLog } from "./daemon-log.ts";
+import { startOnFreePort } from "./app-takeover.ts";
+import { IS_WINDOWS } from "./platform.ts";
+import { warmWindowsCodexBin } from "./windows-codex.ts";
 import { bootReadySignal } from "./boot-gate.ts";
 import { startTasksChangedPush } from "./task-change-push.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
@@ -433,7 +436,7 @@ export async function runDaemon(): Promise<void> {
   let server: ReturnType<typeof startApiServer>;
   try {
     // No native deps → native routes return 501.
-    server = startApiServer({
+    const start = () => startApiServer({
       hostname: apiHost.host,
       notifications,
       // `POST /daemon/shutdown`: "stop" exits 0 (for a login-item core, its
@@ -451,6 +454,8 @@ export async function runDaemon(): Promise<void> {
         void handOffPort(reason, isLoginItem ? CORE_EXIT_PARK : 0);
       },
     });
+    // Windows can bind a port another core already holds (`startOnFreePort`).
+    server = IS_WINDOWS ? await startOnFreePort(getApiPort(), start) : start();
   } catch (e) {
     // Port busy. If a live core already owns it (the app launched, or another
     // daemon won a startup race), exit quietly — the CLI re-discovers the
@@ -512,6 +517,7 @@ export async function runDaemon(): Promise<void> {
   // boot proceeds; the gate stays shut until it is ready. /health and /info
   // answer meanwhile. A failure is logged and retried, never skipped.
   const dbBoot = awaitDbReady({ isStopped: () => shuttingDown });
+  const codexWarm = warmWindowsCodexBin();
 
   // A restore that throws must not leave a bound server whose routes wait on a
   // ready signal that never comes.
@@ -537,6 +543,7 @@ export async function runDaemon(): Promise<void> {
     await adoptOpencodeServers();
     // Before the first reconcile query, and so before the gate opens.
     if (!(await dbBoot)) return;
+    await codexWarm;
     // An edit of a server the last core left halfway is finished beside the boot: a reconcile that starts Claude waits for it
     // in the launch hold, and the gate does not.
     void claudeExtRecoverAtBoot();
