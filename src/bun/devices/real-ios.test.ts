@@ -136,8 +136,13 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   });
   // The first start of Safari can take longer than `simctl` waits.
   await until("the page", async () => did.includes("open") || (await simctl(["openurl", udid, site.url.href]).then(() => Bun.sleep(5000), () => {}), did.includes("open")), 300_000);
-  tap(await until("its button", () => on(/^Pay now$/, /^button$/)));
-  await until("it to be pressed", () => did.includes("pressed"));
+  await until("its button to be pressed", async () => {
+    // Safari can have a tip over the first page it shows.
+    const at = (await on(/^Close$/, /^button$/)) ?? (await on(/^Pay now$/, /^button$/));
+    if (at) tap(at);
+    await Bun.sleep(1500);
+    return did.includes("pressed");
+  }, 120_000);
   say("a page is tapped");
   tap(await until("its field", () => on(/^Words$/)));
   await Bun.sleep(3000);
