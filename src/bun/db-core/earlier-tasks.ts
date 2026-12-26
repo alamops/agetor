@@ -50,7 +50,7 @@ export function moveToEarlierTasks(conn: Database, crewId: string): void {
   const tasks = `crew_id = ?`;
   if (!conn.query(`SELECT 1 FROM tasks WHERE ${tasks} LIMIT 1`).get(crewId)) return;
   openEarlierTasks(conn, foldersOf(conn, tasks, [crewId]));
-  conn.run(`UPDATE tasks SET crew_id = ?, crew_queued_at = NULL, crew_start_error = NULL WHERE ${tasks}`, [EARLIER_TASKS_ID, crewId]);
+  conn.run(`UPDATE tasks SET crew_id = ?, crew_queued_at = NULL, crew_start_error = NULL, crew_start_key = NULL, crew_held = NULL WHERE ${tasks}`, [EARLIER_TASKS_ID, crewId]);
 }
 
 /** Give every task without a project one. Runs each time the database is opened, after the migrations: that is the

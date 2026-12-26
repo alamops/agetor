@@ -1875,7 +1875,9 @@ export function composeStepPrompt(input: {
   if (input.previous.length === 0) {
     parts.push(
       input.returned
-        ? "You are re-running this step at the owner's request — see the human review feedback below."
+        ? input.leadFeedback
+          ? "You are re-running this step because the work was sent back — see the review feedback below."
+          : "You are re-running this step at the owner's request — see the human review feedback below."
         : "This is the first step — there is no prior handoff.",
     );
   } else {

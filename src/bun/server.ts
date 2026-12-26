@@ -370,7 +370,7 @@ import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewI
 import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
-import { deleteLead, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
+import { deleteCrew, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
 import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
 import { taskTools } from "./crew/task-tools.ts";
@@ -6429,8 +6429,7 @@ export function startApiServer(
           }
           // Ending the orchestrator's session can take longer than the idle timeout.
           server.timeout(req, 0);
-          await deleteLead(req.params.id);
-          const removed = await op("crew.delete", [req.params.id]);
+          const removed = await deleteCrew(req.params.id);
           // Its tasks went there.
           if (removed) void announceCrew(EARLIER_TASKS_ID);
           if (removed) await closeBrowserOf({ kind: "crew", id: req.params.id }, { forget: true });

@@ -45,7 +45,7 @@ const { harnesses, projects, runs, tasks, trust, db } = await import("./db.ts");
 const { dataDir } = await import("./db-path.ts");
 const orch = await import("./orchestrator.ts");
 const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
-const { messageLead, openLead, deleteLead, followCrewChange } = await import("./crew/lead.ts");
+const { messageLead, openLead, deleteCrew, followCrewChange } = await import("./crew/lead.ts");
 const { __setSessionCharsForTest } = await import("./crew/session.ts");
 const restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
 const registry = await import("./host/registry.ts");
@@ -131,7 +131,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   expect(valuesOf(resumed, "--add-dir")).toEqual([shop, api]);
   expect(valueOf(resumed, "--resume")).toBe(runs.get(sent.runId)!.claudeSessionId!);
 
-  await deleteLead(crew.id);
+  await deleteCrew(crew.id);
   expect(tasks.get(sent.taskId)).toBeNull();
   expect((await registry.findHostsOfTask(dataDir, sent.taskId)).owned).toEqual([]);
 });
@@ -143,7 +143,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a project without folders asks for no trust: t
   if (!sent.ok) throw new Error(sent.error);
   await until("the turn ends", () => runs.get(sent.runId)?.status === "succeeded");
   expect(launches()).toHaveLength(before + 1);
-  await deleteLead(crew.id);
+  await deleteCrew(crew.id);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a full session and another harness each start a new one, and leave no process of the old one", async () => {
@@ -180,6 +180,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a full session and another harness each start 
   expect((await openLead(crew.id, { agent: "claude-code" })).ok).toBe(true);
   await turn("five");
   expect(valueOf(launches().at(-1)!, "--resume")).toBeUndefined();
-  await deleteLead(crew.id);
+  await deleteCrew(crew.id);
   expect(await alive(first.taskId)).toBe(0);
 });

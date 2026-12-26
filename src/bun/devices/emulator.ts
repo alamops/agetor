@@ -4,7 +4,7 @@
 import { mkdirSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { coreSpawn } from "../core-spawn.ts";
+import { childEnv, coreSpawn } from "../core-spawn.ts";
 import { dataDir } from "../db-path.ts";
 import { readAccountFileText, readTextNoFollow } from "../no-follow.ts";
 import { AdbShell } from "./adb-shell.ts";
@@ -156,7 +156,7 @@ async function start(sdk: AndroidSdk, { name, home }: Avd): Promise<Emulator> {
   await Bun.write(log, "", { mode: 0o600 });
   const proc = coreSpawn([sdk.emulator, ...emulatorArgs(name, process.platform, process.env), ...(home ? ["-no-snapshot"] : [])], {
     stdio: ["ignore", Bun.file(log), Bun.file(log)],
-    env: { ...process.env, ANDROID_HOME: sdk.home, ANDROID_SDK_ROOT: sdk.home, ...(home && { ANDROID_AVD_HOME: home }) },
+    env: childEnv({ ANDROID_HOME: sdk.home, ANDROID_SDK_ROOT: sdk.home, ...(home && { ANDROID_AVD_HOME: home }) }),
   });
   for (const until = Date.now() + START_MS; Date.now() < until; await Bun.sleep(300)) {
     const one = announced().find((a) => a.avd === name);

@@ -68,7 +68,7 @@ A page without a window can't show some things. A small script runs beside every
 | the mouse pointer | the pointer over the picture |
 | a title a script changed | the tab's title |
 
-What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. A certificate that isn't trusted shows as a problem with "Open it anyway", which counts for that tab only, for as long as its page lives.
+What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. A certificate that isn't trusted shows as a problem with "Open it anyway", which counts for that host in that tab only, for as long as its page lives: any other address there, a request of the page included, is refused as before.
 
 On a Mac the system turns keys like Cmd+Left into editing commands, and there is no system between the panel and this page, so `editingCommands` names the command itself.
 

@@ -163,11 +163,16 @@ export async function followCrewChange(before: Crew, after: Crew): Promise<void>
   if (before.folders.map((f) => f.path).join("\0") !== after.folders.map((f) => f.path).join("\0")) await restartClaudeSession(lead.id);
 }
 
-/** Take the orchestrator away with its project. */
-export async function deleteLead(crewId: string): Promise<void> {
-  const lead = await tasks.leadOf(crewId);
-  if (!lead) return;
-  await hideOpenAsks(crewId);
-  await deleteTask(lead.id);
-  rmSync(folderOf(crewId), { recursive: true, force: true });
+/** Delete a project, its orchestrator first. A message or news on its way there waits, and then finds no project to
+ *  make another one for. False when there is no such project. */
+export function deleteCrew(crewId: string): Promise<boolean> {
+  return withLeadLock(crewId, async () => {
+    const lead = await tasks.leadOf(crewId);
+    if (lead) {
+      await hideOpenAsks(crewId);
+      await deleteTask(lead.id);
+      rmSync(folderOf(crewId), { recursive: true, force: true });
+    }
+    return op("crew.delete", [crewId]);
+  });
 }

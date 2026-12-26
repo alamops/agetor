@@ -6,7 +6,7 @@
  */
 import { copyFile } from "node:fs/promises";
 import path from "node:path";
-import { BROWSER_LIMITS, type BrowserProfile, browserUrl, INCOGNITO, MAIN_PROFILE } from "../../shared/browser.ts";
+import { BROWSER_LIMITS, type BrowserProfile, browserUrl, INCOGNITO, isPrivateHost, MAIN_PROFILE } from "../../shared/browser.ts";
 import { BROWSER_TOOLS, type BrowserShot, posterOf } from "../../shared/browser-tools.ts";
 import { MAX_PINNED, PINNED_LENGTH } from "../../shared/page-comment.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
@@ -34,11 +34,7 @@ const PICTURE_EDGE = 1400;
 const STEPS_MS = 25_000;
 
 /** On this computer or in this network: it can't have been written by just anybody. */
-export function isLocalAddress(url: string): boolean {
-  const { hostname: h } = new URL(url);
-  return h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h === "[::1]"
-    || /^(127|10)\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^0\.0\.0\.0$/.test(h);
-}
+const isLocalAddress = (url: string): boolean => isPrivateHost(new URL(url).hostname);
 
 // ── whose accounts ──────────────────────────────────────────────────────────
 

@@ -412,10 +412,11 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // task is created, and never changed. A generic PATCH must never turn an
       // ordinary task into a helper or detach one from its step.
       // `crew_id`/`crew_queued_at`/`crew_start_error` (migration 110) join it
-      // too: the first is written by `tasks.insert` and cleared by `crew.delete`,
+      // too: the first is written by `tasks.insert` and `crew.delete`,
       // the other two are the project queue (`crew.*` ops). `crew_lead_of`
       // (migration 111) and `crew_reason`/`crew_start_key` (112) are written
-      // only by `tasks.insert`, `crew_held`/`crew_outside` (116) by it and the
+      // only by `tasks.insert` (`crew.delete` clears the key and the hold),
+      // `crew_held`/`crew_outside` (116) by it and the
       // `crew.*` ops.
       // `checkout_branch` (migration 063) joins the same skip list: it's
       // written only by `tasks.insert` (create time) and

@@ -43,6 +43,26 @@ const PAGES: Record<string, string> = {
     </script>`,
 };
 
+/** Made for this test. Nobody signed it, so no browser trusts it. */
+const CERTIFICATE = {
+  key: `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgIoq8D5KUpHQ6Vl5B
+zhng1mcSw5cGBiWnD3krYRcZ/xahRANCAAQL6X1+V8hQDYb0r33Gl9ked5kPkrXy
+OXghRRnVwMVrR8586Ew+daGFo07rog3X6dTsMFCPTbSgQzxaVBD9Dk89
+-----END PRIVATE KEY-----`,
+  cert: `-----BEGIN CERTIFICATE-----
+MIIBhDCCASmgAwIBAgIUcSEzFHVIlSO5rFgesC0fcHgw6EEwCgYIKoZIzj0EAwIw
+FjEUMBIGA1UEAwwLYWdldG9yIHRlc3QwIBcNMjYxMjI2MjEwNTE3WhgPMjEyNjEy
+MDIyMTA1MTdaMBYxFDASBgNVBAMMC2FnZXRvciB0ZXN0MFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEC+l9flfIUA2G9K99xpfZHneZD5K18jl4IUUZ1cDFa0fOfOhM
+PnWhhaNO66IN1+nU7DBQj020oEM8WlQQ/Q5PPaNTMFEwHQYDVR0OBBYEFL2RiLVd
+emQIUT65XLqDma7Q2IlcMB8GA1UdIwQYMBaAFL2RiLVdemQIUT65XLqDma7Q2Ilc
+MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhAL4ZVLYwVE7vYV5q
+bCmldkgbAKmTUEvVdCGmiWHo9W4KAiEAgTWnl7SAhRUfH98s6TBKddifK7cJ4wJf
+j86jB6w9dUg=
+-----END CERTIFICATE-----`,
+};
+
 let site: ReturnType<typeof Bun.serve>;
 let at: (page: string) => string;
 let mod: typeof import("./tabs.ts");
@@ -181,6 +201,41 @@ withChrome("a page is shown, followed through its links, and gone back from", as
   await s.until("the page before", () => s.tab?.title === "Shop" && s.tab.canGoForward && !s.tab.canGoBack);
   s.panel.close();
 }, 40_000);
+
+withChrome("a certificate that isn't trusted is passed for its own site alone", async () => {
+  const secure: ReturnType<typeof Bun.serve> = Bun.serve({
+    port: 0,
+    tls: CERTIFICATE,
+    fetch: (req) => new Response(`<title>${new URL(req.url).hostname}</title><a href="https://localhost:${secure.port}/#there" style="position:absolute;left:20px;top:100px;width:100px;height:30px">Other</a>
+      <script>if (location.hash === "#ask") fetch("https://localhost:${secure.port}/", { mode: "no-cors" }).then(() => { document.title = "reached it" }, () => { document.title = "kept from it" })</script>`, { headers: { "content-type": "text/html", connection: "close" } }),
+  });
+  try {
+    const s = await Screen.open();
+    const [first, other] = [`https://127.0.0.1:${secure.port}/`, `https://localhost:${secure.port}/#there`];
+    const refused = (url: string) => () => s.tab?.problem?.kind === "certificate" && s.tab.url === url && !s.tab.loading;
+    s.say({ t: "open", url: first });
+    await s.until("the certificate to be refused", refused(first));
+    s.say({ t: "trust", tab: s.shown! });
+    await s.until("the page", () => s.tab?.title === "127.0.0.1" && !s.tab.problem && !s.tab.loading);
+    // Neither what this page asks of another site, nor a link there.
+    s.say({ t: "go", tab: s.shown!, url: `${first}?again#ask` });
+    await s.until("the request to be refused", () => s.tab?.title === "kept from it" && !s.tab.loading);
+    s.click(40, 110);
+    await s.until("the other site to be refused", refused(other));
+    s.say({ t: "history", tab: s.shown!, to: "back" });
+    await s.until("the page before", () => s.tab?.url === `${first}?again#ask` && !s.tab.problem);
+    s.say({ t: "go", tab: s.shown!, url: other });
+    await s.until("the other site to be refused again", refused(other));
+    s.say({ t: "trust", tab: s.shown! });
+    await s.until("the other site", () => s.tab?.title === "localhost" && !s.tab.problem);
+    // Another tab knows nothing of it.
+    s.say({ t: "open", url: first });
+    await s.until("a new tab to refuse it", () => s.tabs.length === 2 && refused(first)());
+    s.panel.close();
+  } finally {
+    await secure.stop(true);
+  }
+}, 60_000);
 
 withChrome("the picture is as sharp and as large as the panel asks", async () => {
   const s = await Screen.open();
