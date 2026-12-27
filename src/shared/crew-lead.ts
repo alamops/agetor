@@ -27,6 +27,17 @@ export const GIT_TOOLS = {
   },
 } as const;
 
+/** Of the project's tasks: how their agents write to the orchestrator while they work. */
+export const REACH_LEAD_TOOL = {
+  name: "message_orchestrator",
+  description:
+    "Write to the orchestrator, the agent that coordinates this project for the user: when the work turns out different from what was asked and "
+    + "somebody has to decide, when you found something that other work has to know, or when you were asked to report on the way. "
+    + "It returns at once, and an answer comes as a message. Not for every step you take, nor for the end of your work: it is told of that by itself.",
+} as const;
+/** How long one such message can be, in characters, and how many one turn can send: two agents could answer each other for ever. */
+export const LEAD_MESSAGE_LIMITS = { chars: 4_000, perRun: 20 } as const;
+
 export const LEAD_TOOLS = {
   listSetup: {
     name: "list_setup",

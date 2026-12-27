@@ -1,7 +1,7 @@
 /**
  * What a project's orchestrator is told without asking
  * (docs/architecture/crew-lead.md#news): a task finished, stopped, is blocked
- * or waits for the user, or the user answered a question.
+ * or waits for the user, its agent wrote to it, or the user answered a question.
  *
  * What there is to tell is read from the state of a task (`newsOf`), and each
  * piece has a key of its own. So a missed event, a restart or a second look
@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Crew, type CrewActionInput, leadRests } from "../../shared/crew.ts";
 import { gitPlaceOf, placeText } from "../../shared/crew-follow.ts";
 import { gitDid, gitWants } from "../../shared/crew-git.ts";
-import { projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
+import { LEAD_TOOLS, projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { GlobalEvent, Task } from "../../shared/types.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
@@ -82,7 +82,7 @@ async function newsOf(task: Task): Promise<CrewNewsInput[]> {
 }
 
 /** An orchestrator is told things once it has a conversation to be told them in. */
-async function listens(lead: Task | null): Promise<boolean> {
+export async function listens(lead: Task | null): Promise<boolean> {
   return lead !== null && ((await runs.latestForTask(lead.id)) !== null || (await isTaskRunLive(lead.id)));
 }
 
@@ -255,6 +255,11 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
         : say(`stays as it is: ${what} failed`, { ...facts, error: clip(error, STEP_CHARS) });
     }
     case "follow": return followNews(news, task, nonce);
+    case "message": {
+      const { step, text } = news.payload;
+      const told = say(`wrote to the orchestrator${step ? `, at its step "${inlineText(step, nonce)}"` : ""}`, { ...(step ? { step } : {}), message: text });
+      return { ...told, details: `${told.details}\nIf it needs an answer, send it with \`${LEAD_TOOLS.messageTask.name}\`. What only the user can decide, ask them first.` };
+    }
     case "start-failed":
       return task.crewStartError ? say("could not be started", { error: clip(news.payload.error, STEP_CHARS) }) : null;
   }

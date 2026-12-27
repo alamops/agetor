@@ -106,7 +106,7 @@ export const PIPELINE_MCP_SETUP_FAILED_STATUS =
   "the pipeline tool couldn't be set up for this launch; delegate with a block instead";
 
 /** The same for a task of a project. */
-export const PROJECT_TOOLS_SETUP_FAILED_STATUS = "the tools for Git and the browser couldn't be set up for this launch";
+export const PROJECT_TOOLS_SETUP_FAILED_STATUS = "the tools for Git, the orchestrator and the browser couldn't be set up for this launch";
 
 /** The core's own loopback address for one step's MCP route. Every client
  *  connects over `127.0.0.1`, whatever the core binds (api-config.ts). */

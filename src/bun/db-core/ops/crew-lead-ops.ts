@@ -6,6 +6,7 @@
 //                   ▲                      │
 //                   └──────settleNews──────┘ (the message never arrived)
 
+import { createHash } from "node:crypto";
 import type { AskQuestion } from "../../interactions.ts";
 import type { CrewAsk, CrewAskAnswer, CrewNewsInput } from "../crews.ts";
 import { defineOp, type OpCtx } from "./define.ts";
@@ -29,6 +30,20 @@ export const crewLeadOps = {
     tx: true,
     run: (ctx, news: CrewNewsInput[], delivered?: boolean): string[] =>
       [...new Set(news.filter((n) => saveNews(ctx, n, delivered)).map((n) => n.crewId))],
+  }),
+
+  /** Save what the agent of a task writes to the orchestrator: the same words once in a run, and at most `max` times. */
+  "crew.saveTaskMessage": defineOp({
+    tx: true,
+    run: (ctx, m: { crewId: string; taskId: string; runId: string; step: string | null; text: string }, max: number): "saved" | "known" | "many" => {
+      const start = `message:${m.runId}:`;
+      const key = `${start}${createHash("sha256").update(m.text).digest("hex").slice(0, 32)}`;
+      const keys = ctx.conn.query<{ key: string }, [string, string]>(`SELECT key FROM crew_events WHERE key >= ? AND key < ?`).all(start, `message:${m.runId};`).map((r) => r.key);
+      if (keys.includes(key)) return "known";
+      if (keys.length >= max) return "many";
+      saveNews(ctx, { crewId: m.crewId, taskId: m.taskId, key, kind: "message", payload: { step: m.step, text: m.text } });
+      return "saved";
+    },
   }),
 
   /** Put events in the message `batch`. Only ones that are in none. */
