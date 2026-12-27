@@ -18,7 +18,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { closeSync, fstatSync, linkSync, readSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { LEAD_MCP_SERVER_NAME } from "../shared/crew-lead.ts";
+import { LEAD_MCP_SERVER_NAME, NOBODY_READS, REACH_LEAD_TOOL } from "../shared/crew-lead.ts";
 import {
   DELEGATION_LIMITS,
   PIPELINE_MCP_SERVER_NAME,
@@ -222,6 +222,7 @@ export async function handlePipelineMcp(body: unknown, ctx: { stepTaskId: string
         : []),
       ...tools,
     ],
+    gone: { [REACH_LEAD_TOOL.name]: NOBODY_READS },
     // The outcome is unknown: helpers may have started before the failure.
     failureText: `the request could not be completed; ${delegates ? "check helper_status" : "look whether it was done"} before asking again`,
   };

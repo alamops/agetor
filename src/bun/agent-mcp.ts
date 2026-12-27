@@ -28,6 +28,8 @@ export interface McpServer {
   /** Told to the agent when it connects, on every start of its session. */
   instructions?: string;
   tools: readonly McpTool[];
+  /** What a tool answers that is not offered now, by its name. An agent that was told of it at the start of its session still has it. */
+  gone?: Readonly<Record<string, string>>;
   /** What a call that failed inside the core answers. What it did is unknown. */
   failureText: string;
 }
@@ -60,6 +62,8 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 async function callTool(id: RpcId, params: unknown, server: McpServer): Promise<RpcReply> {
   if (!isRecord(params)) return rpcError(id, INVALID_PARAMS, "params must be an object");
   const tool = server.tools.find((t) => t.name === params.name);
+  const gone = typeof params.name === "string" && Object.hasOwn(server.gone ?? {}, params.name) ? server.gone![params.name] : undefined;
+  if (!tool && gone) return rpcResult(id, toolText(gone, true));
   if (!tool) return rpcError(id, INVALID_PARAMS, "unknown tool");
   const args = params.arguments ?? {};
   if (!isRecord(args)) return rpcError(id, INVALID_PARAMS, "arguments must be an object");

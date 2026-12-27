@@ -257,8 +257,14 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     case "follow": return followNews(news, task, nonce);
     case "message": {
       const { step, text } = news.payload;
+      const stopped = task.pipelineRun?.startedAt
+        ? task.pipelineRun.status === "cancelled"
+        : !(await isTaskRunLive(task.id)) && (await runs.latestForTask(task.id))?.status === "cancelled";
       const told = say(`wrote to the orchestrator${step ? `, at its step "${inlineText(step, nonce)}"` : ""}`, { ...(step ? { step } : {}), message: text });
-      return { ...told, details: `${told.details}\nIf it needs an answer, send it with \`${LEAD_TOOLS.messageTask.name}\`. What only the user can decide, ask them first.` };
+      const next = stopped
+        ? "It was stopped since then. Don't have it go on by yourself: tell the user what it said."
+        : `If it needs an answer, send it with \`${LEAD_TOOLS.messageTask.name}\`${step ? ` and the \`step\` "${inlineText(step, nonce)}"` : ""}. What only the user can decide, ask them first.`;
+      return { ...told, details: `${told.details}\n${next}` };
     }
     case "start-failed":
       return task.crewStartError ? say("could not be started", { error: clip(news.payload.error, STEP_CHARS) }) : null;

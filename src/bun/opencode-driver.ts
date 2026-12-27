@@ -448,7 +448,7 @@ export const STALE_FORM_ANSWER_STATUS = "OpenCode had already settled this quest
 const ASK_RULE: OpencodePermissionRule = { action: "*", resource: "*", effect: "ask" };
 /** Every server of {@link OpencodeServerTurnArgs.tools} starts with it. */
 export const OWN_TOOLS_PREFIX = `${LEAD_MCP_SERVER_NAME}_`;
-export const OWN_TOOLS_FAILED_STATUS = "OpenCode could not connect to the task's tools (its browser and its project's Git), so this turn goes on without them";
+export const OWN_TOOLS_FAILED_STATUS = "OpenCode could not connect to the task's tools (its browser, its project's Git and orchestrator), so this turn goes on without them";
 /** What each OpenCode server was told of the tasks' tools: another address or list of tools means telling it again. */
 const toldTools = new Map<string, string>();
 const TITLE_MAX_CODE_POINTS = 100;

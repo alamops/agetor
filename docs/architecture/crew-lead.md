@@ -237,7 +237,7 @@ What the lead does with a task that exists. Each tool plans first what the call 
 
 | Tool | Does |
 |---|---|
-| `message_task` | writes to the agent of the task, in its own session: it joins the turn that is going on, or a finished task goes on. In a pipeline that works, the step gets it, named by `step` when several are at work. A finished pipeline is entered again at the named step (`sendBackPipeline`) |
+| `message_task` | writes to the agent of the task, in its own session: it joins the turn that is going on, waits for the next one on a harness that can't take it in the middle, or a finished task goes on. In a pipeline the step at work gets it, named by `step` when there are several, also while another one is blocked or waits at a review. A finished pipeline is entered again at the named step (`sendBackPipeline`) |
 | `stop_task` | ends the task, or takes it out of the line. Never held |
 | `retry_task` | runs a task again that failed, was stopped, was interrupted or could not start, or goes on with a pipeline that is blocked or was stopped (`retryPipelineStep`) |
 | `decide_review` | accepts or returns the work at a human step, only in a pipeline whose reviews the user [handed over](#reviews) |
@@ -248,10 +248,10 @@ What the lead does with a task that exists. Each tool plans first what the call 
 |---|---|
 | `outside` | the lead has read a text nobody trusted. Holds everything here, because a message is a way for its instructions to reach an agent that can change things |
 | `user` | the project is set to `propose`, and the action has an agent go to work |
-| `retries` | it tried this task `maxRetries` times since the user last wrote |
+| `retries` | it tried this task `maxRetries` times since the user last wrote. An answer to a step whose own handoff was `blocked` tries nothing again |
 | `starts`, `quota` | as for a [new task](#what-holds-a-task). Waking a task counts as a start |
 
-- A message that joins a turn, and a decision at a review, begin no work of their own, so only `outside` holds them.
+- A message that joins a turn, and a decision at a review, begin no work of their own, so only `outside` holds them. One that waits for the turn to end does (`joinsTurn`: Codex, Cursor, Copilot, Rovo and OpenCode 1.x): it begins another turn, so it counts as a start and is held like one.
 - **One of a kind for each task:** a newer message takes the place of the one that waits.
 - **A yes does it now** (`POST /crews/:id/actions/:actionId` with `{allow}`, for the app only), whatever limits the lead, and counts for no limit. If it can't be done any more, the card says why and the lead is told. A no is told too. When the hold ends, because the user trusts the text, lifts a limit or sets the project to `run`, the lead's own way is tried again (`release`).
 - **What has no point any more goes away:** a retry of a task that works again, or a decision at a review that is over (`closeOutdated` in `news.ts`).
@@ -263,11 +263,12 @@ What the lead does with a task that exists. Each tool plans first what the call 
 
 The agent of a task can write to the lead while it works, with the tool `message_orchestrator` (`reachLead`). So a plan that does not fit is decided before the work is done, and the user can follow the work: they tell the lead what they want to hear, it writes that into the brief or into a message, and the agent reports then. Nothing watches the progress of a task by itself: an agent writes when it was asked to, or when something has to be decided.
 
-- **Who has it:** a task of the project and each step of its pipeline, on every harness that takes the [tools of a task](#acting-in-git), so not on Gemini. A helper has not: it reports to its step. It is there only while somebody can read it (`hasEar`): the lead is on and was talked to before. The tasks the lead makes are also told of it in their prompt (`REACH_RULES`).
-- **It returns at once.** The message is [news](#news) of the kind `message`, with the name of the step, so it waits while the lead works and survives a restart. The lead answers with `message_task`, which joins the turn of the agent, or is its next turn on a harness that can't take one in the middle.
-- **An agent that can't go on without the answer** ends its turn and says so. A step ends with a handoff that is `blocked`, so nobody reminds it of one, and the pipeline goes on when the lead writes to that step. In a project set to `propose` that answer waits on a card, because it has an agent go to work.
-- **Limits** (`LEAD_MESSAGE_LIMITS`): 4,000 characters, and 20 messages in one run, because two agents could answer each other for ever. The same words are saved once in a run (`crew.saveTaskMessage`).
-- **What a task writes that worked on [text from outside](#text-from-outside)** counts as such text here too, before the lead reads it.
+- **Who has it:** a task of the project and each step of its pipeline, on every harness that takes the [tools of a task](#acting-in-git), so not on Gemini. A helper has not: it reports to its step. It is there only while somebody can read it (`hasEar`): the lead is on and was talked to before. A Claude session that began before that has no such tool until it starts anew. An agent that still knows the tool when the lead is off is told that nobody reads it (`McpServer.gone`). The tasks the lead makes are also told of it in their prompt (`REACH_RULES`).
+- **It returns at once.** The message is [news](#news) of the kind `message`, with the name of the step and how to answer that step, so it waits while the lead works and survives a restart. The lead answers with `message_task`, which joins the turn of the agent, or is its next turn on a harness that can't take one in the middle. A pipeline waits for that next turn before it goes on ([pipelines.md](pipelines.md)).
+- **An agent that can't go on without the answer** ends its turn and says so. A step ends with a handoff that is `blocked`, so nobody reminds it of one, and the pipeline goes on when the lead writes to that step. In a project set to `propose` an answer that has an agent go to work waits on a card. A step whose work goes back to a review can't wait like that: it is told to put the question in its handoff.
+- **Limits** (`LEAD_MESSAGE_LIMITS`): 4,000 characters, and 20 messages in one run. The same words are saved once in a run (`crew.saveTaskMessage`). An answer that begins another run counts as a start, so `maxStarts` ends a talk that goes round. Without that limit, which is how a project begins, nothing does but the user.
+- **A stopped agent is not heard.** When its task was stopped after it wrote, the lead is told so, and not to have it go on by itself.
+- **What a task writes that worked on [text from outside](#text-from-outside)** counts as such text here too, before the lead reads it. What an agent read with its own shell, `gh` for one, is not known to Agetor and doesn't count.
 - While the lead rests after Stop, the message is kept, and the agent is told not to wait.
 
 ### Reviews
@@ -291,7 +292,7 @@ An issue, a comment or a diff can be written by anybody, and one can hold instru
 
 ## Stop all
 
-**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. What works is ended at once. A start that was under way, which can take minutes while it fetches a branch, is waited for behind that, and ended too. What the user ran again meanwhile is left alone. The tasks are in Ready, with their sessions, and go on when they are run again.
+**Stop all**, in the header of the Tasks panel or on the board, and `agetor projects stop <ref>`, ends every task of the project, empties its line and ends the lead's turn (`stopEverything`). Then the lead rests (`pausedAt`): it is sent no news, and `start_task` and the tools that act on a task are refused, except `stop_task`, until the user writes to it or answers a card. What works is ended at once, and the messages that wait for a task go to its tray (`stopTaskAndQueue`), so none of them starts it again. A start that was under way, which can take minutes while it fetches a branch, is waited for behind that, and ended too. What the user ran again meanwhile is left alone. The tasks are in Ready, with their sessions, and go on when they are run again.
 
 ## Questions
 
@@ -307,7 +308,7 @@ The lead is told what happened without asking: a task finished, failed, was stop
 
 - **Read from the state, not from the event.** `newsOf(task)` lists everything there is to tell about a task as it stands, and each piece has a key (`run:<id>`, `review:<task>:<start>:<seq>`, …) that is unique in `crew_events`. A global event only says which task to look at. So looking twice saves nothing twice, and `initCrewNews` finds what a crash or a closed app missed by looking at every task.
 - **When it is sent.** As one message for everything that is owed, about 2 seconds after the last look, and only while the lead is idle. A lead whose turn the user stopped is told nothing until they write again or answer a question of its. After a message could not be sent, the next thing that happens on a card, or a message of the user, tries again (`tellNew`). An archived project's lead is told nothing, and neither is one that rests after [Stop all](#stop-all).
-- **What is over is dropped.** A message from a task never is. Each other event is described from the task as it is when the message is written. A task that runs again, or a block that was cleared, says nothing.
+- **What is over is dropped.** A message from a task is only when the task was deleted or left the project. Each other event is described from the task as it is when the message is written. A task that runs again, or a block that was cleared, says nothing.
 - **Once each.** Events are claimed into a batch before the message is handed over, and the message carries the batch's id (`<project_news id="…">`). `settle` looks the message up in the lead's queue: read, the batch is delivered; never queued, its events are free again. With no turn left that could confirm it, a message that was handed over counts as read.
 - **Not before the first message.** What happened earlier is saved as delivered (`forgetTheOld`): the brief says how to look.
 - **A new session gets them too.** News that comes when the session is full or another harness has taken over starts the new session, with the brief in front. No `@` in it is looked up.

@@ -3094,6 +3094,7 @@ export async function startTask(
   if (accountSwitchTaskIds.has(taskId)) return { error: "switching accounts — try again in a moment" };
   if (startingTaskIds.has(taskId)) return { error: "task is already starting" };
   startingTaskIds.add(taskId);
+  queueStoppedTasks.delete(taskId);
   const refuse = async (
     result: { error: string; code?: string },
   ): Promise<{ error: string; code?: string }> => {
@@ -7881,6 +7882,11 @@ async function drainFollowUpQueues(
     await drainHeldBehindQueue(taskId, true);
     return;
   }
+  if (wasCancelled && queueStoppedTasks.delete(taskId)) {
+    await drainHeldBehindQueue(taskId, true);
+    await stashQueuedFollowUps(taskId, runId, QUEUE_STOPPED_WHY);
+    return;
+  }
   if (wasCancelled && await isPipelineStepTaskId(taskId)) {
     // Dropped steers (fx, antigravity) were handed back in send order before `done` resolved.
     await drainHeldBehindQueue(taskId, true);
@@ -9893,6 +9899,37 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
   return oldSession;
 }
 
+/** Tasks being stopped with all that waits for them ({@link stopTaskAndQueue}), until the stopped run has settled or the task is used again. */
+const queueStoppedTasks = new Set<string>();
+const QUEUE_STOPPED_WHY = "the task was stopped";
+
+/**
+ * {@link cancelLiveRunOfTask}, and nothing that waits for the task starts it again: its queued messages go to the tray, and so
+ * do the steers the stopped turn hands back ({@link drainFollowUpQueues}). Returns whether anything was stopped.
+ */
+export async function stopTaskAndQueue(taskId: string): Promise<boolean> {
+  queueStoppedTasks.add(taskId);
+  await stashQueuedFollowUps(taskId, (await tasks.get(taskId))?.runId ?? null, QUEUE_STOPPED_WHY);
+  const stopped = await cancelLiveRunOfTask(taskId);
+  if (!stopped) queueStoppedTasks.delete(taskId);
+  return stopped;
+}
+
+/** Whether a message sent now joins the turn that is going on. If not, it has the agent begin another one, now or when that turn is over. */
+export async function joinsTurn(taskId: string): Promise<boolean> {
+  const task = await tasks.get(taskId);
+  if (!task) return false;
+  const kind = (await resolveHarness(task.agent))?.kind;
+  const { runId } = task;
+  if (kind === "claude-code") return startingTaskIds.has(taskId) || (!!runId && runIsLive(runId));
+  // As `sendFxTurn`, `sendAntigravityTurn` and `sendOpencodeTurn` decide it: every other kind queues.
+  const handle = runId ? active.get(runId) : undefined;
+  if (!runId || !handle) return false;
+  if (kind === "opencode") return opencodeServerTurnForRun(runId) !== null;
+  const steers = (kind === "fx" && handle.steer !== undefined) || (kind === "antigravity" && handle.steerAcked !== undefined);
+  return steers && (await waitingTurns(taskId)).length === 0;
+}
+
 /**
  * `delivered: false` means the message did not reach the agent: task/run not
  * found, worktree restore failed, unknown agent kind, a refused or failed
@@ -10185,6 +10222,7 @@ async function sendInputWith(
   if (!run) return { delivered: false, reason: "run not found" };
   const task = await tasks.get(run.taskId);
   if (!task) return { delivered: false, reason: "task not found" };
+  queueStoppedTasks.delete(task.id);
   // A message goes to the agent the task is on NOW. The run it names is the last one, and after a switch that run still
   // belongs to the old agent: sent down that agent's path, the turn has the wrong driver hooks and its session id lands in
   // the wrong column, so the next message starts from nothing. Only a turn that is still going keeps its own agent.
