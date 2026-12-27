@@ -455,6 +455,11 @@ export async function waitingTurns(taskId: string): Promise<QueuedInput[]> {
   return (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" && (r.source === "turn" || r.source === "steer"));
 }
 
+/** Whether something the task was sent still has a turn coming: a message that waits for it, or one that was meant to join a turn and may be handed back. */
+export async function hasTurnToCome(taskId: string): Promise<boolean> {
+  return (await queuedInputs.list(taskId)).some((r) => (r.state === "queued" && (r.source === "turn" || r.source === "steer")) || (r.state === "sending" && r.source === "steer"));
+}
+
 /** The task's messages in queue order (delivered ones left out). */
 export function listForTask(taskId: string): Promise<QueuedInput[]> {
   return withTaskQueue(taskId, (q) => q.list());

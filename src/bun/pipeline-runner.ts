@@ -78,6 +78,7 @@ import {
   subscribeGlobal,
 } from "./orchestrator.ts";
 import { cancelPendingForTask, listPendingForTask, notePipelineParent } from "./interactions.ts";
+import { hasTurnToCome } from "./queued-inputs.ts";
 import { prepareTaskWorkdir, recordableCheckout, repoRoot } from "./worktree.ts";
 import { snapshotFromProfile } from "../shared/agent-profile.ts";
 import {
@@ -889,13 +890,20 @@ function scheduleWaitRecheck(taskId: string): void {
     const timer = setTimeout(() => {
       void (async () => {
         if (waitRechecks.get(taskId) !== timer) return;
-        const live = await isAnyRunOfTaskLive(taskId);
+        const live = await isAnyRunOfTaskLive(taskId) || await hasTurnToCome(taskId);
         // The liveness read yielded: a cancel or a newer probe may own the slot now.
         if (waitRechecks.get(taskId) !== timer) return;
         if (live) {
-          if (attempt + 1 < WAIT_RECHECK_DELAYS_MS.length) probe(attempt + 1);
-          else waitRechecks.delete(taskId);
-          return;
+          if (attempt + 1 < WAIT_RECHECK_DELAYS_MS.length) {
+            probe(attempt + 1);
+            return;
+          }
+          if (await isAnyRunOfTaskLive(taskId)) {
+            if (waitRechecks.get(taskId) === timer) waitRechecks.delete(taskId);
+            return;
+          }
+          // Nothing starts what waits for the step, so the settle decides without it.
+          queueWaitedOut.add(taskId);
         }
         resettleFromTimer(waitRechecks, taskId, timer, "a wait");
       })().catch((err: unknown) => {
@@ -907,6 +915,9 @@ function scheduleWaitRecheck(taskId: string): void {
   };
   probe(0);
 }
+
+/** Steps whose waiting message got no turn while {@link scheduleWaitRecheck} probed: their next settle waits for none. */
+const queueWaitedOut = new Set<string>();
 
 /** Delays between {@link scheduleWaitRecheck}'s probes (~7.5 s in total). */
 const WAIT_RECHECK_DELAYS_MS = [25, 100, 400, 1_500, 5_500];
@@ -4078,8 +4089,11 @@ async function settleStepRun(
     // step is still live. A continuation or follow-up that is still writing
     // usually carries the `<handoff>` this settle doesn't have yet; its own
     // settle (or the displaced-run report, if it is no longer `task.runId`)
-    // re-enters here and decides. A Stop never waits.
-    if (status !== "cancelled" && await isAnyRunOfTaskLive(taskId)) {
+    // re-enters here and decides. A message that waits for the step's next
+    // turn is such a follow-up too: the queue starts it a moment after this
+    // settle, and it would work beside the next step. A Stop never waits.
+    const waitedOut = queueWaitedOut.delete(taskId);
+    if (status !== "cancelled" && (await isAnyRunOfTaskLive(taskId) || (!waitedOut && await hasTurnToCome(taskId)))) {
       if (historyEntry && historyEntry.outcome === null) historyEntry.responseKind = null;
       await persist(parentId, run);
       scheduleWaitRecheck(taskId);

@@ -12,7 +12,7 @@ import { type CrewHold, PIPELINE_LIMITS, type PipelineStep, type Task } from "..
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
 import { listPendingForTask } from "../interactions.ts";
-import { announceCrew, cancelLiveRunOfTask, isTaskRunLive, saveStatusLineQuietly, sendInput, startingTasks } from "../orchestrator.ts";
+import { announceCrew, isTaskRunLive, joinsTurn, saveStatusLineQuietly, sendInput, startingTasks, stopTaskAndQueue } from "../orchestrator.ts";
 import { cancelPipelineRun, retryPipelineStep, reviewHumanStep, sendBackPipeline } from "../pipeline-runner.ts";
 import { quotaLow, startByItself } from "./autonomy.ts";
 import { askers, canTryAgain, decidesReviews } from "./describe.ts";
@@ -95,15 +95,22 @@ async function send(taskId: string, text: string): Promise<Outcome> {
   return { ok: true };
 }
 
+/** For an agent at work. On a harness that takes no message in the middle of a turn it begins one more, so it counts as a start. */
+async function toWorking(id: string, text: string, who: string): Promise<Plan> {
+  const run = () => send(id, text);
+  return (await joinsTurn(id))
+    ? { wakes: false, retries: false, done: `${who} got your message and goes on with it.`, run }
+    : { wakes: true, retries: false, done: `${who} gets your message when the turn it is in has ended.`, run };
+}
+
 async function planMessage(task: Task, action: CrewActionInput): Promise<Plan | Refused> {
   const { text, step: asked } = action;
   // A command of the harness, such as one that empties its memory, is not something to say to an agent.
   if (text.startsWith("/")) return refused("a message can't begin with a slash");
   const waits = { wakes: true, retries: false, done: "It works on your message now." };
-  const folds = { wakes: false, retries: false, done: "It got your message and goes on with it." };
   const pipeline = task.pipelineRun;
   if (!pipeline?.startedAt) {
-    if (await isTaskRunLive(task.id)) return { ...folds, run: () => send(task.id, text) };
+    if (await isTaskRunLive(task.id)) return toWorking(task.id, text, "It");
     const last = await runs.latestForTask(task.id);
     if (!last) return refused("it has not worked yet, so there is nobody to write to");
     return { ...waits, retries: last.status !== "succeeded", run: () => send(task.id, text) };
@@ -114,15 +121,20 @@ async function planMessage(task: Task, action: CrewActionInput): Promise<Plan | 
     action.step = to.step.name;
     return { ...waits, done: `Its pipeline goes on from the step "${to.step.name}".`, run: async () => outcome(await sendBackPipeline(task.id, { stepId: to.step.id, message: text, by: "orchestrator" })) };
   }
-  if (pipeline.humanSteps?.length) return refused("it waits at a review: what should change goes into the comment of that decision");
-  const working = pipeline.active.filter((a) => pipeline.status === "running" || pipeline.blocked.some((b) => b.taskId === a.taskId));
+  const live = new Set<string>();
+  // One the user stopped can take a moment to end.
+  if (pipeline.status !== "cancelled") for (const a of pipeline.active) if (await isTaskRunLive(a.taskId)) live.add(a.taskId);
+  if (live.size === 0 && pipeline.humanSteps?.length) return refused("it waits at a review: what should change goes into the comment of that decision");
+  // Beside a step that is blocked, or a review, the others go on.
+  const working = pipeline.active.filter((a) => pipeline.status === "running" || live.has(a.taskId) || pipeline.blocked.some((b) => b.taskId === a.taskId));
   const to = oneStep(allSteps(task).filter((s) => working.some((a) => a.stepId === s.id)), asked, `no step is at work. ${LEAD_TOOLS.retryTask.name} goes on with a pipeline that was stopped or is blocked`);
   if ("error" in to) return to;
   action.step = to.step.name;
-  const child = working.find((a) => a.stepId === to.step.id)!.taskId;
-  if (await isTaskRunLive(child)) return { ...folds, run: () => send(child, text) };
-  if (pipeline.status === "running") return refused("the step is between two turns: try again in a moment");
-  return { ...waits, retries: true, run: () => send(child, text) };
+  const { taskId: child, seq } = working.find((a) => a.stepId === to.step.id)!;
+  if (live.has(child)) return toWorking(child, text, `The step "${to.step.name}"`);
+  if (!pipeline.blocked.some((b) => b.taskId === child)) return refused("the step is between two turns: try again in a moment");
+  // A step that ended because it can't go on asked for this answer: nothing is tried again.
+  return { ...waits, retries: pipeline.history.find((h) => h.taskId === child && h.seq === seq)?.responseKind !== "handoff-blocked", run: () => send(child, text) };
 }
 
 async function planRetry(task: Task): Promise<Plan | Refused> {
@@ -265,7 +277,7 @@ export function stopTask(args: Record<string, unknown>, crew: Crew): Promise<Too
     const waited = task.crewQueuedAt != null && (await leaveQueue(task.id));
     const last = await runs.latestForTask(task.id);
     const works = task.column === "running" || startingTasks().includes(task.id) || (await isTaskRunLive(task.id));
-    const stopped = task.pipelineRun ? !("error" in (await cancelPipelineRun(task.id))) : works && (await cancelLiveRunOfTask(task.id));
+    const stopped = task.pipelineRun ? !("error" in (await cancelPipelineRun(task.id))) : works && (await stopTaskAndQueue(task.id));
     if (!stopped && !waited) return toolText("Nothing was done: it is not at work.", true);
     await alreadyKnown(task.id, task.pipelineRun ? null : last?.id);
     return toolText(stopped ? "It is stopped." : "It is out of the line and does not start.");

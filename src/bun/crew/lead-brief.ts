@@ -107,6 +107,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
         ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")
       + (devices ? "- Tasks can run phone apps in the iOS simulators and Android emulators of this computer, take pictures of them and make videos.\n" : "")
+      + `- The agent of a task can write to you while it works, when something has to be decided or when its brief asks for it. So when the user wants to follow some work, write into the brief when to report. Answer with \`${LEAD_TOOLS.messageTask.name}\`. An agent on Gemini can't do this.\n`
       + "- You are told when a task has finished, is blocked or waits, and what the user answered. Don't wait for it and don't look again and again: end your turn.\n"
       + `- Your tools are ${listOf([...Object.values(LEAD_TOOLS), ...(browses ? [BROWSER_TOOLS.open, BROWSER_TOOLS.look] : [])])}, of the MCP server \`${LEAD_MCP_SERVER_NAME}\`. If they are not in your tool list, search your tools for that name. `
       + `If they are not there either, end your reply with <${TOOL_BLOCK_TAG}></${TOOL_BLOCK_TAG}>, and you are told how to use them without.\n`

@@ -16,6 +16,8 @@ export type CrewNewsEvent =
   | { kind: "action"; payload: { action: CrewActionInput; error: string | null; done?: string } }
   /** A task's pull request was merged or closed, somebody wrote on its issue, or it could not put its pull request right. */
   | { kind: "follow"; payload: { what: "merged" | "closed" | "stuck" | "comment"; url: string; comment?: Extract<HeardEvent, { kind: "comment" }>["payload"]; wrong?: string[] } }
+  /** What the agent of a task wrote to it, or of the step with this name. */
+  | { kind: "message"; payload: { step: string | null; text: string } }
   | { kind: "no-tools"; payload: Record<string, never> }
   /** What its tools answered to the calls in its reply; null when those could not be read. */
   | { kind: "tool-answers"; payload: { answers: { tool: string; text: string; failed: boolean }[] | null } };

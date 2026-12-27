@@ -5,7 +5,7 @@
  * otherwise it waits in Backlog for the user.
  */
 import { type Crew, leadRests } from "../../shared/crew.ts";
-import { crewFileScopes, crewTaskStatus, GIT_TOOLS, isPrepared, LEAD_TOOLS, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
+import { crewFileScopes, crewTaskStatus, GIT_TOOLS, isPrepared, LEAD_TOOLS, REACH_LEAD_TOOL, START_TASK_LIMITS } from "../../shared/crew-lead.ts";
 import { composeSteps, OWN_STEPS_NAME, ownStepsOf, STEPS_ARGS, stepsShape } from "../../shared/crew-steps.ts";
 import type { CrewHold, PipelineGraph, Task, TaskRepositoryInput } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
@@ -30,7 +30,8 @@ export const START_TASK_ARGS = {
       maxLength: START_TASK_LIMITS.brief,
       description:
         "Everything the agent needs: it knows nothing of this chat. Say what to change and why, what you found and where, "
-        + "what is out of scope, and how to tell that it is done. The project's instructions and notes are added to it by themselves.",
+        + "what is out of scope, and how to tell that it is done. If you want to hear from it on the way, say of what: it can write to you. "
+        + "The project's instructions and notes are added to it by themselves.",
     },
     reason: { type: "string", maxLength: START_TASK_LIMITS.reason, description: "For the user, in a sentence: why this is a task of its own, and why this pipeline, Agent or steps." },
     repositories: {
@@ -125,6 +126,11 @@ function gitRules({ push, comment, issues, merge }: Crew["git"]): string {
   ].join(" ");
 }
 
+/** When its agent writes to the orchestrator that made the task. */
+const REACH_RULES =
+  "An orchestrator coordinates this project and prepared this task. "
+  + `If you have the tool \`${REACH_LEAD_TOOL.name}\`, tell it when the work turns out different from what this text says and somebody has to decide, and whenever this text asks you to report on the way.`;
+
 /** What the agent of the task is asked: the brief, then what holds for all work in the project. */
 export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "notes" | "git">, skills: readonly string[]): string {
   const instructions = crew.instructions.trim();
@@ -133,6 +139,7 @@ export function taskPrompt(brief: string, crew: Pick<Crew, "instructions" | "not
     ...(skills.length > 0 ? [`Skills to use for this task (invoke each with its skill tool before starting): ${skills.map((s) => `/${s}`).join(", ")}`] : []),
     ...(instructions ? [`For all work in this project:\n${instructions}`] : []),
     gitRules(crew.git),
+    REACH_RULES,
     ...(crew.notes.length > 0 ? [`Notes on this project:\n${crew.notes.map((n) => `- ${n.text.replaceAll("\n", "\n  ")}`).join("\n")}`] : []),
   ].join("\n\n");
 }

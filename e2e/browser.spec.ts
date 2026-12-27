@@ -324,7 +324,11 @@ test.describe("The browser in the app", () => {
     await message.fill("hello other");
     await message.press("Enter");
     await expect(page.getByText(/fake response to:\s*hello other/)).toBeVisible();
-    await page.locator("[data-task-id]").filter({ hasText: "Fix the checkout" }).first().press("Enter");
+    // The comment has that task work: its card changes the column twice, and loses the focus when it does.
+    await expect(async () => {
+      await page.locator("[data-task-id]").filter({ hasText: "Fix the checkout" }).first().press("Enter");
+      await expect(page.getByTestId("task-panel-header")).toContainText("Fix the checkout", { timeout: 2_000 });
+    }).toPass();
     await expect(page.getByTestId("page-comment-block")).toContainText('On button "Pay $54.00"');
   });
 

@@ -12,7 +12,7 @@ import { agentSteps } from "../../shared/crew-steps.ts";
 import type { PipelineGraph, Task } from "../../shared/types.ts";
 import { agentProfiles, crews, harnessUsage, op, pipelines, tasks } from "../db-async.ts";
 import type { OutsideText, StartVerdict } from "../db-core/ops/crew-run-ops.ts";
-import { announceCrew, cancelLiveRunOfTask } from "../orchestrator.ts";
+import { announceCrew, cancelLiveRunOfTask, stopTaskAndQueue } from "../orchestrator.ts";
 import { cancelPipelineRun } from "../pipeline-runner.ts";
 import { projectTasks } from "./describe.ts";
 import { withStartLock } from "./keyed-lock.ts";
@@ -83,7 +83,7 @@ export async function stopEverything(crewId: string): Promise<number> {
     // The line first, or a task that ends lets the next one in.
     for (const t of open) if (t.crewQueuedAt != null && (await leaveQueue(t.id))) ended.add(t.id);
     await Promise.all(open.map(async (t) => {
-      if (t.pipelineRun ? !("error" in (await cancelPipelineRun(t.id))) : await cancelLiveRunOfTask(t.id)) ended.add(t.id);
+      if (t.pipelineRun ? !("error" in (await cancelPipelineRun(t.id))) : await stopTaskAndQueue(t.id)) ended.add(t.id);
     }));
   };
   // What works now is not kept waiting by a start that is halfway, which can take minutes: it may fetch a branch.

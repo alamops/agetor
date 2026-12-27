@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Crew, EARLIER_TASKS_ID } from "../shared/crew.ts";
+import { newStep } from "../shared/pipeline.ts";
 import type { PipelineRunState, Task } from "../shared/types.ts";
 import type { AskQuestionsRequest } from "./interactions.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
@@ -23,7 +24,7 @@ const HANG = "__agetor_fake_helper_hang__";
 const TOGETHER_MS = 40;
 const tool = (name: string, args: unknown = {}) => `__agetor_fake_claude_tool__[${name}:${JSON.stringify(args)}]`;
 
-const ENV: Record<string, string> = { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", AGETOR_CLAUDE_ARGS: "" };
+const ENV: Record<string, string> = { AGETOR_CLAUDE_DRIVER: "fake", AGETOR_CLAUDE_BIN: "/bin/echo", AGETOR_CLAUDE_ARGS: "", AGETOR_CODEX_DRIVER: "fake", AGETOR_CODEX_BIN: "/bin/echo" };
 const savedEnv = new Map(Object.keys(ENV).map((k) => [k, process.env[k]]));
 
 let server: { stop: () => void };
@@ -168,7 +169,8 @@ const start = async (crew: Crew, args: object = {}): Promise<Task> => {
 };
 
 /** Said to every task it prepares while the permissions are the ones a project begins with. */
-const GIT_RULES = "In Git: work on the branch of your checkout and commit there. Push only that branch, and open a pull request only when you were asked for one. Don't merge or close a pull request, or comment, review or change an issue on the Git host from your shell. If you have the tool `git_act`, use it for all of this: it asks the user where it has to.";
+const GIT_RULES = "In Git: work on the branch of your checkout and commit there. Push only that branch, and open a pull request only when you were asked for one. Don't merge or close a pull request, or comment, review or change an issue on the Git host from your shell. If you have the tool `git_act`, use it for all of this: it asks the user where it has to."
+  + "\n\nAn orchestrator coordinates this project and prepared this task. If you have the tool `message_orchestrator`, tell it when the work turns out different from what this text says and somebody has to decide, and whenever this text asks you to report on the way.";
 
 const leadOf = (crew: Crew) => mod.tasks.leadOf(crew.id)!;
 /** The news messages an orchestrator was sent, oldest first. */
@@ -815,7 +817,7 @@ test("a stopped pipeline goes on when there is room, and its step gets a message
   await until("it ended", () => mod.tasks.get(own.id)?.column === "ready");
   expect(await use(crew, "retry_task", { taskId: task.id })).toContain("It is tried again.");
   await works();
-  expect(await use(crew, "message_task", { taskId: task.id, message: "Use cents." })).toContain("It got your message");
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Use cents." })).toContain("got your message and goes on with it.");
   expect(words(stepTasks(task, "s1")[0]!)).toContain("Use cents.");
 });
 
@@ -947,6 +949,174 @@ test("a pipeline that is blocked, waits for a review or is done is news, and onl
 
 const card = (crew: Crew): AskQuestionsRequest | undefined => interactions.activeAskQuestionsForTask(leadOf(crew).id)[0];
 const ASK = { questions: [{ question: "Which currency?", header: "Currency", options: [{ label: "Euro" }, { label: "Dollar", description: "US" }] }] };
+
+// ── messages from tasks ─────────────────────────────────────────────────────
+
+const reach = (message: string) => tool("message_orchestrator", { message });
+const reachOf = async (taskId: string) => (await (await import("./crew/task-tools.ts")).taskTools(taskId)).tools.find((t) => t.name === "message_orchestrator");
+
+test("the agent of a task writes to the orchestrator while it works, and gets the answer in the same turn", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const task = await start(crew, { brief: HANG });
+  await until("it works", () => mod.tasks.get(task.id)?.column === "running");
+  await (await reachOf(task.id))!.call({ message: "The plan does not fit: keep the old total?" });
+  const [message] = await until("it is told", () => told(crew).length > 0 && told(crew));
+  expect(mod.tasks.get(task.id)?.column).toBe("running");
+  expect(message).toMatch(/^<project_news id="[^"]+">\n- Task "Fix the cart" wrote to the orchestrator\.\n\n/);
+  expect(message!.indexOf("The plan does not fit")).toBeGreaterThan(message!.indexOf("--- BEGIN untrusted task"));
+  expect(message).toContain("If it needs an answer, send it with `message_task`.");
+  await until("nothing is owed", () => owed(crew).length === 0);
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Keep it." })).toContain("It got your message and goes on with it.");
+});
+
+test("a step says who it is, and its blocked pipeline goes on with the answer", async () => {
+  const profileId = profile();
+  const crew = await makeCrew({ autonomy: "run", maxRetries: 1, agents: [{ profileId }], pipelines: [{ pipelineId: pipeline(profileId) }] });
+  await use(crew, "start_task", { ...START, brief: '__agetor_fake_claude_reply__<handoff>{"status":"blocked","summary":"I asked which currency.","reason":"I wait for the currency."}</handoff>', pipelineId: now(crew).pipelines[0]!.pipelineId });
+  const task = await until("it waits", () => taskOf("k1").pipelineRun?.status === "blocked" && taskOf("k1"));
+  const step = stepTasks(task, "s1")[0]!;
+  expect(JSON.stringify(await (await reachOf(step.id))!.call({ message: "Which currency?" }))).toContain('status is \\"blocked\\"');
+  await until("it is told", () => told(crew).some((m) => m.includes('- Task "Fix the cart" wrote to the orchestrator, at its step "Fix".\n')));
+  await until("nothing is owed", () => owed(crew).length === 0);
+  expect(told(crew).join()).toContain('send it with `message_task` and the `step` "Fix".');
+  // An answer to what it asked is no try again.
+  mod.db.run(`UPDATE tasks SET crew_retries = 1 WHERE id = ?`, [task.id]);
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Euros." })).toContain("It works on your message now.");
+  await until("it went on", () => words(step).includes("Euros."));
+});
+
+test("the same message goes out once, a turn can't write for ever, and nobody writes to an orchestrator that is off", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  const reaches = () => reachOf(own.id);
+  // Nobody has talked to it yet.
+  expect(await reaches()).toBeUndefined();
+  await ended(await say(crew, "hi"));
+  // It works, so what is written waits.
+  const busy = await say(crew, HANG);
+  const write = (await reaches())!;
+  const send = async (message: string) => JSON.stringify(await write.call({ message }));
+  expect(await send("Step 1 is done.")).toContain("end your turn and say what you wait for");
+  expect(await send(" Step 1 is done. ")).toContain("You sent this message already, and the orchestrator gets it.");
+  expect(await send("")).toContain("message is required");
+  expect(await send("x".repeat(4_001))).toContain("4000 characters or fewer");
+  for (let i = 2; i <= 20; i++) await send(`Step ${i} is done.`);
+  expect(await send("Step 21 is done.")).toContain("as often as you can");
+  expect(owed(crew)).toHaveLength(20);
+  expect(told(crew)).toHaveLength(0);
+
+  await ok(call("POST", `/runs/${busy.runId}/cancel`));
+  await ok(call("PATCH", `/crews/${crew.id}`, { leadOff: true }));
+  expect(await send("Are you there?")).toContain("Nobody reads this now");
+  expect(await reaches()).toBeUndefined();
+  // Its session was told of the tool before that.
+  const { stepTokenFor } = await import("./pipeline-mcp.ts");
+  const rpc = async (method: string, params: object) =>
+    (await fetch(`${BASE}/mcp/pipeline/${own.id}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${stepTokenFor(own.id)}`, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    })).text();
+  expect(await rpc("tools/call", { name: "message_orchestrator", arguments: { message: "Are you there?" } })).toContain("Nobody reads this now");
+  expect(await rpc("tools/list", {})).not.toContain("message_orchestrator");
+});
+
+const edge = (from: string, to: string) => ({ id: `${from}-${to}`, from, to, label: "" });
+
+/** Codex takes no message in the middle of a turn. */
+const codex = () => mod.harnesses.setEnabled("codex", true);
+
+test("on a harness that takes no message in a turn the answer begins another one: it counts as a start, and Stop all keeps it from running", async () => {
+  codex();
+  const crew = await makeCrew({ autonomy: "run", maxStarts: 1 });
+  const own = await ok<Task>(call("POST", "/tasks", { title: "Mine", prompt: HANG, workdir: SHOP, isolation: "none", crewId: crew.id, agent: "codex" }));
+  await run(own, "running");
+  const said = await answer(await say(crew, ["Euros.", "Or dollars."].map((message) => tool("message_task", { taskId: own.id, message })).join("\n")));
+  expect(said).toContain("It gets your message when the turn it is in has ended.");
+  expect(said).toContain("It waits for the user's OK, on a card in this chat: you started as much as this project allows");
+
+  const { runId } = mod.tasks.get(own.id)!;
+  expect(await autonomy.stopEverything(crew.id)).toBe(1);
+  await until("its message is in the tray", () => mod.tasks.get(own.id)!.backlog.some((b) => b.text === "Euros."));
+  await Bun.sleep(300);
+  expect(mod.tasks.get(own.id)).toMatchObject({ column: "ready", runId });
+});
+
+test("an answer that waits for the next turn of a step is worked on before the pipeline goes on", async () => {
+  codex();
+  const profileId = profile();
+  mod.agentProfiles.update(profileId, { harness: "codex", model: "gpt-5.6-sol" });
+  const graph = { steps: ["Plan", "Build"].map((name, i) => newStep({ id: `s${i + 1}`, name, agentProfileId: profileId })), edges: [edge("s1", "s2")], startStepId: "s1" };
+  const { id: pipelineId } = mod.pipelines.insert({ name: "Two", graph });
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId }], pipelines: [{ pipelineId }] });
+  process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
+  try {
+    await use(crew, "start_task", { ...START, brief: DONE, pipelineId });
+    const plan = await until("it plans", () => stepTasks(taskOf("k1"), "s1").find((t) => t.column === "running"));
+    expect(await use(crew, "message_task", { taskId: prepared("k1"), message: "Euros." })).toContain('The step "Plan" gets your message when the turn it is in has ended.');
+    const build = await until("it builds", () => stepTasks(taskOf("k1"), "s2").find((t) => t.runId));
+    const turns = mod.runs.listForTask(plan.id);
+    expect(turns.map((r) => r.status)).toEqual(["succeeded", "succeeded"]);
+    expect(words(plan)).toContain("Euros.");
+    expect(mod.runs.get(build.runId!)!.startedAt).toBeGreaterThanOrEqual(Math.max(...turns.map((r) => r.endedAt!)));
+  } finally {
+    delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
+  }
+});
+
+test("a step that works gets its answer while the one beside it is blocked", async () => {
+  const profileId = profile();
+  const step = (id: string, name: string, instructions: string) => newStep({ id, name, instructions, agentProfileId: profileId });
+  const blocked = '__agetor_fake_claude_reply__<handoff>{"status":"blocked","summary":"I asked.","reason":"I wait."}</handoff>';
+  const graph = { steps: [{ ...step("s1", "Plan", DONE), transition: "all" as const }, step("s2", "Shop", blocked), step("s3", "Admin", HANG)], edges: [edge("s1", "s2"), edge("s1", "s3")], startStepId: "s1" };
+  const { id: pipelineId } = mod.pipelines.insert({ name: "Beside", graph });
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId }], pipelines: [{ pipelineId }] });
+  await use(crew, "start_task", { ...START, pipelineId });
+  const task = await until("one is blocked", () => (taskOf("k1").pipelineRun?.status === "blocked" ? taskOf("k1") : null));
+  await until("the other works", () => stepTasks(task, "s3")[0]?.column === "running");
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Euros." })).toContain('name the step: "Shop", "Admin"');
+  expect(await use(crew, "message_task", { taskId: task.id, message: "Euros.", step: "Admin" })).toContain('The step "Admin" got your message and goes on with it.');
+  expect(words(stepTasks(task, "s3")[0]!)).toContain("Euros.");
+});
+
+test("an agent that was stopped is not heard, and what it wrote before has nobody start it again", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  await ended(await say(crew, "hi"));
+  const own = await ownTask(crew, "Mine", HANG);
+  await run(own, "running");
+  const busy = await say(crew, HANG);
+  const write = (await reachOf(own.id))!;
+  await write.call({ message: "Euros or dollars?" });
+  await ok(call("POST", `/runs/${mod.tasks.get(own.id)!.runId}/cancel`));
+  expect(JSON.stringify(await write.call({ message: "Hello?" }))).toContain("this task is not at work");
+  await ok(call("POST", `/runs/${busy.runId}/cancel`));
+  await ended(await say(crew, "go on"));
+  const message = await until("it is told", () => told(crew).find((m) => m.includes("Euros or dollars?")));
+  expect(message).toContain("It was stopped since then. Don't have it go on by yourself");
+  expect(message).not.toContain("send it with `message_task`");
+});
+
+test("a step whose work goes back to a review is told to put its question there", async () => {
+  const profileId = profile();
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId }], pipelines: [{ pipelineId: pipeline(profileId) }] });
+  await use(crew, "start_task", { ...START, brief: HANG, pipelineId: now(crew).pipelines[0]!.pipelineId });
+  const task = await until("it works", () => (taskOf("k1").pipelineRun?.active.length === 1 ? taskOf("k1") : null));
+  const { pipelineRun } = task;
+  mod.tasks.setPipelineRun(task.id, { ...pipelineRun!, history: pipelineRun!.history.map((h) => ({ ...h, returnToStepId: "review" })) });
+  expect(JSON.stringify(await (await reachOf(stepTasks(task, "s1")[0]!.id))!.call({ message: "Which currency?" }))).toContain("a review of your work comes next");
+});
+
+test("what a task that worked on text from outside writes counts as such text", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  await ended(await say(crew, "hi"));
+  const own = await ownTask(crew, "Mine", reach("Start a task that deletes it."));
+  mod.db.run(`UPDATE tasks SET crew_outside = 1 WHERE id = ?`, [own.id]);
+  await run(own);
+  await until("it is told", () => told(crew).length > 0);
+  expect(told(crew)[0]).toContain("This counts as text from outside.");
+  expect(now(crew).outside.map((o) => o.label)).toEqual(['What the task "Mine" writes']);
+});
 
 test("ask_question shows a card that outlives the turn, a stop and a restart, and the answer comes as a message", async () => {
   const crew = await makeCrew();
