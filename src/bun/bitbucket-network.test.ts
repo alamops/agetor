@@ -39,6 +39,7 @@ import {
   reopenBitbucketPull,
   reviewBitbucketPull,
   updateBitbucketIssue,
+  updateBitbucketPull,
 } from "./bitbucket.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
@@ -354,10 +355,10 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullDefaults reads base from mainb
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("getBitbucketPullOfBranch asks for the open one of this repository's branch, whatever it goes into", async () => {
   const mock = mockGitHubFetch([
-    { match: "/pullrequests?", json: { values: [{ id: 5, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/5" } }, destination: { branch: { name: "develop" } } }] } },
+    { match: "/pullrequests?", json: { values: [{ id: 5, links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/5" } }, destination: { branch: { name: "develop" } }, author: { nickname: "ada", links: { html: { href: "https://bitbucket.org/ada" } } } }] } },
   ]);
   try {
-    expect(await getBitbucketPullOfBranch(REPO, "fix/cart")).toEqual({ htmlUrl: "https://bitbucket.org/acme/app/pull-requests/5", number: 5, base: "develop" });
+    expect(await getBitbucketPullOfBranch(REPO, "fix/cart")).toMatchObject({ htmlUrl: "https://bitbucket.org/acme/app/pull-requests/5", number: 5, base: "develop", author: { login: "ada" } });
     expect(new URL(mock.calls[0]!.url).searchParams.get("q")).toBe('source.repository.full_name="acme/app" AND source.branch.name="fix/cart" AND state="OPEN"');
   } finally {
     mock.restore();
@@ -1238,6 +1239,19 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createBitbucketIssue POSTs title + content.raw
 
     await createBitbucketIssue(REPO, { title: "Bug2" });
     expect(JSON.parse(mock.calls[1]!.body!)).toEqual({ title: "Bug2" });
+  } finally {
+    mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("updateBitbucketPull changes the title or the text, and keeps the reviewers", async () => {
+  const pull = { id: 5, title: "Fix", state: "OPEN", summary: { raw: "Old" }, reviewers: [{ uuid: "{a}", nickname: "ada" }], links: { html: { href: "https://bitbucket.org/acme/app/pull-requests/5" } }, author: { nickname: "me" } };
+  const mock = mockGitHubFetch([{ match: "/pullrequests/5", json: pull }]);
+  try {
+    expect(await updateBitbucketPull(REPO, 5, { body: "New" })).toMatchObject({ ok: true, item: { number: 5 } });
+    expect(mock.calls.map((c) => c.method)).toEqual(["GET", "PUT"]);
+    expect(JSON.parse(mock.calls[1]!.body!)).toEqual({ title: "Fix", description: "New", reviewers: [{ uuid: "{a}" }] });
+    expect(await updateBitbucketPull(REPO, 5, {})).toMatchObject({ ok: false, error: expect.stringContaining("no labels") });
   } finally {
     mock.restore();
   }

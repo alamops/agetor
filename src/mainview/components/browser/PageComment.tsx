@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { modifiersOf, wheelBy } from "@/lib/browser-input";
 import { isImeKey } from "@/lib/ime-key";
-import type { MessageTarget } from "@/lib/message-target";
+import { type MessageTarget, NOT_ADDED } from "@/lib/message-target";
 import { areaBetween, savePicture, stepOf } from "@/lib/page-comment";
 import { placeReplyBox, REPLY_BOX_GAP } from "@/lib/quote-selection";
 import { pageCommentDefault, type ReplyAction } from "@/lib/reply-default";
@@ -157,11 +157,11 @@ export function PageComment({ handle, target, size, fit, still, send, onLeave }:
       const reply = { id: crypto.randomUUID(), quote: picked.spot.what, text: text.trim(), page: { ...picked.spot, picture: await savePicture(picked, await taken.current?.catch(() => null)) } };
       if (action === "send" && target.canSendNow) {
         if (await target.send(reply)) onLeave();
-        else toast.error("The comment was not sent. The conversation says why.");
+        else toast.error("The comment was not sent. The conversation says why.", { description: reply.text });
       } else {
-        target.add(reply);
         // For the next one.
-        again();
+        if (target.add(reply)) again();
+        else toast.error(NOT_ADDED, { description: reply.text });
       }
     } catch (e) {
       toast.error("Couldn't send the comment", { description: e instanceof Error ? e.message : String(e) });

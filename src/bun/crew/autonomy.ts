@@ -78,7 +78,8 @@ export async function stopEverything(crewId: string): Promise<number> {
   if (lead) await cancelLiveRunOfTask(lead.id);
   const ended = new Set<string>();
   const sweep = async (): Promise<void> => {
-    const open = (await projectTasks(crewId)).filter((t) => t.archivedAt == null);
+    // One it ended before and that works again was started by the user meanwhile.
+    const open = (await projectTasks(crewId)).filter((t) => t.archivedAt == null && !ended.has(t.id));
     // The line first, or a task that ends lets the next one in.
     for (const t of open) if (t.crewQueuedAt != null && (await leaveQueue(t.id))) ended.add(t.id);
     await Promise.all(open.map(async (t) => {

@@ -1069,14 +1069,20 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setPullPrefillTaskId(null);
   }, []);
 
+  // Where the dialog opens, decided once per open: `initialProjectPath` can follow whichever task is newest, and the
+  // project under a draft must not change because a task was made meanwhile. A prefill moves it by itself, below.
+  const placedRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
-    setProjectPath((cur) => {
-      if (initialProjectPath) return initialProjectPath;
-      if (cur) return cur;
-      return projects[0]?.path ?? "";
-    });
-  }, [open, initialProjectPath, projects]);
+    if (!open) {
+      placedRef.current = false;
+      return;
+    }
+    if (placedRef.current) return;
+    const start = initialProjectPath || projectPath || projects[0]?.path;
+    if (!start) return;
+    placedRef.current = true;
+    setProjectPath(start);
+  }, [open, initialProjectPath, projects, projectPath]);
 
   // Prefill consumption, part 1 of 2: point project + kind at the prefill's
   // task. Deliberately doesn't open the composer yet — the composer-reset

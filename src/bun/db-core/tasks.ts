@@ -2,12 +2,14 @@ import type { Database } from "bun:sqlite";
 import { type AgentProfileSnapshot, type ImportedClaudeSession, type ImportedOpencodeSession, type PipelineRunState, type SentFileEntry, type Task, type TaskFxRecovery, type TaskType, parseTaskHarnessState, type TaskHarnessState, type TaskListArchived, type TaskPr, type TaskRepository } from "../../shared/types.ts";
 import { mergeSentFiles as mergeSentFilesShared } from "../../shared/sent-files.ts";
 import { parseTaskFxRecovery } from "../../shared/fx-recovery.ts";
+import { EARLIER_TASKS_ID } from "../../shared/crew.ts";
+import { openEarlierTasks } from "./earlier-tasks.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 import { appendTaskPr, firstPrUrl, legacyTaskPrs, parseTaskPrs } from "../../shared/task-prs.ts";
 import { createHash } from "node:crypto";
 import { foldPipelineStepCounts } from "./task-decoration.ts";
 import { ImportedClaudeSessionTaken, ImportedOpencodeSessionTaken, isUniqueConstraintError } from "./errors.ts";
-import { OPENABLE_STATUSES_SQL, type TaskCounts, type TaskRow, derivedRepositories, parseAgentProfileSnapshot, parseBacklog, parseDraft, parseImportedClaude, parseImportedOpencode, parsePipelineRunState, parsePlans, parseRefs, parseSentFiles, parseTaskRepositories, parseTodoProgress, readOpencodeServer, serializeRepositories, speedFields } from "./task-parsers.ts";
+import { OPENABLE_STATUSES_SQL, OUTSIDE, type TaskCounts, type TaskRow, derivedRepositories, parseAgentProfileSnapshot, parseBacklog, parseDraft, parseImportedClaude, parseImportedOpencode, parsePipelineRunState, parsePlans, parseRefs, parseSentFiles, parseTaskRepositories, parseTodoProgress, readOpencodeServer, serializeRepositories, speedFields } from "./task-parsers.ts";
 
 
 // db-core never imports the main-thread registries (`interactions.ts`,
@@ -104,7 +106,7 @@ export const toTaskRow = (r: TaskRow, counts: TaskCounts | undefined, decor: Tas
   crewLeadOf: r.crew_lead_of ?? null,
   crewReason: r.crew_reason ?? null,
   crewHeld: (r.crew_held ?? null) as Task["crewHeld"],
-  crewOutside: r.crew_outside == null ? null : r.crew_outside === 1,
+  crewOutside: r.crew_outside == null ? null : r.crew_outside > 0,
   harnessState: parseTaskHarnessState(r.harness_state),
   checkoutBranch: r.checkout_branch ?? null,
   // Multi-repository rows keep their stored set — one entry included, once
@@ -300,7 +302,10 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
     /** `createdByCli` (migration 104): the CLI token asked for this task. Written here only; never part of `Task`.
      *  `typedPrompt`: the prompt text the person typed; the row's `prompt_typed` is set in this same INSERT when it is
      *  exactly `t.prompt`, so there is no moment when the task exists without its flag. */
-    insert(t: Task, opts: { createdByCli?: boolean; typedPrompt?: string; crewStartKey?: string } = {}): Task {
+    insert(t: Task, opts: { createdByCli?: boolean; typedPrompt?: string; crewStartKey?: string; outsideOfLead?: boolean } = {}): Task {
+      // Its project was deleted while the task was being made: it goes where that project's tasks went.
+      const orphaned = t.crewId != null && !conn.query(`SELECT 1 FROM crews WHERE id = ?`).get(t.crewId);
+      if (orphaned) openEarlierTasks(conn, t.repositories?.length ? t.repositories.map((r) => r.path) : [t.workdir]);
       conn.run(
         `INSERT INTO tasks
          (id, title, prompt, "column", agent, workdir, isolation, task_type,
@@ -312,7 +317,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
           run_id, created_at, updated_at, archived_at, created_by_cli, prompt_typed, crew_id, crew_lead_of, crew_reason, crew_start_key, crew_held, crew_outside)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT id FROM crews WHERE id = ?), ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -351,12 +356,12 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           opts.createdByCli === true ? 1 : 0,
           opts.typedPrompt !== undefined && opts.typedPrompt === t.prompt ? promptTypedMark(t.prompt, JSON.stringify(t.references ?? [])) : 0,
           // Read again here: the project may have been deleted since the caller looked.
-          t.crewId ?? null,
+          orphaned ? EARLIER_TASKS_ID : (t.crewId ?? null),
           t.crewLeadOf ?? null,
           t.crewReason ?? null,
           opts.crewStartKey ?? null,
           t.crewHeld ?? null,
-          t.crewOutside == null ? null : t.crewOutside ? 1 : 0,
+          t.crewOutside == null ? null : !t.crewOutside ? 0 : opts.outsideOfLead ? OUTSIDE.lead : OUTSIDE.itself,
         ],
       );
       // Round-trip via `get` so the returned shape carries the computed

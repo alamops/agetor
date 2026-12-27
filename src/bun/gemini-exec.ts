@@ -55,8 +55,10 @@ export function createGeminiParser(): OneshotParser {
   const seq = { n: 0 };
   let terminalCode: number | null = null;
   let said = "";
+  let texts = 0;
   const flush = (emit: OneshotEmit): void => {
-    if (said) emit("assistant", said);
+    // A key of its own: a turn that began in Agetor 1.x has the rows of the other events under the ids they get here.
+    if (said) emit("assistant", said, `text-${texts++}`);
     said = "";
   };
   return {

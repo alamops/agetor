@@ -25,6 +25,7 @@ import {
 } from "./db-async.ts";
 import { appendAndEmit, appendAndEmitBatched } from "./run-emit-queue.ts";
 import type { ColumnMoveGuard, TaskSnapshot } from "./db-core/ops/orchestrator-ops.ts";
+import type { OutsideReason } from "./db-core/task-parsers.ts";
 import { markStalled, clearStalled } from "./stall-registry.ts";
 // File READERS (JSONL paths, tailers, watchers) resolve the account's config
 // dir through `claudeConfigDirFor`; only the spawn pins the override (CR1).
@@ -2366,13 +2367,15 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
   const has = await taskServerOf(task, kind);
   if (!task || !has) return undefined;
   const { server, delegates } = has;
+  // An ordinary task can do without: that is said once in a session, and not with every message.
+  const say = (text: string) => (delegates || !args.opts?.resumeSessionId) && args.onChunk("status", text);
   if (!delegates && kind === "claude-code" && claudeArgsSetMcp()) return undefined;
   const onRun = kind === "opencode" && opencodeTransportOfTurn(args.opts?.cliVersion) === "run";
   // Its settings file is written for OpenCode 1.x, and a launch can name one.
   if (onRun && (opencodeMajor(args.opts?.cliVersion) === 2 || (args.harness.env?.OPENCODE_CONFIG ?? process.env.OPENCODE_CONFIG))) return undefined;
   const blocker = await agentMcpBlocker(args, server);
   if (blocker) {
-    args.onChunk("status", delegates ? `${blocker}; delegate with a block instead` : blocker);
+    say(delegates ? `${blocker}; delegate with a block instead` : blocker);
     return undefined;
   }
   try {
@@ -2381,7 +2384,7 @@ async function pipelineMcpFor(args: SpawnAgentArgs): Promise<AgentRunOptions["pi
     return { ...mcp, server, ...pieces };
   } catch (err) {
     console.warn(`[agetor] could not register the tools for task ${task.id}:`, err);
-    args.onChunk("status", delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);
+    say(delegates ? PIPELINE_MCP_SETUP_FAILED_STATUS : PROJECT_TOOLS_SETUP_FAILED_STATUS);
     return undefined;
   }
 }
@@ -13883,9 +13886,9 @@ export interface CreateTaskInternal {
   /** The project this task is the orchestrator of (`crew/lead.ts`). Not reachable from a route. */
   leadOf?: string;
   /** Made by the orchestrator of its project (`crew/start.ts`): the name it gave this piece of work, and why it chose what
-   *  the task runs on. `outside`: it had read text from outside that the user has not trusted; `outsideTask`: what the
-   *  task writes counts as such. Not reachable from a route. */
-  fromLead?: { key: string; reason: string; outside: boolean; outsideTask: boolean };
+   *  the task runs on. `outside`: it had read text from outside that the user has not trusted; `outsideTask`: why
+   *  what the task writes counts as such; null: it doesn't. Not reachable from a route. */
+  fromLead?: { key: string; reason: string; outside: boolean; outsideTask: OutsideReason | null };
 }
 
 /**
@@ -14506,7 +14509,7 @@ export async function createTask(
     crewLeadOf: internal.leadOf ?? null,
     crewReason: internal.fromLead?.reason ?? null,
     crewHeld: internal.fromLead?.outside ? "outside" : null,
-    crewOutside: internal.fromLead?.outsideTask ?? null,
+    crewOutside: internal.fromLead ? internal.fromLead.outsideTask !== null : null,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.
@@ -14535,7 +14538,7 @@ export async function createTask(
     archivedAt: null,
   }, {
     createdByCli: internal.createdByCli === true,
-    ...(internal.fromLead ? { crewStartKey: internal.fromLead.key } : {}),
+    ...(internal.fromLead ? { crewStartKey: internal.fromLead.key, outsideOfLead: internal.fromLead.outsideTask === "lead" } : {}),
     ...(internal.typedPrompt !== undefined && !validatedIssueUrl ? { typedPrompt: internal.typedPrompt } : {}),
   });
 

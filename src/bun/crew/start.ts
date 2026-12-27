@@ -230,7 +230,7 @@ export function startTaskTool(args: Record<string, unknown>, crew: Crew, lead: T
           reason: texts.reason,
           outside: crew.outside.length > 0,
           // An issue it names and never read is one the task will read.
-          outsideTask: crew.outside.length > 0 || (issue !== "" && !(await op("crew.trusted", [crew.id, issue]))),
+          outsideTask: issue !== "" && !crew.outside.some((o) => o.url === issue) && !(await op("crew.trusted", [crew.id, issue])) ? "itself" : crew.outside.length > 0 ? "lead" : null,
         },
       },
     );

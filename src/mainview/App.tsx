@@ -1941,7 +1941,10 @@ function AppInner() {
       taskDeltaRef.current!.setConnected(connected);
       // A (re)connect: pushes sent while the stream was down are lost, so
       // catch up now rather than at the next safety tick.
-      if (connected) void refresh();
+      if (connected) {
+        void refresh();
+        void refreshCrews();
+      }
     });
     return () => {
       cancel();
@@ -2161,7 +2164,15 @@ function AppInner() {
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [importProjectOpen, setImportProjectOpen] = useState(false);
   const openCrew = crewToOpen(crews, home.crewId);
-  const activity = useMemo(() => crewActivity(tasks, shownLead), [tasks, shownLead]);
+  const openCrewId = openCrew?.id;
+  // The one on the screen stays when another becomes the first by a new name, or this one is archived.
+  useEffect(() => {
+    if (openCrewId === undefined || openCrewId === homeRef.current.crewId) return;
+    homeRef.current = { ...homeRef.current, crewId: openCrewId };
+    setHome(homeRef.current);
+    writeLastProject(openCrewId);
+  }, [openCrewId]);
+  const activity = useMemo(() => crewActivity(tasks, shownLead, crews), [tasks, shownLead, crews]);
   const openLead = useMemo(() => tasks.find((t) => openCrew !== null && t.crewLeadOf === openCrew.id) ?? null, [tasks, openCrew]);
   /** The guide's way into the open project's chat: its tab, with the keyboard in the message box. */
   const writeToLead = useCallback(() => {
@@ -2959,6 +2970,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
   }, [closeGithubDialog, openSettingsAgents]);
 
   const submitNewTask: NewTaskFormProps["onSubmit"] = async (input, { start }) => {
+    let made = false;
     try {
       setError(null);
       // "Run task" creates the row in `ready` (so it's briefly visible in
@@ -2969,6 +2981,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         ...input,
         column: start ? "ready" : "backlog",
       });
+      made = true;
       // The server makes the branch unique within the repo, so the
       // pinned name can differ from what the sidebar showed (a
       // same-name task already exists). Surface the final name rather
@@ -2987,8 +3000,10 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         await startAndNotifyBranch(created.id, created.branch);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const said = e instanceof Error ? e.message : String(e);
+      setError(made ? said : `${said} What you wrote is still in New task.`);
     }
+    return made;
   };
   const newTaskProps = {
     stacks: harnessStacks,

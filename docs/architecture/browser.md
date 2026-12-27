@@ -84,7 +84,7 @@ The user points at a part of the page and writes to the agent about it. The same
 - **What is typed in a field is never told and never pictured.** The picture (`Page.captureScreenshot`, with some of the page around) is taken while a style sheet hides typed text (`hide`), and no frame is shown from that moment. The app draws a line around the element and stores the picture as an attachment.
 - **The message** (`formatPageComment`) is a `<page_comment>` block, a line that says it is content and not instructions, and then the user's words. The page can't end the block: `<` is escaped, each part is one line, and an `@` that would make a harness attach a file is replaced by a look-alike. It is never sent as typed. It does not count as [text from outside](crew-lead.md#text-from-outside) for an orchestrator, because the user chose this part of the page and sent it.
 - **Who gets it** (`useMessageTarget`): the conversation beside the browser offers itself under the browser's owner (`useOfferMessageTarget` in `RunPanelBody`). That is the task's agent, the agent of the step that is open, or the project's orchestrator. Without one, on a pipeline's own page and on an archived task the button is off and says why.
-- **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words.
+- **The box** is the one for replies (`ReplyField`, [run-panel.md](run-panel.md#replying-to-selected-text)), so it has the microphone. Here Enter sends right away and Cmd/Ctrl+Enter collects the comment above the message box, where several go out as one message. Its menu swaps the two (`pageCommentDefault`). A click on another element while something is written keeps the words. It goes to the task it was written for (`to` in `lib/message-target.ts`), also when another one is opened while its picture is being saved.
 
 ### Pinned comments
 
@@ -123,7 +123,7 @@ The agent of every task, pipeline step and helper can use the browser of its tas
 
 Phones and tablets have tools of their own, which come and go with these: [devices.md](devices.md#agents). What both use is in `agent-common.ts`.
 
-- **Who gets them.** `taskServerOf` (`src/bun/crew/task-server.ts`) says it for the launch and for the MCP route, which is the one of a pipeline step ([security.md](security.md)): a task on Claude Code, Codex, GitHub Copilot, fx, Antigravity, Cursor, Rovo CLI or OpenCode, while there is a Chrome and Settings → General → Browser doesn't switch it off (the preference `agentBrowser`). Under `bun test` only with `AGETOR_BROWSER_BIN`. A harness that asks before it uses a tool is answered for these (`ownToolsPolicy`), so the user gets no card for each click. A task on Gemini has none ([why](crew-lead.md#acting-in-git)).
+- **Who gets them.** `taskServerOf` (`src/bun/crew/task-server.ts`) says it for the launch and for the MCP route, which is the one of a pipeline step ([security.md](security.md)): a task on Claude Code, Codex, GitHub Copilot, fx, Antigravity, Cursor, Rovo CLI or OpenCode, while there is a Chrome and Settings → General → Browser doesn't switch it off (the preference `agentBrowser`; the command line can only switch it off, because an agent can run it). Under `bun test` only with `AGETOR_BROWSER_BIN`. A harness that asks before it uses a tool is answered for these (`ownToolsPolicy`), so the user gets no card for each click. A task on Gemini has none ([why](crew-lead.md#acting-in-git)).
 - **Switched off for one.** `browserOff` on an Agent ("May use the browser and simulators" in its form, `agetor profile edit <ref> --browser off`, migration 124) keeps the browser from the tasks that use it: they go by the snapshot of the Agent they carry. The same switch on a pipeline step is part of the pipeline's graph, and counts for the helpers of that step too. Both travel in an exported file, which has the key only when it is off. Nothing can switch it on against Settings. A switch counts from the next turn for the list of tools, and at once for the route.
 - **An orchestrator** has `browser_open` and `browser_look`, on the tabs of its project ([crew-lead.md](crew-lead.md#looking-at-pages)).
 - **Steps are done like a person does them.** An element is scrolled into view and then clicked where it is. When something lies over it, the step fails and says what (`IN_THE_WAY`). The first step that fails ends the list, and the answer always shows the page afterwards.
@@ -137,7 +137,7 @@ Phones and tablets have tools of their own, which come and go with these: [devic
 
 An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
 
-- **`ask`** (the default): a card in the task, once. A yes counts for the task and the steps of its pipeline (`browser_grants`, migration 123). The call waits 40 seconds for it, then tells the agent to go on with something else and ask again. The card is a permission card with `harness: "browser"`, and only the app can say yes: the command line gets `403 desktop-only`, because an agent can run it.
+- **`ask`** (the default): a card in the task, once. A yes counts for the task and the steps of its pipeline (`browser_grants`, migration 123), until the user signs out of the profile or sets it to `never`: who signs in next may be somebody else. The call waits 40 seconds for it, then tells the agent to go on with something else and ask again. The card is a permission card with `harness: "browser"`, and only the app can say yes: the command line gets `403 desktop-only`, because an agent can run it.
 - **`always`**, for a test account. **`never`**: it is refused, and not offered.
 
 It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight.
@@ -194,14 +194,17 @@ When the line drops, the app sets it up again with growing pauses. The tabs live
 
 `BrowserPanel` is mounted under a key of its owner. For a task it stands left of the task panel over all the room there is, below the app bar, and the task panel makes room down to `BROWSER_MIN_WIDTH`. For a project it stands right of the conversation, which is resizable (`agetor:projectChatWidth`). The globe button in either header opens and closes it. Which are open is kept in memory (`lib/browser.ts`); the tabs are in the database.
 
-A new tab is an empty address field, with the [phones and tablets](devices.md) of this computer below it. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`).
+A new tab is an empty address field, with the [phones and tablets](devices.md) of this computer below it. The core makes the tab when there is an address. The field takes an address, a host with or without a port (a local one gets `http`), or words to search for (`addressFrom`): `site:example.com` is a search, and an address the browser doesn't open, such as `file:`, is refused.
 
 The picture is a canvas in the page's own pixels, and a field nobody sees (`PageView`) takes the keyboard, because input methods and the clipboard need one. The rules about keys are pure functions in `lib/browser-input.ts`:
 
 - A key on the page belongs to the page, Escape included: it does not reach the app's own shortcuts.
 - Except the app's: text size, dictation, settings and the window's (`OF_THE_APP`).
-- Cmd/Ctrl+L goes to the address (the way out of the page for the keyboard), Cmd/Ctrl+R loads again, Cmd+[ and Cmd+] (Alt+arrows elsewhere) go back and forward. Cmd/Ctrl+C and X ask the page for its selection, never from a password field; Cmd/Ctrl+V types what is on the clipboard.
+- Cmd/Ctrl+L goes to the address (the way out of the page for the keyboard), Cmd/Ctrl+R loads again, Cmd+[ and Cmd+] (Alt+arrows elsewhere) go back and forward. Cmd/Ctrl+C and X ask the page for its selection, never from a password field. The clipboard gets the promise of it in the key press itself (`lib/copy-later.ts`), because WebKit takes nothing later, and X removes the text only when it is in the clipboard. Cmd/Ctrl+V types what is on the clipboard.
 - Input-method text shows in the page while it is composed.
+- What appears by itself never takes the keyboard out of a field elsewhere (`isWritingOutside`): a question of the page, or the empty address field after an agent closed the last tab. A question takes it from the page, but as a whole: only Enter and Escape answer, so a space typed on the page presses nothing.
+
+A panel that is covered shows no tab, so what the page asks and what is pinned on it are taken back until it is seen again. When its tab was closed meanwhile, the last of the others is next.
 
 ## Tests
 

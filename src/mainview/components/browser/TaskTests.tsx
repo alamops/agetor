@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { useAuthedObjectUrl } from "@/lib/authed-blob";
 import { setBrowserOpen, useBrowserOpen } from "@/lib/browser";
 import { isImeKey } from "@/lib/ime-key";
-import { type MessageTarget, useMessageTarget } from "@/lib/message-target";
+import { type MessageTarget, NOT_ADDED, useMessageTarget } from "@/lib/message-target";
 import { areaBetween, saveMarked } from "@/lib/page-comment";
 import { pageCommentDefault, type ReplyAction } from "@/lib/reply-default";
 import { secondsOf, type TaskTests, testReply } from "@/lib/task-tests";
@@ -273,7 +273,7 @@ function Tell({ result, target, marked, onSent }: { result: WebTestResult; targe
         if (!(await target.send(reply))) return void toast.error("The comment was not sent. The conversation says why.");
         toast.success("Sent to the agent");
       } else {
-        target.add(reply);
+        if (!target.add(reply)) return void toast.error(NOT_ADDED, { description: reply.text });
         toast.success("Added to your message");
       }
       setText("");

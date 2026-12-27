@@ -6,6 +6,11 @@ import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { firstPrUrl, legacyTaskPrs, parseTaskPrs } from "../../shared/task-prs.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../../shared/agent-profile.ts";
 
+/** Why what a task writes counts as text from outside (`tasks.crew_outside`; 0: it doesn't): it read some itself, or what its
+ *  orchestrator had read when it made or wrote to the task. */
+export const OUTSIDE = { itself: 1, lead: 2 } as const;
+export type OutsideReason = keyof typeof OUTSIDE;
+
 export type TaskRow = {
   id: string; title: string; prompt: string; column: string; agent: string;
   workdir: string; isolation: string;

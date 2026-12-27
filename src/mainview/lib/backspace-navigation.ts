@@ -13,20 +13,12 @@
  * their own editing.
  */
 
-/** Anything a Backspace edits in place: the browser deletes text there and
- *  never navigates. */
-const TEXT_ENTRY_SELECTOR = 'input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+import { isTextEntry } from "./text-entry";
 
 export interface BackspaceKeyEvent {
   key: string;
   defaultPrevented: boolean;
   target: EventTarget | null;
-}
-
-function isTextEntry(target: EventTarget | null): boolean {
-  const el = target as { closest?: (selector: string) => unknown; isContentEditable?: boolean } | null;
-  if (!el || typeof el.closest !== "function") return false;
-  return el.isContentEditable === true || el.closest(TEXT_ENTRY_SELECTOR) != null;
 }
 
 /** True when this keydown is a Backspace whose only default left would be

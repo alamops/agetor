@@ -9,7 +9,7 @@ import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { SelectProjectsDialog } from "@/components/kanban/SelectProjectsDialog";
 import { SkillsPicker } from "@/components/kanban/SkillsPicker";
 import { useAgentProfiles } from "@/lib/agent-profiles";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { usePipelines } from "@/lib/pipelines";
 import { projectRowLabels } from "@/lib/repo-selection";
 import { abbreviateHome } from "@/lib/utils";
@@ -38,7 +38,8 @@ interface Props {
   homeDir: string;
 }
 
-// Whether a folder is a Git repository, asked once per folder and window.
+// Whether a folder is a Git repository. A yes is asked for once per window; a no can also mean that Git could not answer, so
+// it is asked again with the next form.
 const gitFolders = new Map<string, boolean>();
 
 function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
@@ -47,11 +48,12 @@ function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
   useEffect(() => {
     let gone = false;
     for (const path of key ? key.split("\n") : []) {
-      if (gitFolders.has(path)) continue;
+      if (gitFolders.get(path)) continue;
       void api
         .getProjectRepoRoot(path)
-        .then(() => true, () => false)
+        .then(() => true, (e: unknown) => (e instanceof ApiError && e.status < 500 ? false : null))
         .then((isGit) => {
+          if (isGit === null) return;
           gitFolders.set(path, isGit);
           if (!gone) bump((n) => n + 1);
         });

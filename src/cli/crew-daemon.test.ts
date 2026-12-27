@@ -112,6 +112,15 @@ test("an argument is a path only when it is written like one", () => {
   for (const arg of ["shop", "Web shop", "api/web that does not exist", ".net"]) expect(looksLikePath(arg)).toBe(false);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("a project named like a folder that is here says how it gets that folder", async () => {
+  mkdirSync("src", { recursive: true });
+  await cmdProjects(["add", "src"], flags());
+  expect(lines.join("\n")).toContain(`--folder .${path.sep}src`);
+  lines = [];
+  await cmdProjects(["add", "nothing-here"], flags());
+  expect(lines.join("\n")).toContain("--folder <path>");
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a project is created, shown, changed, archived and deleted from the command line", async () => {
   await cmdAgentProfile(["add", "Reviewer", "--harness", "claude-code", "--model", "opus-5.5", "--purpose", "Reviews changes"], flags());
   await cmdProjects(["add", "Shop", "--folder", `${api}=develop`, "--folder", web, "--skill", "/release", "--profile", "reviewer", "--instructions", "Small steps."], flags());
@@ -175,6 +184,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a new task goes to its project", async () => {
 
   // No folder named, and the command doesn't run in one of them.
   await expect(addTask("--project", "shop")).rejects.toThrow(/several folders/);
+  // As when a script's variable is empty: that is not `--no-project`.
+  await expect(addTask("--project", "", "--workdir", web)).rejects.toThrow(/unknown project/);
   await cmdProjects(["edit", "shop", "--no-folder", web], flags());
   expect((await addTask("--project", "shop")).workdir).toBe(api);
   await expect(addTask("--project", "shop", "--workdir", web)).rejects.toThrow(web);

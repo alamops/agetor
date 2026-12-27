@@ -96,7 +96,7 @@ Layout chrome lives in `localStorage` through `lib/panel-collapse.ts` and `lib/p
 - `agetor:tasksPanelWidth` — the Tasks panel's width (px) — the width the user chose; a narrower window clamps what is shown, never the choice, so a wider window gives it back
 - `agetor:tasksPanelCollapsed` — the whole Tasks panel
 
-**What the form keeps.** The New task form unmounts when it closes and when another page opens, so it leaves everything in a `Draft` in memory, one per project: the texts, the references, the type, the folders with their branches, Isolate, a typed branch name and the harness picks (`restore` of `useTaskLaunch`). Opened again, it is as it was, and it is open again after a visit to Pipelines. A launch closes it and keeps only where the task runs, Isolate and the picks (`afterSubmit`): never a Plan mode, an Agent or a pipeline.
+**What the form keeps.** The New task form unmounts when it closes and when another page opens, so it leaves everything in a `Draft` in memory, one per project: the texts, the references, the type, the folders with their branches, Isolate, a typed branch name and the harness picks (`restore` of `useTaskLaunch`). Opened again, it is as it was, and it is open again after a visit to Pipelines. A launch closes it and keeps only where the task runs, Isolate and the picks (`afterSubmit`): never a Plan mode, an Agent or a pipeline. When the core refuses the task, all of it goes back into the form (`keepRefused`), and the error says so.
 
 The Git dialogs share the `dialog` surface keys.
 

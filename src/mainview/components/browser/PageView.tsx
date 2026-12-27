@@ -42,6 +42,8 @@ interface Props {
   /** With the round corners of a phone. */
   round: boolean;
   send: (message: BrowserClientMessage) => void;
+  /** Called in the key press or the menu click itself. */
+  onCopy: (cut: boolean) => void;
   onSize: (size: PageSize) => void;
   /** Return true for a key that was for something in front of the page. */
   onKeyFirst: (e: KeyboardEvent) => boolean;
@@ -63,13 +65,13 @@ const MAC = isMacPlatform();
 const RESIZE_MS = 80;
 
 /** The picture of a page, and everything the user does on it. */
-export function PageView({ label, cursor, hidden, fit, round, send, onSize, onKeyFirst, onShortcut, handle }: Props) {
+export function PageView({ label, cursor, hidden, fit, round, send, onCopy, onSize, onKeyFirst, onShortcut, handle }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const keys = useRef<HTMLTextAreaElement>(null);
   const scale = fit?.scale ?? 1;
-  const now = useRef({ send, onSize, onKeyFirst, onShortcut, scale });
-  now.current = { send, onSize, onKeyFirst, onShortcut, scale };
+  const now = useRef({ send, onCopy, onSize, onKeyFirst, onShortcut, scale });
+  now.current = { send, onCopy, onSize, onKeyFirst, onShortcut, scale };
 
   useLayoutEffect(() => {
     handle.current = {
@@ -201,7 +203,7 @@ export function PageView({ label, cursor, hidden, fit, round, send, onSize, onKe
       if (shortcut === "app") return;
       if (shortcut === "paste" || e.key === "Dead" || e.key === "Process") return e.stopPropagation();
       taken(e);
-      if (shortcut === "copy" || shortcut === "cut") return now.current.send({ t: "copy", cut: shortcut === "cut" });
+      if (shortcut === "copy" || shortcut === "cut") return now.current.onCopy(shortcut === "cut");
       if (shortcut) return now.current.onShortcut(shortcut);
       down.add(e.code);
       now.current.send(keyMessage(e, true, MAC));
@@ -239,7 +241,7 @@ export function PageView({ label, cursor, hidden, fit, round, send, onSize, onKe
     // From the Edit menu.
     const onCopy = (e: ClipboardEvent) => {
       taken(e);
-      now.current.send({ t: "copy", cut: e.type === "cut" });
+      now.current.onCopy(e.type === "cut");
     };
     el.addEventListener("keydown", onKeyDown);
     el.addEventListener("keyup", onKeyUp);

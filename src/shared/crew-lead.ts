@@ -110,6 +110,10 @@ export const isPrepared = (task: Task): boolean =>
 /** Why such a task waits for the user although the project starts tasks by itself; null when nothing holds it. */
 export const heldFor = (task: Task): CrewHold | null => (isPrepared(task) ? (task.crewHeld ?? null) : null);
 
+/** The same for a caller that must not get around the user: neither another status nor the archive changes that nobody said yes. */
+export const waitsForYes = (task: Task): CrewHold | null =>
+  task.crewReason != null && task.runId === null && !task.pipelineRun?.startedAt ? (task.crewHeld ?? null) : null;
+
 /** The user can start it in the app alone: a command line an agent can run never gives this OK. */
 export const HELD_TEXT: Record<CrewHold, string> = {
   outside: "the orchestrator had read text from outside that you have not trusted",

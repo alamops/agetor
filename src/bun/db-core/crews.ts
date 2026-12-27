@@ -22,7 +22,7 @@ export type CrewNewsEvent =
 
 /** `key` names the event itself: the same one is saved once. */
 export type CrewNewsInput = CrewNewsEvent & { crewId: string; key: string; taskId: string | null };
-export type CrewNews = CrewNewsEvent & { id: number; crewId: string; taskId: string | null; batch: string | null };
+export type CrewNews = CrewNewsEvent & { id: number; crewId: string; taskId: string | null; batch: string | null; createdAt: number };
 
 export interface CrewAsk {
   id: string;
@@ -165,11 +165,11 @@ export function makeCrews(conn: Database) {
     /** What a project's orchestrator has not been told yet, oldest first. */
     owedNews(crewId: string): CrewNews[] {
       return conn
-        .query<{ id: number; crew_id: string; kind: string; task_id: string | null; payload: string; batch: string | null }, [string]>(
-          `SELECT id, crew_id, kind, task_id, payload, batch FROM crew_events WHERE crew_id = ? AND delivered_at IS NULL ORDER BY id`,
+        .query<{ id: number; crew_id: string; kind: string; task_id: string | null; payload: string; batch: string | null; created_at: number }, [string]>(
+          `SELECT id, crew_id, kind, task_id, payload, batch, created_at FROM crew_events WHERE crew_id = ? AND delivered_at IS NULL ORDER BY id`,
         )
         .all(crewId)
-        .map((r) => ({ id: r.id, crewId: r.crew_id, kind: r.kind, taskId: r.task_id, payload: JSON.parse(r.payload), batch: r.batch }) as CrewNews);
+        .map((r) => ({ id: r.id, crewId: r.crew_id, kind: r.kind, taskId: r.task_id, payload: JSON.parse(r.payload), batch: r.batch, createdAt: r.created_at }) as CrewNews);
     },
     /** Whether an event with this key was saved, delivered or not. */
     hasNews(key: string): boolean {

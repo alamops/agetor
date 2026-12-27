@@ -234,7 +234,7 @@ async function isOutside({ label, url, authors, words }: Got["read"], crew: Crew
   const text = JSON.stringify(words);
   if (!task) return noteOutside(crew.id, [{ label, url, taskId: null, authors, text }]);
   if (await op("crew.trustedText", [crew.id, digestOf(text)])) return false;
-  await op("crew.workedOnOutside", [task.id]);
+  await op("crew.workedOnOutside", [task.id, "itself"]);
   return true;
 }
 

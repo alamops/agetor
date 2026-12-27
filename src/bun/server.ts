@@ -366,8 +366,10 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
-import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit } from "../shared/crew.ts";
-import { CREW_MESSAGE_MAX, HELD_TEXT, heldFor } from "../shared/crew-lead.ts";
+import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests } from "../shared/crew.ts";
+import { AGENT_BROWSER_PREF } from "../shared/browser-tools.ts";
+import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
+import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
 import { deleteCrew, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
@@ -377,7 +379,7 @@ import { taskTools } from "./crew/task-tools.ts";
 import { recordTaskPr } from "./task-prs.ts";
 import { stopEverything } from "./crew/autonomy.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
-import { leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
+import { isFull, leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
 import { BUNDLE_MAX_BYTES, findInvisibleChar } from "../shared/bundle.ts";
 import type { BundleImportOptions } from "../shared/bundle-import.ts";
@@ -1500,7 +1502,7 @@ function crewLeadRefusal(req: Request): Response {
 
 /** A task that waits for the user's OK is started in the app: an agent can run the command line. */
 function heldRefusal(req: Request, task: Task | null): Response | null {
-  const held = task && callerOf(req) === "cli" ? heldFor(task) : null;
+  const held = task && callerOf(req) === "cli" ? waitsForYes(task) : null;
   return held && json({ error: `start it in the app: ${HELD_TEXT[held]}`, code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
 }
 
@@ -4934,6 +4936,8 @@ export function startApiServer(
             applyDisclaimPreferenceWrite(native ? "app" : "headless", body.value, (m) => console.log(m));
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
+          // An agent can read the CLI token: it may not give itself the browser back.
+          if (req.params.key === AGENT_BROWSER_PREF && body.value !== "off" && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           if (req.params.key === REMOTE_ACCESS_PREF_KEY) {
             // Remote access ON is a decision only the native confirm box may
             // make (D10, C6): the preference row is agent-writable SQLite and
@@ -6388,7 +6392,7 @@ export function startApiServer(
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
           // Only the app sets a limit: an agent could otherwise lift it for itself.
-          if ((setsCrewLimit(input.value) || handsOverReviews(input.value, null)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(input.value) || handsOverReviews(input.value, null) || opensGit(input.value, { git: DEFAULT_GIT_PERMISSIONS })) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const leadOff = input.value.leadOff ?? (await preferences.get(NEW_PROJECT_LEAD_PREF)) === "off";
           const result = await op("crew.create", [{ ...input.value, leadOff }]);
           if (result.ok) void announceCrew(result.crew.id);
@@ -6413,10 +6417,14 @@ export function startApiServer(
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
           if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
-          if (before && result.ok) await followCrewChange(before, result.crew);
+          if (before && result.ok) {
+            await followCrewChange(before, result.crew);
+            // Its orchestrator going to rest closes what it asked.
+            result.crew = (await crews.get(req.params.id)) ?? result.crew;
+          }
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
-          if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens)) await limitsChanged(req.params.id);
+          if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens || (before !== null && leadRests(before) && !leadRests(result.crew)))) await limitsChanged(req.params.id);
           if (result.ok && (patch.value.follow !== undefined || patch.value.git?.read !== undefined)) void lookNow();
           if (result.ok && patch.value.maxRounds !== undefined) await judgeComments(req.params.id);
           if (result.ok && (patch.value.browserProfile !== undefined || patch.value.devices !== undefined)) await profilesChanged();
@@ -6427,6 +6435,8 @@ export function startApiServer(
           if (req.params.id === EARLIER_TASKS_ID) {
             return json({ error: `"${EARLIER_TASKS_NAME}" can't be deleted, because the tasks without a project are in it. You can archive it.`, code: "busy" }, { status: 409, headers: corsHeaders(req) });
           }
+          // What holds a task goes with its project.
+          if (callerOf(req) === "cli" && (await tasks.list()).some((t) => t.crewId === req.params.id && waitsForYes(t))) return desktopOnlyResponse(req, corsHeaders);
           // Ending the orchestrator's session can take longer than the idle timeout.
           server.timeout(req, 0);
           const removed = await deleteCrew(req.params.id);
@@ -8170,6 +8180,11 @@ export function startApiServer(
           }
           const held = heldRefusal(req, task);
           if (held) return held;
+          // It can't wait in line: a start from there would go on where the pipeline stopped.
+          const crew = task.crewId ? await crews.get(task.crewId) : null;
+          if (crew && (await isFull(crew, task))) {
+            return json({ error: `the project runs as many tasks at once as it may, ${crew.maxParallel}. Restart it when one has finished` }, { status: 409, headers: corsHeaders(req) });
+          }
           server.timeout(req, 0);
           const result = await startPipelineRun(task, { restart: true });
           return "error" in result

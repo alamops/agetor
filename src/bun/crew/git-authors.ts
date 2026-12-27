@@ -61,7 +61,7 @@ export async function outsidersAmong(crew: Pick<Crew, "trustedAuthors">, dir: st
   const trusted = async (user: GitHubUser): Promise<boolean> =>
     crew.trustedAuthors.some((a) => a.key === authorOf(user).key)
     || isMe(user)
-    || remember(`write ${dir} ${idOf(user)}`, () => userMayWrite({ dir, user }));
+    || (await remember(`write ${dir} ${idOf(user)}`, () => userMayWrite({ dir, user }), (may) => may !== null)) === true;
   const found = new Map<string, GitAuthor>();
   await Promise.all([...new Map(users.map((u) => [u ? idOf(u) : null, u])).values()].map(async (user) => {
     if (!user) found.set("", NOBODY);

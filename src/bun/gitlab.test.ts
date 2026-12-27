@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { __clearApiHostCacheForTest } from "./git-provider.ts";
-import { __gitlabInternals, createGitLabPull, getGitLabIssueThread, getGitLabPullOfBranch, listGitLabComments } from "./gitlab.ts";
+import { __gitlabInternals, createGitLabPull, getGitLabIssueThread, getGitLabPullChecks, getGitLabPullOfBranch, listGitLabComments } from "./gitlab.ts";
 import { cleanupSshStubs, gitlabIssue, gitlabNote, mockGitLabFetch, sampleRepo, writeSshStub } from "./gitlab-test-util.ts";
 
 const {
@@ -379,7 +379,7 @@ test("mapGitLabStatus maps terminal states to completed + a conclusion", () => {
 });
 
 test("mapGitLabStatus rides an unrecognized status through verbatim rather than coercing to unknown", () => {
-  expect(mapGitLabStatus("manual")).toEqual({ status: "manual", conclusion: null });
+  expect(mapGitLabStatus("waiting_for_resource")).toEqual({ status: "waiting_for_resource", conclusion: null });
 });
 
 test("mapGitLabStatus defaults an empty status string to \"unknown\"", () => {
@@ -777,6 +777,37 @@ test("listGitLabComments (shared by getGitLabIssueThread) excludes system notes 
   }
 });
 
+test("a merge request's comments leave out those on its lines, which come with the review", async () => {
+  const mock = mockGitLabFetch([{ match: "/merge_requests/8/notes", json: [gitlabNote({ id: 11, body: "In general", system: false }), { ...gitlabNote({ id: 12, body: "On a line", system: false }), type: "DiffNote" }] }]);
+  try {
+    const res = await listGitLabComments(sampleRepo(), 8, "pulls");
+    expect(res.ok && res.comments.map((c) => c.id)).toEqual([11]);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("a job that waits for a person and one that may fail are not wrong, and nothing waits behind the first", async () => {
+  const job = (id: number, name: string, status: string, more: object = {}) => ({ id, name, status, ...more });
+  let pipeline = "manual";
+  const mock = mockGitLabFetch([
+    { match: "/statuses", json: [job(1, "unit", "success"), job(2, "lint", "failed", { allow_failure: true }), job(3, "deploy", "manual"), job(4, "after", "created")] },
+    { match: /merge_requests\/8$/, get json() { return { iid: 8, sha: "abc", head_pipeline: { id: 5, status: pipeline, web_url: "" } }; } },
+  ]);
+  const checks = async () => {
+    const res = await getGitLabPullChecks(sampleRepo(), 8);
+    if (!res.ok) throw new Error(res.error);
+    return res.checkRuns.map((c) => [c.name, c.conclusion]);
+  };
+  try {
+    expect(await checks()).toEqual([["unit", "success"], ["lint", "neutral"], ["deploy", "neutral"], ["after", "neutral"]]);
+    pipeline = "running";
+    expect((await checks()).at(-1)).toEqual(["after", null]);
+  } finally {
+    mock.restore();
+  }
+});
+
 test("authHint keeps GitLab's own 401/403 body message (it often names the real fix) but drops the generic 'NNN Status' fallback", () => {
   const { authHint } = __gitlabInternals;
   const REPO = { provider: "gitlab", host: "gitlab.com", remoteHost: "gitlab.com", owner: "acme", name: "widgets" } as const;
@@ -826,12 +857,12 @@ test("createGitLabPull sends target_project_id equal to the numeric id from GET 
 });
 
 test("getGitLabPullOfBranch finds the merge request of the branch, and not one of a fork", async () => {
-  const mr = (iid: number, source: number) => ({ iid, web_url: `https://gitlab.com/me/app/-/merge_requests/${iid}`, target_branch: "main", source_project_id: source, target_project_id: 1 });
+  const mr = (iid: number, source: number) => ({ iid, web_url: `https://gitlab.com/me/app/-/merge_requests/${iid}`, target_branch: "main", source_project_id: source, target_project_id: 1, author: { username: "ada" } });
   let found: unknown = [mr(8, 2), mr(9, 1)];
   const mock = mockGitLabFetch([{ method: "GET", match: /merge_requests\?state=opened&source_branch=fix%2Fcart$/, get json() { return found; } }]);
   try {
     const repo = sampleRepo({ owner: "me", name: "app" });
-    expect(await getGitLabPullOfBranch(repo, "fix/cart")).toEqual({ htmlUrl: "https://gitlab.com/me/app/-/merge_requests/9", number: 9, base: "main" });
+    expect(await getGitLabPullOfBranch(repo, "fix/cart")).toMatchObject({ htmlUrl: "https://gitlab.com/me/app/-/merge_requests/9", number: 9, base: "main", author: { login: "ada" } });
     found = [mr(8, 2)];
     expect(await getGitLabPullOfBranch(repo, "fix/cart")).toBeNull();
   } finally {

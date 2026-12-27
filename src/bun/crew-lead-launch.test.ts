@@ -86,10 +86,15 @@ test("a harness that asks may use the project's tools and read its folders; the 
   expect(judge("other", "Run mcp_project_tools_list_tasks", { toolSummary: "List the tasks" })).toBe("allow");
   expect(judge("other", "mcp.project_tools.list_tasks", {})).toBe("allow");
   expect(judge("other", "list_tasks", {})).toBe("ask");
+  // Another tool, whose arguments the agent wrote, and a command of a harness that doesn't say it is one.
+  expect(judge("other", "run_anything", { server: "project_tools", tool: "list_tasks" })).toBe("ask");
+  expect(judge("other", "another: run", { name: "project_tools list_tasks" })).toBe("ask");
+  expect(judge("", "sh project_tools/list_tasks", {})).toBe("ask");
   expect(judge("other", "another: tool", { note: "project_tools list_tasks" })).toBe("ask");
 
   for (const kind of ["execute", "edit", "delete", "move"]) expect(judge(kind, "x", {}), kind).toBe("refuse");
-  expect(judge("execute", "echo project_tools list_tasks", {})).toBe("ask");
+  expect(judge("execute", "echo project_tools list_tasks", {})).toBe("refuse");
+  expect(judge("execute", "project_tools list_tasks", {})).toBe("ask");
 
   expect(judge("read", "Read", { path: "/work/shop/a.ts" })).toBe("allow");
   expect(judge("search", "Grep", { pattern: "price", path: "." })).toBe("allow");

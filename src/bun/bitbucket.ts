@@ -1010,8 +1010,8 @@ async function findOpenBitbucketPull(
   );
   if (!("status" in res) || !res.ok) return null;
   const json = await res.json().catch(() => null);
-  const first = (json as { values?: { id?: unknown; links?: { html?: { href?: unknown } }; destination?: { branch?: { name?: unknown } } }[] } | null)?.values?.[0];
-  return openPull(first?.links?.html?.href, first?.id, first?.destination?.branch?.name);
+  const first = (json as { values?: { id?: unknown; links?: { html?: { href?: unknown } }; destination?: { branch?: { name?: unknown } }; author?: unknown }[] } | null)?.values?.[0];
+  return openPull(first?.links?.html?.href, first?.id, first?.destination?.branch?.name, normalizeBitbucketUser(first?.author));
 }
 
 /** The open pull request of a branch of this repository, whatever it goes into. */
@@ -2170,6 +2170,38 @@ export interface UpdateBitbucketIssueInput {
   state?: "open" | "closed";
 }
 
+/** Change the title or text of an open pull request. Its reviewers go along, because Bitbucket takes a list that is left out for an empty one. */
+export async function updateBitbucketPull(repo: ProviderRepoInfo, number: number, patch: { title?: string; body?: string }): Promise<BitbucketIssueResponse> {
+  const serverError = await bitbucketServerError(repo);
+  if (serverError) return { ok: false, error: serverError };
+  const creds = await bitbucketCreds(repo.remoteHost);
+  if (!Number.isInteger(number) || number <= 0) return { ok: false, error: "pull request number must be positive" };
+  if (patch.title === undefined && patch.body === undefined) return { ok: false, error: "Bitbucket pull requests have a title and a text to change, and no labels or assignees" };
+  if (patch.title !== undefined && !patch.title.trim()) return { ok: false, error: "pull request title cannot be empty" };
+  if (!creds) return { ok: false, error: "Bitbucket authentication required to update a pull request" };
+  const url = `${repoBasePath(repo)}/pullrequests/${number}`;
+  const ask = async (init?: { method: string; body: string }): Promise<{ ok: true; json: unknown } | BitbucketError> => {
+    const res = await fetchBitbucket(url, creds, "application/json", init);
+    if (!("status" in res)) return res;
+    const json = await res.json().catch(() => null);
+    return res.ok ? { ok: true, json } : { ok: false, error: errorFrom(res, json, repo, true) };
+  };
+  const now = await ask();
+  if (!now.ok) return now;
+  const { title, reviewers } = (now.json ?? {}) as { title?: unknown; reviewers?: unknown };
+  const done = await ask({
+    method: "PUT",
+    body: JSON.stringify({
+      title: patch.title?.trim() ?? title,
+      ...(patch.body === undefined ? {} : { description: patch.body }),
+      ...(Array.isArray(reviewers) ? { reviewers: reviewers.map((r) => ({ uuid: r?.uuid })) } : {}),
+    }),
+  });
+  if (!done.ok) return done;
+  const item = normalizeBitbucketPull(done.json, null);
+  return item ? { ok: true, item, message: "Pull request updated." } : { ok: false, error: "Bitbucket returned an unexpected pull request response" };
+}
+
 /** Portable patch surface matching `updateGitHubIssue`'s (title/body/state) —
  *  labels/assignees/milestone aren't part of this adapter's issue-update
  *  surface (see `createBitbucketIssue`). `state: "closed"` maps to Bitbucket's
@@ -2270,13 +2302,14 @@ export async function isBitbucketRepoPublic(repo: ProviderRepoInfo): Promise<boo
 }
 
 /** Whether the account with this `uuid` can write to the repository: names are not unique here. Bitbucket tells only an
- *  admin of the repository, so for everybody else this is false. */
-export async function canBitbucketUserWrite(repo: ProviderRepoInfo, uuid: string): Promise<boolean> {
+ *  admin of the repository, so for everybody else this is false. Null when it could not be asked just now. */
+export async function canBitbucketUserWrite(repo: ProviderRepoInfo, uuid: string): Promise<boolean | null> {
   const creds = (await bitbucketServerError(repo)) ? null : await bitbucketCreds(repo.remoteHost);
   if (!creds || !/^\{[0-9a-f-]+\}$/i.test(uuid)) return false;
   const path = `/2.0/workspaces/${encodeURIComponent(repo.owner)}/permissions/repositories/${encodeURIComponent(repo.name)}?q=${encodeURIComponent(`user.uuid="${uuid}"`)}`;
   const res = await fetchBitbucket(path, creds, "application/json");
-  if (!("status" in res) || !res.ok) return false;
+  if (!("status" in res) || res.status >= 500 || res.status === 429) return null;
+  if (!res.ok) return false;
   const json = (await res.json().catch(() => null)) as { values?: unknown } | null;
   return Array.isArray(json?.values) && json.values.some((v) => v?.user?.uuid === uuid && (v.permission === "admin" || v.permission === "write"));
 }

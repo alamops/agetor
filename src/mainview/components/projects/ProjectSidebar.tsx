@@ -3,7 +3,7 @@ import { Folder, FolderKanban, History, Plus, Workflow } from "lucide-react";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { Disclosure } from "@/components/ui/disclosure";
 import { useAgentProfiles } from "@/lib/agent-profiles";
-import type { CrewActivity } from "@/lib/crews";
+import { openActions, type CrewActivity } from "@/lib/crews";
 import { PROJECTS_PANEL_COLLAPSED_KEY, readCollapsed, writeCollapsed } from "@/lib/panel-collapse";
 import { usePipelines } from "@/lib/pipelines";
 import { projectRowLabels } from "@/lib/repo-selection";
@@ -30,7 +30,7 @@ export function ProjectSidebar({ crews, selectedId, activity, harnesses, onSelec
   const archived = crews.filter((c) => c.archivedAt !== null);
   const [showArchived, setShowArchived] = useState(false);
   const row = (c: Crew) => (
-    <ProjectRow key={c.id} name={c.name} icon={c.id === EARLIER_TASKS_ID ? History : FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} waits={c.actions.length > 0} onClick={() => onSelect(c.id)} />
+    <ProjectRow key={c.id} name={c.name} icon={c.id === EARLIER_TASKS_ID ? History : FolderKanban} selected={c.id === selectedId} activity={activity.get(c.id)} waits={openActions(c).length > 0} onClick={() => onSelect(c.id)} />
   );
   const toggle = () => {
     writeCollapsed(PROJECTS_PANEL_COLLAPSED_KEY, !collapsed);

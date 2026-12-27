@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isImeKey } from "@/lib/ime-key";
+import { isWritingOutside } from "@/lib/text-entry";
 import { cn } from "@/lib/utils";
 import type { BrowserAsk } from "../../../shared/browser.ts";
 
@@ -65,22 +66,29 @@ const LEAVE = "What you entered on this page may be lost.";
 export function PageDialog({ ask, site, onAnswer }: { ask: Dialog; site: string; onAnswer: (accept: boolean, text?: string) => void }) {
   const titleId = useId();
   const [text, setText] = useState(ask.value);
-  const first = useRef<HTMLButtonElement & HTMLInputElement>(null);
-  useEffect(() => first.current?.focus(), []);
+  const card = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  // A page asks when it likes, also in the middle of a word: what is typed elsewhere goes on there, and what was typed on
+  // the page must not press a button. Only Enter answers.
+  useEffect(() => {
+    if (!isWritingOutside(card.current!.closest("section"))) (field.current ?? card.current!).focus({ preventScroll: true });
+  }, []);
   const leaving = ask.type === "beforeunload";
   const asks = ask.type === "prompt";
   const accept = () => onAnswer(true, asks ? text : undefined);
   return (
     <div className="absolute inset-0 z-20 flex items-start justify-center overflow-y-auto bg-background/50 p-4">
       <div
+        ref={card}
+        tabIndex={-1}
         role="alertdialog"
         aria-labelledby={titleId}
         data-testid="browser-dialog"
-        className="mt-6 w-full max-w-sm rounded-lg border border-border bg-card p-4 text-card-foreground shadow-xl"
+        className="mt-6 w-full max-w-sm outline-none rounded-lg border border-border bg-card p-4 text-card-foreground shadow-xl"
         onKeyDown={(e) => {
           if (isImeKey(e)) return;
           if (e.key === "Escape") onAnswer(false);
-          else if (e.key === "Enter" && e.target instanceof HTMLInputElement) accept();
+          else if (e.key === "Enter" && !(e.target instanceof HTMLButtonElement)) accept();
           else return;
           e.preventDefault();
           e.nativeEvent.stopImmediatePropagation();
@@ -88,10 +96,10 @@ export function PageDialog({ ask, site, onAnswer }: { ask: Dialog; site: string;
       >
         <h3 id={titleId} className="text-sm font-medium">{leaving ? "Leave this page?" : `${site} says`}</h3>
         <p className="mt-1.5 max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-sm text-muted-foreground">{leaving ? LEAVE : ask.message}</p>
-        {asks && <Input ref={first} className="mt-3" aria-label="Answer" value={text} onChange={(e) => setText(e.target.value)} />}
+        {asks && <Input ref={field} className="mt-3" aria-label="Answer" value={text} onChange={(e) => setText(e.target.value)} />}
         <div className="mt-4 flex justify-end gap-2">
           {ask.type !== "alert" && <Button size="sm" variant="outline" onClick={() => onAnswer(false)}>{leaving ? "Stay" : "Cancel"}</Button>}
-          <Button size="sm" ref={asks ? undefined : first} onClick={accept}>{leaving ? "Leave" : "OK"}</Button>
+          <Button size="sm" onClick={accept}>{leaving ? "Leave" : "OK"}</Button>
         </div>
       </div>
     </div>

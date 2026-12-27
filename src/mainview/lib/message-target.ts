@@ -14,11 +14,14 @@ export interface MessageTarget {
   disabled: boolean;
   /** Expected words for dictating. */
   projectWords?: string[];
-  /** Keep it above the message box, to go out with the message. */
-  add(reply: QuotedReply): void;
+  /** Keep it above the message box, to go out with the message. False when that box isn't there any more. */
+  add(reply: QuotedReply): boolean;
   /** Resolves to whether it went. */
   send(reply: QuotedReply): Promise<boolean>;
 }
+
+/** With the comment below it, so it isn't lost. */
+export const NOT_ADDED = "The conversation was closed, so the comment was not added to its message";
 
 const targets = new Map<string, MessageTarget>();
 const listeners = new Set<() => void>();
@@ -26,11 +29,32 @@ const tell = () => {
   for (const listener of listeners) listener();
 };
 
-export function useOfferMessageTarget(owner: string, { blocked, canSendNow, disabled, projectWords, add, send }: MessageTarget): void {
-  const now = useRef({ add, send });
-  now.current = { add, send };
+type Offer = Omit<MessageTarget, "add"> & {
+  /** The task it goes to. One conversation shows one task after another, and a comment that takes a moment to be ready still
+   *  goes to the one it was written for. */
+  to: string;
+  add(reply: QuotedReply): void;
+};
+
+export function useOfferMessageTarget(owner: string, { to, blocked, canSendNow, disabled, projectWords, add, send }: Offer): void {
+  const now = useRef({ to, add, send, shown: false });
+  if (now.current.to === to) Object.assign(now.current, { add, send });
+  else now.current = { to, add, send, shown: false };
   useEffect(() => {
-    const target: MessageTarget = { blocked, canSendNow, disabled, projectWords, add: (r) => now.current.add(r), send: (r) => now.current.send(r) };
+    const here = now.current;
+    here.shown = true;
+    return () => void (here.shown = false);
+  }, [to]);
+  useEffect(() => {
+    const here = now.current;
+    const target: MessageTarget = {
+      blocked, canSendNow, disabled, projectWords,
+      add: (r) => {
+        if (here.shown) here.add(r);
+        return here.shown;
+      },
+      send: (r) => here.send(r),
+    };
     targets.set(owner, target);
     tell();
     return () => {
@@ -38,7 +62,7 @@ export function useOfferMessageTarget(owner: string, { blocked, canSendNow, disa
       targets.delete(owner);
       tell();
     };
-  }, [owner, blocked, canSendNow, disabled, projectWords]);
+  }, [owner, to, blocked, canSendNow, disabled, projectWords]);
 }
 
 const subscribe = (listener: () => void) => {

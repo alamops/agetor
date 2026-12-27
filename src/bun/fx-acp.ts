@@ -750,6 +750,7 @@ import {
  * ────────────────────────────────────────────────────────────────────────── */
 
 /** Status line when a launch asked for an HTTP MCP server this fx can't take. */
+export const FX_TOOLS_UNSUPPORTED_STATUS = "this version of the harness can't take the tools for Git and the browser";
 export const FX_MCP_UNSUPPORTED_STATUS = "this harness can't take the pipeline tool; delegate with a block instead";
 
 /** Timeout for every handshake RPC (`initialize`, `session/new`,
@@ -3291,7 +3292,9 @@ async function runFxTurn(
       state.steeringSupported = fxSteeringCapable(initResult);
       if (opts.mcpServers?.length) {
         if (httpMcpCapable(initResult)) mcpServers = opts.mcpServers;
-        else emitStatus(state, FX_MCP_UNSUPPORTED_STATUS);
+        else if (opts.mcpServers.some((s) => s.name === PIPELINE_MCP_SERVER_NAME)) emitStatus(state, FX_MCP_UNSUPPORTED_STATUS);
+        // An ordinary task can do without: once in a session.
+        else if (!opts.resumeSessionId) emitStatus(state, FX_TOOLS_UNSUPPORTED_STATUS);
       }
     } else if (step === "session") {
       const ok = opts.resumeSessionId ? await resumeSession(opts.resumeSessionId) : await startNewSession();

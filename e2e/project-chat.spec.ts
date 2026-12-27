@@ -291,8 +291,20 @@ test.describe("A project's chat", () => {
     await notes.getByTestId("project-note-text").fill("Never release on a Friday.");
     await notes.getByTestId("project-note-text").press("ControlOrMeta+Enter");
     await expect(notes.getByRole("listitem")).toHaveCount(2);
+    // Two at once: saving one, or taking one away, leaves the other open as it is.
+    await notes.getByRole("listitem").nth(1).getByRole("button", { name: "Change this note" }).click();
+    await notes.getByTestId("project-note-text").fill("Never release on a Friday or Saturday.");
+    await notes.getByRole("listitem").first().getByRole("button", { name: "Change this note" }).click();
+    await notes.getByTestId("project-note-text").first().fill("Prices are in dollar cents.");
+    await notes.getByRole("button", { name: "Save note" }).first().click();
+    await expect(notes.getByTestId("project-note-text")).toHaveCount(1);
+    await expect(notes).toContainText("Prices are in dollar cents.");
+    await expect(notes.getByTestId("project-note-text")).toHaveValue("Never release on a Friday or Saturday.");
     await notes.getByRole("listitem").first().getByRole("button", { name: "Take this note away" }).click();
     await expect(notes.getByRole("listitem")).toHaveCount(1);
+    await expect(notes.getByTestId("project-note-text")).toHaveValue("Never release on a Friday or Saturday.");
+    await notes.getByRole("button", { name: "Save note" }).click();
+    await expect(notes).toContainText("Never release on a Friday or Saturday.");
 
     // One that comes in while the tab is open shows without a press.
     await call(freshBackend, "POST", `/crews/${crew.id}/messages`, { text: `${TOOL}[write_note:{"text":"Use the staging shop."}]` });

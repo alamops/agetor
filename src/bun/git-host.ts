@@ -127,6 +127,7 @@ import {
   replyBitbucketLineComment,
   reviewBitbucketPull,
   updateBitbucketIssue,
+  updateBitbucketPull,
 } from "./bitbucket.ts";
 
 /**
@@ -766,6 +767,8 @@ export interface PullMergeInput {
   method: GitHubPullMergeMethod;
   title?: string;
   message?: string;
+  /** Merge only while this is its last commit. Bitbucket can't be asked that. */
+  sha?: string;
 }
 
 export async function pullMerge(input: PullMergeInput): Promise<MergeResponse> {
@@ -773,7 +776,7 @@ export async function pullMerge(input: PullMergeInput): Promise<MergeResponse> {
   if (!repoInfo) return { ok: false, error: NO_REMOTE_ERROR };
   if (repoInfo.provider === "github") return mergeGitHubPull(input);
   return repoInfo.provider === "gitlab"
-    ? mergeGitLabPull(repoInfo, input.number, input.method)
+    ? mergeGitLabPull(repoInfo, input.number, input.method, input.sha)
     : mergeBitbucketPull(repoInfo, input.number, input.method);
 }
 
@@ -915,7 +918,9 @@ export async function issueUpdate(input: IssueUpdateInput): Promise<IssueRespons
     if (!res.ok) return res;
     return { ...res, item: withSourcePath(res.item, input.dir) };
   }
-  const res = await updateBitbucketIssue(repoInfo, input.number, { title: input.title, body: input.body, state: input.state });
+  const res = input.kind === "pulls"
+    ? await updateBitbucketPull(repoInfo, input.number, { title: input.title, body: input.body })
+    : await updateBitbucketIssue(repoInfo, input.number, { title: input.title, body: input.body, state: input.state });
   if (!res.ok) return res;
   return { ...res, item: withSourcePath(res.item, input.dir) };
 }
@@ -948,7 +953,7 @@ export async function repoIsPublic(input: { dir: string }): Promise<boolean | nu
 }
 
 /** Whether an account can write to the repository. False as well when its host doesn't say. */
-export async function userMayWrite(input: { dir: string; user: GitHubUser }): Promise<boolean> {
+export async function userMayWrite(input: { dir: string; user: GitHubUser }): Promise<boolean | null> {
   const { login, id } = input.user;
   const repoInfo = await providerRepoForDir(input.dir);
   if (!repoInfo) return false;

@@ -83,7 +83,8 @@ export interface GitActor {
   speaker: Task;
 }
 
-type Failed = { error: string };
+/** `isOver`: what was asked for is not there any more, so asking the host again changes nothing. */
+type Failed = { error: string; isOver?: true };
 interface Done {
   url: string | null;
   /** More to know about it, for the agent. */
@@ -159,6 +160,11 @@ async function complete(crew: Crew, asked: { act: GitCall["act"] } & GitFields, 
   const item = issue ? await host.issueThread(place) : await host.pullDetail(place);
   if (!item.ok) return failed(item.error);
   call.about = { title: item.item.title, url: item.item.htmlUrl };
+  // It has no such state, and the lines would be posted before it says so.
+  if (call.act === "review" && call.verdict === "request_changes") {
+    const info = await host.providerInfoForDir(dir);
+    if (info.ok && info.provider === "gitlab") return failed("GitLab can't ask for changes: take the verdict `comment` and say in the text what has to change");
+  }
   if (call.act !== "merge") return call;
   const state = await host.pullMergeability(place);
   if (!state.ok) return failed(state.error);
@@ -230,8 +236,9 @@ async function perform(call: GitCall): Promise<Done | Failed> {
     case "merge": {
       const now = await host.pullMergeability(at);
       if (!now.ok) return failed(now.error);
-      if (now.headSha !== call.head) return failed("it has got new commits since you asked: look at them first");
-      return done(await host.pullMerge({ ...at, method: call.method! }));
+      if (now.headSha !== call.head) return { ...failed("it has got new commits since you asked: look at them first"), isOver: true };
+      if (now.baseRef !== call.base) return { ...failed(`it goes into ${now.baseRef} now, and not into ${call.base}: ask again`), isOver: true };
+      return done(await host.pullMerge({ ...at, method: call.method!, ...(call.head ? { sha: call.head } : {}) }));
     }
     case "close_pull": return done(await host.pullClose({ ...at, ...(text ? { comment: text } : {}) }));
     case "release": {
@@ -313,12 +320,13 @@ export async function gitAct(args: Record<string, unknown>, crew: Crew, actor: G
   return toolText([`Done: ${gitDid(call)}.`, soon.url, soon.note].filter(Boolean).join("\n"));
 }
 
-/** Do what waited, now that the user agreed or nothing holds it any more. */
-export async function doHeld(crewId: string, action: CrewAction): Promise<{ ok: true } | Failed> {
+/** Do what waited, now that the user agreed (`isAnswer`: they are told of an error, and may try again) or nothing holds it any more. */
+export async function doHeld(crewId: string, action: CrewAction, isAnswer = false): Promise<{ ok: true } | Failed> {
   const who = await tasks.get(action.taskId);
   if (!who || !action.git) return failed("the task is gone");
   const result = await carryOut(crewId, action.git, { who, speaker: who });
-  await tell(crewId, action, result);
+  const mayTryAgain = isAnswer && "error" in result && !result.isOver;
+  if (!mayTryAgain) await tell(crewId, action, result);
   return "error" in result ? result : { ok: true };
 }
 

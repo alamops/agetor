@@ -198,9 +198,44 @@ test("a merge is of the commits the user saw", async () => {
   host({ method: "GET", match: /\/pulls\/9$/, json: pull(9, "new") }, merged);
   expect(await actions.decideAction(crew.id, first!.id, true)).toMatchObject({ status: 409, error: expect.stringContaining("new commits") });
   expect(sent("PUT")).toEqual([]);
+  // Another yes would change nothing, so it is the orchestrator's turn.
+  expect(now().actions).toEqual([]);
+  expect(owed()).toMatchObject([{ error: expect.stringContaining("new commits") }]);
+  await does({ action: "merge", number: 9 });
+  // Into another branch is another merge.
+  host({ method: "GET", match: /\/pulls\/9$/, json: { ...pull(9, "new"), base: { ref: "release", repo: { full_name: "acme/shop" } } } }, merged);
+  expect(await actions.decideAction(crew.id, now().actions[0]!.id, true)).toMatchObject({ status: 409, error: expect.stringContaining("goes into release now") });
+  host({ method: "GET", match: /\/pulls\/9$/, json: pull(9, "new") }, merged);
   await does({ action: "merge", number: 9 });
   expect(await actions.decideAction(crew.id, now().actions[0]!.id, true)).toEqual({ ok: true });
-  expect(sent("PUT")).toHaveLength(1);
+  // The host merges only that commit, should another one arrive now.
+  expect(sent("PUT")).toEqual(['/pulls/9/merge {"merge_method":"merge","sha":"new"}']);
+});
+
+test("what the host did not take after the user's yes can be said yes to again", async () => {
+  host(visible(false), ...ISSUE, POSTED);
+  await does(COMMENT);
+  host(visible(false), ...ISSUE, { ...POSTED, status: 502, json: {} });
+  const answer = (more: object = {}) => actions.decideAction(crew.id, now().actions[0]!.id, true, more);
+  expect(await answer({ text: "Fixed, thanks!" })).toMatchObject({ status: 409 });
+  expect(now().actions).toMatchObject([{ held: "public", git: { text: "Fixed, thanks!" } }]);
+  expect(owed()).toEqual([]);
+  host(visible(false), ...ISSUE, POSTED);
+  expect(await answer()).toEqual({ ok: true });
+  expect(sent("POST")).toEqual(['/issues/7/comments {"body":"Fixed, thanks!"}']);
+  expect(now().actions).toEqual([]);
+});
+
+test("what waited goes out while the orchestrator is on, and not while it is off", async () => {
+  host(visible(true), ...ISSUE, POSTED);
+  await allow({ git: { comment: "ask" } });
+  await does(COMMENT);
+  await allow({ leadOff: true, git: { comment: "allowed" } });
+  await actions.limitsChanged(crew.id);
+  expect(sent("POST")).toEqual([]);
+  await allow({ leadOff: false });
+  await actions.limitsChanged(crew.id);
+  await until("it went out", () => sent("POST").length === 1);
 });
 
 test("the branch of a task is pushed and its pull request is kept with it", async () => {
@@ -271,6 +306,14 @@ test("only the words of those who can't write count as text from outside, and an
   expect(await reads(look)).not.toContain("text from outside");
   await allow({ trustedAuthors: [] });
   expect(await reads(look)).toContain("text from outside");
+});
+
+test("an account the host could not be asked about is a stranger for now, and is asked about again", async () => {
+  const issue: MockRoute[] = [{ match: /\/issues\/7\/comments/, json: [] }, { match: /\/issues\/7$/, json: item(7) }];
+  host({ match: "/collaborators/ana/permission", status: 502, json: {} }, ...people(), ...issue);
+  expect(await reads({ what: "issue", number: 7 })).toContain("text from outside");
+  host(...people("ana"), ...issue);
+  expect(await reads({ what: "issue", number: 7 })).not.toContain("text from outside");
 });
 
 test("a task that read text from outside goes on, and what it does in Git waits", async () => {

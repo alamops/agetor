@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Pencil, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
@@ -16,17 +16,25 @@ import { Section } from "./ProjectFields";
  * edit here can't undo one the orchestrator makes meanwhile.
  */
 export function ProjectNotes({ crew }: { crew: Crew }) {
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  /** The notes that are open to be written, by id: saving one, or taking one away, leaves the others as they are. */
+  const [editing, setEditing] = useState<Record<string, string>>({});
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
 
-  const write = async (send: () => Promise<unknown>): Promise<void> => {
+  const change = (id: string, text: string) => setEditing((cur) => ({ ...cur, [id]: text }));
+  const close = (id: string) => setEditing(({ [id]: _closed, ...rest }) => rest);
+
+  const write = async (id: string, send: () => Promise<unknown>): Promise<void> => {
+    const sent = editingRef.current[id];
     setBusy(true);
     setFailed(null);
     try {
       await send();
       await refreshCrews();
-      setEditing(null);
+      // What was written on meanwhile stays open.
+      if (editingRef.current[id] === sent) close(id);
     } catch (e) {
       setFailed(e instanceof Error ? e.message : String(e));
     } finally {
@@ -34,34 +42,35 @@ export function ProjectNotes({ crew }: { crew: Crew }) {
     }
   };
   const submitScope = useSubmitScope();
-  const save = (): Promise<void> => submitScope.track(async () => {
-    if (editing?.text.trim() && !busy) await write(() => api.writeCrewNote(crew.id, editing.id, editing.text));
+  const save = (id: string): Promise<void> => submitScope.track(async () => {
+    const text = editingRef.current[id];
+    if (text?.trim() && !busy) await write(id, () => api.writeCrewNote(crew.id, id, text));
   });
-  const editor = (label: string) => (
+  const editor = (id: string, label: string) => (
     <div className="space-y-2 px-3 py-2">
       <Textarea
         aria-label={label}
         data-testid="project-note-text"
         autoFocus
         rows={3}
-        value={editing?.text ?? ""}
+        value={editing[id] ?? ""}
         maxLength={CREW_LIMITS.note}
         placeholder="We use Postgres, never SQLite, because…"
-        onChange={(e) => setEditing((cur) => cur && { ...cur, text: e.target.value })}
+        onChange={(e) => change(id, e.target.value)}
         onKeyDown={(e) => {
           if (isImeKey(e)) return;
-          if (e.key === "Escape") setEditing(null);
-          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save();
+          if (e.key === "Escape") close(id);
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void save(id);
         }}
         dictate="prose"
       />
       <div className="flex justify-end gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button>
-        <Button type="button" size="sm" blocked={busy || !editing?.text.trim()} onClick={() => void save()}>Save note</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => close(id)}>Cancel</Button>
+        <Button type="button" size="sm" blocked={busy || !editing[id]?.trim()} onClick={() => void save(id)}>Save note</Button>
       </div>
     </div>
   );
-  const added = editing !== null && !crew.notes.some((n) => n.id === editing.id);
+  const added = Object.keys(editing).filter((id) => !crew.notes.some((n) => n.id === id));
 
   return (
     <div ref={submitScope.ref} className="space-y-1.5">
@@ -69,22 +78,22 @@ export function ProjectNotes({ crew }: { crew: Crew }) {
         title="Notes"
         action="Add"
         testId="project-notes"
-        onAction={() => setEditing({ id: crypto.randomUUID().slice(0, 8), text: "" })}
+        onAction={() => change(crypto.randomUUID().slice(0, 8), "")}
         empty="Nothing noted yet. The orchestrator writes down what later work has to know, and so can you. Every task it prepares gets the notes."
       >
         {[
           ...crew.notes.map((note) => (
             <li key={note.id}>
-              {editing?.id === note.id ? editor("Note") : (
+              {editing[note.id] !== undefined ? editor(note.id, "Note") : (
                 <NoteRow
                   note={note}
-                  onEdit={() => setEditing({ id: note.id, text: note.text })}
-                  onRemove={() => void write(() => api.deleteCrewNote(crew.id, note.id))}
+                  onEdit={() => change(note.id, note.text)}
+                  onRemove={() => void write(note.id, () => api.deleteCrewNote(crew.id, note.id))}
                 />
               )}
             </li>
           )),
-          ...(added ? [<li key="new">{editor("New note")}</li>] : []),
+          ...added.map((id) => <li key={id}>{editor(id, "New note")}</li>),
         ]}
       </Section>
       {failed && <Notice tone="danger" data-testid="project-note-error">Not saved: {failed}</Notice>}

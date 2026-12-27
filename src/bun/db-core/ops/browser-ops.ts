@@ -15,6 +15,8 @@ function taken({ conn }: OpCtx, name: string, id: string | null): BrowserProfile
   return holder && holder.id !== id ? { ok: false, code: "name-taken", error: `there is a profile called "${name}" already` } : null;
 }
 
+const forgetGrants = ({ conn }: OpCtx, profile: string): void => void conn.run(`DELETE FROM browser_grants WHERE profile_id = ?`, [profile]);
+
 export const browserOps = {
   /** Keep exactly these tabs of an owner, in this order. False when the owner is gone. */
   "browser.saveTabs": defineOp({
@@ -51,6 +53,7 @@ export const browserOps = {
       const refused = taken(ctx, profile.name, id);
       if (refused) return refused;
       ctx.conn.run(`UPDATE browser_profiles SET name = ?, name_key = ?, color = ?, agents = ? WHERE id = ?`, [profile.name, profile.name.toLowerCase(), profile.color, profile.agents, id]);
+      if (profile.agents === "never") forgetGrants(ctx, id);
       return { ok: true, profile };
     },
   }),
@@ -61,6 +64,9 @@ export const browserOps = {
     run: ({ conn }, taskId: string, profile: string): void =>
       void conn.run(`INSERT OR IGNORE INTO browser_grants (task_id, profile_id) SELECT t.id, p.id FROM tasks t, browser_profiles p WHERE t.id = ? AND p.id = ?`, [taskId, profile]),
   }),
+
+  /** Tasks that were let in ask again: the user signed out, and who signs in next may be somebody else. */
+  "browser.forgetGrants": defineOp({ tx: true, run: forgetGrants }),
 
   /** Null when the task is gone, or its writer has too many that nobody took. */
   "browser.pinComment": defineOp({

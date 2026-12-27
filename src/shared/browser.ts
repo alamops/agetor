@@ -317,7 +317,7 @@ export function addressFrom(typed: string): string | null {
     const [, name, port] = host;
     const named = isLocalHost(name!) || name!.startsWith("[") || port !== undefined || /^[^.]+(\.[^.]+)*\.([a-z]{2,}|\d+)$/i.test(name!);
     if (named) return browserUrl(`${isPrivateHost(name!) || !/[.:]/.test(name!) ? "http" : "https"}://${text}`);
-  } else if (/^[a-z][a-z0-9+.-]*:\S/i.test(text)) return null;
+  } else if (/^([a-z][a-z0-9+.-]*:\/\/|(about|blob|data|file|javascript|mailto|tel|view-source|chrome|edge):)/i.test(text)) return null;
   return browserUrl(SEARCH + encodeURIComponent(text));
 }
 

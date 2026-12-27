@@ -174,6 +174,14 @@ test("a task's project can't be patched, and deleting the project keeps the task
   expect(row(second)).toMatchObject({ crewId: EARLIER_TASKS_ID, crewQueuedAt: null, column: "ready" });
 });
 
+test("a task whose project was deleted while it was made goes to Earlier tasks as well", async () => {
+  const crew = await makeCrew();
+  const made = await makeTask(crew);
+  await ok(call("DELETE", `/crews/${crew.id}`));
+  mod.tasks.insert({ ...row(made), id: "late", crewId: crew.id });
+  expect(row({ ...made, id: "late" }).crewId).toBe(EARLIER_TASKS_ID);
+});
+
 // ── the queue ───────────────────────────────────────────────────────────────
 
 test("no limit is the default, and then nothing waits", async () => {
@@ -250,6 +258,23 @@ test("a task that can't start leaves with its error and doesn't hold the others"
   // Waiting again forgets the old error.
   await start(broken);
   expect(row(broken)).toMatchObject({ crewStartError: null, column: "ready" });
+});
+
+test("a finished pipeline is not restarted while the project is full", async () => {
+  const crew = await makeCrew({ maxParallel: 1 });
+  const agentProfileId = mod.agentProfiles.insert({ name: "Builder", harness: "claude-code", model: "opus-5.5", effort: null, mode: "auto", speed: "off", maxMode: false, instructions: "", skills: [] }).id;
+  const { id: pipelineId } = mod.pipelines.insert({ name: "Fix", graph: { steps: [{ id: "s1", name: "Fix", instructions: "", agentProfileId, position: { x: 0, y: 0 } }], edges: [], startStepId: "s1" } as never });
+  const [done, busy] = [await makeTask(crew, { pipelineId }), await makeTask(crew)];
+  await start(done);
+  await ok(call("POST", `/tasks/${done.id}/pipeline/cancel`));
+  await until("it stopped", () => row(done).pipelineRun?.status === "cancelled");
+  await start(busy);
+  const res = await call("POST", `/tasks/${done.id}/pipeline/restart`);
+  expect(res.status).toBe(409);
+  expect((await res.json()).error).toContain("as many tasks at once as it may, 1.");
+  await stop(busy);
+  await until("there is room", () => running().length === 0);
+  await ok(call("POST", `/tasks/${done.id}/pipeline/restart`));
 });
 
 test("a higher limit, and no limit, start what now fits in order", async () => {

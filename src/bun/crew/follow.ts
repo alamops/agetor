@@ -24,7 +24,7 @@ import { digestOf, quotaLow } from "./autonomy.ts";
 import { askers, clip } from "./describe.ts";
 import { accountProblem, outsidersAmong } from "./git-authors.ts";
 import { keyedLock } from "./keyed-lock.ts";
-import { fateOf, tellSoon } from "./news.ts";
+import { fateOf, tellNew } from "./news.ts";
 import { isFull } from "./queue.ts";
 
 const SECOND = 1_000;
@@ -39,6 +39,10 @@ const MAX_LOOKS = 40;
 /** How long after the last change a pull request is looked at how often. */
 const RHYTHM: readonly (readonly [quietFor: number, every: number])[] = [[30 * MINUTE, MINUTE], [6 * HOUR, 3 * MINUTE], [72 * HOUR, 10 * MINUTE], [Infinity, 30 * MINUTE]];
 const LONGEST_MS = 30 * MINUTE;
+/** How long one that was closed is looked at, in case somebody opens it again. */
+const CLOSED_FOR_MS = 7 * 24 * HOUR;
+/** After this long without a check, a commit has none. */
+const NO_CHECKS_MS = 10 * MINUTE;
 
 /** Requests an hour for all looks at one host, a third of what it allows at most, and the ones a look takes. */
 const HOURLY = { github: 1_600, gitlab: 2_000, bitbucket: 330 } as const;
@@ -130,17 +134,18 @@ async function newComments(f: DueFollow, crew: Crew): Promise<HeardInput[]> {
 }
 
 /** The checks, the conflict and the last commit of an open pull request. */
-async function newState(f: DueFollow, item: GitHubListItem): Promise<{ seen: Pick<FollowSeen, "head" | "failing" | "pending" | "conflict">; events: HeardInput[] }> {
+async function newState(f: DueFollow, item: GitHubListItem): Promise<{ seen: Pick<FollowSeen, "head" | "failing" | "running" | "pending" | "conflict">; events: HeardInput[]; right: boolean }> {
   const at = { dir: f.dir, number: f.number };
   const [merge, results] = await Promise.all([host.pullMergeability(at), host.pullResults(at)]);
   if (!merge.ok) throw new Error(merge.error);
   const head = merge.headSha;
-  // A host without checks, or an account that may not read them.
-  const checks = results.ok && (results.sha === "" || results.sha === head) ? results.checkRuns : [];
-  const failing = checks.filter((c) => c.conclusion !== null && FAILS.has(c.conclusion));
   const same = f.seen.head === head;
+  // Null: they could not be read this time, or never with this account.
+  const checks = results.ok && (results.sha === "" || results.sha === head) ? results.checkRuns : null;
+  const failing = (checks ?? []).filter((c) => c.conclusion !== null && FAILS.has(c.conclusion));
+  const before = same ? f.seen : {};
   // Not known yet: the host still works it out.
-  const conflict = merge.mergeableState === "dirty" || (merge.mergeableState === "unknown" && same && f.seen.conflict === true);
+  const conflict = merge.mergeableState === "dirty" || (merge.mergeableState === "unknown" && before.conflict === true);
   const first = f.seen.head === undefined;
   const older = first && timeOf(item.createdAt) < f.since;
   const events: HeardInput[] = [
@@ -150,8 +155,14 @@ async function newState(f: DueFollow, item: GitHubListItem): Promise<{ seen: Pic
     ...(conflict ? [{ kind: "conflict", key: `conflict:${head}`, payload: { base: merge.baseRef, sha: head }, silent: older } satisfies HeardInput] : []),
     ...(!first && !same && head && !(await hasCommit(f.dir, head)) ? [{ kind: "push", key: `push:${head}`, payload: { sha: head, branch: merge.headRef } } satisfies HeardInput] : []),
   ];
-  return { seen: { head, failing: failing.map((c) => c.name), pending: checks.some((c) => c.conclusion === null), conflict }, events };
+  const running = checks ? checks.filter((c) => c.conclusion === null).map((c) => c.name) : (before.running ?? []);
+  const seen = { head, failing: checks ? failing.map((c) => c.name) : (before.failing ?? []), running, pending: running.length > 0, conflict };
+  // None yet is not the same as none: a host needs a moment to begin them after a push.
+  const settled = checks !== null && checks.length > 0 ? merge.mergeableState !== "unknown" : same && Date.now() - (f.seen.changedAt ?? 0) >= NO_CHECKS_MS;
+  return { seen, events, right: settled && !conflict && !seen.pending && seen.failing.length === 0 };
 }
+
+const stateOf = ({ head, failing, running, conflict, ended }: Partial<FollowSeen>): string => JSON.stringify([head ?? null, failing ?? [], running ?? [], conflict ?? false, ended ?? false]);
 
 /** How long until the next look: often while something goes on, and never more than the host allows for all of them. */
 function pause(seen: FollowSeen, working: boolean, provider: keyof typeof HOURLY, count: number): number {
@@ -179,18 +190,22 @@ async function lookAt(f: DueFollow, counts: Map<string, number>): Promise<void> 
   const state = !ended ? "open" : item.mergedAt ? "merged" : "closed";
   // Bitbucket doesn't count a comment as a change.
   const changed = before.updatedAt !== item.updatedAt;
-  const events = changed || info.provider === "bitbucket" ? await newComments(f, crew) : [];
-  const parts = f.kind === "pull" && !ended ? await newState(f, item) : { seen: { head: before.head ?? null, failing: [], pending: false, conflict: false }, events: [] };
-  events.push(...parts.events);
-  if (state !== "open" && f.kind === "pull") events.push({ kind: state, key: state, payload: {}, silent: timeOf(item.mergedAt ?? item.closedAt ?? item.updatedAt) < f.since });
-  const moves = changed || events.length > 0 || before.head !== parts.seen.head;
-  const seen: FollowSeen = { ...parts.seen, updatedAt: item.updatedAt, changedAt: moves ? (before.updatedAt === undefined ? timeOf(item.updatedAt) || now : now) : (before.changedAt ?? now), fails: 0 };
-  const nextAt = ended ? null : now + pause(seen, f.working, info.provider, counts.get(info.webHost) ?? 1);
-  const fresh = await op("follow.saw", [f, { state, seen, nextAt, events }]);
+  // What is said after its end is for nobody, unless it is opened again.
+  const comments = !(ended && before.ended) && (changed || info.provider === "bitbucket") ? await newComments(f, crew) : [];
+  const parts = f.kind === "pull" && !ended ? await newState(f, item) : { seen: { head: before.head ?? null, failing: [], running: [], pending: false, conflict: false }, events: [], right: false };
+  const events = [...comments, ...parts.events];
+  const endedAt = item.mergedAt ?? item.closedAt;
+  // A task can have several, and one can end, be opened again and end again.
+  if (state !== "open" && f.kind === "pull") events.push({ kind: state, key: `${state}:${f.url}:${endedAt ?? ""}`, payload: {}, silent: timeOf(endedAt ?? item.updatedAt) < f.since });
+  // What is wrong is found with every look, for as long as it is.
+  const moves = changed || comments.length > 0 || stateOf(before) !== stateOf({ ...parts.seen, ended });
+  const seen: FollowSeen = { ...parts.seen, updatedAt: item.updatedAt, changedAt: moves ? (before.updatedAt === undefined ? timeOf(item.updatedAt) || now : now) : (before.changedAt ?? now), fails: 0, ended };
+  const nextAt = state === "merged" || (ended && now - seen.changedAt >= CLOSED_FOR_MS) ? null : now + pause(seen, f.working, info.provider, counts.get(info.webHost) ?? 1);
+  const fresh = await op("follow.saw", [f, { state, seen, nextAt, events, right: parts.right }]);
   if (fresh.length === 0) return;
   void announceCrew(f.crewId);
   if (f.follow === "tell") await tellUser(f.taskId, crew, fresh);
-  else tellSoon(f.crewId);
+  else tellNew(f.crewId);
 }
 
 async function look(): Promise<void> {
@@ -340,13 +355,15 @@ async function send(task: Task, heard: News[], nonce: string): Promise<{ error: 
   return "error" in sent ? sent : null;
 }
 
-/** What still holds of what was heard: a check can be green again by now, and a merged pull request needs nothing. */
-function stillSo(h: News, follows: { url: string; state: string; seen: Partial<FollowSeen> }[]): boolean {
+/** What still holds of what was heard: a check can be green again by now, or runs again, and a merged pull request needs nothing. */
+function howIs(h: News, follows: { url: string; state: string; seen: Partial<FollowSeen> }[]): "so" | "over" | "unknown" {
   const at = follows.find((f) => f.url === h.url);
-  if (!at) return false;
-  if (h.kind === "comment") return at.state === "open" || gitPlaceOf(h.url)?.kind === "issue";
-  if (at.state !== "open" || at.seen.head !== h.payload.sha) return false;
-  return h.kind === "check" ? (at.seen.failing ?? []).includes(h.payload.name) : h.kind === "push" || at.seen.conflict === true;
+  if (!at) return "over";
+  const holds = (yes: boolean) => (yes ? "so" : "over");
+  if (h.kind === "comment") return holds(at.state === "open" || gitPlaceOf(h.url)?.kind === "issue");
+  if (at.state !== "open" || at.seen.head !== h.payload.sha) return "over";
+  if (h.kind !== "check") return holds(h.kind === "push" || at.seen.conflict === true);
+  return (at.seen.failing ?? []).includes(h.payload.name) ? "so" : (at.seen.running ?? []).includes(h.payload.name) ? "unknown" : "over";
 }
 
 /** Its pull requests came to an end: nothing is left to do, or the user has to say what now. */
@@ -370,7 +387,7 @@ async function giveUp(task: Task, crew: Crew, url: string, wrong: News[]): Promi
   if (lead && (await runs.latestForTask(lead.id))) {
     const sha = wrong.flatMap((h) => ("sha" in h.payload ? [h.payload.sha] : []))[0];
     await op("crew.saveNews", [[{ crewId: crew.id, taskId: task.id, key: `follow:${task.id}:stuck:${url}:${sha}`, kind: "follow", payload: { what: "stuck", url, wrong: wrong.map((h) => (h.kind === "check" ? h.payload.name : "conflict")) } }]]);
-    tellSoon(crew.id);
+    tellNew(crew.id);
   } else await tellUser(task.id, crew, wrong);
 }
 
@@ -393,9 +410,9 @@ async function deliver(taskId: string): Promise<void> {
   if (ends.length > 0) await finish(task, crew, ends, follows);
 
   const news = heard.filter((h): h is News => !isEnd(h));
-  const over = news.filter((h) => !stillSo(h, follows));
+  const over = news.filter((h) => howIs(h, follows) === "over");
   if (over.length > 0) await op("follow.done", [over.map((h) => h.id)]);
-  let open = news.filter((h) => !over.includes(h));
+  let open = news.filter((h) => howIs(h, follows) === "so");
   const isWrong = (h: News): boolean => h.kind === "check" || h.kind === "conflict";
   for (const { url } of follows.filter((f) => f.tries >= MAX_TRIES)) {
     const wrong = open.filter((h) => h.url === url && isWrong(h));
@@ -421,8 +438,11 @@ async function deliver(taskId: string): Promise<void> {
 
   const nonce = randomHandoffNonce();
   let now = open.slice(0, MAX_EVENTS);
-  while (now.length > 1 && task.pipelineRun && compose(now, nonce).body.length > PIPELINE_LIMITS.handoffField) now = now.slice(0, -1);
+  const isTooLong = () => task.pipelineRun !== null && compose(now, nonce).body.length > PIPELINE_LIMITS.handoffField;
+  while (now.length > 1 && isTooLong()) now = now.slice(0, -1);
   if (!now.some((h) => h.kind !== "push")) now = open.filter((h) => h.kind !== "push").slice(0, 1);
+  // Every sign that has to be escaped takes two.
+  for (let most = COMMENT_CHARS / 2; most > 100 && isTooLong(); most /= 2) now = now.map((h) => (h.kind === "comment" ? { ...h, payload: { ...h.payload, text: clip(h.payload.text, most) } } : h));
   await op("follow.claim", [now.map((h) => h.id), nonce]);
   const failed = await send(task, now, nonce).catch((err: unknown) => ({ error: messageOf(err) }));
   if (failed) {
@@ -454,7 +474,9 @@ async function findPulls(task: Task): Promise<void> {
     if (!repo.worktreePath || !branch || branch === repo.baseBranch || (repo.prs ?? []).some((p) => p.head === branch)) continue;
     if (!(await isOnRemote(repo.path, branch)) || (await accountProblem(repo.path))) continue;
     const pull = await host.pullOfBranch({ dir: repo.path, head: branch });
-    if (pull) await recordTaskPr(task.id, repo.path, pull, branch, pull.base ?? "");
+    // On a branch that was there before, it can be somebody else's.
+    const isItsOwn = repo.branchSource === "created" && branch === repo.branch;
+    if (pull && (isItsOwn || (await outsidersAmong(crew, repo.path, [])).isMe(pull.author))) await recordTaskPr(task.id, repo.path, pull, branch, pull.base ?? "");
   }
 }
 
@@ -491,7 +513,7 @@ export async function judgeComments(crewId: string, said: { ids: number[]; allow
   const touched = await op("follow.judge", [crewId, said]);
   if (touched.length === 0) return false;
   void announceCrew(crewId);
-  tellSoon(crewId);
+  tellNew(crewId);
   for (const taskId of touched) {
     void deliverOrWarn(taskId);
   }

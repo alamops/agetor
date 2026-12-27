@@ -9,7 +9,9 @@ import { type BrowserLine, lastTab, openBrowserLine, useLinks } from "@/lib/brow
 import { problemText } from "@/lib/browser-input";
 import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
+import { writeWhenRead } from "@/lib/copy-later";
 import { useMessageTarget } from "@/lib/message-target";
+import { isWritingOutside } from "@/lib/text-entry";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
@@ -71,6 +73,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const [picked, setPicked] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"list" | "new" | null>(null);
   const [download, setDownload] = useState<BrowserDownload | null>(null);
+  const panel = useRef<HTMLElement>(null);
   const target = useMessageTarget(key);
   const [commenting, setCommenting] = useState(false);
   const comment = useRef<CommentHandle | null>(null);
@@ -120,7 +123,8 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
       case "cursor":
         return setCursor(m.cursor);
       case "copied":
-        return void navigator.clipboard.writeText(m.text).catch(failed);
+        copied.current?.(m.text);
+        return void (copied.current = null);
       case "pointed":
       case "picked":
         return comment.current?.receive(m);
@@ -145,6 +149,15 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         toast(m.text, url ? { action: { label: "Open in your browser", onClick: () => void api.openExternal(url).catch(failed) } } : undefined);
       }
     }
+  };
+  /** Takes the selected text once the core has read it. */
+  const copied = useRef<((text: string) => void) | null>(null);
+  const copy = (cut: boolean) => {
+    copied.current?.("");
+    const text = new Promise<string>((resolve) => (copied.current = resolve));
+    send({ t: "copy", cut: false });
+    // It is taken out only when it is in the clipboard. The core answers that with the text again, which nobody waits for.
+    void writeWhenRead(text).then((written) => written && cut && send({ t: "copy", cut: true }), failed);
   };
   const shownNow = useRef(shown);
   shownNow.current = shown;
@@ -174,9 +187,14 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
     page.current?.clear();
     setDrawn(null);
   }, [shown]);
+  // Its tab can go while something covers the panel. The core has none shown then, so nobody says which is next.
+  useEffect(() => {
+    if (!active && tabs !== null && shown !== null && !tabs.some((t) => t.id === shown)) show(tabs.at(-1)?.id ?? null);
+  }, [active, tabs, shown, show]);
   const empty = tabs !== null && shown === null;
   useEffect(() => {
-    if (empty && active) address.current?.focus();
+    // An agent can close the last tab while the user writes elsewhere.
+    if (empty && active && !isWritingOutside(panel.current)) address.current?.focus();
   }, [empty, active]);
   // Its page lists them, as they are now.
   useEffect(() => {
@@ -245,7 +263,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   );
 
   return (
-    <section aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
+    <section ref={panel} aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-1.5">
         <div role="tablist" aria-label="Pages" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
           {tabs?.map((t) => (
@@ -383,6 +401,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
           fit={fit}
           hidden={!tab || problem !== null || drawn !== tab.id}
           send={send}
+          onCopy={copy}
           onSize={setSize}
           onKeyFirst={onKeyFirst}
           onShortcut={(s) => {

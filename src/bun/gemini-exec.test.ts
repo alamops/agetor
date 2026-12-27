@@ -171,7 +171,8 @@ describe("the parser", () => {
     const pieces = direct.findIndex((c) => c.data === "hel");
     expect(rows.map(({ stream, data }) => ({ stream, data }))).toEqual(direct.toSpliced(pieces, 2, { stream: "assistant", data: "hello" }));
     expect(direct.length).toBeGreaterThan(4);
-    expect(rows.every((r) => r.id === undefined)).toBe(true); // the runner gives every row `gemini:<run>:<seq>:<index>`
+    // The runner gives every other row `gemini:<run>:<seq>:<index>`, as Agetor 1.x did: a turn that goes on over the update repeats none.
+    expect(rows.map((r) => r.id)).toEqual(rows.map((r, i) => (i === pieces ? "text-0" : undefined)));
     expect(sessions.map((r) => r && r.sessionId)).toEqual(["s-1", ...LINES.slice(1).map(() => undefined)]);
     expect(parser.finished?.()).toBe(results.find((r) => typeof r.done === "number")!.done!);
     expect(parser.finished?.()).toBe(0);
@@ -251,7 +252,7 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 gemini stub)", () 
     expect(calls[0]!.argv).toEqual([...GEMINI_FLAGS, "--session-id", SESSION, "--yolo", "--skip-trust"]);
     expect(calls[0]!.stdin).toBe(prompt);
     expect(t.rows.map((r) => `${r.stream}:${r.data}`)).toEqual(["assistant:Hello from the gemini stub."]);
-    expect(t.rows[0]!.id).toMatch(new RegExp(`^gemini:${t.runId}:\\d+:0$`));
+    expect(t.rows[0]!.id).toBe(`gemini:${t.runId}:text-0`);
     expect(t.sessions).toEqual([SESSION]);
     expect(t.launched).toBe(1);
     expect(t.hostIds).toEqual([t.agent.hostId]);

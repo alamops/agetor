@@ -90,6 +90,11 @@ test.describe("A project that works on GitHub", () => {
     await edit.fill("");
     await expect(card.getByTestId("git-action-yes")).toBeDisabled();
     await edit.fill("Fixed, thank you!");
+    // It is still there after a look at the settings.
+    await tab(page, "Settings");
+    await expect(card).toHaveCount(0);
+    await tab(page, "Conversation");
+    await expect(edit).toHaveValue("Fixed, thank you!");
     await card.getByTestId("git-action-yes").click();
     await expect(card).toHaveCount(0);
     await expect.poll(() => posted(stub)).toEqual(["Fixed, thank you!"]);
