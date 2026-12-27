@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Crew, CrewPatch } from "../../shared/crew.ts";
 import type { AgentProfile, Harness, Pipeline, Task } from "../../shared/types.ts";
-import { agentStops, crewActivity, crewFolderChoices, crewToOpen, leadDecides, listedFirst, openActions, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
+import { agentStops, crewActivity, crewCopy, crewFolderChoices, crewToOpen, leadDecides, listedFirst, openActions, pipelineStops, queuePlaces, remainingPatch, sendablePatch, startSelection } from "./crews.ts";
 
 const task = (over: Partial<Task>): Task => ({ id: "t", column: "ready", pendingInteractionCount: 0, archivedAt: null, ...over }) as Task;
 const harness = (over: Partial<Harness> = {}): Harness => ({ id: "claude-code", kind: "claude-code", label: "Claude Code", enabled: true, ...over }) as Harness;
@@ -24,6 +24,14 @@ describe("the Setup tab's saves", () => {
     const sent: CrewPatch = { name: "Taken", folders };
     expect(remainingPatch({ name: "Taken", folders }, sent, false)).toEqual({ name: "Taken" });
   });
+});
+
+test("a duplicate has the setup and settings under a free name, and nothing that happened in the project", () => {
+  const kept = { instructions: "Small steps.", folders: [{ path: "/shop", base: "release" }], pipelines: [{ pipelineId: "p", purpose: null, leadReviews: true }], leadOff: true, maxParallel: 2, git: { read: "off" }, follow: "tell" };
+  const left = { id: "c", notes: [{}], leadNext: {}, leadStarts: 3, pausedAt: 1, outside: [{}], actions: [{}], trustedAuthors: [{}], createdAt: 1, updatedAt: 1, archivedAt: 1 };
+  const crew = { ...kept, ...left, name: "Shop" } as unknown as Crew;
+  expect(crewCopy(crew, ["Shop"])).toEqual({ ...kept, name: "Shop (copy)" } as never);
+  expect(crewCopy(crew, ["Shop", "shop (COPY)"]).name).toBe("Shop (copy 2)");
 });
 
 test("the project to open is the last one, else the first that isn't archived", () => {

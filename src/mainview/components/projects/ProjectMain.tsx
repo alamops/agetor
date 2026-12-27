@@ -41,13 +41,15 @@ interface Props {
   chatRequest: number;
   /** The orchestrator whose chat is on the screen, null when none is. */
   onChatShown: (leadId: string | null) => void;
+  /** Start a new project from this one. */
+  onDuplicate: (crew: Crew) => void;
   /** It was deleted: there is nothing left to show here. */
   onGone: () => void;
 }
 
 /** The middle of the project screen. Mount it under `key={crew.id}`: the tab
  *  and the unsaved edits belong to one project. */
-export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, chat, chatRequest, onChatShown, onGone }: Props) {
+export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, chat, chatRequest, onChatShown, onDuplicate, onGone }: Props) {
   const tabsId = useId();
   const [tab, setTab] = useState<Tab>("chat");
   useEffect(() => setTab("chat"), [chatRequest]);
@@ -116,7 +118,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
               <ProjectNotes crew={crew} />
             </>
           )}
-          {tab === "settings" && <ProjectSettings crew={value} onChange={change} onGone={onGone} />}
+          {tab === "settings" && <ProjectSettings crew={value} onChange={change} onDuplicate={onDuplicate} onGone={onGone} />}
         </div>
       </TabPanel>
       )}
@@ -214,7 +216,7 @@ const CUSTOM_SAYS: Record<CrewCustomPipelines, string> = {
   off: "Every task runs on one Agent or on a pipeline of this project.",
 };
 
-function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (patch: CrewPatch) => void; onGone: () => void }) {
+function ProjectSettings({ crew, onChange, onDuplicate, onGone }: { crew: Crew; onChange: (patch: CrewPatch) => void; onDuplicate: (crew: Crew) => void; onGone: () => void }) {
   const confirm = useConfirm();
   const [failed, setFailed] = useState<string | null>(null);
   const [exporting, setExporting] = useState<BundleSelection | null>(null);
@@ -316,6 +318,11 @@ function ProjectSettings({ crew, onChange, onGone }: { crew: Crew; onChange: (pa
         {crew.id !== EARLIER_TASKS_ID && (
           <Action title="Export project" detail="Its instructions, skills, pipelines and Agents as one file, for another computer or another person.">
             <Button size="sm" variant="outline" onClick={() => setExporting({ agentIds: [], pipelineIds: [], projectIds: [crew.id], all: false })} data-testid="export-project">Export…</Button>
+          </Action>
+        )}
+        {crew.id !== EARLIER_TASKS_ID && (
+          <Action title="Duplicate project" detail="Opens a new project with the same setup and settings, to change before you create it.">
+            <Button size="sm" variant="outline" onClick={() => onDuplicate(crew)} data-testid="duplicate-project">Duplicate…</Button>
           </Action>
         )}
         {crew.archivedAt === null ? (

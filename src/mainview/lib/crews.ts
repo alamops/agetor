@@ -10,7 +10,8 @@ import type { RepoSelection } from "./repo-selection";
 import { taskActionFlags } from "./task-card-actions";
 import { defaultModeForHarness, type AgentProfile, type ColumnId, type Harness, type Pipeline, type Task } from "../../shared/types.ts";
 import { heldFor } from "../../shared/crew-lead.ts";
-import { crewForFolders, EARLIER_TASKS_ID, leadRests, type Crew, type CrewAction, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
+import { duplicateAgentName } from "../../shared/duplicate-name.ts";
+import { CREW_LIMITS, crewForFolders, EARLIER_TASKS_ID, leadRests, type Crew, type CrewAction, type CrewInput, type CrewPatch } from "../../shared/crew.ts";
 
 // ---------------------------------------------------------------------------
 // The list
@@ -62,6 +63,13 @@ export function putCrew(crew: Crew): Crew {
 
 export const createCrew = async (input: CrewInput): Promise<Crew> => putCrew(await api.createCrew(input));
 export const updateCrew = async (id: string, patch: CrewPatch): Promise<Crew> => putCrew(await api.updateCrew(id, patch));
+
+/** What a new project made from `crew` starts with: its selection and its settings, under a free name. What happened in
+ *  it stays there: its notes, whom it trusts, and what its orchestrator did or waits for. A new setting comes along by itself. */
+export function crewCopy(crew: Crew, names: readonly string[] = state.crews.map((c) => c.name)) {
+  const { id, notes, leadNext, leadStarts, pausedAt, outside, actions, trustedAuthors, createdAt, updatedAt, archivedAt, ...kept } = crew;
+  return { ...kept, name: duplicateAgentName(crew.name, names, CREW_LIMITS.name) } satisfies CrewInput;
+}
 
 export const trustOutside = async (id: string, what: { ids?: string[]; authors?: string[] }): Promise<Crew> => putCrew(await api.trustCrewOutside(id, what));
 /** For something in Git `text` is the user's own version, and `always` allows its kind from now on. */

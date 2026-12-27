@@ -115,7 +115,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, [Earlier tasks](#earlier-tasks) last, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote. What waits is what can be answered there (`openActions`, `leadDecides`): while the orchestrator is off, only what tasks ask in Git and what strangers wrote to them |
-| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), archive, delete |
+| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), duplicate, export, archive, delete |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board
@@ -130,6 +130,7 @@ The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of
 
 ### The parts
 
+- **Duplicate project**, in Settings, opens the New project dialog filled in from the open project (`crewCopy`): what is selected in it, its settings, and a free name ("Storefront (copy)"). Nothing is made before Create. The tasks, the chat, the notes and the trusted people stay with the first one. Earlier tasks has no such row.
 - **Export and import:** Settings has Export project, and the New project dialog has "Import from a file…". What the file holds is in [bundle.md](bundle.md#projects).
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out. A pipeline with human steps has a switch that hands them to the orchestrator.

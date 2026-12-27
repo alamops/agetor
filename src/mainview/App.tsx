@@ -30,7 +30,7 @@ import {
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
 import { LEAD_FAILED, LEAD_REPLIED, LEAD_SUBTITLE } from "../shared/crew-lead.ts";
 import { clampFontSizePercent, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
-import { leadRests, queuedStartText } from "../shared/crew.ts";
+import { leadRests, queuedStartText, type Crew } from "../shared/crew.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
@@ -2161,7 +2161,8 @@ function AppInner() {
    *  app bar's Pipelines button (m2: routed through `navigate` so leaving a
    *  dirty editor confirms first). */
   // --- v2 projects (docs/architecture/crews.md) ---
-  const [newProjectOpen, setNewProjectOpen] = useState(false);
+  /** The New project dialog, and the project it starts from when it is a duplicate. */
+  const [newProject, setNewProject] = useState<{ from?: Crew } | null>(null);
   const [importProjectOpen, setImportProjectOpen] = useState(false);
   const openCrew = crewToOpen(crews, home.crewId);
   const openCrewId = openCrew?.id;
@@ -3069,7 +3070,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
       agentNames={onboardingAgentNames}
       onOpenSettingsHarnesses={openSettingsHarnesses}
       onOpenSettingsAgents={openSettingsAgents}
-      onNewProject={() => setNewProjectOpen(true)}
+      onNewProject={() => setNewProject({})}
       onWriteToLead={openCrew && !leadRests(openCrew) ? writeToLead : null}
       onFocusNewTask={onFocusNewTask}
       onOpenTerminal={onOpenOnboardingTerminal}
@@ -3116,7 +3117,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           activity={activity}
           harnesses={harnesses}
           onSelect={openProject}
-          onNew={() => setNewProjectOpen(true)}
+          onNew={() => setNewProject({})}
         />
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Chrome that stays mounted regardless of `view` (D5,
@@ -3168,6 +3169,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       }}
                       chatRequest={chatRequest}
                       onChatShown={setShownLead}
+                      onDuplicate={(from) => setNewProject({ from })}
                       onGone={() => navigate({ kind: "project" })}
                     />
                   ) : fullGuide ? (
@@ -3176,7 +3178,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       <div className="flex h-fit max-h-full w-full max-w-4xl overscroll-contain">{onboardingGuide(false)}</div>
                     </div>
                   ) : crewsLoaded ? (
-                    <NoProjects onNew={() => setNewProjectOpen(true)} />
+                    <NoProjects onNew={() => setNewProject({})} />
                   ) : (
                     <div className="min-w-0 flex-1 p-5">
                       {crewsError && <Notice tone="danger">Could not load your projects: {crewsError}</Notice>}
@@ -3285,18 +3287,19 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           </AnimatePresence>
         </main>
       </div>
-      {newProjectOpen && (
+      {newProject && (
         <NewProjectDialog
+          from={newProject.from}
           harnesses={harnesses}
           agentStatuses={agents}
           homeDir={homeDir}
-          onClose={() => setNewProjectOpen(false)}
+          onClose={() => setNewProject(null)}
           onCreated={(crew) => {
-            setNewProjectOpen(false);
+            setNewProject(null);
             openProject(crew.id);
           }}
           onImport={() => {
-            setNewProjectOpen(false);
+            setNewProject(null);
             setImportProjectOpen(true);
           }}
         />

@@ -220,6 +220,48 @@ test.describe("The project screen", () => {
     await expect(page.getByRole("heading", { name: "Storefront" })).toContainText("Archived");
   });
 
+  test("Duplicate opens the New project dialog filled in, and makes a project with the same settings", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const builder = await agent(freshBackend, "Builder", "One small job.");
+    const feature = await pipeline(freshBackend, "Feature", "New behaviour.", [newStep({ id: "plan", name: "Plan", agentProfileId: builder })]);
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", {
+      name: "Storefront", instructions: "Prices are in cents.", leadOff: true, skills: ["release"],
+      folders: [{ path: shop, base: "release" }],
+      pipelines: [{ pipelineId: feature, purpose: "What a buyer sees", leadReviews: true }],
+      agents: [{ profileId: builder }],
+      maxParallel: 2, maxStarts: 5, maxRetries: 3, maxAgents: 4, quotaReserve: 10, maxRounds: null,
+      autonomy: "propose", customPipelines: "ask", follow: "tell", git: { read: "off", merge: "allowed" },
+    });
+    await call(freshBackend, "PUT", `/crews/${crew.id}/notes/n1`, { text: "Only here." });
+    await gotoApp(page, freshBackend.bootBase);
+    await page.getByRole("tab", { name: "Settings" }).click();
+    await page.getByTestId("duplicate-project").click();
+    const dialog = page.getByRole("dialog", { name: "New project" });
+    await expect(dialog.getByTestId("project-name")).toHaveValue("Storefront (copy)");
+    await expect(dialog.getByTestId("project-instructions")).toHaveValue("Prices are in cents.");
+    await expect(dialog.getByTestId("project-orchestrator")).not.toBeChecked();
+    await expect(dialog.getByTestId("project-folders")).toContainText("release");
+    await expect(dialog.getByTestId("project-pipelines")).toContainText("What a buyer sees");
+    await expect(dialog.getByTestId("project-agents")).toContainText("Builder");
+    await expect(dialog.getByTestId("import-project")).toHaveCount(0);
+
+    // Nothing is made before Create, and what is changed here is only the new one's.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(await call<Crew[]>(freshBackend, "GET", "/crews")).toHaveLength(1);
+    await page.getByTestId("duplicate-project").click();
+    await dialog.getByTestId("project-instructions").fill("Prices are in euros.");
+    await dialog.getByTestId("create-project").click();
+    await expect(projectRow(page, "Storefront (copy)")).toHaveAttribute("aria-current", "page");
+
+    const all = await call<Crew[]>(freshBackend, "GET", "/crews");
+    const first = all.find((c) => c.id === crew.id)!;
+    const copy = all.find((c) => c.id !== crew.id)!;
+    expect(first.instructions).toBe("Prices are in cents.");
+    expect(first.notes).toHaveLength(1);
+    const { id, createdAt, updatedAt } = copy;
+    expect(copy).toEqual({ ...first, id, createdAt, updatedAt, name: "Storefront (copy)", instructions: "Prices are in euros.", notes: [] });
+  });
+
   test("the Git dialog keeps its repository and what is written there when a task is made meanwhile", async ({ page, freshBackend }) => {
     const [shop, other] = [await folder(freshBackend, "storefront"), await folder(freshBackend, "unrelated")];
     for (const dir of [shop, other]) execFileSync("git", ["remote", "add", "origin", `https://github.com/e2e-org/${path.basename(dir)}.git`], { cwd: dir });
