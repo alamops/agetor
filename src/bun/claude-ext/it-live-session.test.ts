@@ -521,10 +521,12 @@ describe.skipIf(WINDOWS_SKIP)("a live task session", () => {
     const t = await idleLive(account({ mcpServers: { slow: remote("slow") }, seed: { knobs: { connectMs: 1_500 } } }));
     await untilStatus(t, "slow", "connected");
     const stops = () => readRecords(DATA, t.hostId).filter((r) => r.k === "cmd" && r.type === "stop");
+    const session = driver.__sdkSessionForTest(t.id)!;
+    // The turn is over a moment before the session is noted as idle.
+    await until(() => session.idleSince !== null, "the session to be idle");
     // One idle period in which the clock does not move: nothing tells the two asks apart but the asks themselves.
     const now = Date.now();
     setSystemTime(new Date(now));
-    const session = driver.__sdkSessionForTest(t.id)!;
     const since = session.idleSince;
     // A request the host still works on and this core does not know of, as after a restart: only the host can refuse.
     let answered = false;
