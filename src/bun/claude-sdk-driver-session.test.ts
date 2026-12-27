@@ -1048,8 +1048,13 @@ describe.skipIf(WINDOWS_SKIP)("S53: a Stop is not over while the agent is not ve
 
 // M27, S70, S73: what a Stop, a delete and the wait itself do while the agent of a gone host cannot be verified.
 describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a gone host", () => {
-  const HOST = "0123456789ab"; // the bare session's host
-  const hostLog = path.join(DATA, "hosts", `${HOST}.log`);
+  // A host of its own for each test: the session before may still be deleting the files of its host.
+  let HOST = "";
+  let hostLog = "";
+  beforeEach(() => {
+    HOST = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+    hostLog = path.join(DATA, "hosts", `${HOST}.log`);
+  });
   const mine: Array<ReturnType<typeof Bun.spawn>> = [];
   const sessions: Session[] = [];
   afterEach(() => {
@@ -1079,7 +1084,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
   test("M27: Stop pressed again while the run waits for its agent settles nothing", async () => {
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 100 });
     const agent = await unverifiedAgent();
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     sessions.push(b.session);
     const r = b.run("run-m27", id());
     r.entry.stopRequested = true;
@@ -1107,7 +1112,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
     };
     driver.__setLeftoverWaitForTest(wait);
     const agent = await unverifiedAgent();
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     sessions.push(b.session);
     const r = b.run("run-m27-first", id());
     const gone = onGone(b.session); // the end of the host's leftovers still waits on the agent
@@ -1123,7 +1128,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
   test("M27 (second half): a Stop pressed while the end of the host sweeps its unsent messages still waits for the agent", async () => {
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 100 });
     const agent = await unverifiedAgent();
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     sessions.push(b.session);
     const r = b.run("run-m27-sweep", id());
     // Hold the sweep that follows the first wait, and learn when the end of the host chains onto it: by then the first wait is
@@ -1157,7 +1162,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
   test("S70: a delete or archive is told the agent is not confirmed, and is not held by the wait", async () => {
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 100 });
     const agent = await unverifiedAgent(); // a log with no state file: a host that is still "starting"
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     sessions.push(b.session);
     const r = b.run("run-s70", id());
     const asked = b.session.stopAndConfirm(200);
@@ -1175,7 +1180,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
   test("S70 sibling: a Stop on held work is not confirmed while the agent of the gone host is not verified gone", async () => {
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 100 });
     await unverifiedAgent();
-    const b = bare(false); // the turn is over: no run is open, the host only holds work
+    const b = bare(false, undefined, HOST); // the turn is over: no run is open, the host only holds work
     sessions.push(b.session);
     expect(await Promise.race([b.session.stopAndConfirm(200), Bun.sleep(4_000).then(() => "held" as const)])).toBe(false);
   });
@@ -1183,7 +1188,7 @@ describe.skipIf(WINDOWS_SKIP)("review M27, S70, S73: the wait for the agent of a
   test("S73: a wait that goes on says once that the agent could not be verified", async () => {
     driver.__setLeftoverWaitForTest({ unverifiedWaitMs: 100, retryMs: 50 });
     await unverifiedAgent();
-    const b = bare(false);
+    const b = bare(false, undefined, HOST);
     sessions.push(b.session);
     const r = b.run("run-s73", id());
     r.entry.stopRequested = true;
