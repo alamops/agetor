@@ -48,7 +48,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/migrations/118_crew_custom_pipelines.sql` | `crews.custom_pipelines`, `crews.max_agents` |
 | `src/bun/migrations/119_crew_git.sql` | `crews.git_permissions`, `crews.trusted_authors`, `crew_outside.authors` |
 | `src/bun/migrations/120_crew_follow.sql` | `crews.follow`, `crews.max_rounds`, `tasks.crew_follow_off`, `tasks.crew_bot_rounds`, `crew_follows`, `crew_heard`, `crew_posted` |
-| `src/mainview/components/projects/ProjectGit.tsx` | the Git section of the Settings tab |
+| `src/mainview/components/projects/ProjectGit.tsx` | the groups Git and Pull requests of the Settings tab |
 | `src/mainview/components/projects/TaskFollowing.tsx` | what a task follows, in its Details |
 
 ## It is a hidden task
@@ -185,7 +185,7 @@ A harness can start and never load the tools: a policy of the user's company for
 
 ## Starting tasks
 
-`start_task` makes an ordinary task of the project. Whether it starts by itself is the user's to say, in Settings → Tasks the orchestrator makes (`Crew.autonomy`):
+`start_task` makes an ordinary task of the project. Whether it starts by itself is the user's to say, in Settings → Orchestrator → New tasks start (`Crew.autonomy`):
 
 - **`run`** starts it at once, unless something [holds it](#what-holds-a-task). A new project has this.
 - **`propose`** leaves it in Backlog, and the user starts it with Run on its card. A project made before there was a choice has this.
@@ -361,7 +361,7 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 
 `git_act` does one thing on GitHub, GitLab or Bitbucket: comment, reply, review, resolve a thread, ask for a review, edit, open an issue or a pull request, push, merge, close, release, delete. The lead has it, and so has the agent of each task of the project. The core does it with the account the user connected, so no agent holds a token.
 
-**The permissions** (`Crew.git`, the Git section in Settings) have one level for each kind:
+**The permissions** (`Crew.git`, the Git group in Settings) have one level for each kind:
 
 | Permission | What | A new project |
 |---|---|---|
@@ -409,7 +409,7 @@ Every task of a project follows its pull requests, all of them, and the issue it
 | It is merged | when all its pull requests are, it moves to Done | is told, and starts what waited for it |
 | It is closed without a merge | moves to Review. It is followed again when somebody opens it again, with what was said in between | is told, and asks the user |
 
-**What a project does** (`Crew.follow`, in the Git section of Settings): `act` is all of the above. `tell` wakes nobody: the user gets a notification and a line in the chat of the task and of the project. `off` doesn't look. With `git.read` off nobody looks either. One task can be left out with the switch in its Details (`tasks.crew_follow_off`, `PUT /tasks/:id/follow`). The command line can only turn it down (`followsMore`), and can't use that switch.
+**What a project does** (`Crew.follow`, under Pull requests in Settings): `act` is all of the above. `tell` wakes nobody: the user gets a notification and a line in the chat of the task and of the project. `off` doesn't look. With `git.read` off nobody looks either. One task can be left out with the switch in its Details (`tasks.crew_follow_off`, `PUT /tasks/:id/follow`). The command line can only turn it down (`followsMore`), and can't use that switch.
 
 **What is followed** is made anew from the tasks before every round (`follow.sync`): `tasks.prs`, the `prs` of each repository, and `issueUrl`. So archiving or deleting a task, or moving it to another project, needs no call. A pull request that an agent opened with a `gh` of its own is found when the task rests, by asking the host for the open one of its branch (`findPulls`), and only when the branch is on the remote. On a branch that was there before the task, it counts only when the connected account opened it.
 

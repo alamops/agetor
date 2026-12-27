@@ -191,6 +191,37 @@ test.describe("The project screen", () => {
     await expect(card(page, "Update packages").getByRole("button", { name: /Answer/ })).toBeVisible({ timeout: 20_000 });
   });
 
+  test("the menu beside the settings leads to each group, and goes where there is no room", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });
+    await page.setViewportSize({ width: 1440, height: 700 });
+    await gotoApp(page, freshBackend.bootBase);
+    await page.getByRole("tab", { name: "Settings" }).click();
+    const menu = page.getByRole("navigation", { name: "Settings of this project" });
+    const marked = menu.locator("[aria-current]");
+    await expect(marked).toHaveText("Orchestrator");
+    const group = (name: string) => page.getByTestId("project-settings").getByRole("region", { name, exact: true });
+    // Browser can't reach the top, and is marked all the same.
+    for (const name of ["Git", "Browser", "Project", "Limits"]) {
+      await menu.getByRole("button", { name, exact: true }).click();
+      await expect(group(name).getByRole("heading")).toBeInViewport();
+      await expect(group(name)).toBeFocused();
+      await expect(marked).toHaveText(name);
+    }
+    await page.getByTestId("project-settings").evaluate((el) => el.scrollTo(0, el.scrollHeight));
+    await expect(marked).toHaveText("Project");
+    await page.getByTestId("project-settings").evaluate((el) => el.scrollTo(0, 0));
+    await expect(marked).toHaveText("Orchestrator");
+
+    await call(freshBackend, "PATCH", `/crews/${crew.id}`, { leadOff: true });
+    await expect(menu.getByRole("button")).toHaveText(["Limits", "Git", "Pull requests", "Browser", "Project"]);
+    await expect(page.getByTestId("project-autonomy-run")).toHaveCount(0);
+
+    await page.setViewportSize({ width: 1000, height: 700 });
+    await expect(menu).toBeHidden();
+    await expect(page.getByTestId("project-limit")).toBeVisible();
+  });
+
   test("a task that is refused is still in the form", async ({ page, freshBackend }) => {
     const shop = await folder(freshBackend, "storefront");
     await call(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });

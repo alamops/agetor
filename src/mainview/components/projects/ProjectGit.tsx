@@ -5,65 +5,87 @@ import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { api } from "@/lib/api";
 import { updateCrew } from "@/lib/crews";
-import type { Crew, CrewPatch } from "../../../shared/crew.ts";
+import { CREW_LIMITS, type Crew, type CrewPatch } from "../../../shared/crew.ts";
 import { CREW_FOLLOW, type CrewFollow, FOLLOW_TEXT } from "../../../shared/crew-follow.ts";
 import { GIT_GRANT_LEVELS, GIT_GRANT_TEXT, GIT_GRANTS, GIT_LEVEL_LABEL, type GitLevel } from "../../../shared/crew-git.ts";
+import { LimitRow, SettingRow, SettingsCard } from "./SettingRow";
 
-/** Settings of a project: its repositories on their Git hosts, what its agents may do there, and whose words they may trust. */
+/** Beside its label, each level has a column of its own, so it stands at the same place in every row. */
+const LEVELS_CLASS = "[&>button]:flex-none [@container_(min-width:42rem)]:grid [@container_(min-width:42rem)]:w-[22.5rem] [@container_(min-width:42rem)]:grid-cols-4 "
+  + "[@container_(min-width:42rem)]:[&>button]:px-1 [&>[data-value=off]]:col-start-1 [&>[data-value=ask]]:col-start-2 [&>[data-value=public]]:col-start-3 [&>[data-value=allowed]]:col-start-4";
+
+/** The Git settings of a project: its repositories on their hosts, and what its agents may do there. */
 export function ProjectGit({ crew, onChange }: { crew: Crew; onChange: (patch: CrewPatch) => void }) {
   const uid = useId();
   return (
-    <section aria-labelledby={`${uid}-title`} className="space-y-4 border-t border-border/60 pt-4" data-testid="project-git">
-      <div>
-        <h2 id={`${uid}-title`} className="text-sm font-medium">Git</h2>
-        <p className="text-xs text-muted-foreground">What the orchestrator and the tasks of this project may do on GitHub, GitLab and Bitbucket, under your account.</p>
-      </div>
+    <>
       {crew.folders.length > 0 && (
-        <ul aria-label="Repositories" className="divide-y divide-border/60 rounded-md border border-border/60">
+        <ul aria-label="Repositories" className="divide-y divide-border/60 rounded-lg border border-border/60 bg-card">
           {crew.folders.map((f) => <Repository key={f.path} path={f.path} />)}
         </ul>
       )}
-      <div className="space-y-3">
+      <SettingsCard>
         {GIT_GRANTS.map((grant) => (
-          <div key={grant} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-            <div className="min-w-0 flex-1 basis-52">
-              <p id={`${uid}-${grant}`} className="text-sm">{GIT_GRANT_TEXT[grant].label}</p>
-              <p className="text-xs text-muted-foreground">{GIT_GRANT_TEXT[grant].what}</p>
-            </div>
+          <SettingRow key={grant} label={GIT_GRANT_TEXT[grant].label} labelId={`${uid}-${grant}`} what={GIT_GRANT_TEXT[grant].what}>
             <SegmentedControl
               size="sm"
-              className="[&>button]:flex-none"
+              className={LEVELS_CLASS}
               aria-labelledby={`${uid}-${grant}`}
               value={crew.git[grant]}
               items={GIT_GRANT_LEVELS[grant].map((level) => ({ value: level, label: GIT_LEVEL_LABEL[level], testId: `project-git-${grant}-${level}` }))}
               onChange={(level) => onChange({ git: { ...crew.git, [grant]: level as GitLevel } })}
             />
-          </div>
+          </SettingRow>
         ))}
-      </div>
+      </SettingsCard>
       <p className="text-xs text-muted-foreground">
         “Ask if public” asks you first where everybody can read the repository. A task's agent also has your shell. If it runs git or gh by itself,
         its instructions hold it back, not these switches.
       </p>
-      <div className="space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-          <p id={`${uid}-follow`} className="min-w-0 flex-1 basis-52 text-sm">When something happens on a pull request</p>
-          <SegmentedControl
-            size="sm"
-            className="[&>button]:flex-none"
-            aria-labelledby={`${uid}-follow`}
-            value={crew.follow}
-            items={CREW_FOLLOW.map((f) => ({ value: f, label: FOLLOW_TEXT[f].label, testId: `project-follow-${f}` }))}
-            onChange={(follow) => onChange({ follow: follow as CrewFollow })}
-          />
-        </div>
-        <p className="text-xs text-muted-foreground" data-testid="project-follow-what">
-          {crew.git.read === "off" && crew.follow !== "off" ? `“${GIT_GRANT_TEXT.read.label}” is off, so nobody looks.` : FOLLOW_TEXT[crew.follow].what}
-          {crew.follow === "act" && crew.git.read !== "off" && " What people write who can't write to the repository waits for your OK."}
-        </p>
-      </div>
+    </>
+  );
+}
+
+/** What the tasks do about their pull requests, and whose words they may trust. */
+export function ProjectPulls({ crew, onChange }: { crew: Crew; onChange: (patch: CrewPatch) => void }) {
+  const labelId = useId();
+  const looks = crew.git.read !== "off";
+  const acts = crew.follow === "act" && looks;
+  return (
+    <SettingsCard>
+      <SettingRow
+        label="When something happens on it"
+        labelId={labelId}
+        whatTestId="project-follow-what"
+        what={
+          <>
+            {!looks && crew.follow !== "off" ? `“${GIT_GRANT_TEXT.read.label}” is off, so nobody looks.` : FOLLOW_TEXT[crew.follow].what}
+            {acts && " What people write who can't write to the repository waits for your OK."}
+          </>
+        }
+      >
+        <SegmentedControl
+          size="sm"
+          columns={CREW_FOLLOW.length}
+          className="w-60 [&>button]:px-1"
+          aria-labelledby={labelId}
+          value={crew.follow}
+          items={CREW_FOLLOW.map((f) => ({ value: f, label: FOLLOW_TEXT[f].label, testId: `project-follow-${f}` }))}
+          onChange={(follow) => onChange({ follow: follow as CrewFollow })}
+        />
+      </SettingRow>
+      {acts && (
+        <LimitRow
+          id="project-max-rounds"
+          label="Rounds with a bot"
+          what="How often in a row a task may work on what only bots wrote, such as a review bot. After that it asks you."
+          max={CREW_LIMITS.maxStarts}
+          value={crew.maxRounds}
+          onSave={(maxRounds) => onChange({ maxRounds })}
+        />
+      )}
       {crew.trustedAuthors.length > 0 && <Trusted crew={crew} />}
-    </section>
+    </SettingsCard>
   );
 }
 
@@ -92,7 +114,7 @@ function Repository({ path }: { path: string }) {
     };
   }, [path, asked]);
   return (
-    <li className="flex items-center justify-between gap-4 px-3 py-2 text-xs" data-testid="project-git-repository">
+    <li className="flex items-center justify-between gap-4 px-4 py-2.5 text-xs" data-testid="project-git-repository">
       <span className="min-w-0 truncate" title={path}>{access?.name ?? path}</span>
       {access === null ? <span className="shrink-0 text-muted-foreground">Checking…</span>
         : access.login !== null ? <span className="shrink-0 text-success">Connected{access.login && ` as ${access.login}`}</span>
@@ -115,8 +137,8 @@ function Trusted({ crew }: { crew: Crew }) {
     updateCrew(crew.id, { trustedAuthors: crew.trustedAuthors.flatMap((a) => (a.key === key ? [] : [a.key])) }).catch((e: unknown) => setFailed(e instanceof Error ? e.message : String(e)));
   };
   return (
-    <div className="space-y-1.5">
-      <p className="text-sm">People you always trust</p>
+    <div className="space-y-1.5 px-4 py-3">
+      <p className="text-sm font-medium">People you always trust</p>
       <p className="text-xs text-muted-foreground">They can't write to the repository, and what they write still doesn't wait for your OK.</p>
       <ul className="space-y-1">
         {crew.trustedAuthors.map((a) => (
