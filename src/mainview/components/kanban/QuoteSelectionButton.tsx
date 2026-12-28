@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { TextQuote } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,8 @@ type Position = ReturnType<typeof placeReplyBox> & { width: number };
 interface Selected {
   text: string;
   range: Range;
+  /** Selected from its end to its start. */
+  backward: boolean;
 }
 
 interface Props {
@@ -64,7 +66,9 @@ function readSelected(container: HTMLElement): Selected | null {
   const text = sel.toString();
   if (text.trim() === "") return null;
   if (!isNodeInside(sel.anchorNode, container) || !isNodeInside(sel.focusNode, container)) return null;
-  return { text, range: sel.getRangeAt(0).cloneRange() };
+  const range = sel.getRangeAt(0).cloneRange();
+  const backward = sel.anchorNode !== range.startContainer || sel.anchorOffset !== range.startOffset;
+  return { text, range, backward };
 }
 
 /** Paint `range` as selected, or nothing. A webview without custom highlights just shows no paint. */
@@ -72,6 +76,27 @@ function paintSelected(range: Range | null): void {
   if (typeof Highlight === "undefined" || typeof CSS === "undefined" || !CSS.highlights) return;
   if (range) CSS.highlights.set(HIGHLIGHT, new Highlight(range));
   else CSS.highlights.delete(HIGHLIGHT);
+}
+
+/** The ends of the live selection, or null without one. */
+function liveRange(): Range | null {
+  const sel = window.getSelection();
+  return sel && sel.rangeCount > 0 && !sel.isCollapsed ? sel.getRangeAt(0).cloneRange() : null;
+}
+
+function sameRange(a: Range | null, b: Range | null): boolean {
+  if (!a || !b) return a === b;
+  return a.startContainer === b.startContainer && a.startOffset === b.startOffset && a.endContainer === b.endContainer && a.endOffset === b.endOffset;
+}
+
+/** Make `selected` the live selection again, in the direction it was made. False when its text is gone. */
+function selectAgain({ range, backward }: Selected): boolean {
+  const sel = window.getSelection();
+  if (!sel || range.collapsed) return false;
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  if (backward) sel.setBaseAndExtent(endContainer, endOffset, startContainer, startOffset);
+  else sel.setBaseAndExtent(startContainer, startOffset, endContainer, endOffset);
+  return !sel.isCollapsed;
 }
 
 /**
@@ -84,13 +109,17 @@ function paintSelected(range: Range | null): void {
  *
  * Two states:
  *
- * - **Following** the live selection: nothing is focused, so Cmd+C still
- *   copies, and the box goes away with the selection.
- * - **Held**, from the moment its field is used. Focusing a field takes the
- *   selection away, so the box keeps the text and its range, paints the range
- *   as selected, and stays until the reply is delivered, Escape is pressed,
- *   or something else is clicked while it is empty. Written text is never
- *   dropped by a click or a new selection.
+ * - **Held**, from the moment its field has the focus: at once for a selection
+ *   made with the mouse, so a reply can be typed right away. Focusing a field
+ *   takes the selection away, so the box keeps the text and its range, paints
+ *   the range as selected, copies it on Cmd/Ctrl+C, and stays until the reply
+ *   is delivered, Escape is pressed, or, while it is empty, something else is
+ *   clicked or the text is scrolled out of view. The text is selected again
+ *   after an Escape or a scroll. Written text is never dropped by a click, a
+ *   scroll or a new selection.
+ * - **Following** the live selection, for one made in another way (the
+ *   keyboard, a right-click): the focus stays where it is, so the selection
+ *   can still be extended, and the box goes away with it.
  *
  * The position is worked out imperatively (`selectionchange`, `resize`,
  * capture-phase `scroll`, the container's own size), at most once a frame, so
@@ -105,6 +134,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   /** The selection the box was last placed for. */
   const selectedRef = useRef<Selected | null>(null);
   const heldRef = useRef(false);
+  /** The next placement focuses the field: the selection was just made with the mouse. */
+  const focusRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   // Mirrors `position !== null`, readable inside the listeners.
   const visibleRef = useRef(false);
@@ -119,6 +150,7 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   const close = useCallback(() => {
     selectedRef.current = null;
     heldRef.current = false;
+    focusRef.current = false;
     visibleRef.current = false;
     paintSelected(null);
     setPosition(null);
@@ -126,38 +158,48 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   }, []);
 
   /** The box is in use: it stops following the live selection. */
-  const hold = () => {
+  const hold = useCallback(() => {
     if (heldRef.current || !selectedRef.current) return;
     heldRef.current = true;
     paintSelected(selectedRef.current.range);
-  };
+  }, []);
+
+  /** Written or spoken words are kept; only Escape drops them. */
+  const hasWords = useCallback(() => textRef.current.trim() !== "" || isDictationSessionElement(fieldRef.current), []);
+
+  /** The box goes and gives the text its live selection back. */
+  const release = useCallback(() => {
+    const held = heldRef.current ? selectedRef.current : null;
+    close();
+    if (!held) return;
+    fieldRef.current?.blur();
+    selectAgain(held);
+  }, [close]);
 
   const recompute = useCallback(() => {
+    const hide = () => {
+      focusRef.current = false;
+      visibleRef.current = false;
+      setPosition(null);
+    };
     const container = containerRef.current;
     if (!heldRef.current) {
       const selected = container && !blockedRef.current ? readSelected(container) : null;
       selectedRef.current = selected;
-      if (!selected) {
-        visibleRef.current = false;
-        setPosition(null);
-        return;
-      }
+      if (!selected) return hide();
     }
     if (!container || !selectedRef.current) return;
     const rect = selectedRef.current.range.getBoundingClientRect();
     const box = container.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) {
       // Not laid out. A held box stays where it was: its text may have been rendered anew while a reply is written.
-      if (heldRef.current) return;
-      visibleRef.current = false;
-      setPosition(null);
+      if (!heldRef.current) hide();
       return;
     }
     // A selection scrolled out of view is not pointed at, unless a reply is being written about it.
-    if (!heldRef.current && (rect.bottom < box.top || rect.top > box.bottom)) {
-      visibleRef.current = false;
-      setPosition(null);
-      return;
+    if (rect.bottom < box.top || rect.top > box.bottom) {
+      if (!heldRef.current) return hide();
+      if (!hasWords()) return release();
     }
     const width = Math.min(BOX_WIDTH, window.innerWidth - 2 * REPLY_BOX_GAP);
     visibleRef.current = true;
@@ -165,7 +207,15 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
       ...placeReplyBox({ selection: rect, container: box, width, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight }),
       width,
     });
-  }, [containerRef]);
+  }, [containerRef, release, hasWords]);
+
+  // Once the box is there. Held first: the focus takes the live selection away, and the box must not go with it.
+  useLayoutEffect(() => {
+    if (!position || !focusRef.current) return;
+    focusRef.current = false;
+    hold();
+    fieldRef.current?.focus({ preventScroll: true });
+  }, [position, hold]);
 
   // A send that starts, or the conversation going out of view, hides a box that only follows the selection.
   useEffect(() => {
@@ -176,6 +226,11 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
   useEffect(() => {
     // The mouse button is down outside the box: the selection may still be growing, and a box under the pointer would get in its way.
     let selecting = false;
+    // What was selected when it went down, and whether it was a plain press of the main button.
+    let before: Range | null = null;
+    let plain = false;
+    // The selection an Escape gave back: it does not open the box again.
+    let dismissed: Range | null = null;
     const schedule = () => {
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       rafRef.current = requestAnimationFrame(recompute);
@@ -185,6 +240,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
       // Fires on every keystroke of the message box too: no frame is asked for when nothing shows and nothing is selected.
       const sel = window.getSelection();
       if (!visibleRef.current && (!sel || sel.rangeCount === 0 || sel.isCollapsed)) return;
+      if (dismissed && sameRange(dismissed, liveRange())) return;
+      dismissed = null;
       schedule();
     };
     const onReposition = () => {
@@ -193,15 +250,45 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
     const onPointerDown = (e: PointerEvent) => {
       if (boxRef.current?.contains(e.target as Node)) return;
       selecting = true;
-      if (!visibleRef.current) return;
-      // Written or spoken words are kept; only Escape drops them.
-      if (heldRef.current && (textRef.current.trim() || isDictationSessionElement(fieldRef.current))) return;
-      close();
+      focusRef.current = false;
+      dismissed = null;
+      plain = e.button === 0 && !e.ctrlKey;
+      if (visibleRef.current && !(heldRef.current && hasWords())) {
+        // The field had taken the selection. A right-click's menu and a Shift+click act on it, so it is given back first.
+        if (!plain || e.shiftKey) release();
+        else close();
+      }
+      before = liveRange();
     };
-    const onPointerEnd = () => {
+    const onPointerEnd = (e: Event) => {
       if (!selecting) return;
       selecting = false;
+      if (blockedRef.current || heldRef.current) return;
+      // Only for a selection this press made: a button pressed while something is selected keeps the focus where it is.
+      const now = liveRange();
+      focusRef.current = e.type === "pointerup" && plain && now !== null && !sameRange(before, now);
       onSelectionChange();
+    };
+    // The field has the focus while the text looks selected, so a copy with nothing selected in the field is of that text.
+    const copiesSelected = (e: Event): Selected | null => {
+      const field = fieldRef.current;
+      return heldRef.current && field && e.target === field && field.selectionStart === field.selectionEnd ? selectedRef.current : null;
+    };
+    const onCopy = (e: ClipboardEvent) => {
+      const selected = copiesSelected(e);
+      const field = fieldRef.current;
+      if (!selected || !field) return;
+      // The webview copies what is selected once this returns, formatting included. Then the field takes the focus back:
+      // it is let go of first, because a field that still has the focus would not take the selection back.
+      field.blur();
+      selectAgain(selected);
+      setTimeout(() => {
+        if (heldRef.current) field.focus({ preventScroll: true });
+      }, 0);
+    };
+    // WebKit offers Copy (Cmd+C goes through the Edit menu) for an empty selection only when this is prevented.
+    const onBeforeCopy = (e: Event) => {
+      if (copiesSelected(e)) e.preventDefault();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       // A box that is out of view with its tab keeps its text: this Escape is for something else.
@@ -209,7 +296,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
       if (heldRef.current && document.querySelector(LAYERS_ABOVE)) return;
       // Marked as handled: the box can be gone from the document before the panel's own Escape listener looks for it.
       e.preventDefault();
-      close();
+      release();
+      dismissed = liveRange();
     };
 
     document.addEventListener("selectionchange", onSelectionChange);
@@ -222,6 +310,8 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
     document.addEventListener("pointercancel", onPointerEnd, true);
     window.addEventListener("blur", onPointerEnd);
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("beforecopy", onBeforeCopy);
+    document.addEventListener("copy", onCopy);
     return () => {
       document.removeEventListener("selectionchange", onSelectionChange);
       window.removeEventListener("resize", onReposition);
@@ -231,10 +321,12 @@ export function QuoteSelectionButton({ containerRef, disabled = false, hidden = 
       document.removeEventListener("pointercancel", onPointerEnd, true);
       window.removeEventListener("blur", onPointerEnd);
       document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("beforecopy", onBeforeCopy);
+      document.removeEventListener("copy", onCopy);
       if (rafRef.current != null) cancelAnimationFrame(rafRef.current);
       paintSelected(null);
     };
-  }, [recompute, close]);
+  }, [recompute, close, release, hasWords]);
 
   // Dragging the panel's edge resizes the conversation without a window resize.
   const shown = position !== null;

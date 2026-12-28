@@ -26,7 +26,8 @@ import { gotoApp } from "./helpers";
  * Selection is simulated by building a `Range` over the rendered text node
  * via `page.evaluate` and adding it to `window.getSelection()`, rather than
  * a pixel-level drag — `selectionchange` fires automatically on `addRange`
- * in Chromium, which is all `QuoteSelectionButton` listens for. No pixel or
+ * in Chromium, which opens the box without its focus. What a selection made
+ * with the mouse adds has its own test, with a real drag. No pixel or
  * screenshot assertions (WKWebView, the app's real target, renders
  * differently from Chromium) — everything here asserts DOM state: the
  * reply box's `data-quote-open` marker, its field, menu and buttons, the
@@ -368,5 +369,158 @@ test.describe("quote-on-select", () => {
     await runPanel(page).getByRole("tab", { name: "Details" }).click();
     await page.keyboard.press("Escape");
     await expect(runPanel(page)).not.toHaveClass(/translate-x-0/);
+  });
+
+  /** Where the newest `text` of the conversation is: its middle line, a few pixels in from each end. */
+  async function spot(page: Page, text: string) {
+    const rect = await page.evaluate((marker) => {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let last: Node | null = null;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent?.includes(marker) && node.parentElement?.closest("[data-evid]")) last = node;
+      }
+      const range = document.createRange();
+      range.setStart(last!, last!.textContent!.indexOf(marker));
+      range.setEnd(last!, last!.textContent!.indexOf(marker) + marker.length);
+      const r = range.getClientRects()[0]!;
+      return { left: r.left, right: r.right, y: r.top + r.height / 2 };
+    }, text);
+    return { left: rect.left + 1, right: rect.right - 1, y: rect.y };
+  }
+
+  const liveSelection = (page: Page) => page.evaluate(() => window.getSelection()!.toString());
+
+  test("a selection made with the mouse puts the caret in the reply field: typing writes the reply, and copying still copies the text", async ({ page, request, backend, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    // An earlier test chose the other default.
+    const reset = await request.put(`${backend.apiBase}/preferences/selectionReplyDefault`, { headers: { authorization: `Bearer ${backend.apiToken}` }, data: { value: "add" } });
+    expect(reset.ok()).toBe(true);
+    const { answer, select, message } = await openAnswered(page, request, backend);
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+    // Dragged over: nothing while the button is down, then the box with its field focused.
+    const words = await spot(page, "fake response");
+    await page.mouse.move(words.left, words.y);
+    await page.mouse.down();
+    await page.mouse.move(words.right, words.y, { steps: 5 });
+    await expect.poll(() => liveSelection(page)).toBe("fake response");
+    await expect(box(page)).toHaveCount(0);
+    await page.mouse.up();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(clipboard).toBe("fake response");
+    await page.keyboard.type("why fake?");
+    // Text selected in the field is the field's own to copy.
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(clipboard).toBe("why fake?");
+    await page.keyboard.press("Enter");
+    await expect(cards(page)).toHaveText([/why fake\?.*fake response/s]);
+    await expect(message).toBeFocused();
+
+    // A word by double-click, then the whole line by a third click.
+    const word = await spot(page, "response");
+    await page.mouse.dblclick(word.left + 5, word.y);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(async () => (await clipboard()).trim()).toBe("response");
+    await message.click();
+    await expect(box(page)).toHaveCount(0);
+    await page.mouse.click(word.left + 5, word.y, { clickCount: 3 });
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(clipboard).toContain(answer);
+
+    // Shift+click moves the end of the selection, though the field has the focus.
+    await message.click();
+    await page.mouse.dblclick(words.left + 5, words.y);
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.down("Shift");
+    await page.mouse.click(words.right, words.y);
+    await page.keyboard.up("Shift");
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(clipboard).toBe("fake response");
+
+    // The same for one made from right to left: what moves is its left end.
+    await message.click();
+    const back = await spot(page, "response");
+    await page.mouse.move(back.right, back.y);
+    await page.mouse.down();
+    await page.mouse.move(back.left, back.y, { steps: 5 });
+    await page.mouse.up();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.down("Shift");
+    await page.mouse.click(words.left, words.y);
+    await page.keyboard.up("Shift");
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+c");
+    await expect.poll(clipboard).toBe("fake response");
+    // The copy keeps the formatting the text has here, and the focus comes back.
+    const html = await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      return item!.types.includes("text/html") ? (await item!.getType("text/html")).text() : "";
+    });
+    expect(html).toMatch(/white-space:\s*pre-wrap/);
+    await expect(field(page)).toBeFocused();
+
+    // Escape closes the box and leaves the text selected, ready to copy.
+    await page.keyboard.press("Escape");
+    await expect(box(page)).toHaveCount(0);
+    expect(await liveSelection(page)).toBe("fake response");
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(box(page)).toHaveCount(0);
+    await page.mouse.dblclick(words.left + 5, words.y);
+    await page.keyboard.down("Shift");
+    await page.mouse.click(words.right, words.y);
+    await page.keyboard.up("Shift");
+    await expect(field(page)).toBeFocused();
+
+    // A right-click finds the text selected, so the system's menu offers Copy; the box is there, without the focus.
+    await page.mouse.click(words.left + 5, words.y, { button: "right" });
+    await expect.poll(async () => (await liveSelection(page)).trim()).toBe("fake response");
+    await expect(box(page)).toBeVisible();
+    await expect(field(page)).not.toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(box(page)).toHaveCount(0);
+
+    // A selection made without the mouse keeps the focus where it was, also when a button is pressed next.
+    await select();
+    await expect(field(page)).not.toBeFocused();
+    expect(await liveSelection(page)).toBe(answer);
+    const tab = (await runPanel(page).getByRole("tab", { name: "Conversation" }).boundingBox())!;
+    await page.mouse.click(tab.x + tab.width / 2, tab.y + tab.height / 2);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await expect(field(page).and(page.locator(":focus"))).toHaveCount(0);
+  });
+
+  test("an empty reply box goes when its text is scrolled out of view, and one with words stays", async ({ page, request, backend }) => {
+    const { answer, message } = await openAnswered(page, request, backend);
+    // Something to scroll.
+    await message.fill(Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n"));
+    await message.press("Enter");
+    await expect(page.getByText("line 79").last()).toBeVisible();
+    const scroll = async (top: number) => page.locator("[data-evid]").first().evaluate((el, to) => {
+      let at: HTMLElement | null = el as HTMLElement;
+      while (at && !(at.scrollHeight > at.clientHeight + 50 && /auto|scroll/.test(getComputedStyle(at).overflowY))) at = at.parentElement;
+      at!.scrollTop = to;
+    }, top);
+    const pick = async () => {
+      await scroll(0);
+      await expect(page.getByText(answer, { exact: true }).first()).toBeInViewport();
+      const at = (await page.getByText(answer, { exact: true }).first().boundingBox())!;
+      await page.mouse.dblclick(at.x + 10, at.y + 8);
+      await expect(field(page)).toBeFocused();
+    };
+    await pick();
+    await scroll(100_000);
+    await expect(box(page)).toHaveCount(0);
+    // Still selected, so it can be copied or extended from there.
+    expect((await liveSelection(page)).trim()).toBe("fake");
+    await pick();
+    await page.keyboard.type("still here");
+    await scroll(100_000);
+    await expect(field(page)).toHaveValue("still here");
+    await expect(field(page)).toBeFocused();
   });
 });
