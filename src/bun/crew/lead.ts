@@ -159,7 +159,7 @@ export async function followCrewChange(before: Crew, after: Crew): Promise<void>
   if (after.name !== before.name) await tasks.update(lead.id, { title: after.name });
   if (leadRests(after) !== leadRests(before)) await restOrWake(after.id);
   if (leadRests(after)) return;
-  // A Claude session reads the folders it was started with. One at work keeps them, and asks before it reads elsewhere.
+  // A Claude session reads the folders it was started with. One at work keeps them, and asks before it reads elsewhere (unless the user said not to ask again).
   if (before.folders.map((f) => f.path).join("\0") !== after.folders.map((f) => f.path).join("\0")) await restartClaudeSession(lead.id);
 }
 

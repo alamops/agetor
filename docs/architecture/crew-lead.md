@@ -56,7 +56,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has everything a task has: runs, saved events, question cards, a queue for messages, an agent host that outlives the app. What is different:
 
 - `crewId` is null. It takes no place in the project's queue, isn't counted as running, and is left out of the project's task list, `agetor ls`, the TUI and the Git dialog's "existing task" list. A question it asks does mark its project as waiting for the person.
-- It works in `<dataDir>/crews/<projectId>/`, a folder that holds at most the settings file of its harness, with isolation `none` and the mode `ask`.
+- It works in `<dataDir>/crews/<projectId>/`, a folder that holds at most the settings file of its harness (for Claude, `.claude/settings.local.json`, once the user answered "don't ask again"), with isolation `none` and the mode `ask`.
 - Its title is the project's name and follows it.
 - `Task.crewLeadOf` is written only at insert, through `createTask`'s internal `leadOf`. No route reaches it.
 
@@ -141,7 +141,7 @@ It reads, it makes tasks, and it does things on a Git host through a tool of Age
 - Gemini reads a folder's settings only when the folder is trusted before it starts, so a lead is launched with `GEMINI_CLI_TRUST_WORKSPACE=true`. (A settings file for the whole system would be the other way in, and Gemini ignores one that root doesn't own.)
 - OpenCode 1.x and 2.x read different shapes, so the file is written for the version that runs. A server that runs already reads the file again when it changes. The driver waits until it has (`awaitLeadSetup`), gives it half a second to hand the agent its new tools, and fails the turn when the agent isn't there, because nothing else would keep the turn from changing files.
 
-The project's folders are passed as extra directories to Claude and Copilot, are in the settings files of Gemini and OpenCode, and Codex's sandbox reads everywhere. When the folders change, an idle Claude session is ended, and the next message resumes the conversation with the new ones. A session at work keeps the old ones, and asks before it reads elsewhere.
+The project's folders are passed as extra directories to Claude and Copilot, are in the settings files of Gemini and OpenCode, and Codex's sandbox reads everywhere. When the folders change, an idle Claude session is ended, and the next message resumes the conversation with the new ones. A session at work keeps the old ones, and asks before it reads elsewhere. With Claude, "don't ask again" for `Read`, `Grep` or `Glob` ends that for the tool in this project's chat, for good and for every folder ([harness-claude-code.md](harness-claude-code.md)). The chat has no Permissions tab, so the way back is to remove the rule from `.claude/settings.local.json` in its folder.
 
 **Trust.** Claude is only started where the user trusts the folder ([agent-host.md](agent-host.md)). For a lead the question is about the project's folders. Its own folder is empty and made by Agetor, so it is stored as trusted when it is made.
 

@@ -421,6 +421,53 @@ describe("questions have no timeout (F7)", () => {
     await s.h.stop();
   });
 
+  test("allow always on a tool that reads files covers the whole tool, and the requests that wait beside it", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    const ask = (id: string, tool: string, path: string, offered = true) => {
+      const suggestions = [{ type: "addRules", rules: [{ toolName: "Read", ruleContent: `/${path}/**` }], behavior: "allow", destination: "session" }];
+      return s.q.options.canUseTool!(tool, { pattern: "x", path }, { signal: new AbortController().signal, toolUseID: id, requestId: id, ...(offered ? { suggestions } : {}) } as never);
+    };
+    const [a, b] = [ask("a", "Grep", "/one"), ask("b", "Grep", "/two")];
+    let open = 0;
+    // A search that an `ask` rule of the user's stopped (Claude offers nothing to remember), and another tool.
+    void ask("ruled", "Grep", "/three", false).then(() => (open += 1));
+    void ask("read", "Read", "/four").then(() => (open += 1));
+    await waitUntil(() => s.records().filter((r) => r.k === "ask").length === 4);
+    await s.h.command({ type: "answer", id: "c1", req: "a", value: { decision: "allow", always: true } } as never);
+    expect(await a).toEqual({
+      behavior: "allow",
+      updatedInput: { pattern: "x", path: "/one" },
+      updatedPermissions: [
+        { type: "addRules", rules: [{ toolName: "Read", ruleContent: "//one/**" }], behavior: "allow", destination: "session" },
+        { type: "addRules", rules: [{ toolName: "Grep" }], behavior: "allow", destination: "localSettings" },
+      ],
+    });
+    expect(await b).toEqual({ behavior: "allow", updatedInput: { pattern: "x", path: "/two" } });
+    await tick();
+    expect(open).toBe(0);
+    expect(s.records().filter((r) => r.k === "answered").map((r) => [r.req, r.outcome])).toEqual([["a", "allow-always"], ["b", "allow"]]);
+    await s.h.stop();
+  });
+
+  test("a single Yes leaves the other requests waiting", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    const suggestions = [{ type: "addRules", rules: [{ toolName: "Read", ruleContent: "//one/**" }], behavior: "allow", destination: "session" }];
+    const ask = (id: string) => s.q.options.canUseTool!("Grep", { pattern: "x" }, { signal: new AbortController().signal, toolUseID: id, requestId: id, suggestions } as never);
+    const a = ask("a");
+    let second = false;
+    void ask("b").then(() => (second = true));
+    await waitUntil(() => s.records().filter((r) => r.k === "ask").length === 2);
+    await s.h.command({ type: "answer", id: "c1", req: "a", value: { decision: "allow" } } as never);
+    expect(await a).toEqual({ behavior: "allow", updatedInput: { pattern: "x" } });
+    await tick();
+    expect(second).toBe(false);
+    await s.h.stop();
+  });
+
   test("a plan: approve (with a mode, via setMode), an unknown mode is refused, deny is a rejection", async () => {
     const s = setup({ claude: { mode: "plan" } });
     s.q.feed(init());
