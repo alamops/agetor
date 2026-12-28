@@ -26,7 +26,9 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 - **One that ends is nobody's any more.** From the moment it is asked to close, or answers nothing (`Chrome.gone`), whoever wants its profile gets a new Chrome, which starts once the old program has let go of the folder (`Chrome.ended`; on Windows that can be seconds later, and after 10 seconds it is ended by force). Its pages go with it, the tabs stay.
 - **One Chrome for each profile** that has a page open, and one for all of incognito (`browsers.ts`), started when a tab first needs a page and closed when none has one any more. Its folder is `<dataDir>/browser/profiles/<id>` (0700), never the user's own Chrome profile. A Chrome that ended a moment ago can still hold that folder: the start is tried again a few times (`BrowserStartError.busy`).
 - It goes through `coreSpawn`, so on macOS it does not run under Agetor's own permissions.
-- The flags keep it quiet: no sync, no metrics, no background updates, no sound. It tells sites it is the Chrome it is, without the word "Headless", which many sites turn away.
+- The flags keep it quiet: no sync, no metrics, no background updates, no sound.
+- **It has one name for everybody.** It tells sites it is the Chrome it is, without the word "Headless", which many sites turn away. The name is given with `--user-agent` as it starts (`startBrowsing`), so every frame and worker says the same. Never set it on a page (`Emulation.setUserAgentOverride`): a frame of another site and a service worker don't get that, and a site that hears two names, as Cloudflare's check does from its own frame, asks again and again. The name is made from the version, which the browser's files tell (on Linux `--version`), so that a page doesn't wait for a second start (`expectedName`; a test holds it against the browser's own). When they don't tell it, or Chrome updated itself and it isn't the one that starts, the first start tells it, and is followed by a second one. With a name given, Chrome leaves the detailed hints empty (`getHighEntropyValues`: the full version, the processor), for all of them alike.
+- **It doesn't hide what drives it.** Chrome says `navigator.webdriver` to every page of a browser with a debugging pipe, and Agetor leaves that alone, because agents use the same Chrome. Sites may turn it away for that; [the window](#a-window-for-human-checks) is the answer to it.
 - `--force-device-scale-factor=2` is what makes a picture sharp on a Retina screen; each page then sets its own scale.
 
 ### A Chrome of its own
@@ -53,6 +55,15 @@ A profile keeps its own accounts, sign-ins and site data. Because each has a Chr
 - **Sign out** (`emptyProfile`) ends the profile's Chrome and deletes its folder. Whoever wants a page meanwhile waits for the new one. **Delete** does the same; its tabs and the projects it was the default of go on with Main.
 
 The routes under `/browser/profiles` are for the app only: the CLI token, which an agent can read, gets `403 desktop-only`. An open panel hears of a change over its line (`profilesChanged`).
+
+## A window for human checks
+
+Some sites ask for a proof that somebody is human, and some never take one from a browser that a program can drive (Cloudflare [says so](https://developers.cloudflare.com/cloudflare-challenges/reference/supported-browsers/)). Agetor passes no such check and hides nothing from it. The user passes it themselves, in the same Chrome as an ordinary window on the same profile (`openChromeWindow`): no pipe, not headless, and nobody but the user drives it. What they get there, a sign-in or the cookie of the check, is in the profile's folder, and so is there in the panel afterwards. The site decides how long it counts, and whether it counts in the panel at all.
+
+- **It is offered** in a bar over the page when the answer has the header `cf-mitigated: challenge`, with which Cloudflare marks its check (`checksHuman`), and always in the profile's menu, for other checks and for sign-ins that refuse the panel. An agent is told that the check is not for it to pass.
+- **A folder has one Chrome at a time.** The profile's pages end first (`openWindow`), its tabs show the problem `window`, and whoever wants a page of it meanwhile gets `ProfileInWindow`, an agent too. When the window is gone, the tabs on the screen load their address again.
+- **It ends** when the user closes it or presses **Continue here** (`closeWindow`): SIGTERM, on Windows a request to each of its windows (`closeWindowsOfProcess`), so that Chrome writes down its cookies; by force after 10 seconds. On a Mac Chrome goes on without a window, so there the button is the way. Signing out of the profile, deleting it and quitting the app end it too; then no page starts in its place. After a crash of the core it stays, and the profile can't be opened here until the user closes it.
+- Incognito has no window: it keeps nothing that could be shared with one.
 
 ## A page
 

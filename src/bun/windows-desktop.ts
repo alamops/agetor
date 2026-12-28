@@ -48,6 +48,7 @@ const MONITOR_DEFAULTTONEAREST = 2;
 const GCLP_HBRBACKGROUND = -10;
 const GCLP_HICON = -14;
 const GCLP_HICONSM = -34;
+const WM_CLOSE = 0x0010;
 const WM_SETICON = 0x0080;
 const IMAGE_ICON = 1;
 const LR_LOADFROMFILE = 0x0010;
@@ -243,6 +244,10 @@ function loadWin32Libs(): Win32Libs | null {
         args: [FFIType.ptr, FFIType.u32, FFIType.u64, FFIType.u64],
         returns: FFIType.u64,
       },
+      PostMessageW: {
+        args: [FFIType.ptr, FFIType.u32, FFIType.u64, FFIType.u64],
+        returns: FFIType.bool,
+      },
     });
     const gdi32 = dlopen("gdi32.dll", {
       CreateSolidBrush: { args: [FFIType.u32], returns: FFIType.u64 },
@@ -349,6 +354,27 @@ function findMainWindowHwnd(libs: Win32Libs, title = "Agetor", pid = process.pid
     }
   }
   return fallback;
+}
+
+/**
+ * Ask every window on the screen that belongs to a process to close, as its close button does, so that the program ends in good
+ * order. A signal ends a program at once on Windows. Returns how many were asked; none off Windows.
+ */
+export function closeWindowsOfProcess(pid: number): number {
+  const libs = loadWin32Libs();
+  if (!libs) return 0;
+  const { user32 } = libs;
+  const pidBuf = new Uint32Array(1);
+  const found: number[] = [];
+  let cur = 0;
+  for (let i = 0; i < 4096; i++) {
+    cur = Number(user32.symbols.FindWindowExW(0, cur, 0, 0) ?? 0);
+    if (!cur) break;
+    user32.symbols.GetWindowThreadProcessId(cur, libs.ptr(pidBuf));
+    if (pidBuf[0] === pid && user32.symbols.IsWindowVisible(cur)) found.push(cur);
+  }
+  for (const hwnd of found) user32.symbols.PostMessageW(hwnd, WM_CLOSE, 0n, 0n);
+  return found.length;
 }
 
 function applyClassBrushRecursive(

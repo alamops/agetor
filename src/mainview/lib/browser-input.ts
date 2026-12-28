@@ -64,6 +64,8 @@ export function problemText(problem: BrowserProblem, url: string): ProblemText {
   switch (problem.kind) {
     case "crashed":
       return { title: "This page stopped working", text: "Load it again to go on.", code: null };
+    case "window":
+      return { title: "This profile is open in a Chrome window", text: "Go on in that window. When you are done, press Continue here: the window closes, and your sign-ins stay.", code: null };
     case "no-browser":
       return { title: "The browser did not start", text: problem.text, code: null };
     case "device":

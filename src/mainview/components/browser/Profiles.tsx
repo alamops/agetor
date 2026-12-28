@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronDown, HatGlasses, Pin, Plus, SlidersHorizontal } from "lucide-react";
+import { AppWindow, ChevronDown, HatGlasses, Pin, Plus, SlidersHorizontal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -32,12 +32,14 @@ interface Props {
   onPick: (id: string) => void;
   /** Null without a project, which is what has a default. */
   onStandard: ((id: string) => void) | null;
+  /** Null when the tab has nothing to go on with in a Chrome window. */
+  onWindow: (() => void) | null;
   onNew: () => void;
   onManage: () => void;
 }
 
 /** Whose accounts the shown tab works with, and the menu that changes it (docs/architecture/browser.md#profiles). */
-export function ProfileButton({ profiles, current, standard, named, onPick, onStandard, onNew, onManage }: Props) {
+export function ProfileButton({ profiles, current, standard, named, onPick, onStandard, onWindow, onNew, onManage }: Props) {
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const name = profileName(profiles, current);
   const open = (at: DOMRect) => {
@@ -57,6 +59,7 @@ export function ProfileButton({ profiles, current, standard, named, onPick, onSt
         choice(INCOGNITO),
         { type: "separator", id: "more" },
         ...(onStandard && current !== standard ? [{ id: "standard", label: `Start this project's tabs with ${name}`, icon: Pin, onSelect: () => onStandard(current) }] : []),
+        ...(onWindow ? [{ id: "window", label: "Open in a Chrome window", icon: AppWindow, onSelect: onWindow }] : []),
         { id: "new", label: "New profile…", icon: Plus, onSelect: onNew },
         { id: "manage", label: "Manage profiles…", icon: SlidersHorizontal, onSelect: onManage },
       ],

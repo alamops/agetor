@@ -34,6 +34,8 @@ const PAGES: Record<string, string> = {
     </script>`,
   // It asks by itself, some time after it was opened.
   "/asks": `<title>Asks</title><h1>Asks</h1><script>onmousedown = () => setTimeout(() => { document.title = confirm("Still there?") ? "Yes" : "No" }, 1500)</script>`,
+  // Marked as Cloudflare marks its own.
+  "/check": "<title>Just a moment</title><h1>Verify you are human</h1>",
   "/receipt": "<title>Receipt</title><h1>Receipt</h1>",
   // `?as=` signs in.
   "/account": `<script>
@@ -48,8 +50,9 @@ let server: Server;
 let site: string;
 test.beforeAll(async () => {
   server = createServer((req, res) => {
-    const body = PAGES[(req.url ?? "/").split("?")[0]!];
-    res.writeHead(body ? 200 : 404, { "content-type": "text/html" }).end(body ?? "nothing");
+    const at = (req.url ?? "/").split("?")[0]!;
+    const body = PAGES[at];
+    res.writeHead(body ? 200 : 404, { "content-type": "text/html", ...(at === "/check" ? { "cf-mitigated": "challenge" } : {}) }).end(body ?? "nothing");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   site = `localhost:${(server.address() as AddressInfo).port}`;
@@ -238,6 +241,29 @@ test.describe("The browser in the app", () => {
     await expect(profile).toHaveAccessibleName("Profile: Main");
   });
 
+  test("a check that somebody is human can be passed in a Chrome window, except in incognito", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend);
+    await page.keyboard.type(`${site}/check`);
+    await page.keyboard.press("Enter");
+    const bar = page.getByTestId("browser-check");
+    const button = bar.getByRole("button", { name: "Open in a window" });
+    await expect(button).toBeVisible();
+    const menu = async () => {
+      await page.getByTestId("browser-profile").click();
+      return page.getByTestId("browser-profile-menu");
+    };
+    await expect((await menu()).getByText("Open in a Chrome window")).toBeVisible();
+    await page.getByTestId("browser-profile-menu").getByText("Incognito").click();
+    await expect(bar).toContainText("instead of Incognito");
+    await expect(button).toBeHidden();
+    await expect((await menu()).getByText("Open in a Chrome window")).toBeHidden();
+    await page.getByTestId("browser-profile-menu").getByText("Main").click();
+    await address(page).fill(`${site}/receipt`);
+    await address(page).press("Enter");
+    await expect(tabs(page)).toHaveText(["Receipt"]);
+    await expect(bar).toBeHidden();
+  });
+
   test("what is selected is copied, and cut", async ({ page, context, freshBackend }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await openTask(page, freshBackend);
@@ -419,6 +445,10 @@ test("an agent works in the browser of its task, in sight of the user, and shows
   await expect(tabs(page).first()).toContainText("Size Large");
   await expect(tabs(page).getByLabel("Opened by an agent")).toBeVisible();
 
+  // Its pictures first: a page that asks something can't be taken a picture of.
+  const shots = page.getByTestId("browser-shots");
+  await expect(shots).toHaveCount(1, { timeout: 30_000 });
+
   // The page has the size the agent gave it, and still takes clicks.
   await expect(page.getByTestId("browser-size")).toContainText("An agent keeps this page at 390 × 844");
   await expect(picture(page)).toBeVisible();
@@ -433,7 +463,6 @@ test("an agent works in the browser of its task, in sight of the user, and shows
   await expect(page.getByTestId("browser-size")).toHaveCount(0);
 
   // Its pictures are in the conversation.
-  const shots = page.getByTestId("browser-shots");
   await shots.scrollIntoViewIfNeeded();
   await expect(shots).toContainText("The checkout");
   await expect(shots.locator("img")).toHaveCount(2);

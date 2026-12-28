@@ -91,7 +91,7 @@ async function tabFor(agent: BrowserAgent, name: string | undefined): Promise<Ag
 
 // ── what is answered ────────────────────────────────────────────────────────
 
-const PROBLEMS: Record<string, string> = { load: "The page did not load", certificate: "The certificate of this address isn't trusted", crashed: "The page crashed", "no-browser": "The browser did not start" };
+const PROBLEMS: Record<string, string> = { load: "The page did not load", certificate: "The certificate of this address isn't trusted", crashed: "The page crashed", "no-browser": "The browser did not start", window: "The user has this profile open in a Chrome window. It can be used here again when they are done there" };
 
 /** Where a page is now, and what it waits for. */
 function headOf(tab: AgentTab, page: LivePage): string[] {
@@ -102,6 +102,7 @@ function headOf(tab: AgentTab, page: LivePage): string[] {
     `Tab ${nameOf(tab)}: ${inlineText(title, nonce) || "(no title)"}`,
     `Address: ${inlineText(url, nonce, 1000)}`,
     ...(problem ? [`${PROBLEMS[problem.kind]}${"code" in problem ? `: ${problem.code}` : ""}.`] : []),
+    ...(page.state.checksHuman ? ["The site shows a check that somebody is a person in place of the page. It is not for you to pass: go on without this page, or tell the user, who can pass it."] : []),
     ...(page.loadedNothing ? [`${inlineText(page.loadedNothing, nonce, 1000)} led to no page: it may be a download, which this browser refuses.`] : []),
     ...(ask?.kind === "dialog" ? [`The page asks (${ask.type}) and does nothing else until it is answered with the step answer. ${fenced(ask.message.slice(0, 1000))}`] : []),
     ...(ask?.kind === "files" ? ["The page asks for a file: use the step files, without on."] : []),

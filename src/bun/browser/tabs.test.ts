@@ -143,8 +143,8 @@ class Screen {
     this.say({ t: "mouse", type: "down", x, y, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
     this.say({ t: "mouse", type: "up", x, y, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
   }
-  async until(what: string, check: () => unknown): Promise<void> {
-    for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
+  async until(what: string, check: () => unknown, ms = 15_000): Promise<void> {
+    for (const end = Date.now() + ms; !check(); await Bun.sleep(20)) {
       if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ pointed: this.pointed, tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
@@ -292,6 +292,93 @@ withChrome("a site whose certificate isn't trusted is one more page to the user,
     await secure.stop(true);
   }
 }, 60_000);
+
+withChrome("every frame and worker of a page hears the same name for the browser, and none that says it has no window", async () => {
+  const heard = new Map<string, string>();
+  const tell = (who: string) => `fetch("/heard?${who}", { method: "POST", body: JSON.stringify([navigator.userAgent, navigator.userAgentData?.brands ?? null]) });`;
+  const names: ReturnType<typeof Bun.serve> = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const { pathname, search } = new URL(req.url);
+      if (pathname === "/heard") heard.set(search.slice(1), await req.text());
+      else if (pathname !== "/favicon.ico") heard.set(`request for ${pathname}`, req.headers.get("user-agent") ?? "");
+      const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
+      if (pathname === "/worker.js") return js(tell("worker"));
+      if (pathname === "/service.js") return js(tell("service"));
+      const html = pathname === "/frame"
+        ? `<script>${tell("frame")} new Worker("/worker.js")</script>`
+        : `<title>Names</title><script>${tell("page")} navigator.serviceWorker.register("/service.js"); if (screen.width < innerWidth || screen.height < innerHeight) document.title = "a screen smaller than the page"</script><iframe src="http://127.0.0.1:${names.port}/frame"></iframe>`;
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+  });
+  try {
+    const s = await Screen.open();
+    await s.visit(`http://localhost:${names.port}/`, "Names");
+    await s.until("all of them", () => ["page", "frame", "worker", "service"].every((who) => heard.has(who)));
+    const [name] = JSON.parse(heard.get("page")!) as [string];
+    expect(name).toContain("Chrome/");
+    for (const [who, said] of heard) {
+      expect(`${who}: ${said}`).not.toContain("Headless");
+      expect(`${who}: ${said}`).toBe(`${who}: ${who.startsWith("request") ? name : heard.get("page")}`);
+    }
+    s.panel.close();
+  } finally {
+    await names.stop(true);
+  }
+}, 40_000);
+
+withChrome("the name is known before the browser starts, so that it starts once", async () => {
+  const { expectedName, nameWithWindow, startChrome } = await import("./chrome.ts");
+  const chrome = await startChrome(path.join(DATA_DIR, "unnamed"), { onPage: async () => {}, onPageGone: () => {}, onEvent: () => {} });
+  expect(chrome.userAgent).toContain("Headless");
+  expect(await expectedName(findBrowser()!.bin)).toEqual({ major: chrome.version.split(".")[0]!, userAgent: nameWithWindow(chrome.userAgent) });
+  chrome.close();
+  await chrome.ended;
+}, 40_000);
+
+// Chrome opens no window on a Linux without a screen.
+test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
+  const asked: { name: string; passed: boolean }[] = [];
+  const checked = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      if (new URL(req.url).pathname !== "/") return new Response("nothing", { status: 404 });
+      const passed = /passed=yes/.test(req.headers.get("cookie") ?? "");
+      asked.push({ name: req.headers.get("user-agent") ?? "", passed });
+      const [status, body] = passed ? [200, "<title>Welcome</title><p>Welcome"] : [403, `<title>Check</title><p>Are you human?</p><script>if (!navigator.webdriver) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
+      return new Response(body as string, { status: status as number, headers: { "content-type": "text/html", ...(passed ? {} : { "cf-mitigated": "challenge" }) } });
+    },
+  });
+  const s = await Screen.open();
+  try {
+    await s.visit(`http://localhost:${checked.port}/`, "Check");
+    await s.until("word of the check", () => s.tab?.checksHuman === true);
+    s.say({ t: "window", tab: s.shown!, open: true });
+    await s.until("the window to have the page", () => s.tab?.problem?.kind === "window");
+    // Nothing starts on its folder meanwhile.
+    s.say({ t: "history", tab: s.shown!, to: "reload" });
+    await s.until("the check to be passed there", () => asked.some((a) => a.passed), 40_000);
+    expect(s.tab?.problem).toEqual({ kind: "window" });
+    s.say({ t: "window", tab: s.shown!, open: false });
+    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 40_000);
+    expect(new Set(asked.map((a) => a.name)).size).toBe(1);
+    expect(s.notices).toEqual([]);
+
+    // On a quit it closes too, and nothing starts in its place.
+    s.say({ t: "window", tab: s.shown!, open: true });
+    await s.until("the window again", () => asked.length >= 5, 40_000);
+    await browsers.stopBrowser();
+    await browsers.closeWindow("main");
+    await Bun.sleep(500);
+    expect(s.tab?.problem).toEqual({ kind: "window" });
+    s.say({ t: "window", tab: s.shown!, open: false });
+    await s.until("the page once more", () => s.tab?.title === "Welcome" && !s.tab.problem, 40_000);
+  } finally {
+    await browsers.closeWindow("main");
+    s.panel.close();
+    await checked.stop(true);
+  }
+}, 180_000);
 
 withChrome("the picture is as sharp and as large as the panel asks", async () => {
   const s = await Screen.open();

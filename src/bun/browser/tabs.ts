@@ -14,7 +14,7 @@ import type { RunningDevice } from "../devices/running.ts";
 import type { DeviceScreen } from "../devices/screen.ts";
 import { downloadTool, toolDownload, ToolMissing } from "../devices/tools.ts";
 import type { CdpEvent } from "./cdp.ts";
-import { chromeOf, type ChromeHooks, closeUnused, emptyProfile } from "./browsers.ts";
+import { chromeOf, type ChromeHooks, closeUnused, closeWindow, emptyProfile, isInWindow, openWindow, ProfileInWindow } from "./browsers.ts";
 import type { Chrome, ChromePage } from "./chrome.ts";
 import { downloadBrowser, downloadState } from "./download.ts";
 import { needsDownload } from "./find.ts";
@@ -100,7 +100,7 @@ const hooks: ChromeHooks = {
   onEvent,
   onEnd: (profile) => {
     for (const tab of allTabs().filter((t) => t.profile === profile)) {
-      if (tab.page) losePage(tab, onScreen(tab) ? { kind: "crashed" } : null);
+      if (tab.page) losePage(tab, isInWindow(profile) ? { kind: "window" } : onScreen(tab) ? { kind: "crashed" } : null);
       tab.context = null;
     }
   },
@@ -276,7 +276,7 @@ async function makePage(tab: Tab): Promise<LivePage> {
     else await page.begin();
     return page;
   } catch (e) {
-    if (!tab.page) losePage(tab, { kind: "no-browser", text: (e as Error).message });
+    if (!tab.page) losePage(tab, e instanceof ProfileInWindow || isInWindow(profile) ? { kind: "window" } : { kind: "no-browser", text: (e as Error).message });
     throw e;
   } finally {
     opening--;
@@ -365,6 +365,7 @@ const shape = ({ id, url, title, profile, page, waking, problem, agents, testSiz
   canGoBack: page?.state.canGoBack ?? false,
   canGoForward: page?.state.canGoForward ?? false,
   problem: page ? page.state.problem : problem,
+  checksHuman: page?.state.checksHuman ?? false,
   device: device && { ...chosenDevice(device), power: device.screen ? (device.screen.ready ? "on" : "starting") : device.opening ? "starting" : "off", landscape: device.screen?.landscape ?? false },
 });
 
@@ -375,9 +376,34 @@ function setProfile(tab: Tab, profile: string): void {
   leaveContext(tab);
   tab.profile = profile;
   tab.title = "";
+  tab.problem = null;
   save(tab.owner);
   changed(tab.owner);
   for (const p of tab.owner.panels) if (p.shown === tab) p.again();
+}
+
+/** Go on with a tab's page in an ordinary Chrome window with the same accounts, and here again once that is closed. */
+async function toWindow({ profile, url, device }: Tab): Promise<void> {
+  if (!url || device || profile === INCOGNITO || profile === TEST_PROFILE || isInWindow(profile)) return;
+  let failed: string | null = null;
+  const over = openWindow(profile, url);
+  for (const tab of allTabs()) if (tab.profile === profile && !tab.page) losePage(tab, { kind: "window" });
+  try {
+    const how = await over;
+    // No page is opened while Agetor quits.
+    if (how === "stopped") return;
+    if (how === "failed") failed = "The Chrome window ended with an error.";
+  } catch (e) {
+    failed = `The Chrome window did not open: ${(e as Error).message}`;
+  }
+  for (const tab of allTabs()) if (tab.profile === profile && tab.problem?.kind === "window") {
+    tab.problem = null;
+    changed(tab.owner);
+    for (const p of tab.owner.panels) if (p.shown === tab) {
+      if (failed) p.line.send({ t: "notice", text: failed, url });
+      p.again();
+    }
+  }
 }
 
 /** Tell the owner's panels how its tabs are, once for everything that changes together. */
@@ -583,6 +609,10 @@ export class Panel {
         return done(find(m.tab)?.page?.setSize(null).then(() => changed(this.#owner)));
       case "trust":
         return done(find(m.tab)?.page?.trustCertificate());
+      case "window": {
+        const tab = find(m.tab);
+        return done(tab && (m.open ? toWindow(tab) : isInWindow(tab.profile) ? closeWindow(tab.profile) : this.#again(tab)));
+      }
       case "copy":
         return void (page?.selectedText(m.cut) ?? Promise.resolve("")).catch(() => "").then((text) => this.line.send({ t: "copied", text }));
       case "answer":
