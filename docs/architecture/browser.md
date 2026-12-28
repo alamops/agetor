@@ -62,7 +62,7 @@ Some sites ask for a proof that somebody is human, and some never take one from 
 
 - **It is offered** in a bar over the page when the answer has the header `cf-mitigated: challenge`, with which Cloudflare marks its check (`checksHuman`), and always in the profile's menu, for other checks and for sign-ins that refuse the panel. An agent is told that the check is not for it to pass.
 - **A folder has one Chrome at a time.** The profile's pages end first (`openWindow`), its tabs show the problem `window`, and whoever wants a page of it meanwhile gets `ProfileInWindow`, an agent too. When the window is gone, the tabs on the screen load their address again.
-- **It ends** when the user closes it or presses **Continue here** (`closeWindow`): SIGTERM, on Windows a request to each window, so that Chrome writes down its cookies; by force after 10 seconds. On a Mac Chrome goes on without a window, so there the button is the way. Signing out of the profile, deleting it and quitting the app end it too; then no page starts in its place. After a crash of the core it stays, and the profile can't be opened here until the user closes it.
+- **It ends** when the user closes it or presses **Continue here** (`closeWindow`): SIGTERM, on Windows a request to each of its windows (`closeWindowsOfProcess`), so that Chrome writes down its cookies; by force after 10 seconds. On a Mac Chrome goes on without a window, so there the button is the way. Signing out of the profile, deleting it and quitting the app end it too; then no page starts in its place. After a crash of the core it stays, and the profile can't be opened here until the user closes it.
 - Incognito has no window: it keeps nothing that could be shared with one.
 
 ## A page

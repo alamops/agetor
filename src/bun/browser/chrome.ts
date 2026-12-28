@@ -4,7 +4,7 @@
 import { mkdirSync } from "node:fs";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import { coreSpawn } from "../core-spawn.ts";
-import { windowsPowerShellPath } from "../keep-awake.ts";
+import { closeWindowsOfProcess } from "../windows-desktop.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
 import { findBrowser, type FoundBrowser, keepsDownloadsOut } from "./find.ts";
 
@@ -146,9 +146,6 @@ export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<C
   }
 }
 
-/** Windows ends what a program started together with it, so a window that is asked to close as Agetor quits would lose its newest cookies. */
-const outliving: { stdio: ["ignore", "ignore", "ignore"]; detached: boolean } = { stdio: ["ignore", "ignore", "ignore"], detached: process.platform === "win32" };
-
 export interface ChromeWindow {
   /** Resolves when its program has ended: whether it ended in good order. */
   ended: Promise<boolean>;
@@ -159,22 +156,35 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], { ...outliving, cwd: profileDir });
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], {
+    stdio: ["ignore", "ignore", "ignore"],
+    cwd: profileDir,
+    // Windows ends what a program started together with it: a window that is asked to close as Agetor quits has to finish that.
+    detached: process.platform === "win32",
+  });
   kept.push(proc);
   let closing: ReturnType<typeof setTimeout> | null = null;
+  let asking: ReturnType<typeof setInterval> | null = null;
+  let forced = false;
   return {
     ended: proc.exited.then((code) => {
       if (closing) clearTimeout(closing);
-      return closing !== null || code === 0;
+      if (asking) clearInterval(asking);
+      return !forced && (closing !== null || code === 0);
     }),
     close() {
       if (closing) return;
-      closing = setTimeout(() => proc.kill(9), END_MS);
+      closing = setTimeout(() => {
+        forced = true;
+        proc.kill(9);
+      }, END_MS);
       closing.unref();
       if (process.platform !== "win32") return void proc.kill("SIGTERM");
-      // A signal ends it at once there, before it wrote down its newest cookies. Each window is asked to close instead.
-      const ask = `$p = Get-Process -Id ${proc.pid} -ErrorAction Stop; for ($i = 0; $i -lt 30 -and -not $p.HasExited; $i++) { $p.Refresh(); $null = $p.CloseMainWindow(); Start-Sleep -Milliseconds 300 }`;
-      coreSpawn([windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", ask], { ...outliving, windowsHide: true });
+      // A signal ends it at once there, before it wrote down its newest cookies. Its windows are asked to close instead, again while
+      // it is there: one that just started has none yet.
+      closeWindowsOfProcess(proc.pid);
+      asking = setInterval(() => closeWindowsOfProcess(proc.pid), 300);
+      asking.unref();
     },
   };
 }
