@@ -2,7 +2,9 @@
 // (docs/architecture/browser.md#the-chrome-behind-it).
 
 import { mkdirSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
+import path from "node:path";
 import { coreSpawn } from "../core-spawn.ts";
 import { closeWindowsOfProcess } from "../windows-desktop.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
@@ -123,24 +125,59 @@ function foundBrowser(): FoundBrowser {
   return found;
 }
 
-/** What each program calls itself with a window, once it was asked. */
-const names = new Map<string, { major: string; userAgent: string }>();
+interface BrowserName {
+  major: string;
+  userAgent: string;
+}
+
+/** What each program that ran here calls itself with a window. */
+const names = new Map<string, BrowserName>();
 const majorOf = (version: string): string => version.split(".")[0]!;
+
+/** The version of the program as its files say it, or on Linux the program. Null when they don't. */
+async function versionOf(bin: string): Promise<string | null> {
+  try {
+    if (process.platform === "darwin") return /<key>CFBundleShortVersionString<\/key>\s*<string>(\d+\.[\d.]+)</.exec(await Bun.file(path.join(path.dirname(bin), "../Info.plist")).text())?.[1] ?? null;
+    // Beside it is a folder for each version, or a file. After an update that waits for a restart there are two.
+    if (process.platform === "win32") return (await readdir(path.dirname(bin))).flatMap((f) => /^\d+\.\d+\.\d+\.\d+/.exec(f) ?? []).sort((a, b) => parseInt(a) - parseInt(b)).at(-1) ?? null;
+    const proc = coreSpawn([bin, "--version"], { stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
+    return /\d+\.\d+\.\d+\.\d+/.exec(await new Response(proc.stdout as ReadableStream<Uint8Array>).text())?.[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The name with a window, which holds no more of the version and the system than this. */
+export async function expectedName(bin: string): Promise<BrowserName | null> {
+  const version = await versionOf(bin);
+  if (!version) return null;
+  const major = majorOf(version);
+  const system = process.platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : process.platform === "win32" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64";
+  const edge = /edge/i.test(path.basename(bin)) ? ` Edg/${major}.0.0.0` : "";
+  return { major, userAgent: `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36${edge}` };
+}
+
+/** What it says without a window, but for the word that says so. */
+export const nameWithWindow = (userAgent: string): string => userAgent.replaceAll("Headless", "");
 
 /**
  * One the user browses in. It gives every site, frame and worker the name it has with a window. Said to a page alone, a frame of
  * another site and a service worker would still hear "HeadlessChrome", and a site that hears two names takes the user for a program.
- * Chrome takes the name only as it starts, so the first start of each version is only to ask for it.
+ * Chrome takes the name only as it starts. When its files don't tell the version, or told another one, it is started to ask for the
+ * name, and then again.
  */
 export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<Chrome> {
   const { bin } = foundBrowser();
+  let name = names.get(bin) ?? (await expectedName(bin));
   for (;;) {
-    const name = names.get(bin);
     const chrome = await startChrome(profileDir, hooks, name?.userAgent);
-    if (name?.major === majorOf(chrome.version)) return chrome;
-    // It was asked just now, or it was updated since: then it is asked again, without the old name.
-    if (name) names.delete(bin);
-    else names.set(bin, { major: majorOf(chrome.version), userAgent: chrome.userAgent.replaceAll("Headless", "") });
+    const major = majorOf(chrome.version);
+    if (name?.major === major) {
+      names.set(bin, name);
+      return chrome;
+    }
+    names.delete(bin);
+    name = name ? null : { major, userAgent: nameWithWindow(chrome.userAgent) };
     chrome.close();
     await chrome.ended;
   }

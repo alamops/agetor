@@ -327,6 +327,15 @@ withChrome("every frame and worker of a page hears the same name for the browser
   }
 }, 40_000);
 
+withChrome("the name is known before the browser starts, so that it starts once", async () => {
+  const { expectedName, nameWithWindow, startChrome } = await import("./chrome.ts");
+  const chrome = await startChrome(path.join(DATA_DIR, "unnamed"), { onPage: async () => {}, onPageGone: () => {}, onEvent: () => {} });
+  expect(chrome.userAgent).toContain("Headless");
+  expect(await expectedName(findBrowser()!.bin)).toEqual({ major: chrome.version.split(".")[0]!, userAgent: nameWithWindow(chrome.userAgent) });
+  chrome.close();
+  await chrome.ended;
+}, 40_000);
+
 // Chrome opens no window on a Linux without a screen.
 test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
   const asked: { name: string; passed: boolean }[] = [];
