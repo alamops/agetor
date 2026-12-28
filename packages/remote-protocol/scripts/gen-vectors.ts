@@ -1,18 +1,20 @@
 /**
  * Generates the language-neutral vectors this package owns: `bun scripts/gen-vectors.ts` rewrites
- * `vectors/agetor-{canonical-json,es256,derive,padding,relay-frames,envelope}.json`. The drift test
+ * `vectors/agetor-{canonical-json,es256,derive,padding,relay-frames,envelope,push-gateway}.json`. The drift test
  * (`src/vectors.test.ts`) regenerates them in memory and fails on any difference, so a vector never changes silently.
  * The Swift and Kotlin implementations must pass these files too.
  */
 import { p256 } from "@noble/curves/nist.js";
 import { resolve } from "node:path";
-import { concat, toBase64, toHex, u32be, utf8 } from "../src/bytes.ts";
+import { concat, toBase64, toBase64Url, toHex, u32be, utf8 } from "../src/bytes.ts";
 import { canonicalize } from "../src/canonical-json.ts";
 import { PADDING_BUCKETS } from "../src/constants.ts";
 import { coreId, collapseId, mailboxId, mailboxKey, pairingMailboxKey, pushRequestMac, sasCode } from "../src/derive.ts";
 import { seal } from "../src/envelope.ts";
 import { signEs256 } from "../src/es256.ts";
 import { pad } from "../src/padding.ts";
+import { pushRequest, replaceTokenRequest, REQUEST_MAC_HEADER, unregisterRequest } from "../src/push-gateway.ts";
+import { SEALED_PUSH_BYTES } from "../src/push-payload.ts";
 import { encodeFrame, type RelayFrame } from "../src/relay-frames.ts";
 
 const seq = (n: number, start = 0): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (start + i) & 0xff);
@@ -94,6 +96,26 @@ export function deriveVectors() {
   };
 }
 
+export function pushGatewayVectors() {
+  const sendKey = seq(32, 77);
+  const pushRef = hex(seq(16, 3));
+  const stamp = { ts: 1798480800000, nonce: hex(seq(16, 200)) };
+  const token = { platform: "ios", environment: "production", token: hex(seq(32, 150)) } as const;
+  const gateway = "https://push.example.test";
+  const sealed = toBase64(new Uint8Array(SEALED_PUSH_BYTES).fill(0x5a));
+  const push = { push_ref: pushRef, kind: "needs-you", collapse: toBase64Url(seq(32, 20)), sealed } as const;
+  const requests = {
+    push: pushRequest(gateway, sendKey, push, stamp),
+    replaceToken: replaceTokenRequest(gateway, sendKey, pushRef, token, stamp),
+    unregister: unregisterRequest(gateway, sendKey, pushRef, stamp),
+  };
+  return {
+    source: "Agetor: signed requests to the push gateway (docs/specs/push-gateway-contract.md); `body` is canonical JSON and `mac` is over its bytes",
+    sendKey: hex(sendKey),
+    requests: Object.entries(requests).map(([name, [url, r]]) => ({ name, method: r.method, url, body: r.body, mac: r.headers[REQUEST_MAC_HEADER] })),
+  };
+}
+
 export function paddingVectors() {
   const cases: unknown[] = [];
   for (const b of PADDING_BUCKETS) {
@@ -154,6 +176,7 @@ export const FILES = {
   "agetor-padding.json": paddingVectors,
   "agetor-relay-frames.json": relayFrameVectors,
   "agetor-envelope.json": envelopeVectors,
+  "agetor-push-gateway.json": pushGatewayVectors,
 } as const;
 
 if (import.meta.main) {

@@ -1,0 +1,27 @@
+{
+  "source": "Agetor: signed requests to the push gateway (docs/specs/push-gateway-contract.md); `body` is canonical JSON and `mac` is over its bytes",
+  "sendKey": "4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c",
+  "requests": [
+    {
+      "name": "push",
+      "method": "POST",
+      "url": "https://push.example.test/v1/push",
+      "body": "{\"collapse\":\"FBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM\",\"kind\":\"needs-you\",\"nonce\":\"c8c9cacbcccdcecfd0d1d2d3d4d5d6d7\",\"push_ref\":\"030405060708090a0b0c0d0e0f101112\",\"sealed\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWg==\",\"ts\":1798480800000}",
+      "mac": "27d08790089cd1c2ee9d09ac5ff561a93419f24fc59d0f2fefdf9e89ac378979"
+    },
+    {
+      "name": "replaceToken",
+      "method": "PUT",
+      "url": "https://push.example.test/v1/register/030405060708090a0b0c0d0e0f101112",
+      "body": "{\"environment\":\"production\",\"nonce\":\"c8c9cacbcccdcecfd0d1d2d3d4d5d6d7\",\"platform\":\"ios\",\"push_ref\":\"030405060708090a0b0c0d0e0f101112\",\"token\":\"969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5\",\"ts\":1798480800000}",
+      "mac": "d248cd23b5929df8c2698b1654d97eb21c207fb212fd62810b9db365b20f90be"
+    },
+    {
+      "name": "unregister",
+      "method": "DELETE",
+      "url": "https://push.example.test/v1/register/030405060708090a0b0c0d0e0f101112",
+      "body": "{\"nonce\":\"c8c9cacbcccdcecfd0d1d2d3d4d5d6d7\",\"push_ref\":\"030405060708090a0b0c0d0e0f101112\",\"ts\":1798480800000}",
+      "mac": "f8fe7ba84662621f2cae955d0e61b82ad134635c193f188416a824ada0001f1b"
+    }
+  ]
+}

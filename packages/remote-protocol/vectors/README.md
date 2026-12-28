@@ -10,6 +10,7 @@ Every file is a contract the three implementations (TypeScript core, Swift, Kotl
 | `agetor-padding.json` | Agetor | `scripts/gen-vectors.ts` |
 | `agetor-relay-frames.json` | Agetor relay framing | `scripts/gen-vectors.ts` |
 | `agetor-envelope.json` | Agetor | `scripts/gen-vectors.ts` |
+| `agetor-push-gateway.json` | Agetor: signed requests to the push gateway | `scripts/gen-vectors.ts` |
 | `cacophony-nk.json`, `cacophony-nkpsk0.json`, `snow-nk.json` | upstream Noise vectors (source, license and retrieval date inside) | `noise.test.ts` |
 | `agetor-noise.json` | Agetor: prologue, rekey, PSK failures | `noise.test.ts` |
 | `rfc9180-base-x25519-chacha.json`, `agetor-push.json` | RFC 9180; Agetor push seal | `hpke.test.ts` |

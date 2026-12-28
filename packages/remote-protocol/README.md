@@ -1,7 +1,7 @@
 # @agetor/remote-protocol
 
 The Agetor Companion protocol as the desktop core implements it, plus the test tools that prove it.
-Contract: `docs/specs/remote-readiness-spec.md` (as amended by the grill) and `docs/specs/remote-relay-contract.md`.
+Contract: `docs/specs/remote-readiness-spec.md` (as amended by the grill), `docs/specs/remote-relay-contract.md` and `docs/specs/push-gateway-contract.md`.
 
 - `src/` primitives: `levels`, `constants`, `bytes`, `canonical-json` (RFC 8785), `es256` (raw r‖s, `lowS:false`),
   `derive` (mailbox keys and ids, pairing code, collapse id), `padding`, `relay-frames`, `envelope`.

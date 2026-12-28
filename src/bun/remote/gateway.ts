@@ -181,7 +181,8 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     createPhoneSink({
       devices: async () => (await registry.trustedDevices()).trusted,
       atTheMac: () => atTheMac(),
-      markDead: async (id) => void (await (await import("../db-async.ts")).remoteDevices.markPushDead(id)),
+      device: async (id) => (await import("../db-async.ts")).remoteDevices.get(id),
+      markDead: async (id, ref) => void (await (await import("../db-async.ts")).remoteDevices.markPushDead(id, ref)),
       setPushRef: async (id, ref, key) => void (await (await import("../db-async.ts")).remoteDevices.setPushRef(id, ref, key)),
     });
 
@@ -456,6 +457,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
       sessions.endDeviceSessions(deviceId, "revoked");
       linkAdapter.close(deviceId);
       void phoneSink.alertOtherDevices(deviceId, "device-revoked").catch(() => undefined);
+      void phoneSink.unregister(deviceId).catch(() => undefined);
       void reason;
       void refreshTrusted();
     }),

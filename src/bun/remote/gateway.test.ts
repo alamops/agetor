@@ -124,7 +124,7 @@ async function rig(): Promise<Rig> {
   };
   const sink = { registered: 0, pushes: [] as Array<[string, string]> };
   const phoneSink: PhoneSink = {
-    id: "phone", deliver: async () => undefined, alertOtherDevices: async () => undefined, status: () => ({ configured: false }),
+    id: "phone", deliver: async () => undefined, alertOtherDevices: async () => undefined, unregister: async () => undefined, status: () => ({ configured: false }),
     registerPush: async (id, ref) => void sink.pushes.push([id, ref]),
   };
   const policy = { registerSink: () => (sink.registered++, () => void sink.registered--) };

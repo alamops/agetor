@@ -3,7 +3,8 @@
 # aggregator job so branch protection only needs a single required status check named `check`.
 #
 #   - typecheck, lint:async, and remote-protocol run on `ubuntu-latest` (4 vCPU / 16 GB RAM, off the macOS cap).
-#   - relay (`services/relay`: its own install, typecheck, lint and tests on Cloudflare's local runtime) runs on `ubuntu-latest`.
+#   - services (`services/relay` and `services/push-gateway`, a job each: own install, typecheck, lint and tests on Cloudflare's local
+#     runtime) runs on `ubuntu-latest`.
 #   - native (the dictation helper build, `test:scripts` and the Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
 #   - the Windows cross-platform gate (`bun run test:win`, which includes the agent host and terminal tests) runs on `windows-latest`
 #     with the Bun version the Windows app bundles (`WINDOWS_BUN_VERSION`, scripts/build-channel.ts); a step fails if the two drift.
@@ -105,10 +106,14 @@ jobs:
       - name: Protocol package tests and schemas
         run: bun run test:remote-protocol
 
-  relay:
-    name: relay
+  services:
+    name: ${{ matrix.service }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [relay, push-gateway]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -119,22 +124,22 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/relay/bun.lock') }}
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'services/*/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
       - name: Install the local Cloudflare runtime
-        working-directory: services/relay
+        working-directory: services/${{ matrix.service }}
         run: bun install --frozen-lockfile
 
       - name: Typecheck and async lint
-        working-directory: services/relay
+        working-directory: services/${{ matrix.service }}
         run: bun run typecheck && bun run lint:async
 
-      - name: Relay tests (the contract, restarts, and a real core over it)
-        working-directory: services/relay
+      - name: Tests (the service alone, and with a real core)
+        working-directory: services/${{ matrix.service }}
         run: bun test
 
   native:
@@ -319,14 +324,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [typecheck, lint, remote-protocol, relay, native, test, windows-test, linux-test]
+    needs: [typecheck, lint, remote-protocol, services, native, test, windows-test, linux-test]
     steps:
       - name: Verify all CI jobs passed
         env:
           R_TYPECHECK: ${{ needs.typecheck.result }}
           R_LINT: ${{ needs.lint.result }}
           R_PROTOCOL: ${{ needs.remote-protocol.result }}
-          R_RELAY: ${{ needs.relay.result }}
+          R_SERVICES: ${{ needs.services.result }}
           R_NATIVE: ${{ needs.native.result }}
           R_TEST: ${{ needs.test.result }}
           R_WINDOWS: ${{ needs.windows-test.result }}
@@ -335,12 +340,12 @@ jobs:
           echo "typecheck:       $R_TYPECHECK"
           echo "lint:async:      $R_LINT"
           echo "remote-protocol: $R_PROTOCOL"
-          echo "relay:           $R_RELAY"
+          echo "services:        $R_SERVICES"
           echo "native:          $R_NATIVE"
           echo "test:            $R_TEST"
           echo "windows-test:    $R_WINDOWS"
           echo "linux-test:      $R_LINUX"
-          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_RELAY" "$R_NATIVE" "$R_TEST" "$R_WINDOWS" "$R_LINUX"; do
+          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_SERVICES" "$R_NATIVE" "$R_TEST" "$R_WINDOWS" "$R_LINUX"; do
             if [ "$r" != "success" ]; then
               echo "::error::One or more CI jobs did not succeed"
               exit 1

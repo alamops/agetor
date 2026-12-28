@@ -8,12 +8,13 @@
  *    gateway, Apple and Google see ciphertext, one constant size and timing, never a title, a path or a plan. The collapse id is an HMAC of
  *    the task id under the device's link secret: opaque and stable, so one task keeps one lock-screen entry.
  *  - The request to the gateway names the device's opaque `push_ref` and is authenticated by an HMAC under the device's push send key
- *    (registered with the phone over its session). A 410 means the token is dead: the device is marked and skipped until it registers again.
+ *    (registered with the phone over its session): docs/specs/push-gateway-contract.md. A 410 means the token is dead: the device is
+ *    marked and skipped until it registers again. Revoking a device deletes its registration at the gateway.
  *  - No gateway configured (`pushUrl()` null, the state of this change outside tests): nothing is sent, and `status()` says why.
  */
-import { toBase64, toBase64Url, toHex, fromHex, randomBytes, utf8 } from "@agetor/remote-protocol/bytes";
-import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
-import { collapseId, pushRequestMac } from "@agetor/remote-protocol/derive";
+import { toBase64, toBase64Url, toHex, fromHex, utf8 } from "@agetor/remote-protocol/bytes";
+import { collapseId } from "@agetor/remote-protocol/derive";
+import { newStamp, pushRequest, unregisterRequest, type PushBody, type PushKind } from "@agetor/remote-protocol/push-gateway";
 import { sealPush } from "@agetor/remote-protocol/push-payload";
 import { notificationUrgency } from "../../shared/os-notification.ts";
 import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
@@ -31,26 +32,24 @@ export interface PushDeps {
   now?: () => number;
   /** Whether someone is at the Mac (window focus within 2 minutes). Default: `presence.atTheMac`. */
   atTheMac?: () => boolean;
-  markDead?(deviceId: string): Promise<void>;
+  /** A device's row whatever its status: a revoked one is no longer among `devices`. */
+  device?(deviceId: string): Promise<RemoteDeviceRow | null>;
+  /** Only while `pushRef` is still the device's: it may have registered anew since the push went out. */
+  markDead?(deviceId: string, pushRef: string): Promise<void>;
   setPushRef?(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
   /** Test seam: a fixed ephemeral key so a seal is reproducible. */
   ephemeral?: () => Uint8Array | undefined;
 }
 
-export interface PushBody {
-  push_ref: string;
-  kind: "needs-you" | "alert";
-  collapse: string;
-  sealed: string;
-  ts: number;
-  nonce: string;
-}
+export type { PushBody };
 
 export interface PhoneSink extends NotificationSink {
   /** A generic sealed alert to every device but one: "a device was paired", "a device was revoked". */
   alertOtherDevices(exceptDeviceId: string, kind: "device-paired" | "device-revoked"): Promise<void>;
   /** The `push-register` session op: store the device's push address and send key, and register them as log secrets. */
   registerPush(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
+  /** Delete a revoked device's registration at the gateway. Best effort: one that stays gets no pushes and expires there. */
+  unregister(deviceId: string): Promise<void>;
   /** For Settings and the CLI: why pushes would not go out right now. */
   status(): { configured: boolean };
 }
@@ -64,30 +63,17 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
   const away = deps.atTheMac ?? (() => atTheMac());
   const doFetch = deps.fetch ?? fetch;
 
-  async function post(device: RemoteDeviceRow, kind: PushBody["kind"], sealed: Uint8Array, taskKey: string): Promise<void> {
+  /** The gateway's answer, or null when it can't be reached: a push is best effort, the Mac's own notification already went. */
+  const ask = ([url, init]: ReturnType<typeof pushRequest | typeof unregisterRequest>): Promise<Response | null> =>
+    // A gateway that accepts the connection and never answers must not hold a notification delivery open.
+    doFetch(url, { ...init, signal: AbortSignal.timeout(PUSH_TIMEOUT_MS) }).catch(() => null);
+
+  async function post(device: RemoteDeviceRow, kind: PushKind, sealed: Uint8Array, taskKey: string): Promise<void> {
     const base = gateway();
     if (!base || !device.pushRef || !device.pushSendKey || device.pushDead) return;
-    const body: PushBody = {
-      push_ref: device.pushRef,
-      kind,
-      collapse: toBase64Url(collapseId(device.linkSecret, taskKey)),
-      sealed: toBase64(sealed),
-      ts: now(),
-      nonce: toHex(randomBytes(16)),
-    };
-    const mac = toHex(pushRequestMac(device.pushSendKey, canonicalBytes(body)));
-    try {
-      const res = await doFetch(`${base.replace(/\/+$/, "")}/v1/push`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-agetor-mac": mac },
-        body: JSON.stringify(body),
-        // A gateway that accepts the connection and never answers must not hold a notification delivery open.
-        signal: AbortSignal.timeout(PUSH_TIMEOUT_MS),
-      });
-      if (res.status === 410) await deps.markDead?.(device.id);
-    } catch {
-      /* the gateway is unreachable: a push is best effort, the Mac's own notification already went */
-    }
+    const push = { push_ref: device.pushRef, kind, collapse: toBase64Url(collapseId(device.linkSecret, taskKey)), sealed: toBase64(sealed) };
+    const res = await ask(pushRequest(base, device.pushSendKey, push, newStamp(now())));
+    if (res?.status === 410) await deps.markDead?.(device.id, device.pushRef).catch(() => undefined); // the next push finds out again
   }
 
   return {
@@ -128,6 +114,13 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
       registerLogSecret(pushRef);
       registerLogSecret(toHex(sendKey));
       await deps.setPushRef?.(deviceId, pushRef, sendKey);
+    },
+
+    async unregister(deviceId) {
+      const base = gateway();
+      const device = await deps.device?.(deviceId);
+      if (!base || !device?.pushRef || !device.pushSendKey || device.pushDead) return;
+      await ask(unregisterRequest(base, device.pushSendKey, device.pushRef, newStamp(now())));
     },
 
     status: () => ({ configured: gateway() !== null }),

@@ -73,7 +73,7 @@ function rig() {
   const sink = createPhoneSink({
     devices: async () => (await registry.trustedDevices()).trusted,
     pushUrl: () => `http://127.0.0.1:${gateway.port}`,
-    markDead: async (id) => void (await asyncDb.remoteDevices.markPushDead(id)),
+    markDead: async (id, ref) => void (await asyncDb.remoteDevices.markPushDead(id, ref)),
   });
   const rows = new Map<string, Task | null>([["t1", { id: "t1", title: "SECRET-TITLE", agent: "claude-code" } as unknown as Task], ["t2", { id: "t2", title: "Other", agent: "claude-code" } as unknown as Task]]);
   const policy = installNotificationPolicy({ subscribe: () => () => {}, loadRows: async () => rows });
