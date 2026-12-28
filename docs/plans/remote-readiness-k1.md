@@ -1,6 +1,6 @@
 # K1V — live verification of the key helper (owner-gated)
 
-**Status: PASSED on the owner's Mac on 2026-12-28.** The signed helper keeps its keys in the data-protection keychain and the Secure Enclave, another program can't find the core key, a release build passes its checks, and a headless phone paired through the real window with Touch ID and was cut off by a revoke. This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`), a Developer ID provisioning profile for it (grill D2) and a Mac with a Secure Enclave, so it can't run unattended.
+**Status: PASSED on the owner's Mac on 2026-12-28.** The signed helper keeps its keys in the data-protection keychain and the Secure Enclave, the core key is not in the login keychain, a release build passes its checks, and a headless phone paired through the real window with Touch ID and was cut off by a revoke. This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`), a Developer ID provisioning profile for it (grill D2) and a Mac with a Secure Enclave, so it can't run unattended.
 
 **If step 1 fails, stop.** Grill D3 removed the login-keychain fallback, so pairing would be impossible and the owner must re-decide (plan §8).
 
@@ -20,7 +20,7 @@
    vendor/keyhelper/AgetorKeyHelper.app/Contents/MacOS/keyhelper selftest
    ```
 
-   Must show: the Secure Enclave is available; the data-protection item was created under the access group `<TEAM>.dev.agetor.mac.keyhelper`. Then `security find-generic-password -s dev.agetor.mac.keyhelper.core-key` (a different process) must NOT find the core key.
+   Must show: the Secure Enclave is available; the data-protection item was created under the access group `<TEAM>.dev.agetor.mac.keyhelper`. Then `security find-generic-password -s dev.agetor.mac.keyhelper.core-key` (a different process) must NOT find the core key. That shows the key is not in a file-based keychain, the only kind `security` searches. That other programs are kept out of the data-protection keychain rests on the access group, which macOS enforces and this command does not test.
 2. `bun run release:build-only` (or `bun run build`) passes `scripts/verify-release.ts`: the helper at `Contents/Resources/app/bin/AgetorKeyHelper.app`, a valid signature, the profile embedded, the profile's team equal to the signature's, the `keychain-access-groups` entitlement, and (a dark release) no Companion marker or test seam in the shipped JS.
 3. `bun scripts/qa/companion-pairing.ts`: a headless phone (`test-client.ts`) pairs with the REAL helper (the native window, a typed code, a level choice, Touch ID), connects over a local test relay (`test-relay.ts`) and reads the board. The script runs Agetor's API and gateway in its own process on a temporary data folder, so it touches neither `~/.agetor` nor `~/.agetor-dev`. Must end with `pairing test ok`.
 4. The same script then revokes the phone through the route that Settings › Remote access uses: its session must close within one second, it must not be able to come back, and the helper must remember the revoke.

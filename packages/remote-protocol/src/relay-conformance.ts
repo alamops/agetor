@@ -10,6 +10,7 @@ import { randomBytes } from "./bytes.ts";
 import { MAX_RELAY_FRAME_BYTES, RELAY_FRAMES_PER_SECOND, RELAY_QUEUE_FRAMES } from "./constants.ts";
 import { mailboxId } from "./derive.ts";
 import { decodeFrame, encodeFrame, type RelayFrame, type RelayRole } from "./relay-frames.ts";
+import { relaySocketUrl } from "./relay-url.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const tag = (n: number): Uint8Array => new Uint8Array(8).fill(n);
@@ -33,8 +34,9 @@ export class RelayClient {
     this.ws.onclose = (e) => (this.closed = { code: e.code, reason: e.reason });
   }
 
-  static async join(url: string, role: RelayRole, keys: Uint8Array[]): Promise<RelayClient> {
-    const c = new RelayClient(url);
+  /** Opens the relay's address the way the core and the phones do, and joins. `bare` leaves the mailbox id out of the address. */
+  static async join(relay: string, role: RelayRole, keys: Uint8Array[], opts: { bare?: boolean } = {}): Promise<RelayClient> {
+    const c = new RelayClient(opts.bare ? relay : relaySocketUrl(relay, mailboxId(keys[0]!)));
     await c.ready;
     c.send({ type: "hello", role, keys });
     await c.until(() => c.of("welcome").length === 1);
@@ -71,8 +73,8 @@ export class RelayClient {
   }
 }
 
-/** Declares the suite for one relay. `start` runs once; every test shares that relay. */
-export function relayConformance(name: string, start: () => Promise<{ url: string; stop(): void | Promise<void> }>): void {
+/** Declares the suite for one relay. `start` runs once; every test shares that relay. `bare`: every client leaves the mailbox id out of the address. */
+export function relayConformance(name: string, start: () => Promise<{ url: string; stop(): void | Promise<void> }>, opts: { bare?: boolean } = {}): void {
   describe(`relay contract: ${name}`, () => {
     let relay: Awaited<ReturnType<typeof start>>;
     beforeAll(async () => {
@@ -87,7 +89,7 @@ export function relayConformance(name: string, start: () => Promise<{ url: strin
       const id = mailboxId(key);
       return {
         key, id,
-        join: (role: RelayRole) => RelayClient.join(relay.url, role, [key]),
+        join: (role: RelayRole) => RelayClient.join(relay.url, role, [key], opts),
         frame: (n: number, payload: Uint8Array = new Uint8Array([n])): RelayFrame => ({ type: "send", mailbox: id, tag: tag(n), payload }),
       };
     };
@@ -95,10 +97,10 @@ export function relayConformance(name: string, start: () => Promise<{ url: strin
 
     test("welcome names the joined ids in order, and each side learns when the other comes and goes", async () => {
       const [a, b] = [randomBytes(32), randomBytes(32)];
-      const core = await RelayClient.join(relay.url, "core", [a, b]);
+      const core = await RelayClient.join(relay.url, "core", [a, b], opts);
       expect(core.of("welcome")[0]!.ids).toEqual([mailboxId(a), mailboxId(b)]);
       expect(core.of("welcome")[0]!.queued).toBe(0);
-      const device = await RelayClient.join(relay.url, "device", [a]);
+      const device = await RelayClient.join(relay.url, "device", [a], opts);
       await core.until(() => core.peerPresent === true);
       await device.until(() => device.peerPresent === true);
       expect(core.of("peer").at(-1)!.mailbox).toEqual(mailboxId(a));

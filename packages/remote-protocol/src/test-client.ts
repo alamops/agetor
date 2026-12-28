@@ -27,6 +27,7 @@ import { encodeMessage, parseMessage } from "./messages.ts";
 import { CipherState, HandshakeState, prologue } from "./noise.ts";
 import { decodeQr, type QrPayload } from "./qr.ts";
 import { decodeFrame, encodeFrame, type RelayFrame } from "./relay-frames.ts";
+import { relaySocketUrl } from "./relay-url.ts";
 
 export interface TestPhoneOptions {
   relayUrl: string;
@@ -153,10 +154,12 @@ export class TestPhone {
     this.frames = [];
     this.closedInfo = null;
     this.sessionEnded = false;
-    const ws = new this.WS(this.opts.relayUrl);
+    const ws = new this.WS(relaySocketUrl(this.opts.relayUrl, mailboxId(keys[0]!)));
     ws.binaryType = "arraybuffer";
     this.ws = ws;
+    // The socket of an earlier connection may still speak, and closes later: neither is about this one.
     ws.onmessage = (e) => {
+      if (this.ws !== ws) return;
       try {
         this.frames.push(decodeFrame(new Uint8Array(e.data as ArrayBuffer)));
       } catch {
@@ -165,6 +168,7 @@ export class TestPhone {
       this.wake(this.frameWaiters);
     };
     ws.onclose = (e) => {
+      if (this.ws !== ws) return;
       this.closedInfo = { code: e.code, reason: e.reason };
       this.sessionEnded = true;
       this.wake(this.frameWaiters);

@@ -13,6 +13,10 @@ outside the repository (decision C7 in docs/plans/remote-readiness-grill.md):
    "Desktop work first": the work-list item ids the spec's "Blueprint" column cites.
    Extracted from the page's HTML with the tags stripped; wording unchanged.
 
+Updated 2026-12-28 from the owner's export of document 1: the "Order and delivery"
+rule on sequence numbers, and no cap on open connections of one address (owner,
+2026-12-02). The "Address" item in section 1 is this repository's own addition.
+
 The core-side contract in docs/specs/remote-readiness-spec.md ("Sessions and the
 relay link") is the normative text for this change; the relay spec's sections below
 are the server-side view of the same frames and limits.
@@ -25,9 +29,10 @@ A mailbox joins one Mac to one phone for one day. Each side presents the mailbox
 - **Keys and ids.** For each paired device and UTC date, both sides derive a 32-byte mailbox key from the device's link secret (pairing uses the pairing secret). The mailbox id is the first 16 bytes of the key's SHA-256. The relay computes the id from the key a client presents, keeps the key only in memory while that client is connected, and never writes it down.
 - **Roles.** Each connection joins as `core` or `device`. One connection per role per mailbox: a newer one replaces the older, which gets `replaced` and is closed.
 - **Frames.** `hello` (role plus the mailbox keys for today and yesterday, to cover midnight UTC), `welcome` (the joined ids and how many frames are queued), `send` (ciphertext for the other side), `deliver` (with a relay sequence number), `ack`, `peer` (the other side joined or left), `full` (the other side's queue is full, the frame was dropped), `ping` and `pong`.
-- **Order and delivery.** Frames reach the other side in the order they were sent. Delivery is at least once: a frame not acknowledged before a disconnect is delivered again on reconnect.
+- **Order and delivery.** Frames reach the other side in the order they were sent. Delivery is at least once: a frame not acknowledged before a disconnect is delivered again on reconnect. A redelivery carries the same sequence number, and a new frame never reuses one: per mailbox and side, numbers only go up, and the counter is stored with the queue, so a relay restart or a recycled node continues from the last number given out. The core drops a frame whose mailbox and sequence number it has already taken, as a redelivery, so a reused number would drop a new frame and end the session on the next one.
 - **Stale frames.** Every frame carries an 8-byte session tag outside the encryption. A receiver drops frames tagged with a session it has ended without trying to decrypt them, so a redelivered frame can never end a new session.
 - **Format.** Binary WebSocket messages over TLS (`wss://`), one frame each, at most 66 KB (one Noise message plus the header). Unknown fields are ignored.
+- **Address (added 2026-12-28).** A client opens `<relay>/v1/<id>`, where `<id>` is the id of the first mailbox of its `hello` in lower-case hex. It tells the relay where to put the connection and proves nothing: only a key in the `hello` joins a mailbox. A relay may ignore the path, and must also accept its bare address. A mailbox key never goes in an address.
 
 The Remote Readiness Spec carries this same contract (aligned on 24 Nov), so its vectors and local test relay already cover these frames when this phase starts. This spec adds only the server side.
 
@@ -42,7 +47,7 @@ The queue exists so a phone's Stop or answer survives a Mac waking up; it is not
 | Queue lifetime | 10 minutes | Enough for a Mac to wake; queued approvals expire at 120 s anyway |
 | Throughput per connection | 50 frames a second, 2 MB per 10 seconds | A live transcript fits; bulk transfer does not |
 | Volume per mailbox | 1 GB a day | Caps misuse as a free tunnel |
-| Connections per IP address | 64 open, 30 new a minute | A Mac with many phones fits behind one address |
+| Connections per IP address | 30 new a minute; no cap on open connections (owner, 2 Dec) | Slows floods; no open cap, because mobile carriers put many phones behind one address |
 | Failed `hello` per IP address | 20 a minute, then a 10-minute block | Slows key guessing, which 256-bit keys make hopeless anyway |
 | Idle connection | Closed after 5 minutes without a frame; clients ping every 30 seconds | Frees memory held for dead clients |
 

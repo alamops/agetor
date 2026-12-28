@@ -68,6 +68,8 @@ export interface CoreOptions {
   /** Called with every frame the relay sees (see `startTestRelay`'s `tap`). */
   tap?: (dir: "in" | "out", bytes: Uint8Array) => void;
   devices?: Array<{ name: string; level: RemoteLevel }>;
+  /** Another relay than a new test relay, for example the production one (services/relay/test/core.test.ts). `stop` stops it. */
+  relay?: TestRelay;
   remoteOn?: boolean;
   env?: Record<string, string>;
   /** Reuse these (for a second core on the same data dir). */
@@ -75,7 +77,7 @@ export interface CoreOptions {
 }
 
 export async function startCore(opts: CoreOptions = {}): Promise<CoreHandle> {
-  const relay = opts.reuse?.relay ?? startTestRelay({ limits: { framesPerSecond: 10_000 }, tap: opts.tap });
+  const relay = opts.reuse?.relay ?? opts.relay ?? startTestRelay({ limits: { framesPerSecond: 10_000 }, tap: opts.tap });
   const dataDir = opts.reuse?.dataDir ?? mkdtempSync(path.join(tmpdir(), "agt-it-core-"));
   const helperDir = opts.reuse?.helperDir ?? path.join(dataDir, "..", `${path.basename(dataDir)}-helper`);
   mkdirSync(helperDir, { recursive: true });
