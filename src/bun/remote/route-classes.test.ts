@@ -24,6 +24,7 @@ const lookups = (over: Partial<ClassifyLookups> = {}): ClassifyLookups => ({
   askQuestionTask: async (id) => (id === "q" ? "t1" : null),
   previewInScope: async (_t, path) => path.startsWith("/work/"),
   planApprovalFlipsToAuto: async (id) => id === "tplan",
+  crewActionTask: async (crewId, id) => (crewId === "c1" && id === "a1" ? "t1" : null),
   taskKind: async (id) => (id === "t1" ? "claude-code" : null),
   ...over,
 });
@@ -142,6 +143,27 @@ describe("fx and OpenCode permission cards (D10)", () => {
     expect(await answer("oc1", { optionId: "once", message: "ok" })).toMatchObject({ class: "never" });
     expect(await answer("fx1", { cancel: true })).toMatchObject({ class: "never" });
     expect(await answer("fx1", { optionId: "zzz" })).toMatchObject({ class: "never" });
+  });
+});
+
+describe("projects of v2", () => {
+  const act = (body: unknown, params = { id: "c1", actionId: "a1" }) => call("POST", "/crews/:id/actions/:actionId", params, body);
+
+  test("Stop all removes", async () => {
+    expect(await call("POST", "/crews/:id/stop", { id: "c1" }, null, "", POLICY({ stepUp: "none", rate: "stop" }))).toMatchObject({ class: "remove", stepUp: "none", rate: "stop" });
+  });
+  test("a message to the orchestrator always needs the unlock window, and can't choose who leads", async () => {
+    const p = POLICY({ stepUp: "unlock" });
+    expect(await call("POST", "/crews/:id/messages", { id: "c1" }, { text: "go" }, "", p)).toMatchObject({ class: "content", stepUp: "unlock", alsoUnlock: "always" });
+    for (const choice of [{ agent: "codex" }, { model: "x" }, { effort: "max" }]) {
+      expect((await call("POST", "/crews/:id/messages", { id: "c1" }, { text: "go", ...choice }, "", p)).class).toBe("never");
+    }
+  });
+  test("a yes to what waits is consent over it, a no removes, and other words or a yes from now on are never", async () => {
+    expect(await act({ allow: true })).toMatchObject({ class: "consent", stepUp: "signed", target: { kind: "crew-action", taskId: "t1", crewId: "c1", actionId: "a1" } });
+    expect(await act({ allow: false })).toMatchObject({ class: "remove", stepUp: "none", taskId: "t1" });
+    for (const body of [{ allow: true, text: "other words" }, { allow: true, always: true }, {}]) expect((await act(body)).class).toBe("never");
+    expect(await act({ allow: true }, { id: "c2", actionId: "a1" })).toMatchObject({ class: "never", reason: "gone" });
   });
 });
 

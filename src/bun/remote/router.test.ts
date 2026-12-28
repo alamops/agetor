@@ -43,11 +43,12 @@ const sources: ContentSources = {
   fxPermission: async () => null,
   gate: async () => ({ handoffs: [], nextStepIds: ["s2"], mode: "ask" }),
   fxResume: async () => null,
+  crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
 };
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";
 
-function rig(over: { mode?: string; agent?: string; lookups?: RouterDeps["lookups"]; routes?: () => ServedRoutes } = {}) {
+function rig(over: { mode?: string; agent?: string; lead?: boolean; lookups?: RouterDeps["lookups"]; routes?: () => ServedRoutes } = {}) {
   const calls: Array<{ route: string; params: Record<string, string>; body: unknown; device: DevicePrincipal | null; url: string }> = [];
   const log: string[] = [];
   const audit: Array<Record<string, unknown>> = [];
@@ -85,8 +86,9 @@ function rig(over: { mode?: string; agent?: string; lookups?: RouterDeps["lookup
     runTask: async (id) => (id === "r1" ? "t1" : null),
     previewInScope: async (_t, p) => p.startsWith("/work/"),
     planApprovalFlipsToAuto: async () => false,
+    crewActionTask: async (crewId, id) => (crewId === "c1" && id === "a1" ? "t1" : null),
     taskKind: async (id) => (id === "t1" ? over.agent ?? "claude-code" : null),
-    task: async (id) => (id === "t1" ? { agent: over.agent ?? "claude-code", mode: over.mode ?? "auto" } : null),
+    task: async (id) => (id === "t1" ? { agent: over.agent ?? "claude-code", mode: over.mode ?? "auto", lead: over.lead } : null),
   };
   let t = 1_800_000_000_000;
   const decisions = createDecisions({ sources, now: () => t });
@@ -295,6 +297,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("content: the unlock window, only while the
     // Plain text on the same ask-mode task stays at respond with no window.
     expect((await r.call(principal("respond", "s2"), { method: "POST", path: "/runs/r1/input", body: { line: "go" }, idem: toHex(new Uint8Array(16).fill(7)) })).status).toBe(200);
   });
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the orchestrator of a project asks before it acts, but its tasks don't: it always needs the window", async () => {
+    const r = rig({ mode: "ask", lead: true });
+    const p = principal("respond");
+    const ways = [{ path: "/crews/c1/messages", body: { text: "go" } }, { path: "/runs/r1/input", body: { line: "go" } }, { path: "/ask-questions/q/answer", body: { answers: [] } }];
+    for (const way of ways) expect(await body(await r.call(p, { method: "POST", ...way }))).toMatchObject({ code: "unlock" });
+    expect(r.calls).toHaveLength(0);
+    await r.openUnlock(p);
+    for (const [i, way] of ways.entries()) expect((await r.call(p, { method: "POST", ...way, idem: toHex(new Uint8Array(16).fill(i)) })).status).toBe(200);
+  });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a step-up refusal releases the idempotency key, so the retry after unlocking runs", async () => {
     const r = rig({ mode: "auto" });
     const p = principal("respond");
@@ -324,6 +335,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("consent: a signed decision", () => {
     expect(r.audit.find((x) => x.kind === "attempt")!.signature).toBe(decision.sig);
     expect(r.events).toEqual([expect.objectContaining({ type: "remote_action", taskId: "t1", deviceName: "Ana's iPhone", action: "plan-approved" })]);
     expect(r.notes).toEqual([{ deviceId: p.deviceId, title: "Ana's iPhone", body: "approved a plan" }]);
+  });
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an OK for what waits in a project is signed, and a no is not", async () => {
+    const r = rig();
+    const p = principal("respond");
+    const path = "/crews/c1/actions/a1";
+    const yes = { method: "POST" as const, path, body: { allow: true } };
+    expect(await body(await r.call(p, yes))).toMatchObject({ code: "signature" });
+    const decision = await r.sign(p, { kind: "crew-action", taskId: "t1", crewId: "c1", actionId: "a1" }, `POST ${path}`, "allow-once");
+    expect((await r.call(p, { ...yes, decision })).status).toBe(200);
+    expect(r.events).toEqual([expect.objectContaining({ taskId: "t1", action: "card-allowed" })]);
+    expect((await r.call(p, { ...yes, body: { allow: false }, idem: toHex(new Uint8Array(16).fill(1)) })).status).toBe(200);
+    expect(r.calls).toHaveLength(2);
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("no decision is 403 signature and nothing runs", async () => {
     const r = rig();

@@ -16,10 +16,12 @@
  *   gate           the gate's handoffs, step id, seq, next steps (the graph's edges out of the gate) and the task's mode (all six, E4);
  *                  the decision and the comment are in the signed payload itself
  *   fx-resume      the task's recovery record
+ *   crew-action    what an orchestrator (or a task, in Git) of a v2 project waits to do: the whole row, the project's name and the task's mode
  */
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
 import { contentHashOf } from "@agetor/remote-protocol/decision";
+import type { CrewAction } from "../../shared/crew.ts";
 import type { ContentTarget } from "./types.ts";
 
 export interface BuiltContent {
@@ -37,6 +39,7 @@ export interface ContentSources {
   fxPermission(taskId: string, permissionId: string): Promise<{ toolCall: unknown; options: unknown; mode: string | null } | null>;
   gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
+  crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; mode: string | null } | null>;
 }
 
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
@@ -76,6 +79,12 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
     case "fx-resume": {
       const r = await src.fxResume(target.taskId);
       return r ? wrap(target.taskId, { kind: "fx-resume", taskId: target.taskId, recovery: r.recovery }) : null;
+    }
+    case "crew-action": {
+      const a = await src.crewAction(target.crewId, target.actionId);
+      return a && a.action.taskId === target.taskId
+        ? wrap(target.taskId, { kind: "crew-action", taskId: target.taskId, crewId: target.crewId, actionId: target.actionId, mode: a.mode, project: a.project, action: a.action })
+        : null;
     }
   }
 }
@@ -142,6 +151,11 @@ export function createLiveContentSources(): ContentSources {
     async fxResume(taskId) {
       const t = await (await tasks()).get(taskId);
       return t?.fxRecovery ? { recovery: t.fxRecovery } : null;
+    },
+    async crewAction(crewId, actionId) {
+      const crew = await (await import("../db-async.ts")).crews.get(crewId);
+      const action = crew?.actions.find((a) => a.id === actionId);
+      return crew && action ? { project: crew.name, action, mode: await modeOf(action.taskId) } : null;
     },
   };
 }

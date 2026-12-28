@@ -10,7 +10,7 @@ import { fromHex } from "./bytes.ts";
 import { DECISIONS, DECISION_PAYLOAD, UNLOCK_PAYLOAD, parseValue } from "./messages.ts";
 
 export interface ContentTargetRef {
-  kind: "plan" | "plan-edit" | "claude-plan" | "tmux-card" | "fx-permission" | "gate" | "fx-resume";
+  kind: "plan" | "plan-edit" | "claude-plan" | "tmux-card" | "fx-permission" | "gate" | "fx-resume" | "crew-action";
   taskId: string;
   [k: string]: unknown;
 }
@@ -44,6 +44,7 @@ export const ALLOWED_DECISIONS: Readonly<Record<ContentTargetRef["kind"], readon
   "fx-permission": ["allow-once"],
   gate: ["accept", "return"],
   "fx-resume": ["resume"],
+  "crew-action": ["allow-once"],
 };
 
 /** `sha256:<hex>` of bytes: the content hash every signed decision names. */

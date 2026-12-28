@@ -44,7 +44,8 @@ export type ContentTarget =
   | { kind: "tmux-card"; taskId: string; promptId: string }
   | { kind: "fx-permission"; taskId: string; permissionId: string }
   | { kind: "gate"; taskId: string; stepId: string; seq: number }
-  | { kind: "fx-resume"; taskId: string };
+  | { kind: "fx-resume"; taskId: string }
+  | { kind: "crew-action"; taskId: string; crewId: string; actionId: string };
 
 export interface Classified {
   class: RemoteClass;
