@@ -1,10 +1,11 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { toHex } from "@agetor/remote-protocol/bytes";
 import { generateP256 } from "@agetor/remote-protocol/es256";
 import { signRemoteConfig, type RemoteConfig } from "@agetor/remote-protocol/remote-config";
+import { ADDRESS_FILES } from "./address-keys.ts";
 
 // The module names a file in the data folder: pin a throwaway one before it loads.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-relay-config-"));
@@ -31,9 +32,19 @@ describe("the addresses of a test", () => {
     expect(push("http://127.0.0.1:9", {})).toBeNull();
   });
 
-  test("without them a test has no relay, and asks no website", async () => {
-    const none = remoteAddresses(seam);
-    expect([none.relayUrl(), none.pushUrl(), await none.refresh({ unreachedSince: null, force: true })]).toEqual([null, null, null]);
+  test("without them a test has no relay, and asks no website, whatever keys are built in", async () => {
+    const asked = spyOn(globalThis, "fetch").mockImplementation((() => Promise.reject(new Error("offline"))) as unknown as typeof fetch);
+    const staging = ADDRESS_FILES.staging;
+    ADDRESS_FILES.staging = { ...staging, publicKeys: [toHex(generateP256().publicKey)] };
+    try {
+      remoteAddresses({}).relays(); // as a core without the seams would, in this same process
+      const none = remoteAddresses(seam);
+      expect([none.relayUrl(), none.pushUrl(), await none.refresh({ unreachedSince: null, force: true })]).toEqual([null, null, null]);
+      expect(asked).not.toHaveBeenCalled();
+    } finally {
+      ADDRESS_FILES.staging = staging;
+      asked.mockRestore();
+    }
   });
 });
 
@@ -123,7 +134,8 @@ describe("the signed address file", () => {
     await a.refresh(NEVER);
     s.clock += FRESH_MS;
     s.answer = () => signed(config(2, "two", [{ relayUrl: "wss://one.example.test", until: s.clock + 1000 }]));
-    expect(await a.refresh(NEVER)).toEqual({ from: "wss://one.example.test", to: "wss://two.example.test" });
+    // Whoever joins a request that is under way hears of no move, or it would be told twice.
+    expect(await Promise.all([a.refresh(NEVER), a.refresh(NEVER)])).toEqual([{ from: "wss://one.example.test", to: "wss://two.example.test" }, null]);
     expect(a.relays()).toEqual(["wss://two.example.test", "wss://one.example.test"]);
     s.clock += 1000;
     expect(a.relays()).toEqual(["wss://two.example.test"]);
@@ -150,6 +162,7 @@ describe("the signed address file", () => {
       expect(a.relayUrl()).toBe("wss://five.example.test");
     }
     expect(s.asked).toHaveLength(answers.length + 1);
+    expect(s.logs).toHaveLength(answers.length);
   });
 
   test("a kept file that somebody changed is not used", async () => {

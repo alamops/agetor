@@ -366,6 +366,54 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
   });
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the switch goes off while the gateway waits for something", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("for the trusted devices: the link stays down", async () => {
+    const r = await rig();
+    await r.enroll();
+    const list = async () => {
+      const rows = r.rows.map((x) => ({ ...x }));
+      await sleep(60);
+      return rows;
+    };
+    const g = await r.start("app", { registryStore: { list, revoke: async () => undefined } });
+    for (let i = 0; i < 8; i++) {
+      r.setRemote(true);
+      await until(() => r.coreOnRelay());
+      await sleep(10 * i);
+      r.setRemote(false);
+      await sleep(200);
+      expect(r.coreOnRelay()).toBe(false);
+      expect(g.status().relay.state).toBe("off");
+    }
+  }, 15_000);
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("for the relay's address: no pairing window opens, nor on a gateway that was stopped", async () => {
+    for (const stop of [false, true]) {
+      const r = await rig();
+      let relays: string[] = [];
+      let answer = () => {};
+      const waiting = new Promise<void>((resolve) => (answer = resolve));
+      const g = await r.start("app", {
+        relayUrl: undefined,
+        addresses: {
+          relayUrl: () => relays[0] ?? null, pushUrl: () => null, relays: () => relays,
+          refresh: async ({ force }) => (force && (await waiting), null),
+        },
+      });
+      r.setRemote(true);
+      const pairing = g.startPairing!().then(() => "opened", (e: Error) => e.message);
+      await sleep(30);
+      if (stop) await g.stop();
+      else r.setRemote(false);
+      relays = [relay!.url];
+      answer();
+      expect(await pairing).toBe("remote access is off");
+      expect(g.status().pairing.open).toBe(false);
+      expect(r.coreOnRelay()).toBe(false);
+    }
+  });
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a relay that moves", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("the core is on both until the old one's time is over, and a phone on either gets its answers", async () => {
     const r = await rig();

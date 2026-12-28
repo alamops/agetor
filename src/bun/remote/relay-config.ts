@@ -35,7 +35,7 @@ export interface RemoteAddresses {
   relays(): string[];
   /**
    * Ask the website for a newer file, when it is time to. `unreachedSince`: since when the relay can't be reached, or null. `force`: the
-   * user is waiting for an address. Returns the move when the relay is another one now. Never throws.
+   * user is waiting for an address. When the relay is another one now, the caller who made it ask gets the move, and only that one. Never throws.
    */
   refresh(why: { unreachedSince: number | null; force?: boolean }): Promise<{ from: string; to: string } | null>;
 }
@@ -110,15 +110,17 @@ export function createRemoteAddresses(o: RemoteAddressesOptions): RemoteAddresse
       const res = await doFetch(o.url, { redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (res.status !== 200) throw new Error(`the website answered ${res.status}`);
       const bytes = await limited(res);
-      const config = readRemoteConfig(bytes, { publicKeys, ...(before ? { newerThan: before.config.version } : {}) });
+      const config = readRemoteConfig(bytes, { publicKeys });
+      if (before && config.version <= before.config.version) {
+        keep({ ...before, askedAt: now() }, file);
+        if (config.version < before.config.version) throw new Error(`its version ${config.version} is older than ${before.config.version}`);
+        lastProblem = "";
+        return null;
+      }
       keep({ config, askedAt: now() }, fromUtf8(bytes));
       lastProblem = "";
       if (before && before.config.relayUrl !== config.relayUrl) return { from: before.config.relayUrl, to: config.relayUrl };
     } catch (e) {
-      if (before && e instanceof RemoteConfigError && e.code === "version") {
-        keep({ ...before, askedAt: now() }, file);
-        return null;
-      }
       const problem = e instanceof Error ? e.message : String(e);
       if (problem !== lastProblem) log(`[agetor] remote: the address file of the website was not used: ${problem}`);
       lastProblem = problem;
@@ -136,8 +138,9 @@ export function createRemoteAddresses(o: RemoteAddressesOptions): RemoteAddresse
     },
     refresh({ unreachedSince, force }) {
       if (publicKeys.length === 0) return Promise.resolve(null);
-      if (!asking && (force || due(unreachedSince))) asking = ask().finally(() => void (asking = null));
-      return asking ?? Promise.resolve(null);
+      if (asking) return asking.then(() => null);
+      if (!force && !due(unreachedSince)) return Promise.resolve(null);
+      return (asking = ask().finally(() => void (asking = null)));
     },
   };
 }
@@ -181,12 +184,13 @@ function pushOverride(env: Env): string | null | undefined {
 }
 
 let signed: RemoteAddresses | null = null;
+const NONE: RemoteAddresses = { relayUrl: () => null, pushUrl: () => null, relays: () => [], refresh: async () => null };
 
-/** The addresses that this process uses. Under a test seam no website is ever asked. */
+/** The addresses that this process uses. Where the test seams are allowed no website is ever asked. */
 export function remoteAddresses(env: Env = process.env): RemoteAddresses {
   const { name, publicKeys } = ADDRESS_FILES[RELEASE_BUILD ? "production" : "staging"];
   const file = (): RemoteAddresses =>
-    (signed ??= createRemoteAddresses({ copyPath: path.join(dataDir, name), url: WEBSITE + name, publicKeys: remoteSeamsAllowed(env) ? [] : publicKeys }));
+    remoteSeamsAllowed(env) ? NONE : (signed ??= createRemoteAddresses({ copyPath: path.join(dataDir, name), url: WEBSITE + name, publicKeys }));
   const relay = (): string | null => {
     const named = relayOverride(env);
     return named === undefined ? file().relayUrl() : named;

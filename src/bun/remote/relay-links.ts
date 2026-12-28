@@ -48,9 +48,10 @@ export class RelayLinks {
     for (const [url, relay] of [...this.relays]) {
       if (urls.includes(url)) continue;
       this.relays.delete(url);
+      const were = [...relay.present]; // closing forgets them
       relay.link.closeAll();
       for (const [tag, from] of [...this.cameFrom]) if (from === relay) this.cameFrom.delete(tag);
-      for (const name of relay.present) if (!this.isPresent(name)) this.opts.handlers.onPeer(name, false);
+      for (const name of were) if (!this.isPresent(name)) this.opts.handlers.onPeer(name, false);
     }
   }
 

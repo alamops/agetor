@@ -167,6 +167,9 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
 
   const stopFns: Array<() => void> = [];
   let stopped = false;
+  /** The remote switch as it was last read. Whoever waited for something since it was on can't bring the link back once it is off. */
+  let switchedOn = false;
+  const switchOn = async (): Promise<boolean> => (switchedOn = await remoteOn().catch(() => false));
   let link: RelayLinks | null = null;
   /** Since when the relay is wanted and not there. */
   let unreachedSince: number | null = null;
@@ -221,7 +224,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
 
   /** The link, on the relays of right now: after a move it joins the new one here, and leaves an old one when its time is over. */
   function ensureLink(): RelayLinks | null {
-    if (stopped) return null;
+    if (stopped || !switchedOn) return null;
     const urls = relays();
     if (urls.length === 0) {
       if (!lastUnconfigured) log("[agetor] remote: no relay is configured; the gateway stays down");
@@ -305,7 +308,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   };
 
   const gate = new LinkGate({
-    remoteOn,
+    remoteOn: switchOn,
     hasTrustedDevice: () => trustedKnown,
     pairingWindowOpen: () => pairing?.isOpen() ?? false,
   });
@@ -501,8 +504,9 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   // The device set changes through this gateway (pairing, revoke), which refreshes it at once; this slower refresh, only while the switch is
   // on, also notices a change made behind its back (a revoke from another process, a row restored from a backup) and joins or leaves mailboxes.
   const trustedPoll = setInterval(() => {
-    void remoteOn().then(async (on) => {
-      if (!on || stopped) return;
+    void switchOn().then(async (on) => {
+      if (stopped) return;
+      if (!on) return void (link && dropLink("remote-off"));
       void refreshAddresses();
       const before = trustedKnown;
       await refreshTrusted();
@@ -544,8 +548,11 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   };
 
   async function startPairing(): Promise<{ expiresAt: number; alreadyOpen: boolean }> {
-    if (!(await remoteOn())) throw new Error("remote access is off");
-    if (!relayUrl()) await refreshAddresses(true);
+    if (!(await switchOn())) throw new Error("remote access is off");
+    if (!relayUrl()) {
+      await refreshAddresses(true);
+      if (stopped || !(await switchOn())) throw new Error("remote access is off");
+    }
     return await pairing.start();
   }
 
