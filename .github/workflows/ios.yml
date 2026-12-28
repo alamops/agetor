@@ -50,6 +50,7 @@ jobs:
       - name: Archive and check
         run: apps/ios/scripts/archive.sh Release AAAAAAAAAA 1.2.3 1 "$RUNNER_TEMP"
       - name: Versions of the packages
+        if: ${{ !cancelled() }}
         run: cat apps/ios/AgetorCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
   ui-tests:
