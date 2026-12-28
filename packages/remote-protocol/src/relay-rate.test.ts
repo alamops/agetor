@@ -5,7 +5,7 @@ import { RelayRate } from "./relay-rate.ts";
 const rate = () => new RelayRate({ framesPerSecond: RELAY_FRAMES_PER_SECOND, bytesPer10s: RELAY_BYTES_PER_10S });
 
 describe("what one connection may send", () => {
-  test("a sender at 45 frames a second loses nothing when its network stalls for three seconds", () => {
+  test("a sender at 45 frames a second stays under the limit when its network stalls for three seconds", () => {
     const r = rate();
     const arrivals = Array.from({ length: 45 * 20 }, (_, i) => {
       const sentAt = (i * 1000) / 45;

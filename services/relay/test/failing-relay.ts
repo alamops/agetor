@@ -8,10 +8,14 @@ const FAILS_ALWAYS = 99;
 
 export class MailboxObject extends Real {
   private failed = false;
+  private unreachable = false;
 
   override async deliver(conn: string, frames: RelayFrame[]): Promise<boolean> {
     const first = frames.flatMap((f) => (f.type === "deliver" ? [f.payload[0]] : []));
-    if (first.includes(FAILS_ALWAYS)) throw new Error("test");
+    if (first.includes(FAILS_ALWAYS)) {
+      this.unreachable = true;
+      throw new Error("test");
+    }
     if (first.includes(FAILS_ONCE) && !this.failed) {
       this.failed = true;
       throw new Error("test");
@@ -19,8 +23,10 @@ export class MailboxObject extends Real {
     return super.deliver(conn, frames);
   }
 
-  override async evict(): Promise<void> {
-    throw new Error("test");
+  /** Evicting works for connections whose home was reached by `FAILS_ALWAYS`: that test is about the order of the two. */
+  override async evict(conn: string, mailbox: string): Promise<void> {
+    if (!this.unreachable) throw new Error("test");
+    await super.evict(conn, mailbox);
   }
 }
 

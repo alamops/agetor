@@ -1,7 +1,8 @@
 /**
  * How much one connection may send through a relay (docs/specs/remote-relay-contract.md §2): 50 frames a second and 2 MB in ten seconds,
  * on average. What it did not use adds up to three seconds of frames and 2 MB, because the frames of a sender that keeps to the pace
- * arrive all at once after its network stalled, and one dropped frame ends the session.
+ * arrive all at once after its network stalled, and one dropped frame ends the session. How much of a burst gets through also depends on
+ * the queue, which holds 64 unacknowledged frames.
  */
 import { RELAY_BURST_SECONDS } from "./constants.ts";
 

@@ -54,7 +54,7 @@ The queue exists so a phone's Stop or answer survives a Mac waking up; it is not
 - When a queue is full the relay answers `full` and drops the frame. It never evicts older frames, so commands already queued are kept.
 - Queued frames are stored, not held in memory, so they survive the relay restarting or a hosting node being recycled.
 - Expiry is exact: a frame is deleted at 10 minutes even if nobody connects again.
-- **Throughput is an average (added 2026-12-28).** What a connection did not use adds up to three seconds of frames (150) and 2 MB, so a client that keeps to the pace loses nothing when its network stalls and everything arrives at once. A frame over that is dropped without an answer.
+- **Throughput is an average (added 2026-12-28).** What a connection did not use adds up to three seconds of frames (150) and 2 MB, because everything a client sent during a network stall arrives at once. A frame over that is dropped without an answer. The queue still holds only 64 unacknowledged frames, so a burst larger than that is answered `full` unless the other side acknowledges in between.
 
 ## 3. Blueprint §12, "Desktop work first" (item ids cited by the spec)
 

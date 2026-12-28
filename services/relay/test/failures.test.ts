@@ -58,3 +58,14 @@ test("a replaced connection that was not told so learns it from its next frame",
   await newer.until(() => got(newer).length === 1);
   expect(got(phone)).toEqual([]);
 });
+
+test("a connection replaced while a delivery to it keeps failing is told so, and does not come back to push the newer one out", async () => {
+  const { shared, mac, phone } = await pair();
+  phone.send(frame(shared, FAILS_ALWAYS));
+  await new Promise((r) => setTimeout(r, 200)); // the relay tries for 1.3 seconds
+  const newer = await RelayClient.join(relay.url, "core", [shared]);
+  await mac.until(() => mac.closed !== null);
+  expect(mac.of("replaced")).toHaveLength(1);
+  expect(newer.closed).toBeNull();
+  expect(got(newer)).toEqual([FAILS_ALWAYS]);
+}, 15_000);

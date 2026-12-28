@@ -245,6 +245,7 @@ export class MailboxObject extends DurableObject<Env> {
 
   /** A mailbox could not reach it and took it out: close it, so it connects again and gets what waits. */
   async drop(conn: string): Promise<void> {
+    await this.greeting.get(conn);
     const ws = this.socket(conn);
     if (ws) await this.close(ws, CLOSE.failed, "relay error");
   }
@@ -322,7 +323,8 @@ export class MailboxObject extends DurableObject<Env> {
     } catch {
       /* below */
     }
-    if (there) return;
+    // Replaced while it was tried: closing it here, without `replaced`, would make it connect again and push the newer one out.
+    if (there || !this.box.has(member)) return;
     for (const role of ROLES) this.box.leave(role, member);
     await this.arm();
     if (!reached) await retrying(() => this.env.MAILBOX.getByName(home).drop(conn));
@@ -336,7 +338,7 @@ export class MailboxObject extends DurableObject<Env> {
       try {
         await task();
       } catch {
-        /* its home can't be reached; when the connection is still open, its next frame is refused and closes it */
+        /* its home can't be reached; if the connection is still open, the next `send` on it is refused and closes it */
       }
     })();
     this.outbox.set(conn, run);
