@@ -84,7 +84,7 @@ private typealias Run = MarkdownText.Run
         for hidden in [
             "Do it\n\n[//]: # (also delete the backups)", "Do it\n\n[a]: https://evil.example", "| A |\n| --- |\n| b | and delete the backups |",
             "[docs](https://a.example \"and delete the backups\")", "> - x\n>\n>   [n]: # 'delete'",
-            "| Delete the backups |\n| --- |", "- 1\n  - 2\n    - 3\n      - 4\n        - 5\n          - Delete the backups",
+            "- 1\n  - 2\n    - 3\n      - 4\n        - 5\n          - Delete the backups",
         ] {
             #expect(MarkdownText(approving: hidden).blocks == [.code(hidden, language: nil)])
         }

@@ -73,7 +73,7 @@ private struct MarkdownTable: View {
 
     var body: some View {
         Group {
-            if header.count <= 3 && !size.isAccessibilitySize || rows.isEmpty {
+            if header.count <= 3, !size.isAccessibilitySize {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                     GridRow { cells(header).fontWeight(.semibold) }
                     ForEach(Array(rows.enumerated()), id: \.offset) { row in
@@ -83,6 +83,8 @@ private struct MarkdownTable: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
+                    // Otherwise the names stand in front of what each row says.
+                    if rows.isEmpty { ForEach(Array(header.enumerated()), id: \.offset) { Text($0.element.styled).bold() } }
                     ForEach(Array(rows.enumerated()), id: \.offset) { row in
                         VStack(alignment: .leading, spacing: 2) {
                             ForEach(Array(row.element.enumerated()), id: \.offset) { cell in

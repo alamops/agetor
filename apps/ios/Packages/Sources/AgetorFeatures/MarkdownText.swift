@@ -60,17 +60,6 @@ public struct MarkdownText: Sendable, Equatable {
 
     private init(blocks: [Block]) { self.blocks = blocks }
 
-    /// Whether a phone has room for it. Every quote and list takes some of the width, and a table's names stand beside its rows.
-    private static func fits(_ block: Block, within levels: Int) -> Bool {
-        guard levels >= 0 else { return false }
-        return switch block {
-        case .quote(let blocks): blocks.allSatisfy { fits($0, within: levels - 1) }
-        case .list(let items): items.allSatisfy { $0.blocks.allSatisfy { fits($0, within: levels - 1) } }
-        case .table(_, let rows): !rows.isEmpty
-        default: true
-        }
-    }
-
     public init(_ text: String) {
         let text = text.visible
         let layout = Self.isTooDeep(text) ? nil : Self.layout(of: text)
