@@ -6661,7 +6661,7 @@ function RunPanelBody({
                   <Button
                     size="sm"
                     variant="ghost"
-                    data-dictation-submit=""
+                    data-dictation-submit="save"
                     onClick={() => void saveForLater()}
                     disabled={sending || backlogBusy}
                     title="Save this message to the backlog to send later — without sending it now."
@@ -6825,7 +6825,7 @@ function RunPanelBody({
                   : `${liveRunId ? "Send to the live agent" : "Resume the conversation with this message"} — Enter · Shift+Enter for a new line`}
               >
                 <Button
-                  data-dictation-submit=""
+                  data-dictation-submit="send"
                   onClick={() => void send()}
                   disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!messageText.trim() && sendRefs.length === 0 && !dictatingMessage)))}
                   aria-label="Send"

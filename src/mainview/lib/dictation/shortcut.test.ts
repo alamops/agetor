@@ -1554,14 +1554,21 @@ describe("a click on Send while dictating", () => {
   class SendButton {
     isConnected = true;
     clicks = 0;
+    /** The marked buttons on the page in this one's scope. */
+    readonly shown: SendButton[] = [this];
+    readonly scope = { isConnected: true, contains: (x: unknown) => this.fields.includes(x as Field), querySelectorAll: () => this.shown };
     constructor(
       private readonly fields: Field[],
       private readonly marked = true,
+      private readonly name = "send",
     ) {}
     closest(sel: string): unknown {
       if (sel === "[data-dictation-submit]") return this.marked ? this : null;
-      if (sel === "[data-dictation-scope]") return { contains: (x: unknown) => this.fields.includes(x as Field) };
+      if (sel === "[data-dictation-scope]") return this.scope;
       return null;
+    }
+    getAttribute(name: string): string | null {
+      return name === "data-dictation-submit" && this.marked ? this.name : null;
     }
     click(): void {
       this.clicks++;
@@ -1607,6 +1614,41 @@ describe("a click on Send while dictating", () => {
     // With no session left the click is the button's own.
     expect(rig.win.fire("click", { target: send }).prevented).toBe(false);
     rig.off();
+  });
+
+  test("the button was replaced while the words went in: the new one of the same name is pressed, once", async () => {
+    const f = new Field();
+    const rig = await record(f);
+    answerNoSpeech();
+    const send = new SendButton([f]);
+    const save = new SendButton([f], true, "save");
+    const again = new SendButton([f]);
+    rig.win.fire("click", { target: send });
+    send.isConnected = false;
+    send.shown.splice(0, 1, save, again);
+    await flush();
+    rig.win.runTimers();
+    expect([send.clicks, save.clicks, again.clicks]).toEqual([0, 0, 1]);
+    rig.off();
+  });
+
+  test("the button is gone and only another one is left, or its box is gone: nothing is pressed", async () => {
+    for (const boxGone of [false, true]) {
+      caps.length = 0;
+      const f = new Field();
+      const rig = await record(f);
+      answerNoSpeech();
+      const send = new SendButton([f]);
+      const left = new SendButton([f], true, boxGone ? "send" : "save");
+      rig.win.fire("click", { target: send });
+      send.isConnected = false;
+      send.scope.isConnected = !boxGone;
+      send.shown.splice(0, 1, left);
+      await flush();
+      rig.win.runTimers();
+      expect([send.clicks, left.clicks]).toEqual([0, 0]);
+      rig.off();
+    }
   });
 
   test("an Escape while the words are on their way means nothing is sent, and the next click works", async () => {

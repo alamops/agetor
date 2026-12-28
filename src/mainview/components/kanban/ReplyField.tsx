@@ -166,7 +166,7 @@ export function ReplyField({ text, onText, fieldRef, label, placeholder, prefere
             aria-label={ACTION_LABEL[defaultAction]}
             title={ACTION_LABEL[defaultAction]}
             data-testid="reply-send"
-            data-dictation-submit=""
+            data-dictation-submit="reply"
             blocked={disabled}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => deliver(defaultAction)}

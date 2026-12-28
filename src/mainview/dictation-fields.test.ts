@@ -1113,6 +1113,14 @@ function trackedSubmitFailures(files: Record<string, string>): string[] {
 }
 
 describe("dictation submits: a form that clears after an await holds the words (R-M2)", () => {
+  test("every button that ends a dictation has a name: a held click finds a button that was replaced meanwhile by it", () => {
+    // `data-dictation-submit` in backticks is a comment that names the attribute.
+    const buttons = Object.entries(REAL).flatMap(([rel, src]) =>
+      [...src.matchAll(/(?<!`)\bdata-dictation-submit\b(?:=(\S+))?/g)].map((m) => ({ rel, value: m[1] ?? "" })));
+    expect(buttons.length).toBeGreaterThanOrEqual(6);
+    expect(buttons.filter((m) => !/^"[a-z]+"$/.test(m.value))).toEqual([]);
+  });
+
   test("every listed submit is tracked", () => {
     expect(trackedSubmitFailures(REAL)).toEqual([]);
   });

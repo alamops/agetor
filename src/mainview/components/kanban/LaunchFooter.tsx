@@ -69,7 +69,7 @@ export function LaunchFooter({
             type="button"
             variant="outline"
             data-testid={secondary.testId}
-            data-dictation-submit=""
+            data-dictation-submit="secondary"
             onClick={secondary.onClick}
             disabled={secondary.disabled}
             className="flex-1 sm:flex-none"
@@ -80,7 +80,7 @@ export function LaunchFooter({
         <Button
           type="button"
           data-testid={primary.testId}
-          data-dictation-submit=""
+          data-dictation-submit="primary"
           onClick={primary.onClick}
           disabled={primary.disabled || primary.busy}
           aria-keyshortcuts={mac ? "Meta+Enter" : "Control+Enter"}

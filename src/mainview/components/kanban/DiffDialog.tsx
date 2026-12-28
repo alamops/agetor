@@ -918,7 +918,7 @@ export function DiffDialog({ open, task, initialRepo = null, onClose }: Props) {
                 </Button>
                 <Button
                   size="sm"
-                  data-dictation-submit=""
+                  data-dictation-submit="send"
                   onClick={() => void doSend()}
                   disabled={!canSend}
                   title={
