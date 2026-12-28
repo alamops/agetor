@@ -30,6 +30,7 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | New with v2 (no old section): the browser in the app | [browser.md](browser.md) |
 | New with v2 (no old section): phones and tablets in the browser panel | [devices.md](devices.md); how their lines are kept in [security.md](security.md) |
 | New with the Companion (no old section): the relay Agetor runs on Cloudflare | [relay.md](relay.md) |
+| New with the Companion (no old section): the push gateway Agetor runs on Cloudflare | [push-gateway.md](push-gateway.md) |
 | item 20, Agents + Pipelines bundle | [bundle.md](bundle.md) |
 | item 21, Native notifications | [notifications.md](notifications.md) |
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |

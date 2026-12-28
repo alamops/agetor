@@ -204,4 +204,22 @@ describe("push registration", () => {
     expect(redactLogText(`registered ref opaque-push-ref-0123456789 key ${toHex(sendKey)}`)).not.toContain("opaque-push-ref-0123456789");
     expect(redactLogText(`key ${toHex(sendKey)}`)).not.toContain(toHex(sendKey));
   });
+
+  test("revoking a device asks the gateway to delete its registration, signed; one with nothing there is left alone", async () => {
+    const asked: Array<{ method: string; path: string; mac: string | null; body: Record<string, unknown> }> = [];
+    server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        asked.push({ method: req.method, path: new URL(req.url).pathname, mac: req.headers.get("x-agetor-mac"), body: (await req.json()) as Record<string, unknown> });
+        return new Response(null, { status: 204 });
+      },
+    });
+    const rows = new Map([device("a1", { status: "revoked" }), device("dead", { pushDead: true }), device("none", { pushRef: null, pushSendKey: null })].map((d) => [d.id, d]));
+    const sink = createPhoneSink({ devices: async () => [], device: async (id) => rows.get(id) ?? null, pushUrl: () => `http://127.0.0.1:${server!.port}` });
+    for (const id of ["a1", "dead", "none", "unknown"]) await sink.unregister(id);
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ method: "DELETE", path: "/v1/register/ref-a1", body: { push_ref: "ref-a1" } });
+    expect(asked[0]!.mac).toBe(toHex(pushRequestMac(sendKey, canonicalBytes(asked[0]!.body))));
+  });
 });
