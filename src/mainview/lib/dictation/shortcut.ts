@@ -43,7 +43,8 @@
  *
  * A click on a button marked `data-dictation-submit` (Send, Save for later, Run task) while its box is being dictated into
  * finishes the dictation first, as Enter in the box does: the recording stops, the final words go in, then the button is
- * clicked again. The box and the button must share the nearest `data-dictation-scope` around the button.
+ * clicked again. The box and the button must share the nearest `data-dictation-scope` around the button. The mark's value names
+ * the button within its scope: a button that React replaced while the words went in is found again by it.
  *
  * The same install also tracks open IME compositions (`composition.ts`), which the controller waits out before it writes a
  * transcript into a field (R6-S3).
@@ -130,6 +131,19 @@ function replayEnter(field: HTMLTextAreaElement | HTMLInputElement, init: Keyboa
       try { form?.requestSubmit(); } catch { /* no submit button the form accepts */ }
     }
   }, 0);
+}
+
+/**
+ * The button to press for a held submit. A button that shows only while its box has text is taken off the page and put back as a
+ * new element while the final words replace the live ones, because the box is empty for a moment in between. The new one has the
+ * same mark in the same scope. Null when it is gone for good.
+ */
+function submitButtonNow(pressed: HTMLElement, scope: Element): HTMLElement | null {
+  if (pressed.isConnected) return pressed;
+  const name = pressed.getAttribute("data-dictation-submit");
+  if (!name || !scope.isConnected) return null;
+  const buttons = [...scope.querySelectorAll<HTMLElement>("[data-dictation-submit]")];
+  return buttons.find((b) => b.getAttribute("data-dictation-submit") === name) ?? null;
 }
 
 /** The task a composer shows, or undefined for a field that belongs to no task. */
@@ -290,7 +304,7 @@ export function installDictationShortcut(
 
   // The submits held back until their words are in, by dictated field. An entry outlives the session: the recording state goes
   // idle before the words are placed (they can wait for a draft write), and a click in that gap must not send without them.
-  const heldSubmits = new Map<Element, { button: HTMLElement; task: string | undefined }>();
+  const heldSubmits = new Map<Element, { button: HTMLElement; scope: Element; task: string | undefined }>();
   let replaying = false;
 
   const onClick = (e: MouseEvent): void => {
@@ -309,11 +323,14 @@ export function installDictationShortcut(
     e.stopPropagation();
     if (!done) {
       // The words are being placed: the same submit, not another one. The last button pressed wins.
-      if (earlier) earlier.button = button;
+      if (earlier) {
+        earlier.button = button;
+        earlier.scope = scope;
+      }
       return;
     }
     // A later click takes over from the one before it, so an earlier recording that fails does not drop a later one's submit.
-    const held = { button, task };
+    const held = { button, scope, task };
     heldSubmits.set(field, held);
     void done.then((ok) => {
       // A macrotask later, so React has committed the words (and enabled the button they enable).
@@ -321,10 +338,12 @@ export function installDictationShortcut(
         if (heldSubmits.get(field) !== held) return;
         heldSubmits.delete(field);
         // The run panel's one composer may show another task by now: its Send is not the one that was pressed.
-        if (!ok || !held.button.isConnected || !field.isConnected || shownTask(field) !== held.task) return;
+        if (!ok || !field.isConnected || shownTask(field) !== held.task) return;
+        const now = submitButtonNow(held.button, held.scope);
+        if (!now) return;
         // The button's own click: a recording started since is not this submit's to stop.
         replaying = true;
-        try { held.button.click(); } finally { replaying = false; }
+        try { now.click(); } finally { replaying = false; }
       }, 0);
     });
   };

@@ -1208,6 +1208,20 @@ test.describe("delivery to a task", () => {
     await expect(box).toHaveCount(0, { timeout: CONVERGE });
     await expect(page.getByTestId("reply-card")).toContainText(/why does this fail/i);
 
+    // The same with the live words already in the box: the final text takes their place, and one click is still enough.
+    await page.getByTestId("reply-card").getByRole("button", { name: "Remove reply" }).click();
+    await page.evaluate((needle) => {
+      const nodes = [...document.querySelectorAll("[data-evid]")].filter((el) => el.textContent?.includes(needle));
+      window.getSelection()?.selectAllChildren(nodes.at(-1)!);
+    }, reply);
+    await startTap(field);
+    await expect(field).toHaveValue(/why does this fail/i, { timeout: CONVERGE });
+    await page.getByTestId("reply-send").click();
+    await expect(box).toHaveCount(0, { timeout: CONVERGE });
+    await expect(page.getByTestId("reply-card")).toHaveCount(1);
+    await expect(page.getByTestId("reply-card")).toContainText(/why does this fail/i);
+    await expectMicReleased(page);
+
     // An action of the menu waits for the last words too.
     await page.getByTestId("reply-card").getByRole("button", { name: "Remove reply" }).click();
     await page.evaluate((needle) => {
@@ -1257,6 +1271,19 @@ test.describe("delivery to a task", () => {
     expect(sent.length).toBe(1);
     await expect(field).toHaveValue("");
     await expect(send).toBeDisabled();
+
+    // "Save for later" shows once the live words are in the box: one click saves them too.
+    await startTap(field);
+    await expect(field).toHaveValue(/please add a test/i, { timeout: CONVERGE });
+    await runPanel(page).getByRole("button", { name: "Save for later" }).click();
+    await expect(field).toHaveValue("", { timeout: CONVERGE });
+    await expectMicReleased(page);
+    const saved = async (): Promise<string> => {
+      const all = (await (await request.get(`${backend.apiBase}/tasks`, { headers: auth(backend) })).json()) as Array<{ id: string; backlog?: unknown }>;
+      return JSON.stringify(all.find((t) => t.id === taskId)?.backlog ?? null);
+    };
+    await expect.poll(saved, { timeout: CONVERGE }).toMatch(/please add a test/i);
+    expect(sent.length).toBe(1);
   });
 
   test("Add to backlog while recording: the new task's prompt holds the dictated words", async ({ page, request, backend }) => {
