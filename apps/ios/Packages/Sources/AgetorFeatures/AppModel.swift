@@ -74,7 +74,6 @@ public struct AppServices: Sendable {
     @ObservationIgnored public let services: AppServices
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var leftAt: Date?
-    @ObservationIgnored private var leaving: Task<Void, Never>?
 
     private enum Setting { static let mac = "mac", lock = "lock" }
     static let lockAfter: TimeInterval = 60
@@ -100,11 +99,20 @@ public struct AppServices: Sendable {
 
     // MARK: On and off screen
 
-    public func becameActive() async {
-        isActive = true
-        leaving?.cancel()
+    /// Before anything is on screen again: the lock can't wait for the calls that are still being ended.
+    public func returned() {
         if locksItself, let leftAt, Date.now.timeIntervalSince(leftAt) > Self.lockAfter { isLocked = true }
         leftAt = nil
+    }
+
+    /// At once, for iOS can stop the app before `enteredBackground()` gets its turn.
+    public func left() { left(at: .now) }
+
+    func left(at now: Date) { leftAt = leftAt ?? now }
+
+    public func becameActive() async {
+        isActive = true
+        returned()
         Task { [addresses = services.addresses] in await addresses.refreshDaily() }
         notifications?.settle()
         await connect()
@@ -113,7 +121,7 @@ public struct AppServices: Sendable {
     /// Returns when the calls on their way are done, for iOS to give the app that long.
     public func enteredBackground() async {
         isActive = false
-        leftAt = leftAt ?? .now
+        left()
         await mac?.close()
     }
 
@@ -203,6 +211,7 @@ public struct AppServices: Sendable {
     }
 
     public func paired(_ record: MacRecord) async {
+        guard !macs.contains(where: { $0.id == record.id }) else { return }
         macs.append(record)
         await select(record.id)
     }

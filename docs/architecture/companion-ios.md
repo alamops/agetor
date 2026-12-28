@@ -2,8 +2,6 @@
 
 The native app in `apps/ios/` that shows what the agents on a Mac need and answers them. It speaks the protocol of `packages/remote-protocol/` to the remote gateway ([remote-gateway.md](remote-gateway.md)), through a relay that sees only ciphertext. The wire contract is `docs/specs/remote-relay-contract.md`; the keys and what may be trusted are in [security.md](security.md#the-companion-keys-trust-and-the-fourteen-invariants).
 
-It is under construction: notifications are still missing.
-
 ## The project
 
 | Path | Holds |
@@ -65,7 +63,7 @@ It is under construction: notifications are still missing.
 - **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
 - **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
 - **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
-- **`Cover`** hides every window while the app is not in front, except behind the prompt of Face ID.
+- **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.
 - **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
 - **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
 
@@ -92,13 +90,18 @@ The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
 
 `.github/workflows/release-companion.yml` runs for a tag `companion-v1.2.3` (the Release configuration) or `companion-v1.2.3-staging` (Staging, for internal testers only), builds the app and uploads it to TestFlight. The version is the tag's and the build number the run's. It refuses a build that holds a test seam, and one without a key for the address file.
 
-It uses the GitHub environment `companion-stores`, with a required reviewer: the secrets `APP_STORE_KEY_P8`, `APP_STORE_KEY_ID` and `APP_STORE_ISSUER_ID`, and the variable `APPLE_TEAM_ID`. Apple makes the certificate and the profiles for each build (cloud signing), so none is stored. From what others report, cloud signing for the App Store fails with "Cloud signing permission error" unless the key's role is Admin; Apple's documentation doesn't say so.
+The tag must be on a commit of `main` or `v2`.
+
+- **`scripts/archive.sh`** archives without a certificate or an account, and checks that the build has no test seam and may not use plain HTTP. The archive is signed ad hoc, because the export takes the entitlements from it. It runs before the key is on the machine, and for every pull request.
+- **The export signs.** It uses the GitHub environment `companion-stores`, with a required reviewer: the secrets `APP_STORE_KEY_P8`, `APP_STORE_KEY_ID` and `APP_STORE_ISSUER_ID`, and the variable `APPLE_TEAM_ID`. Apple makes the certificate and the profiles for each build (cloud signing), so none is stored. From what others report, cloud signing for the App Store fails with "Cloud signing permission error" unless the key's role is Admin; Apple's documentation doesn't say so.
+- **`scripts/check-entitlements.sh`** then checks that the signed app kept its keychain groups and its notifications, before a second export uploads it.
+- **`KEYCHAIN_PREFIX`**, the team with a dot, stands in front of the keychain groups. Xcode's own `AppIdentifierPrefix` is empty in an archive without a profile, and the names in the Info.plist are fixed there.
 
 A new version of the app goes from TestFlight to the App Store by hand. To take one back, pause its phased release and ship a fix.
 
 ## Checks
 
-`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, a Release build for a device (unsigned), and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
+`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, the archive of a release and its checks, and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
 
 **Against a real core.** `CoreTests` are off unless `src/bun/remote/it/companion-host.ts` starts them. It runs the headless core with fake agents and the local test relay, plays the Mac's pairing window, and gives the tests two paired phones:
 

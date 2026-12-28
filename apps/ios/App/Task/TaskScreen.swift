@@ -19,8 +19,10 @@ struct TaskScreen: View {
                 ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted on your Mac."))
             } else if let task = model.task {
                 if task.isPipeline { PipelineScreen(place: place, model: model, task: task) } else { ChatScreen(place: place, model: model, task: task) }
-            } else {
+            } else if place.mac.isConnected {
                 ProgressView()
+            } else {
+                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your Mac is back."))
             }
         }
         .navigationTitle(title)
@@ -60,6 +62,12 @@ private struct ChatScreen: View {
     @State private var position: Transcript.Row.ID?
     @State private var isAtEnd = true
 
+    /// What the reading of older history starts again for.
+    private struct Older: Equatable {
+        let first: Transcript.Row.ID?
+        let isConnected: Bool
+    }
+
     private static let end = Transcript.Row.ID(event: .max, part: 0)
 
     var body: some View {
@@ -68,7 +76,7 @@ private struct ChatScreen: View {
                 if model.hasOlder {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .task(id: model.transcript.firstId) { await model.readOlder() }
+                        .task(id: Older(first: model.transcript.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
                 ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
                 VStack(alignment: .leading, spacing: 14) { waiting }
@@ -109,7 +117,7 @@ private struct ChatScreen: View {
         if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
         ForEach(task.queuedInputs?.filter { !$0.hidden } ?? []) { input in
-            Label(input.text, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
+            Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
         }
     }
 }
@@ -153,7 +161,7 @@ private struct TodoView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(todo.items.enumerated()), id: \.offset) { item in
                     Label {
-                        Text(item.element.text).strikethrough(item.element.status == .completed)
+                        Text(item.element.text.visible).strikethrough(item.element.status == .completed)
                     } icon: {
                         switch item.element.status {
                         case .completed: Image(systemName: "checkmark.circle").accessibilityLabel("Done")

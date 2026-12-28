@@ -423,7 +423,7 @@ describe("runPairPhone", () => {
   });
 
   test("a failure is explained in plain words, with the reason for the common ones", async () => {
-    for (const [code, text] of [["relay-not-configured", "no relay"], ["no-secure-enclave", "Secure Enclave"], ["helper-missing", "helper"]] as const) {
+    for (const [code, text] of [["relay-not-configured", "no relay"], ["no-secure-enclave", "Secure Enclave"], ["helper-missing", "helper"], ["too-many-devices", "5 devices"]] as const) {
       const f = pairFixture({ enabled: [true], startPairing: async () => { throw Object.assign(new Error("x"), { code }); } });
       expect(await f.run()).toBe("failed");
       expect(f.boxes[0]!.detail).toContain(text);

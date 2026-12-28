@@ -56,18 +56,19 @@ private struct CardButton: View {
 }
 
 private struct QuestionView: View {
+    let card: QuestionCard
     let place: Place
-    @State private var form: QuestionForm
     @State private var problem: Problem?
 
-    init(card: QuestionCard, place: Place) {
-        self.place = place
-        _form = State(initialValue: QuestionForm(card))
+    private var form: QuestionForm {
+        get { place.forms[card.id] ?? QuestionForm(card) }
+        nonmutating set { place.forms[card.id] = newValue }
     }
 
     var body: some View {
-        CardFrame(title: form.card.title?.visible ?? "Asks you", icon: "questionmark.bubble") {
+        CardFrame(title: "Asks you", icon: "questionmark.bubble") {
             AgentBox {
+                if let title = card.title { Text(title.visible).font(.subheadline).foregroundStyle(.secondary) }
                 ForEach(form.card.questions.indices, id: \.self) { index in
                     if index > 0 { Divider() }
                     question(index)
@@ -89,6 +90,7 @@ private struct QuestionView: View {
     private func answer() async {
         do throws(Problem) {
             try await place.mac.answer(form)
+            place.forms[card.id] = nil
             problem = nil
         } catch {
             problem = error.text == nil ? nil : error
@@ -123,7 +125,7 @@ private struct QuestionView: View {
                 if let preview = question.options[option].preview, !preview.isEmpty, isPicked { CodeText(preview.visible) }
             }
             if form.takesWords(index) {
-                TextField(question.options.isEmpty ? "Your answer" : "Something else, or a note", text: $form.answers[index].words, axis: .vertical)
+                TextField(question.options.isEmpty ? "Your answer" : "Something else, or a note", text: Binding { form.answers[index].words } set: { form.answers[index].words = $0 }, axis: .vertical)
                     .lineLimit(1...6)
                     .textFieldStyle(.roundedBorder)
             }
@@ -162,13 +164,14 @@ private struct PromptView: View {
                     .disabled(!canAct)
             }
             ForEach(card.choices.filter { $0.phoneAnswer == .planRevise }, id: \.key) { choice in
-                CardButton(title: choice.label.visible, problem: $problem) { () async throws(Problem) in try await mac.revise(card, with: choice) }.disabled(!canAct)
+                CardButton(title: "Keep planning", problem: $problem) { () async throws(Problem) in try await mac.revise(card, with: choice) }.disabled(!canAct)
             }
             if !card.isPlan || !card.choices.contains(where: { $0.phoneAnswer == .planRevise }) {
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card) }.disabled(!canAct)
             }
             if !forTheMac.isEmpty {
-                Text("Do this on your Mac: \(forTheMac.map(\.label.visible).joined(separator: ", "))").font(.footnote).foregroundStyle(.secondary)
+                Text("Only on your Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                AgentBox { ForEach(forTheMac, id: \.key) { Text("• \($0.label.visible)").font(.footnote) } }
             }
         }
     }
@@ -177,11 +180,11 @@ private struct PromptView: View {
 private struct PermissionView: View {
     let card: PermissionCard
     let place: Place
-    @State private var reason = ""
     @State private var problem: Problem?
 
     var body: some View {
         let mac = place.mac
+        let reason = Binding { place.reasons[card.id] ?? "" } set: { place.reasons[card.id] = $0 }
         let canAct = mac.isConnected && mac.may(.respond)
         CardFrame(title: "Asks for permission", icon: "hand.raised") {
             AgentBox {
@@ -198,9 +201,9 @@ private struct PermissionView: View {
             }
             if card.rejection != nil {
                 if card.allowReason == true {
-                    TextField("What should it do instead?", text: $reason, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    TextField("What should it do instead?", text: reason, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
                 }
-                CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason) }
+                CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason.wrappedValue) }
                     .disabled(!canAct)
             }
             if card.allowance == nil || card.rejection == nil { Text("Do the rest on your Mac.").font(.footnote).foregroundStyle(.secondary) }
@@ -216,7 +219,7 @@ struct PlanCard: View {
 
     var body: some View {
         CardFrame(title: "Has a plan for you", icon: "list.bullet.clipboard") {
-            if let name = plan.name { Text(name.oneLine).font(.subheadline) }
+            if let name = plan.name { AgentBox { Text(name.oneLine).font(.subheadline) } }
             Button { place.decide(.approval(Approval(.plan(plan), of: task.id))) } label: { Text("Read and approve…").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))

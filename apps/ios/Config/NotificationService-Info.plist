@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>AgetorPushKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)$(PUSH_KEYCHAIN_GROUP)</string>
+	<string>$(KEYCHAIN_PREFIX)$(PUSH_KEYCHAIN_GROUP)</string>
 	<key>NSExtension</key>
 	<dict>
 		<key>NSExtensionPointIdentifier</key>

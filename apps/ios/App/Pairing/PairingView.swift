@@ -39,7 +39,8 @@ struct PairingView: View {
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
-            if !isDone { model.cancel() }
+            // The lock can take this screen away before the button is pressed.
+            if case .done(let mac) = model.phase { Task { await app.paired(mac) } } else { model.cancel() }
         }
     }
 

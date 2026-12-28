@@ -25,6 +25,9 @@ import SwiftUI
     var sheet: DecisionSheet.Item?
     /// The row that each open task is scrolled to.
     @ObservationIgnored var positions: [String: Transcript.Row.ID] = [:]
+    /// What the user filled in on a card and did not send yet, by the card's id.
+    var forms: [String: QuestionForm] = [:]
+    var reasons: [String: String] = [:]
     @ObservationIgnored private var models: [String: TaskModel] = [:]
 
     init(mac: MacModel) { self.mac = mac }

@@ -63,17 +63,21 @@ const gateway = await startRemoteGateway({
 
 // ── what a test may ask for ──────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The tests skip themselves when they are not told where the core is, and that must not look like a success. */
+let wasAsked = false;
 const control = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   routes: {
-    "/": () =>
-      Response.json({
+    "/": () => {
+      wasAsked = true;
+      return Response.json({
         relay: core.relay.url, api: `http://127.0.0.1:${core.port}`, token: core.token, workdir: core.dataDir, corePub: toHex(core.corePub),
         devices: core.devices.map((d) => ({
           id: d.id, level: d.level, linkSecret: toHex(d.linkSecret), sessionSecret: toHex(d.phone.sessionSecret), approveSecret: toHex(d.phone.approveSecret),
         })),
-      }),
+      });
+    },
     /** Open the pairing window; answers with what its QR code holds. */
     "/pair": {
       POST: async () => {
@@ -120,4 +124,5 @@ await gateway.stop();
 pairingRelay.stop();
 await core.stop();
 rmSync(scratch, { recursive: true, force: true });
-process.exit(code);
+if (code === 0 && !wasAsked) console.error("companion-host: no test asked for the core");
+process.exit(code === 0 && !wasAsked ? 1 : code);

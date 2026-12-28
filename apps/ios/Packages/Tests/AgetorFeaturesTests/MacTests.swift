@@ -214,9 +214,10 @@ import Testing
         #expect(next == ["ship"])
         // To accept takes having seen all of it; to send it back doesn't.
         #expect(!sheet.mayApprove)
-        await sheet.review(accept: true, comment: "")
+        await sheet.review(accept: true)
         #expect(desk.stub.changes.isEmpty)
-        await sheet.review(accept: false, comment: " Add tests ")
+        sheet.comment = " Add tests "
+        await sheet.review(accept: false)
         #expect(sheet.phase == .done)
         #expect(desk.stub.state.withLock { $0.signed.map(\.comment) } == ["Add tests"])
         #expect(
@@ -280,6 +281,42 @@ import Testing
         desk.stub.send(90, "assistant", "ninety")
         try await eventually("the new part") { again.transcript.rows.map(\.content) == [.agent("ninety")] }
         #expect(again.hasOlder)
+    }
+
+    /// What came before can be only the work of subagents, which has its own list.
+    @Test func readsOnUntilThereIsSomethingToSee() async throws {
+        let (desk, task) = try await open()
+        desk.stub.send(.meta(ReplayMeta(earliestId: 5, hasMore: true)))
+        desk.stub.send(5, "assistant", "five")
+        try await eventually("the event") { task.transcript.rows.count == 1 }
+        desk.stub.answer(
+            "GET /tasks/t1/events/page",
+            [
+                "events": [["id": 4, "runId": "r1", "taskId": "t1", "stream": "assistant", "data": "four", "ts": 4, "subagentId": "s1"]], "earliestId": 4,
+                "hasMore": true,
+            ], times: 1)
+        let page = "GET /tasks/t1/events/page"
+        await task.readOlder()
+        #expect(desk.stub.calls(of: page).count == 2)
+        #expect(task.transcript.rows.count == 1)
+        desk.stub.answer(
+            page, ["events": [["id": 3, "runId": "r1", "taskId": "t1", "stream": "assistant", "data": "three", "ts": 3]], "earliestId": 3, "hasMore": true])
+        await task.readOlder()
+        #expect(task.transcript.rows.map(\.content) == [.agent("three"), .agent("five")])
+        #expect(task.hasOlder)
+    }
+
+    @Test func staysOpenUntilItsLastScreenIsGone() async throws {
+        let (desk, task) = try await open()
+        await task.open()
+        task.close()
+        #expect(desk.mac.watchers.count == 1)
+        task.close()
+        #expect(desk.mac.watchers.isEmpty)
+        // The end of a screen can come before its start.
+        task.close()
+        await task.open()
+        #expect(desk.mac.watchers.isEmpty)
     }
 
     @Test func aFollowUpStaysUntilTheMacHasIt() async throws {

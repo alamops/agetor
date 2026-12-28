@@ -20,6 +20,7 @@ import type { RemoteGateway } from "./gateway.ts";
 import type { IdempotencyStore } from "./idempotency.ts";
 import type { FakeKeyHelper as FakeKeyHelperType } from "./key-helper-fake.ts";
 import type { RegistryStore } from "./registry.ts";
+import { MAX_DEVICES } from "./pairing.ts";
 import type { PhoneSink } from "./push.ts";
 
 // The gateway reaches the database (background.ts, db-async): pin a throwaway data dir before those modules load.
@@ -191,6 +192,23 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the release flag", () => {
     expect(touched).toBe(0);
     expect(r.logs.filter((l) => l.includes("companion disabled in this build")).length).toBeLessThanOrEqual(1);
     expect(r.coreOnRelay()).toBe(false);
+  });
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the most devices one Mac takes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("counts the trusted ones, and a revoked one makes room", async () => {
+    const r = await rig();
+    r.setRemote(true);
+    const devices = await Promise.all(Array.from({ length: MAX_DEVICES + 1 }, () => r.enroll()));
+    // A row that somebody wrote into the database.
+    r.rows.push({ ...r.rows[0]!, id: "ff".repeat(16), name: "forged" });
+    const g = await r.start();
+    await g.registry!.revoke(devices[0]!.deviceId);
+    await expect(g.startPairing!()).rejects.toMatchObject({ code: "too-many-devices" });
+    await g.registry!.revoke(devices[1]!.deviceId);
+    await g.startPairing!();
+    expect(g.status().pairing.open).toBe(true);
+    await g.cancelPairing();
   });
 });
 

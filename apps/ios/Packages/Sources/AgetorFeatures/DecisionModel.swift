@@ -32,6 +32,9 @@ import Observation
     /// Set by the sheet once the end of the content has been on screen, which is at once when all of it fits.
     public var hasSeenEnd = false
 
+    /// What the user writes to a review.
+    public var comment = ""
+
     @ObservationIgnored public let mac: MacModel
     @ObservationIgnored private var challenge: Challenge?
     /// The Mac asked for the unlock window where the app knew of no need for it.
@@ -86,7 +89,7 @@ import Observation
     }
 
     /// Hands the pipeline on, or back to the steps before with what is to change.
-    public func review(accept: Bool, comment: String) async {
+    public func review(accept: Bool) async {
         guard !accept || mayApprove, case .gate(let gate) = subject else { return }
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = comment.isEmpty ? nil : comment

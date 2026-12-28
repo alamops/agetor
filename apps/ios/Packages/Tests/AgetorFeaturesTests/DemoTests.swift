@@ -51,7 +51,7 @@ import Testing
                 let sheet = DecisionModel(.gate(gate), on: mac)
                 await sheet.load()
                 sheet.hasSeenEnd = true
-                await sheet.review(accept: true, comment: "")
+                await sheet.review(accept: true)
                 #expect(sheet.phase == .done)
             default: Issue.record("not in the demo")
             }
@@ -85,5 +85,39 @@ import Testing
         await pipeline.open()
         try await eventually("the steps") { pipeline.steps.count == 2 }
         #expect(pipeline.pipeline?.steps.map(\.state) == [.done, .done, .review, .waiting])
+    }
+}
+
+@MainActor @Suite struct LockTests {
+    private func app() async throws -> AppModel {
+        let store = try Store(folder: .temporaryDirectory.appending(path: UUID().uuidString), secrets: MemorySecrets())
+        return AppModel(
+            services: AppServices(
+                store: store, keyring: Keyring(secrets: MemorySecrets(), maker: SoftwareKeys { _ in }), addresses: Addresses(relay: "ws://none", push: nil),
+                biometrics: AppServices.Biometrics(isReady: { true }, enrollment: { nil }, confirm: { _ in }), version: "1"))
+    }
+
+    @Test func locksBeforeAnythingIsShownAgain() async throws {
+        let app = try await app()
+        await app.load()
+        app.left(at: .now - 100)
+        app.returned()
+        #expect(!app.isLocked)
+        await app.setLock(true)
+        app.left(at: .now - 30)
+        app.returned()
+        #expect(!app.isLocked)
+        // It counts from the first moment away.
+        app.left(at: .now - 100)
+        app.left()
+        app.returned()
+        #expect(app.isLocked)
+        await app.unlock()
+        #expect(!app.isLocked)
+    }
+
+    @Test func aNameFitsWhatTheMacTakes() async throws {
+        let pairing = PairingModel(services: try await app().services, name: " " + String(repeating: "👩‍👩‍👧‍👦", count: 10))
+        #expect(pairing.trimmedName == String(repeating: "👩‍👩‍👧‍👦", count: 3))
     }
 }

@@ -14,6 +14,8 @@ final class StubMac: MacClient {
             "GET /crews": [], "GET /interactions/pending": ["cards": [], "gates": []],
             "GET /tasks": ["cursor": "c1", "snapshot": true, "tasks": [], "removedIds": [], "decorations": [:]],
         ]
+        /// How often an answer is still given, for those that end.
+        var times: [String: Int] = [:]
         var refusals: [String: [APIError]] = [:]
         /// Thrown once, after the Mac has taken the call.
         var failures: [String: any Error] = [:]
@@ -48,7 +50,12 @@ final class StubMac: MacClient {
                     clock: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead }) * 1000), macName: "Studio")))
     }
 
-    func answer(_ route: String, _ body: JSONValue) { state.withLock { $0.answers[route] = body } }
+    func answer(_ route: String, _ body: JSONValue, times: Int? = nil) {
+        state.withLock {
+            $0.answers[route] = body
+            $0.times[route] = times
+        }
+    }
     func fail(_ route: String, _ error: any Error) { state.withLock { $0.failures[route] = error } }
     func refuse(_ route: String, _ code: String, status: Int = 403) {
         state.withLock { $0.refusals[route, default: []].append(APIError(status: status, code: code, message: "")) }
@@ -64,6 +71,10 @@ final class StubMac: MacClient {
             state.calls.append(request)
             if let failure = state.failures.removeValue(forKey: request.route) { throw failure }
             if state.refusals[request.route]?.isEmpty == false { throw state.refusals[request.route]!.removeFirst() }
+            if let left = state.times[request.route] {
+                if left == 0 { state.answers[request.route] = nil }
+                state.times[request.route] = left - 1
+            }
             let body: JSONValue? = state.answers[request.route] ?? (request.method == .get ? Optional.none : ["ok": true])
             guard let body else { throw APIError(status: 404, code: "", message: "not found") }
             return Response(status: 200, contentType: "application/json", body: try body.canonicalBytes())

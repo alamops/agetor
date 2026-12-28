@@ -13,14 +13,14 @@ struct TranscriptRow: View {
         case .user(let lines): UserMessage(lines: lines)
         case .agent(let text): AgentMessage(text: text).equatable()
         case .handoff(let handoff): Boxed(title: "Handoff", icon: "arrow.right.circle") { HandoffView(handoff: handoff) }
-        case .thinking(let text): Folded(title: "Thinking", icon: "brain") { Text(text).font(.callout).foregroundStyle(.secondary) }
+        case .thinking(let text): Folded(title: "Thinking", icon: "brain") { Text(text.visible).font(.callout).foregroundStyle(.secondary) }
         case .tool(let tool): ToolRow(tool: tool, model: model)
         case .news(let headlines):
             Folded(title: "Told of ^[\(headlines.count) change](inflect: true)", icon: "newspaper") {
-                Text(headlines.map { "• \($0)" }.joined(separator: "\n")).font(.callout)
+                Text(headlines.map { "• \($0)" }.joined(separator: "\n").visible).font(.callout)
             }
         case .notice(let text, let task): Notice(text: text, task: task, mac: model.mac)
-        case .summary(let line, let text): Folded(title: "\(line)", icon: "text.append") { Text(text).font(.callout).textSelection(.enabled) }
+        case .summary(let line, let text): Folded(title: "\(line.visible)", icon: "text.append") { Text(text.visible).font(.callout).textSelection(.enabled) }
         case .output(let text): Folded(title: "Output", icon: "terminal") { CodeText(text) }
         case .error(let text): Boxed(title: "Error", icon: "exclamationmark.triangle") { CodeText(text) }
         }
@@ -35,10 +35,10 @@ private struct UserMessage: View {
             ForEach(Array(lines.enumerated()), id: \.offset) { item in
                 let line = item.element
                 switch line.tone {
-                case .user: Text(line.text)
-                case .error: Text(line.text).foregroundStyle(.red)
+                case .user: Text(line.text.visible)
+                case .error: Text(line.text.visible).foregroundStyle(.red)
                 case .machine, .tag:
-                    (Text(line.label + " ").foregroundStyle(.secondary) + Text(line.text)).font(.footnote.monospaced())
+                    (Text(line.label.visible + " ").foregroundStyle(.secondary) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
             }
         }
@@ -111,8 +111,8 @@ private struct ToolRow: View {
             } label: {
                 HStack(spacing: 6) {
                     Image(systemName: icon).accessibilityLabel(state)
-                    Text(tool.name).fontWeight(.medium)
-                    Text(tool.summary).lineLimit(1).truncationMode(.middle)
+                    Text(tool.name.visible).fontWeight(.medium)
+                    Text(tool.summary.visible).lineLimit(1).truncationMode(.middle)
                 }
                 .font(.footnote.monospaced())
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
@@ -153,7 +153,7 @@ private struct Notice: View {
     let mac: MacModel
 
     var body: some View {
-        let label = Text(text).font(.footnote).foregroundStyle(.secondary)
+        let label = Text(text.visible).font(.footnote).foregroundStyle(.secondary)
         if let task, mac.tasks[task] != nil {
             NavigationLink(value: task) { Label { label } icon: { Image(systemName: "arrow.right.circle") } }
         } else {

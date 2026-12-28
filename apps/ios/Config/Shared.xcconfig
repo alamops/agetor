@@ -25,6 +25,8 @@ STRING_CATALOG_GENERATE_SYMBOLS = NO
 
 // The keychain group that the app and the notification extension share. It holds push keys and nothing else.
 PUSH_KEYCHAIN_GROUP = dev.agetor.companion.push
+// What Apple puts in front of a group. Xcode's own AppIdentifierPrefix is empty without a profile, and a release is archived without one.
+KEYCHAIN_PREFIX = $(DEVELOPMENT_TEAM:default=NOTEAM).
 
 // `DEVELOPMENT_TEAM = …` goes in this file, which Git ignores.
 #include? "Local.xcconfig"

@@ -67,7 +67,7 @@ public struct DecisionContent: Sendable, Equatable {
 
 extension Handoff {
     /// All of its text with nothing hidden in it.
-    var visible: Handoff {
+    public var visible: Handoff {
         Handoff(
             purpose: purpose.visible, summary: summary.visible, reason: reason.visible, next: next?.visible, artifacts: artifacts.map(\.visible),
             openQuestions: openQuestions.map(\.visible), status: status)

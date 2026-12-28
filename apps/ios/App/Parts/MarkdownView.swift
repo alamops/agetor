@@ -73,7 +73,7 @@ private struct MarkdownTable: View {
 
     var body: some View {
         Group {
-            if header.count <= 3, !size.isAccessibilitySize {
+            if header.count <= 3 && !size.isAccessibilitySize || rows.isEmpty {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
                     GridRow { cells(header).fontWeight(.semibold) }
                     ForEach(Array(rows.enumerated()), id: \.offset) { row in
@@ -108,13 +108,13 @@ struct CodeText: View {
     var language: String?
 
     init(_ code: String, language: String? = nil) {
-        self.code = code
+        self.code = code.visible
         self.language = language
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let language { Text(language).font(.caption2).foregroundStyle(.secondary) }
+            if let language { Text(language.visible).font(.caption2).foregroundStyle(.secondary) }
             Text(code).font(.footnote.monospaced()).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -140,6 +140,8 @@ extension [MarkdownText.Run] {
 
 struct HandoffView: View {
     let handoff: Handoff
+
+    init(handoff: Handoff) { self.handoff = handoff.visible }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

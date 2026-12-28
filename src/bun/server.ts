@@ -63,6 +63,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { withPhoneFacts } from "./remote/phone-task.ts";
 import { projectEvent } from "./remote/projection.ts";
 import { DEVICE_EXPIRY_CHOICES, DEVICE_EXPIRY_PREF, isDeviceExpiry } from "../shared/device-expiry.ts";
+import { currentGateway } from "./remote/gateway.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
@@ -4964,6 +4965,10 @@ export function startApiServer(
             if (!isDeviceExpiry(body.value)) {
               return json({ error: `one of ${DEVICE_EXPIRY_CHOICES.join(", ")} required` }, { status: 400, headers: corsHeaders(req) });
             }
+            await preferences.set(req.params.key, body.value);
+            // At once, and not at the gateway's next daily look.
+            void currentGateway()?.registry?.expireStale().catch((e) => console.warn(`[agetor] remote: the expiry of phones failed: ${String(e)}`));
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
           if (req.params.key === MAC_NAME_PREF) {
             // The name phones show for this Mac: cleaned of control and invisible characters, at most 40, never empty.

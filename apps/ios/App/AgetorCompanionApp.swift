@@ -25,8 +25,15 @@ struct AgetorCompanionApp: App {
     @ObservationIgnored var phase = ScenePhase.inactive {
         didSet {
             guard phase != oldValue else { return }
-            cover.isOn = phase != .active
+            if phase == .background { app?.left() }
             follow(phase)
+        }
+    }
+
+    init() {
+        cover.watch { [weak self] in
+            self?.app?.returned()
+            return self?.app?.isLocked ?? false
         }
     }
 

@@ -35,6 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Read the tag
         run: |
@@ -47,6 +48,9 @@ jobs:
             echo "CONFIGURATION=Release" >> "$GITHUB_ENV"
             echo "INTERNAL=false" >> "$GITHUB_ENV"
           fi
+          # Anyone who may push a tag could put one on any commit.
+          git merge-base --is-ancestor HEAD origin/main || git merge-base --is-ancestor HEAD origin/v2 \
+            || { echo "::error::$TAG is on a commit that is in neither main nor v2"; exit 1; }
           [ -n "$TEAM" ] || { echo "::error::The environment has no variable APPLE_TEAM_ID"; exit 1; }
           # Without one the app takes no address file, and reaches no relay.
           if grep -q 'publicKeys: \[Bytes\] = \[\]' apps/ios/App/Services.swift; then
@@ -54,8 +58,12 @@ jobs:
             exit 1
           fi
 
-      # Only Apple's tools and this repository's own code run while the key is there.
-      - name: Archive, check and upload
+      # All code that is not Apple's runs here, before the key is on the machine.
+      - name: Archive and check
+        run: apps/ios/scripts/archive.sh "$CONFIGURATION" "$TEAM" "$VERSION" "$BUILD" "$RUNNER_TEMP"
+
+      # Apple makes the certificate and the profiles, so none is stored.
+      - name: Sign, check and upload
         env:
           KEY: ${{ secrets.APP_STORE_KEY_P8 }}
         run: |
@@ -63,20 +71,17 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
           printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
           unset KEY
-          signing=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
-          archive="$RUNNER_TEMP/AgetorCompanion.xcarchive"
-
-          xcodebuild archive -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion -configuration "$CONFIGURATION" \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" -archivePath "$archive" \
-            DEVELOPMENT_TEAM="$TEAM" MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" "${signing[@]}" -quiet
-
-          app="$archive/Products/Applications/AgetorCompanion.app"
-          # The relay of `-demo` in Seam.swift. Swift keeps text of up to 15 bytes out of the list that `strings` reads; this has 16.
-          if strings - "$app/AgetorCompanion" | grep -q 'ws://127.0.0.1:1'; then echo "::error::The build has the test seams"; exit 1; fi
-          if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$app/Info.plist" 2>/dev/null; then echo "::error::The build may use plain HTTP"; exit 1; fi
-
           options="$RUNNER_TEMP/options.plist"
-          /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' -c 'Add :destination string upload' -c "Add :teamID string $TEAM" \
+          /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' -c 'Add :destination string export' -c "Add :teamID string $TEAM" \
             -c 'Add :signingStyle string automatic' -c 'Add :manageAppVersionAndBuildNumber bool false' \
             -c "Add :testFlightInternalTestingOnly bool $INTERNAL" "$options"
-          xcodebuild -exportArchive -archivePath "$archive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$options" "${signing[@]}"
+          export_archive() {
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/AgetorCompanion.xcarchive" -exportPath "$1" -exportOptionsPlist "$options" \
+              -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+          }
+          export_archive "$RUNNER_TEMP/signed"
+          unzip -q "$RUNNER_TEMP"/signed/*.ipa -d "$RUNNER_TEMP/ipa"
+          apps/ios/scripts/check-entitlements.sh "$RUNNER_TEMP/ipa/Payload/AgetorCompanion.app" "$TEAM"
+          # The upload signs once more, in the same way, and leaves nothing to look at.
+          /usr/libexec/PlistBuddy -c 'Set :destination upload' "$options"
+          export_archive "$RUNNER_TEMP/uploaded"

@@ -61,7 +61,12 @@ import Observation
         phase = .naming
     }
 
-    private var trimmedName: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maximumName)) }
+    /// The Mac counts UTF-16 units, of which an emoji takes several.
+    var trimmedName: String {
+        var trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.utf16.count > Self.maximumName { trimmed.removeLast() }
+        return trimmed
+    }
     public var canPair: Bool { phase == .naming && !trimmedName.isEmpty }
 
     public func pair() {

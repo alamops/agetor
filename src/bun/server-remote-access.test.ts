@@ -252,6 +252,17 @@ describe("the Mac's name and the removed phone-terminal Detach route", () => {
     expect(await read()).toBe("never");
   });
 
+  test("a shorter expiry ends what is too old at once", async () => {
+    const [old, recent] = [await enroll(), await enroll()];
+    dbMod.db.run(`UPDATE remote_devices SET last_seen_at = ? WHERE id = ?`, [Date.now() - 40 * 86_400_000, old.id]);
+    await startGateway();
+    expect((await call("PUT", "/preferences/remoteDeviceExpiry", { body: { value: "30" } })).status).toBe(204);
+    const trust = async (id: string) =>
+      ((await (await call("GET", "/remote-access/devices")).json()) as RemoteDevicesResult).devices.find((d) => d.id === id)?.trust;
+    for (const end = Date.now() + 5000; (await trust(old.id)) !== "revoked"; ) if (Date.now() > end) throw new Error("not revoked");
+    expect(await trust(recent.id)).toBe("trusted");
+  });
+
   test("DELETE /tasks/:id/phone-terminal is gone", async () => {
     const res = await call("DELETE", "/tasks/t1/phone-terminal", { token: cli });
     expect(res.status).toBe(404);

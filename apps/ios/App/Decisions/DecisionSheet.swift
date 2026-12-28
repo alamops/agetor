@@ -10,7 +10,6 @@ struct DecisionSheet: View {
     }
 
     let item: Item
-    @State private var comment = ""
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -80,8 +79,9 @@ struct DecisionSheet: View {
                 .frame(maxWidth: 760, alignment: .leading)
                 .padding()
                 .frame(maxWidth: .infinity)
-                .id(content.bytes)
             }
+            // Other content is read anew, from its start.
+            .id(content.bytes)
             actions(model)
         }
     }
@@ -100,12 +100,12 @@ struct DecisionSheet: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.mayApprove)
             case .gate:
-                TextField("A comment, or what to change", text: $comment, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                TextField("A comment, or what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
                 HStack {
-                    AsyncButton { await model.review(accept: false, comment: comment) } label: { Text("Return it").frame(maxWidth: .infinity) }
+                    AsyncButton { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
                         .buttonStyle(.bordered)
                         .disabled(model.phase != .ready || model.obstacle != nil)
-                    AsyncButton { await model.review(accept: true, comment: comment) } label: {
+                    AsyncButton { await model.review(accept: true) } label: {
                         Label("Accept", systemImage: "faceid").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
@@ -163,7 +163,7 @@ private struct ContentView: View {
         if choices.count > 1 {
             VStack(alignment: .leading, spacing: 4) {
                 Text("What it offers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(Array(choices.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) }
+                AgentBox { ForEach(Array(choices.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) } }
             }
         }
     }

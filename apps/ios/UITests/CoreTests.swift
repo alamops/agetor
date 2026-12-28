@@ -19,7 +19,7 @@ final class CoreTests: XCTestCase {
     }
 
     @discardableResult
-    private func ask(_ method: String, _ url: URL, _ body: [String: String]? = nil, token: String? = nil) async throws -> Data {
+    private static func ask(_ method: String, _ url: URL, _ body: [String: String]? = nil, token: String? = nil) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = method
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
@@ -41,8 +41,8 @@ final class CoreTests: XCTestCase {
 
     /// From the code on the Mac to a paired Mac on the phone.
     @MainActor func testPairing() async throws {
-        let qr = try JSONDecoder().decode(Code.self, from: try await ask("POST", host.appending(path: "pair"))).qr
-        let info = try JSONDecoder().decode(Info.self, from: try await ask("GET", host))
+        let qr = try JSONDecoder().decode(Code.self, from: try await Self.ask("POST", host.appending(path: "pair"))).qr
+        let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         XCTAssertFalse(info.relay.isEmpty)
         let app = XCUIApplication()
         // The code names the relay that this pairing uses, and the app takes no other.
@@ -56,7 +56,7 @@ final class CoreTests: XCTestCase {
         let digits = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]( [0-9]){5}'")).firstMatch
         XCTAssertTrue(digits.waitForExistence(timeout: 30))
         keep("21 code")
-        try await ask("POST", host.appending(path: "type"), ["code": digits.label.replacingOccurrences(of: " ", with: ""), "level": "operate"])
+        try await Self.ask("POST", host.appending(path: "type"), ["code": digits.label.replacingOccurrences(of: " ", with: ""), "level": "operate"])
         XCTAssertTrue(app.staticTexts["Paired"].waitForExistence(timeout: 30))
         app.buttons["Go to the inbox"].tap()
         XCTAssertTrue(app.segmentedControls.buttons["Board"].waitForExistence(timeout: 30))
@@ -73,13 +73,13 @@ final class CoreTests: XCTestCase {
 
     /// A question that a task on the Mac asks is answered on the phone, and the Mac goes on with it.
     @MainActor func testAQuestionFromARealTask() async throws {
-        let info = try JSONDecoder().decode(Info.self, from: try await ask("GET", host))
+        let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
         let task = [
             "title": "Pick a color", "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
         ]
-        let id = try JSONDecoder().decode(Created.self, from: try await ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
-        try await ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
+        let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
+        try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
 
         let device = info.devices[0]
         let paired = [

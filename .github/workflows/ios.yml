@@ -46,10 +46,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build
-        run: |
-          xcodebuild build -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -quiet
+      # As a release does, for a team that doesn't exist.
+      - name: Archive and check
+        run: apps/ios/scripts/archive.sh Release AAAAAAAAAA 1.2.3 1 "$RUNNER_TEMP"
+      - name: Versions of the packages
+        run: cat apps/ios/AgetorCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
   ui-tests:
     name: UI tests

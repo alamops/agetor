@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
 	<key>AgetorKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<string>$(KEYCHAIN_PREFIX)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
 	<key>AgetorPushKeychainGroup</key>
-	<string>$(AppIdentifierPrefix)$(PUSH_KEYCHAIN_GROUP)</string>
+	<string>$(KEYCHAIN_PREFIX)$(PUSH_KEYCHAIN_GROUP)</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

@@ -402,7 +402,7 @@ Two spikes gate the work; the rest are decisions for later specs.
 - **W1, schemas to native models (gates R1).** Generate JSON Schema from the `src/shared` types the v1 routes return, then Swift `Codable` and Kotlin serialization models from it (for example with quicktype), and check the output compiles and needs no hand edits.
 - **Open: the relay's delivery guarantees** on Cloudflare Durable Objects (order per mailbox, at-least-once) belong to the relay spec; the core already tolerates redelivery through idempotency and fresh handshakes.
 - **Decided: Agetor runs the only relay.** On Durable Objects at workers.dev addresses, picked by a signed config on agetor.dev that Agetor can switch without an app or Mac update. No self-host image and no setting to use another relay (owner, 25 Nov); details in the relay spec.
-- **Open: the 60-day expiry** might become a setting once people use the app.
+- **Decided: the expiry of unused devices is a setting**, 60 days unless the owner chooses otherwise (`src/shared/device-expiry.ts`).
 
 ## Decisions already made
 

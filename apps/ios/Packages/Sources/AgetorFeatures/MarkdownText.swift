@@ -55,10 +55,21 @@ public struct MarkdownText: Sendable, Equatable {
     /// Text that the user signs: as it was written when the layout would leave a part of it out.
     public init(approving text: String) {
         let layout = MarkdownText(text)
-        self = layout.shows(text.visible) ? layout : MarkdownText(blocks: [.code(text.visible, language: nil)])
+        self = layout.shows(text.visible) && layout.blocks.allSatisfy({ Self.fits($0, within: 5) }) ? layout : MarkdownText(blocks: [.code(text.visible, language: nil)])
     }
 
     private init(blocks: [Block]) { self.blocks = blocks }
+
+    /// Whether a phone has room for it. Every quote and list takes some of the width, and a table's names stand beside its rows.
+    private static func fits(_ block: Block, within levels: Int) -> Bool {
+        guard levels >= 0 else { return false }
+        return switch block {
+        case .quote(let blocks): blocks.allSatisfy { fits($0, within: levels - 1) }
+        case .list(let items): items.allSatisfy { $0.blocks.allSatisfy { fits($0, within: levels - 1) } }
+        case .table(_, let rows): !rows.isEmpty
+        default: true
+        }
+    }
 
     public init(_ text: String) {
         let text = text.visible
