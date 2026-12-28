@@ -111,15 +111,18 @@ test("connections survive the object going to sleep, and it still knows who is t
   const phone = await RelayClient.join(relay.url, "device", [key]);
   for (const n of [1, 2, 3]) phone.send(frame(key, n));
   await phone.until(() => phone.of("full").length === 1);
-  await sleep(ASLEEP_MS);
-  phone.send(frame(key, 4));
+  // On a slow machine the runtime's ten seconds can start later than ours: a mailbox that is still full was awake.
+  for (let refused = 1; got(mac).length < 3 && refused <= 3; refused = phone.of("full").length) {
+    await sleep(ASLEEP_MS);
+    phone.send(frame(key, 4));
+    await phone.until(() => got(mac).length === 3 || phone.of("full").length > refused);
+  }
   mac.send(frame(key, 5));
-  await mac.until(() => got(mac).length === 3);
   await phone.until(() => got(phone).length === 1);
   expect(got(mac)).toEqual([1, 2, 4]);
   mac.close();
   await phone.until(() => phone.peerPresent === false);
-}, 30_000);
+}, 60_000);
 
 test("the Mac hears that the phone left, though the object slept until then", async () => {
   const relay = await start();
