@@ -1,0 +1,82 @@
+# Builds the iPhone and iPad app and uploads it to TestFlight (docs/architecture/companion-ios.md, "Releasing").
+#
+#   git tag companion-v1.0.0-staging && git push origin companion-v1.0.0-staging   # internal testers, against the staging relay
+#   git tag companion-v1.0.0 && git push origin companion-v1.0.0                   # the build that goes to the App Store
+#
+# From TestFlight on, the way to the App Store is in App Store Connect and by hand.
+name: Release Companion
+
+on:
+  push:
+    tags:
+      - "companion-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-companion
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # Asks its reviewer before the job sees a secret.
+    environment: companion-stores
+    env:
+      TAG: ${{ github.ref_name }}
+      # Never the same twice, as App Store Connect wants it.
+      BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+      TEAM: ${{ vars.APPLE_TEAM_ID }}
+      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+      ISSUER_ID: ${{ secrets.APP_STORE_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the tag
+        run: |
+          [[ "$TAG" =~ ^companion-v([0-9]+\.[0-9]+\.[0-9]+)(-staging)?$ ]] || { echo "::error::$TAG is not companion-v1.2.3 or companion-v1.2.3-staging"; exit 1; }
+          echo "VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          if [ -n "${BASH_REMATCH[2]}" ]; then
+            echo "CONFIGURATION=Staging" >> "$GITHUB_ENV"
+            echo "INTERNAL=true" >> "$GITHUB_ENV"
+          else
+            echo "CONFIGURATION=Release" >> "$GITHUB_ENV"
+            echo "INTERNAL=false" >> "$GITHUB_ENV"
+          fi
+          [ -n "$TEAM" ] || { echo "::error::The environment has no variable APPLE_TEAM_ID"; exit 1; }
+          # Without one the app takes no address file, and reaches no relay.
+          if grep -q 'publicKeys: \[Bytes\] = \[\]' apps/ios/App/Services.swift; then
+            echo "::error::AddressKeys in apps/ios/App/Services.swift has no key yet"
+            exit 1
+          fi
+
+      # Only Apple's tools and this repository's own code run while the key is there.
+      - name: Archive, check and upload
+        env:
+          KEY: ${{ secrets.APP_STORE_KEY_P8 }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
+          unset KEY
+          signing=(-allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID")
+          archive="$RUNNER_TEMP/AgetorCompanion.xcarchive"
+
+          xcodebuild archive -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion -configuration "$CONFIGURATION" \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" -archivePath "$archive" \
+            DEVELOPMENT_TEAM="$TEAM" MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" "${signing[@]}" -quiet
+
+          app="$archive/Products/Applications/AgetorCompanion.app"
+          # The relay of `-demo` in Seam.swift. Swift keeps text of up to 15 bytes out of the list that `strings` reads; this has 16.
+          if strings - "$app/AgetorCompanion" | grep -q 'ws://127.0.0.1:1'; then echo "::error::The build has the test seams"; exit 1; fi
+          if /usr/libexec/PlistBuddy -c 'Print :NSAppTransportSecurity' "$app/Info.plist" 2>/dev/null; then echo "::error::The build may use plain HTTP"; exit 1; fi
+
+          options="$RUNNER_TEMP/options.plist"
+          /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' -c 'Add :destination string upload' -c "Add :teamID string $TEAM" \
+            -c 'Add :signingStyle string automatic' -c 'Add :manageAppVersionAndBuildNumber bool false' \
+            -c "Add :testFlightInternalTestingOnly bool $INTERNAL" "$options"
+          xcodebuild -exportArchive -archivePath "$archive" -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist "$options" "${signing[@]}"

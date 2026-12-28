@@ -88,6 +88,14 @@ The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
 - **Starting clean.** iOS keeps keychain items when an app is deleted. When the database isn't there, everything in the keychain goes before anything else happens. The same when the database is damaged: without it nobody knows which Mac a key is for.
 - **Forgetting a Mac** is `Notifications.forget`, `Keyring.forget` and `Store.forget`, in this order; `AppModel` calls them.
 
+## Releasing
+
+`.github/workflows/release-companion.yml` runs for a tag `companion-v1.2.3` (the Release configuration) or `companion-v1.2.3-staging` (Staging, for internal testers only), builds the app and uploads it to TestFlight. The version is the tag's and the build number the run's. It refuses a build that holds a test seam, and one without a key for the address file.
+
+It uses the GitHub environment `companion-stores`, with a required reviewer: the secrets `APP_STORE_KEY_P8`, `APP_STORE_KEY_ID` and `APP_STORE_ISSUER_ID`, and the variable `APPLE_TEAM_ID`. Apple makes the certificate and the profiles for each build (cloud signing), so none is stored. From what others report, cloud signing for the App Store fails with "Cloud signing permission error" unless the key's role is Admin; Apple's documentation doesn't say so.
+
+A new version of the app goes from TestFlight to the App Store by hand. To take one back, pause its phased release and ship a fix.
+
 ## Checks
 
 `.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, a Release build for a device (unsigned), and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
