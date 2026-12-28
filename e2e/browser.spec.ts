@@ -7,6 +7,7 @@ import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { startGitHubStub } from "./github-stub";
 import { gotoApp, waitForTerminalReady } from "./helpers";
 import { canRunTests, plantTests, SHOP } from "../src/test-web-tests.ts";
+import type { BrowserProfile } from "../src/shared/browser.ts";
 import type { Crew } from "../src/shared/crew.ts";
 import type { TaskWebTests } from "../src/shared/web-tests.ts";
 
@@ -532,6 +533,58 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   await expect(tabs(page)).toHaveCount(3);
 });
 
+test("a right-click on a web link chooses the profile it opens with", async ({ page, context, freshBackend }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const owner = await call<BrowserProfile>(freshBackend, "POST", "/browser/profiles", { name: "Store owner" });
+  await openTask(page, freshBackend, true, `See http://${site}/receipt`);
+  const menu = page.getByTestId("link-menu");
+  const shown = page.locator('[data-testid="browser-tab"][aria-selected="true"]');
+  await browserButton(page).click();
+
+  await linkIn(page).click({ button: "right" });
+  await expect(menu.getByRole("menuitem")).toHaveText(["MOpen as MainDefault", "SOpen as Store owner", "Open in Incognito", "Open in your browser", "Copy link"]);
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByTestId("task-panel-header")).toBeVisible();
+
+  await linkIn(page).click({ button: "right" });
+  await menu.getByTestId(`link-menu-${owner.id}`).click();
+  await expect(shown).toHaveText("SReceipt");
+  await expect(shown).toHaveAttribute("title", /Profile: Store owner/);
+  await linkIn(page).click({ button: "right" });
+  await menu.getByText("Open in Incognito").click();
+  await expect(shown).toHaveAttribute("title", /Profile: Incognito/);
+  // A plain click keeps to the default.
+  await linkIn(page).click();
+  await expect(tabs(page)).toHaveCount(3);
+  await expect(shown).toHaveAttribute("title", /Profile: Main/);
+
+  await linkIn(page).click({ button: "right" });
+  await menu.getByText("Copy link").click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`http://${site}/receipt`);
+  const own = inOwnBrowser(page);
+  await linkIn(page).click({ button: "right" });
+  await menu.getByText("Open in your browser").click();
+  await own;
+  await expect(tabs(page)).toHaveCount(3);
+
+  // A terminal's link too.
+  await page.getByTestId("task-panel-tab-terminal").click();
+  await page.getByTestId("terminal-open").first().click();
+  await waitForTerminalReady(page.locator("body"));
+  await page.locator(".xterm").click();
+  await page.keyboard.type(process.platform === "win32" ? `cls & echo http://${site}/account` : `clear; echo http://${site}/account`);
+  await page.keyboard.press("Enter");
+  const written = page.locator(".xterm-rows").getByText(new RegExp(`^http://${site}/account`));
+  await written.hover({ force: true });
+  await expect(page.locator(".xterm-cursor-pointer")).toBeVisible();
+  await written.click({ button: "right", force: true });
+  await menu.getByTestId(`link-menu-${owner.id}`).click();
+  await expect(shown).toHaveText("SSigned out");
+  // Only there: xterm follows a link with every button.
+  await expect(tabs(page)).toHaveCount(4);
+});
+
 test("a web link in the Git dialog closes it for the page, unless something is written there", async ({ page, freshBackend }) => {
   const shop = path.join(freshBackend.dataDir, "e2e-folders", "shop");
   mkdirSync(shop, { recursive: true });
@@ -567,6 +620,16 @@ test("a web link in the Git dialog closes it for the page, unless something is w
     await own;
     await expect(git).toBeVisible();
     await expect(tabs(page)).toHaveCount(1);
+    // A profile that was chosen is not swapped for the user's own browser.
+    await linkIn(page).click({ button: "right" });
+    await page.getByTestId("link-menu").getByText("Open as Main").click();
+    await expect(page.getByText("The page would open behind this window.")).toBeVisible();
+    await expect(git).toBeVisible();
+    await git.getByPlaceholder(/comment/i).first().fill("");
+    await linkIn(page).click({ button: "right" });
+    await page.getByTestId("link-menu").getByText("Open in Incognito").click();
+    await expect(git).toHaveCount(0);
+    await expect(tabs(page)).toHaveCount(2);
   } finally {
     await stub.close();
   }
@@ -589,6 +652,8 @@ test.describe("Without a browser on the computer", () => {
     await linkIn(page).click();
     await own;
     await expect(tabs(page)).toHaveCount(0);
+    await linkIn(page).click({ button: "right" });
+    await expect(page.getByTestId("link-menu").getByRole("menuitem")).toHaveText(["Open in your browser", "Copy link"]);
   });
   test("a Chrome is offered where it would start, and nothing is fetched before the button", async ({ page, freshBackend }) => {
     await openTask(page, freshBackend);

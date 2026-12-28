@@ -4,7 +4,7 @@ import ReactMarkdown from "react-markdown";
 import { Check, Copy } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { openLink } from "@/lib/open-link";
+import { linkMenu, openLink } from "@/lib/open-link";
 import { MdImage } from "./MdImage";
 
 /**
@@ -47,6 +47,7 @@ export function ExternalLink({
         if (!safe) return;
         openLink(safe, e);
       }}
+      onContextMenu={safe ? linkMenu(safe) : undefined}
       className={cn("text-primary underline-offset-2 hover:underline", className)}
     >
       {children}

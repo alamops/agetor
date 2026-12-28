@@ -303,7 +303,7 @@ export function GitItemListRow({
   selected,
   repoBadge,
   onOpen,
-  onOpenExternal,
+  external,
   externalLabel,
   rowRef,
 }: {
@@ -311,7 +311,8 @@ export function GitItemListRow({
   selected: boolean;
   repoBadge?: string;
   onOpen: () => void;
-  onOpenExternal: (e: React.MouseEvent) => void;
+  /** The handlers that open its web page. */
+  external: Pick<React.DOMAttributes<HTMLButtonElement>, "onClick" | "onContextMenu">;
   externalLabel: string;
   rowRef?: (el: HTMLDivElement | null) => void;
 }) {
@@ -382,7 +383,7 @@ export function GitItemListRow({
         type="button"
         aria-label={externalLabel}
         title={externalLabel}
-        onClick={onOpenExternal}
+        {...external}
         className="absolute bottom-2 right-3 rounded p-1 text-muted-foreground opacity-0 hover:bg-background hover:text-foreground focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"
       >
         <ExternalLink className="size-3.5" />

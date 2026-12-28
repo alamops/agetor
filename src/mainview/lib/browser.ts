@@ -34,45 +34,55 @@ export function useBrowserOpen(owner: BrowserOwner | null): boolean {
 
 // ── links that open here ────────────────────────────────────────────────────
 
-const places = new Map<symbol, BrowserOwner>();
+export interface BrowserPlace {
+  owner: BrowserOwner;
+  /** The project that has the default profile. */
+  crewId: string | null;
+}
+const places = new Map<symbol, BrowserPlace>();
 
 /** Say whose browser would be seen: a task's while it is on the screen, and under it the project's. */
-export function useBrowserPlace(owner: BrowserOwner | null): void {
+export function useBrowserPlace(owner: BrowserOwner | null, crewId: string | null): void {
   const kind = owner?.kind;
   const id = owner?.id;
   useEffect(() => {
     if (kind === undefined || id === undefined) return;
     const key = Symbol();
-    places.set(key, { kind, id } as BrowserOwner);
+    places.set(key, { owner: { kind, id } as BrowserOwner, crewId });
     return () => void places.delete(key);
-  }, [kind, id]);
+  }, [kind, id, crewId]);
 }
 
-export function browserPlace(): BrowserOwner | null {
+export function browserPlace(): BrowserPlace | null {
   const all = [...places.values()];
-  return all.findLast((o) => o.kind === "task") ?? all.at(-1) ?? null;
+  return all.findLast((p) => p.owner.kind === "task") ?? all.at(-1) ?? null;
 }
 
+export interface BrowserLink {
+  url: string;
+  /** Without one, the profile a new tab gets. */
+  profile?: string;
+}
 /** Until the panel is there and its line stands. */
-const links = new Map<string, string[]>();
+const links = new Map<string, BrowserLink[]>();
 
 /** In a tab of its own, with the panel open. */
-export function openInBrowser(owner: BrowserOwner, url: string): void {
+export function openInBrowser(owner: BrowserOwner, link: BrowserLink): void {
   const key = browserOwnerKey(owner);
-  links.set(key, [...(links.get(key) ?? []), url]);
+  links.set(key, [...(links.get(key) ?? []), link]);
   setBrowserOpen(owner, true);
   for (const listener of listeners) listener();
 }
 
 /** Those waiting for this panel, each once. */
-export function useLinks(key: string, ready: boolean, onLink: (url: string) => void): void {
+export function useLinks(key: string, ready: boolean, onLink: (link: BrowserLink) => void): void {
   const waiting = useSyncExternalStore(subscribe, useCallback(() => links.get(key), [key]));
   const now = useRef(onLink);
   now.current = onLink;
   useEffect(() => {
     if (!ready || !waiting) return;
     links.delete(key);
-    for (const url of waiting) now.current(url);
+    for (const link of waiting) now.current(link);
   }, [key, ready, waiting]);
 }
 

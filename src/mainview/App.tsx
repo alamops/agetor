@@ -109,6 +109,7 @@ import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-cl
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
 import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, openLink } from "@/lib/open-link";
+import { LinkMenu } from "@/components/browser/LinkMenu";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
 import { parseFxAutoResumePrefs } from "../shared/fx-recovery.ts";
@@ -1054,10 +1055,10 @@ function AppInner() {
   // decision D2 (b) in docs/plans/task-context-menu.md, widened at review
   // time for the selection case — the native menu is the only mouse path to
   // Copy / Look Up on selected assistant output). Our own `<ContextMenu>`
-  // (below) is the replacement on task cards; elsewhere a right-click now
-  // just does nothing. Cmd+C/V/X/Z keep working everywhere regardless of
-  // this — those come from the Edit-menu roles `src/bun/index.ts` installs,
-  // not from the native context menu.
+  // (below) is the replacement on task cards, and `LinkMenu` on web links;
+  // elsewhere a right-click just does nothing. Cmd+C/V/X/Z keep working
+  // everywhere regardless of this — those come from the Edit-menu roles
+  // `src/bun/index.ts` installs, not from the native context menu.
   useEffect(() => {
     const onCtx = (e: MouseEvent) => {
       if (keepsNativeContextMenu(e.target)) return;
@@ -3159,6 +3160,7 @@ const runTaskMenuAction = useCallback(({ action, repoName, prUrl: entryPrUrl, cr
           <ErrorToast error={error} onDismiss={() => setError(null)} />
           <Toaster panelOpen={panelMounted} besideTasks={view.kind === "project"} />
           <DictationProvider />
+          <LinkMenu />
           <AnimatePresence mode="wait">
             {view.kind === "project" && (
               <motion.div

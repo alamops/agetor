@@ -112,7 +112,8 @@ export function moveMenuIndex(current: number, delta: 1 | -1, enabled: readonly 
  * style into — text-entry `input`s (excluding the non-text input variants,
  * which have no native text-editing menu of their own), `textarea`,
  * editable rich-text regions, and the xterm terminal (which ships its own
- * right-click paste/selection behavior we must not shadow).
+ * right-click paste/selection behavior we must not shadow, except on a web
+ * link: `TerminalView` opens the link's menu there).
  */
 export const NATIVE_CONTEXT_MENU_SELECTOR =
   'input:not([type="button"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="range"]):not([type="file"]), textarea, [contenteditable]:not([contenteditable="false"]), .xterm';

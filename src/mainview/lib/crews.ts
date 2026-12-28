@@ -54,6 +54,8 @@ export async function refreshCrews(): Promise<void> {
 const byName = (a: Crew, b: Crew): number =>
   Number(a.id === EARLIER_TASKS_ID) - Number(b.id === EARLIER_TASKS_ID) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.id.localeCompare(b.id);
 
+export const crewNow = (id: string | null): Crew | undefined => state.crews.find((c) => c.id === id);
+
 /** Show a project as the server just answered with it. */
 export function putCrew(crew: Crew): Crew {
   readSeq += 1;

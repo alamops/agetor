@@ -5,8 +5,9 @@
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { browserPlace, openInBrowser } from "@/lib/browser";
+import { crewNow } from "@/lib/crews";
 import { isMacPlatform } from "@/lib/platform";
-import { browserUrl } from "../../shared/browser.ts";
+import { type BrowserProfile, browserUrl, MAIN_PROFILE } from "../../shared/browser.ts";
 import { storedChoice } from "./stored-choice.ts";
 
 export type LinksOpenIn = "agetor" | "own";
@@ -27,9 +28,11 @@ export function onPageUnder(fn: StepAside): () => void {
   };
 }
 
-/** Whether a page that opens now would be seen. */
+const dialogs = (): number => document.querySelectorAll('[role="dialog"][aria-modal="true"]').length;
+
+/** Whether a page that opens now would not be seen. */
 function inTheWay(): boolean {
-  const over = document.querySelectorAll('[role="dialog"][aria-modal="true"]').length;
+  const over = dialogs();
   return over > 1 || (over === 1 && !stepAside?.());
 }
 
@@ -41,11 +44,77 @@ const hasBrowser = async (): Promise<boolean> => (found ||= await api.browserFou
 export async function openLinkOrThrow(url: string, click?: Click): Promise<void> {
   const wantsOwn = linksOpenIn.get() === "own" || (click && (isMacPlatform() ? click.metaKey : click.ctrlKey));
   const place = browserPlace();
-  if (!wantsOwn && place && browserUrl(url) && (await hasBrowser()) && !inTheWay()) return openInBrowser(place, url);
+  if (!wantsOwn && place && browserUrl(url) && (await hasBrowser()) && !inTheWay()) return openInBrowser(place.owner, { url });
+  await openOutside(url);
+}
+
+async function openOutside(url: string): Promise<void> {
   const { opened } = await api.openExternal(url);
   if (!opened) throw new Error("The system did not open this link.");
 }
 
-export function openLink(url: string, click?: Click): void {
-  openLinkOrThrow(url, click).catch((e: unknown) => toast.error(e instanceof Error ? e.message : "Could not open link"));
+const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message : "Could not open link");
+
+export const openLink = (url: string, click?: Click): void => void openLinkOrThrow(url, click).catch(failed);
+
+export const openInOwnBrowser = (url: string): void => void openOutside(url).catch(failed);
+
+// ── the menu of a link ──────────────────────────────────────────────────────
+
+/** The profiles a link can open with here, and the one a plain click takes. Null when it can't open in Agetor. */
+export async function linkProfiles(url: string): Promise<{ profiles: BrowserProfile[]; standard: string } | null> {
+  const place = browserPlace();
+  if (!place || !browserUrl(url) || dialogs() > (stepAside ? 1 : 0) || !(await hasBrowser())) return null;
+  const profiles = await api.browserProfiles().catch(() => null);
+  return profiles && { profiles, standard: crewNow(place.crewId)?.browserProfile ?? MAIN_PROFILE };
 }
+
+/** Never in the user's own browser instead: that one doesn't have the accounts that were asked for. */
+export function openLinkAs(url: string, profile: string): void {
+  const place = browserPlace();
+  if (!place || inTheWay()) return void toast.error("The page would open behind this window. Finish or clear what you are writing here first.");
+  openInBrowser(place.owner, { url, profile });
+}
+
+export interface LinkAsked {
+  url: string;
+  x: number;
+  y: number;
+}
+let show: ((link: LinkAsked) => void) | null = null;
+
+/** The one that draws the menu (`LinkMenu`). Returns what takes it back. */
+export function onLinkMenu(fn: (link: LinkAsked) => void): () => void {
+  show = fn;
+  return () => {
+    if (show === fn) show = null;
+  };
+}
+
+export const showLinkMenu = (link: LinkAsked): void => show?.(link);
+
+/** Whether the user selected text that goes beyond this link: they want the system's menu, with Copy.
+ *  WebKit itself selects a link, or a word of it, right before it tells of a right-click. */
+function inSelection(link: Element): boolean {
+  const selection = window.getSelection();
+  // A selection has no line breaks where the page shows none.
+  const line = (text: string | null | undefined) => text?.replace(/\s+/g, " ").trim() ?? "";
+  const text = line(selection?.toString());
+  return text !== "" && selection!.containsNode(link, true) && !line(link.textContent).includes(text);
+}
+
+type RightClick = Pick<MouseEvent, "clientX" | "clientY" | "preventDefault" | "stopPropagation"> & { currentTarget: EventTarget | null };
+
+/** `onContextMenu` of what opens a web link. */
+export const linkMenu = (url: string) => (e: RightClick): void => {
+  const link = e.currentTarget as Element;
+  if (!browserUrl(url) || inSelection(link)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  // The menu key has no place of its own.
+  const { left, bottom } = link.getBoundingClientRect();
+  showLinkMenu(e.clientX || e.clientY ? { url, x: e.clientX, y: e.clientY } : { url, x: left, y: bottom });
+};
+
+/** For a button that opens a web link. */
+export const linkTo = (url: string) => ({ onClick: (e: Click) => openLink(url, e), onContextMenu: linkMenu(url) });
