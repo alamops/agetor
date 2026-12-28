@@ -67,7 +67,7 @@ It is under construction: notifications are still missing.
 - **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
 - **`Cover`** hides every window while the app is not in front, except behind the prompt of Face ID.
 - **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
-- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>` and `-pairing-code <text>`. Their keys are in memory.
+- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
 
 ## Notifications
 
@@ -97,5 +97,7 @@ The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
 ```bash
 bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter CoreTests
 ```
+
+The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 
 Without a Mac, the libraries also build with the Swift toolchain on Linux when `CryptoKit` is replaced by `Crypto` from Apple's `swift-crypto`, which has the same interface. That is a quick check while writing, not a supported platform.

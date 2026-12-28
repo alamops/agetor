@@ -1,8 +1,9 @@
 #if DEBUG
+    import AgetorCrypto
     import AgetorFeatures
+    import AgetorModels
     import AgetorSession
     import AgetorStore
-    import AgetorCrypto
     import Foundation
     import Synchronization
 
@@ -13,6 +14,22 @@
 
         /// `-pairing-code …`: what the camera would read.
         static var pairingCode: String? { argument("-pairing-code") }
+
+        private static let secrets = Memory()
+
+        /// `-device {…}`: a Mac that this phone is paired with already, with the keys that `companion-host.ts` made for it.
+        @MainActor static func pair(_ app: AppModel) async throws {
+            guard app.macs.isEmpty, let device = try argument("-device").map({ try JSONValue(content: $0) }) else { return }
+            func bytes(_ key: String) throws -> Bytes { try Bytes(hex: device[key]?.stringValue ?? "") }
+            let record = MacRecord(
+                deviceId: try bytes("id"), name: "Mac", corePublicKey: try bytes("corePub"),
+                level: device["level"]?.stringValue.flatMap(RemoteLevel.init) ?? .observe, enrollment: nil)
+            secrets.write(try bytes("sessionSecret"), as: .session, of: record.id)
+            secrets.write(try bytes("approveSecret"), as: .approve, of: record.id)
+            secrets.write(try bytes("linkSecret"), as: .link, of: record.id)
+            try await app.services.store.save(record)
+            await app.paired(record)
+        }
 
         private static func argument(_ name: String) -> String? {
             let arguments = ProcessInfo.processInfo.arguments
@@ -31,7 +48,7 @@
         }
 
         func services(folder: URL, version: String) throws -> AppServices {
-            let secrets = Memory()
+            let secrets = Self.secrets
             // The keys of the last start are gone, so its Macs go too.
             let folder = folder.appending(path: "test-\(UUID().uuidString)")
             return AppServices(

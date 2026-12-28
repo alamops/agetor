@@ -42,7 +42,9 @@ enum Services {
     /// What a test asked for with the start of the app.
     @MainActor static func finishStart(_ app: AppModel?) async {
         #if DEBUG
-            if let app, ProcessInfo.processInfo.arguments.contains("-demo"), app.mac == nil { await app.showDemo() }
+            guard let app else { return }
+            do { try await Seam.pair(app) } catch { fatalError("-device: \(error)") }
+            if ProcessInfo.processInfo.arguments.contains("-demo"), app.mac == nil { await app.showDemo() }
         #endif
     }
 }

@@ -110,7 +110,10 @@ const control = Bun.serve({
   },
 });
 
-const child = coreSpawn(command, { stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, NODE_ENV: undefined, AGETOR_TEST_CORE: `http://127.0.0.1:${control.port}` } });
+const address = `http://127.0.0.1:${control.port}`;
+// `xcodebuild` hands a variable on to the tests that it runs in a simulator when its name starts like the second one.
+const env = { ...process.env, NODE_ENV: undefined, AGETOR_TEST_CORE: address, TEST_RUNNER_AGETOR_TEST_CORE: address };
+const child = coreSpawn(command, { stdio: ["inherit", "inherit", "inherit"], env });
 const code = await child.exited;
 await control.stop(true);
 await gateway.stop();

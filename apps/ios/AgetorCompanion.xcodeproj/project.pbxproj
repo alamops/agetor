@@ -343,7 +343,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
-				INFOPLIST_FILE = "Config/App-Info.plist";
+				INFOPLIST_FILE = "$(APP_INFO_PLIST)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
@@ -362,7 +362,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
-				INFOPLIST_FILE = "Config/App-Info.plist";
+				INFOPLIST_FILE = "$(APP_INFO_PLIST)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
@@ -381,7 +381,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
-				INFOPLIST_FILE = "Config/App-Info.plist";
+				INFOPLIST_FILE = "$(APP_INFO_PLIST)";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
