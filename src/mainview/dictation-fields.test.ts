@@ -191,7 +191,7 @@ const EXCLUSIONS: readonly Exclusion[] = [
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'id="pipeline-step-name-input"', count: 1, reason: "a step's name" },
   { file: "projects/OwnSteps.tsx", tag: "Input", hint: 'data-testid="own-steps-name"', count: 1, reason: "a pipeline's name: a name" },
   { file: "projects/ProjectFields.tsx", tag: "Input", hint: 'data-testid="project-name"', count: 1, reason: "a project's name" },
-  { file: "projects/ProjectMain.tsx", tag: "Input", hint: "data-testid={id}", count: 1, reason: "a number: a limit of the project" },
+  { file: "projects/SettingRow.tsx", tag: "Input", hint: "data-testid={id}", count: 1, reason: "a number: a limit of the project" },
   { file: "pipelines/StepPanel.tsx", tag: "Input", hint: 'data-testid="pipeline-step-edge-label"', count: 1, reason: "a transition's label" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-url"', count: 1, reason: "a repository URL: an address" },
   { file: "kanban/CloneProjectDialog.tsx", tag: "Input", hint: 'id="clone-dest"', count: 1, reason: "a destination path" },
@@ -1175,7 +1175,7 @@ describe("dictation submits: a form that clears after an await holds the words (
     "pipelines/StepPanel.tsx": { awaits: 1, why: "the one await is a delete confirmation; edits flow up through onChange and the editor's Save is tracked in PipelineEditor.tsx" },
     "projects/AttachDialog.tsx": { awaits: 0, why: "Save hands the text over and closes in the same call, nothing is waited for" },
     "projects/ProjectFields.tsx": { awaits: 2, why: "a form without a submit: every change goes out through onChange, and Create is tracked in NewProjectDialog.tsx" },
-    "projects/ProjectMain.tsx": { awaits: 2, why: "Setup saves itself and never clears a box; the awaits are the delete's confirmation and its request" },
+    "projects/ProjectMain.tsx": { awaits: 0, why: "Setup saves itself and never clears a box" },
     "settings/AgentProfilesSection.tsx": { awaits: 3, why: "a search box, no submit" },
     "worktrees/WorktreesDialog.tsx": { awaits: 14, why: "a search box over the list, no submit" },
   };
