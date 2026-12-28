@@ -102,8 +102,11 @@ async function openTask(page: Page, title: string): Promise<Locator> {
 }
 
 function accountPicker(panel: Locator): Locator {
-  return panel.getByLabel("Harness account");
+  return panel.getByTestId("task-harness-trigger");
 }
+
+/** The rows of the open account picker. */
+const accountOptions = (page: Page): Locator => page.getByTestId("task-harness-option");
 
 /** Two accounts + a stack, registered for cleanup on the shared backend. */
 async function trainOn(
@@ -160,22 +163,33 @@ test.describe("stack account switching (shared backend)", () => {
     await gotoApp(page, backend.bootBase);
     const panel = await openTask(page, stackedTitle);
     await panel.getByRole("tab", { name: "Details" }).click();
-    const options = accountPicker(panel).locator("option");
+    await expect(accountPicker(panel)).toHaveAccessibleName(/^Harness account\b/);
+    await accountPicker(panel).click();
+    const options = accountOptions(page);
     await expect(options).toHaveCount(2);
-    await expect(options.nth(0)).toHaveAttribute("value", a);
-    await expect(options.nth(1)).toHaveAttribute("value", b);
+    await expect(options.nth(0)).toHaveAttribute("data-value", a);
+    await expect(options.nth(1)).toHaveAttribute("data-value", b);
     // Labelled with the position, so the order is readable in the list.
-    await expect(options.nth(0)).toHaveText(`${a} 1/2`);
-    await expect(options.nth(1)).toHaveText(`${b} 2/2`);
-    await expect(accountPicker(panel)).toHaveValue(a);
+    await expect(options.nth(0)).toHaveAccessibleName(`${a} 1/2`);
+    await expect(options.nth(1)).toHaveAccessibleName(`${b} 2/2`);
+    // Each with its icon, and so has the picked one.
+    await expect(options.nth(0).locator("svg").first()).toBeVisible();
+    await expect(options.nth(1).locator("svg").first()).toBeVisible();
+    await expect(accountPicker(panel).locator("svg")).toHaveCount(2);
+    await expect(accountPicker(panel)).toHaveAttribute("data-value", a);
+    // Escape closes the list, not the task.
+    await page.keyboard.press("Escape");
+    await expect(options).toHaveCount(0);
+    await expect(accountPicker(panel)).toBeVisible();
 
     // A task outside any stack keeps the full account list.
     await page.getByRole("button", { name: "Close task details" }).click();
     const lonePanel = await openTask(page, loneTitle);
     await lonePanel.getByRole("tab", { name: "Details" }).click();
-    const all = accountPicker(lonePanel).locator("option");
-    expect(await all.count()).toBeGreaterThan(2);
-    await expect(accountPicker(lonePanel).locator(`option[value="${a}"]`)).toHaveCount(1);
+    await accountPicker(lonePanel).click();
+    await expect(accountOptions(page).first()).toBeVisible();
+    expect(await accountOptions(page).count()).toBeGreaterThan(2);
+    await expect(page.getByTestId("task-harness-popover").locator(`[data-value="${a}"]`)).toHaveCount(1);
   });
 
   test("a manual same-stack switch keeps the conversation and shows a pending state", async ({ page, backend }) => {
@@ -210,15 +224,16 @@ test.describe("stack account switching (shared backend)", () => {
     await panel.getByRole("tab", { name: "Details" }).click();
     const picker = accountPicker(panel);
     await expect(picker).toBeVisible();
-    await expect(picker).toHaveValue(b);
-    await picker.selectOption(a);
+    await expect(picker).toHaveAttribute("data-value", b);
+    await picker.click();
+    await page.getByTestId("task-harness-popover").locator(`[data-value="${a}"]`).click();
 
     await expect(panel.getByTestId("task-agent-switching")).toBeVisible();
     await expect(picker).toBeDisabled();
     release();
     await expect(panel.getByTestId("task-agent-switching")).toHaveCount(0);
     await expect(picker).toBeEnabled();
-    await expect(picker).toHaveValue(a);
+    await expect(picker).toHaveAttribute("data-value", a);
 
     // The task is on A, and the conversation came along: A holds the session
     // transcript, and the task's own session id is unchanged.
@@ -247,7 +262,7 @@ test.describe("stack account switching (shared backend)", () => {
     await panel.getByRole("tab", { name: "Details" }).click();
     await panel.getByTestId("switch-account-button").click();
     await expect(page.getByText(`Switched to ${b}`)).toBeVisible();
-    await expect(accountPicker(panel)).toHaveValue(b);
+    await expect(accountPicker(panel)).toHaveAttribute("data-value", b);
     expect((await getTask(backend, taskId)).agent).toBe(b);
     // Nothing is scheduled for an idle move.
     await expect(panel.getByTestId("switch-account-scheduled")).toHaveCount(0);

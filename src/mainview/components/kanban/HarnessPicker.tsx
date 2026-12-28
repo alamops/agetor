@@ -5,6 +5,7 @@ import { harnessTooltip } from "@/lib/launch-copy";
 import type { StatusTone } from "@/lib/launch-state";
 import type { AgentStatus, Harness, HarnessStack } from "../../../shared/types.ts";
 import { AgentIcon } from "./AgentIcon";
+import type { StackPickerOption } from "@/lib/stack-badge";
 import { StackPositionChip } from "./StackBadge";
 
 const TONE_CLASS: Record<StatusTone, string> = {
@@ -57,6 +58,7 @@ export function HarnessPicker({
   className,
   triggerClassName,
   popoverMinWidth,
+  options,
 }: {
   value: string;
   onChange: (harnessId: string) => void;
@@ -72,33 +74,37 @@ export function HarnessPicker({
   className?: string;
   triggerClassName?: string;
   popoverMinWidth?: number;
+  /** Only these accounts, in this order and with this text, which already names
+   *  the position (a stacked task's `stackPickerOptions`). */
+  options?: readonly StackPickerOption[] | null;
 }) {
   const byId = useMemo(() => new Map(harnesses.map((h) => [h.id, h])), [harnesses]);
   const items = useMemo<PickerItem[]>(
     () =>
-      harnesses.map((h) => {
-        const status = agents.find((s) => s.harnessId === h.id);
+      (options ?? harnesses).map(({ id: harnessId, label }) => {
+        const status = agents.find((s) => s.harnessId === harnessId);
         return {
-          value: h.id,
-          label: h.label,
-          title: harnessTooltip(status, h.id),
-          searchText: `${h.id} ${status?.account?.email ?? ""}`,
+          value: harnessId,
+          label,
+          title: harnessTooltip(status, harnessId),
+          searchText: `${harnessId} ${status?.account?.email ?? ""}`,
         };
       }),
-    [harnesses, agents],
+    [options, harnesses, agents],
   );
 
   const row = (harnessId: string, withEmail: boolean) => {
     const h = byId.get(harnessId);
-    if (!h) return <span className="truncate">{harnessId}</span>;
+    const own = options?.find((o) => o.id === harnessId)?.label;
+    if (!h) return <span className="truncate">{own ?? harnessId}</span>;
     const email = agents.find((s) => s.harnessId === h.id)?.account?.email;
     return (
       <span className="flex min-w-0 items-center gap-2">
         <AgentIcon kind={h.kind} className="shrink-0" />
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{h.label}</span>
-            <StackPositionChip stacks={stacks} harnessId={h.id} />
+            <span className="truncate">{own ?? h.label}</span>
+            {own === undefined && <StackPositionChip stacks={stacks} harnessId={h.id} />}
           </span>
           {withEmail && email ? <span className="block truncate text-2xs text-muted-foreground">{email}</span> : null}
         </span>
@@ -120,7 +126,7 @@ export function HarnessPicker({
       value={value}
       onChange={onChange}
       items={items}
-      searchable={harnesses.length > 6}
+      searchable={items.length > 6}
       disabled={disabled}
       title={harnessTooltip(agents.find((s) => s.harnessId === value), value)}
       renderValue={(item) => (item ? row(item.value, false) : <span className="truncate">{value}</span>)}

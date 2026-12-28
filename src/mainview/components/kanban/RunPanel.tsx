@@ -10717,6 +10717,7 @@ function TaskDetails({
                       value={task.agent}
                       harnesses={harnesses}
                       agents={agents}
+                      stacks={stacks}
                       stackOptions={pickerOptions}
                       disabled={switchingAgent}
                       onChange={onAgentChange}
@@ -11110,6 +11111,7 @@ function AgentSelect({
   value,
   harnesses,
   agents,
+  stacks,
   stackOptions = null,
   disabled = false,
   onChange,
@@ -11118,6 +11120,7 @@ function AgentSelect({
   value: string;
   harnesses: Harness[];
   agents: AgentStatus[];
+  stacks: HarnessStack[];
   /** A stacked task lists only its stack's members (`stackPickerOptions`,
    *  already labelled with position / cooling / availability); null keeps the
    *  full account list. */
@@ -11125,28 +11128,25 @@ function AgentSelect({
   disabled?: boolean;
   onChange: (next: string) => void;
 }) {
+  const labelId = useId();
   return (
-    <Select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={disabled}
-      aria-label="Harness account"
-      className="h-6 text-[11px]"
-    >
-      {stackOptions
-        ? stackOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)
-        : harnesses.map((h) => {
-        const status = agents.find((a) => a.harnessId === h.id);
-        const available = status?.available ?? true;
-        const loggedOut = available && status?.loggedIn === false;
-        const suffix = !available ? " (unavailable)" : loggedOut ? " (not logged in)" : "";
-        return (
-          <option key={h.id} value={h.id}>
-            {h.label}{suffix}
-          </option>
-        );
-      })}
-    </Select>
+    <>
+      <span id={labelId} className="sr-only">Harness account</span>
+      <HarnessPicker
+        testId="task-harness"
+        labelId={labelId}
+        triggerClassName="h-6 bg-transparent pr-2 text-2xs"
+        popoverMinWidth={240}
+        value={value}
+        onChange={onChange}
+        harnesses={harnesses}
+        options={stackOptions}
+        agents={agents}
+        stacks={stacks}
+        disabled={disabled}
+        statusTone={(id) => harnessStatusTone(agents.find((a) => a.harnessId === id))}
+      />
+    </>
   );
 }
 

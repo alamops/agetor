@@ -16,6 +16,8 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
+import { HarnessPicker } from "@/components/kanban/HarnessPicker";
+import { harnessStatusTone } from "@/lib/launch-state";
 import { AgentProfileForm } from "@/components/kanban/AgentProfileFormDialog";
 import { AgentProfilesSection } from "@/components/settings/AgentProfilesSection";
 import { StackEditor } from "@/components/settings/StackEditor";
@@ -1558,15 +1560,18 @@ function GeneralSection({
 
       <SettingsGroup title="Tasks">
         <section className="space-y-1">
-          <label className="text-xs text-muted-foreground">Default harness for new tasks</label>
-          <Select value={defaultHarness} onChange={(e) => onPickDefault(e.target.value)}>
-            {enabledHarnesses.map((h) => (
-              <option key={h.id} value={h.id}>
-                {h.label}{" "}
-                {h.label.toLowerCase() !== h.kind ? `(${h.kind})` : ""}
-              </option>
-            ))}
-          </Select>
+          <label id="default-harness-label" htmlFor="default-harness" className="text-xs text-muted-foreground">Default harness for new tasks</label>
+          <HarnessPicker
+            id="default-harness"
+            labelId="default-harness-label"
+            testId="default-harness"
+            value={defaultHarness}
+            onChange={onPickDefault}
+            harnesses={enabledHarnesses}
+            agents={payload.statuses}
+            stacks={payload.stacks ?? []}
+            statusTone={(id) => harnessStatusTone(payload.statuses.find((s) => s.harnessId === id))}
+          />
         </section>
 
         <NewProjectsSection />
