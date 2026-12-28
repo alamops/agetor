@@ -366,6 +366,69 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
   });
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a relay that moves", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the core is on both until the old one's time is over, and a phone on either gets its answers", async () => {
+    const r = await rig();
+    const next = startTestRelay({ limits: { framesPerSecond: 10_000 } });
+    try {
+      let relays: string[] = [];
+      let asked = 0;
+      let moved: { from: string; to: string } | null = null;
+      const audited: string[] = [];
+      const audit = createAudit(memoryAuditStore());
+      const event = audit.event.bind(audit);
+      audit.event = (action, fields) => (audited.push(action), event(action, fields));
+      const g = await r.start("app", {
+        relayUrl: undefined,
+        audit,
+        addresses: {
+          relayUrl: () => relays[0] ?? null,
+          pushUrl: () => null,
+          relays: () => relays,
+          refresh: async () => {
+            asked++;
+            const was = moved;
+            moved = null;
+            return was;
+          },
+        },
+      });
+      const early = await r.enroll();
+      const late = await r.enroll();
+      await sleep(150);
+      expect(asked).toBe(0); // the switch is off: nobody is asked for anything
+      r.setRemote(true);
+      await until(() => asked > 0);
+      expect(g.status().relay).toEqual({ url: null, state: "unconfigured" });
+
+      relays = [relay!.url];
+      await until(() => r.coreOnRelay());
+      await r.connect(late);
+
+      relays = [next.url, relay!.url];
+      moved = { from: relay!.url, to: next.url };
+      await until(() => next.mailboxes().some((m) => m.core));
+      expect(audited).toContain("relay-moved");
+      const ahead = new TestPhone({
+        relayUrl: next.url, timeoutMs: 4000,
+        keys: { sessionSecret: early.phone["sessionSecret"], approveSecret: early.phone["approveSecret"], pushSecret: early.phone["pushSecret"] },
+      });
+      phones.push(ahead);
+      await r.connect({ ...early, phone: ahead });
+      // The session on the old relay lives on, and both get their own answers.
+      for (const phone of [late.phone, ahead, late.phone]) expect((await phone.request("GET", "/tasks")).status).toBe(200);
+      expect(g.status()).toMatchObject({ activeSessions: 2, relay: { url: next.url, state: "up" } });
+
+      relays = [next.url];
+      await until(() => !r.coreOnRelay());
+      expect((await ahead.request("GET", "/tasks")).status).toBe(200);
+    } finally {
+      for (const g of gateways.splice(0)) await g.stop();
+      next.stop();
+    }
+  });
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pairing entry", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("only the app's gateway can start pairing, and only with the switch on", async () => {
     const r = await rig();

@@ -36,8 +36,9 @@ import { PAIRING_GROUP, createPairing, type Pairing, type PairingDeps } from "./
 import { createPhoneSink, type PhoneSink } from "./push.ts";
 import { RateLimiter } from "./rate-limit.ts";
 import { createRegistry, type Registry, type RegistryStore } from "./registry.ts";
-import { RelayLink, type LinkState } from "./relay-link.ts";
-import { relayUrl as defaultRelayUrl } from "./relay-config.ts";
+import { remoteAddresses, type RemoteAddresses } from "./relay-config.ts";
+import type { LinkState, RelayLinkOptions } from "./relay-link.ts";
+import { RelayLinks } from "./relay-links.ts";
 import { createLiveLookups, createRouter, type Router } from "./router.ts";
 import { createSessionManager, type SessionManager } from "./session.ts";
 import { registerSessionOp } from "./session-dispatch.ts";
@@ -66,6 +67,9 @@ export interface GatewayDeps {
   companionEnabled: boolean;
   remoteOn(): Promise<boolean>;
   subscribeChanges(fn: () => void): () => void;
+  /** Where the relay and the push gateway are. */
+  addresses: RemoteAddresses;
+  /** One fixed relay instead of `addresses`. */
   relayUrl(): string | null;
   /** The registry's rows (the production default reads the database). The registry itself is always built here so its revoke wiring is the real one. */
   registryStore: RegistryStore;
@@ -77,7 +81,7 @@ export interface GatewayDeps {
   macName(): Promise<string>;
   broadcast(ev: AppEvent): void;
   pairingDeps: Partial<PairingDeps>;
-  linkOptions: Partial<ConstructorParameters<typeof RelayLink>[0]>;
+  linkOptions: Partial<Omit<RelayLinkOptions, "url" | "handlers">>;
   gatePollMs: number;
   /** Do not start the daily and minutely jobs (tests). */
   noSchedulers: boolean;
@@ -154,15 +158,18 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   const idempotency = d.idempotency ?? createIdempotency();
   const limiter = d.limiter ?? new RateLimiter();
   const broadcast = d.broadcast ?? ((ev: AppEvent) => void import("../quit-guard.ts").then((m) => m.broadcastAppEvent(ev)));
-  const relayUrl = d.relayUrl ?? (() => defaultRelayUrl());
+  const addresses = d.addresses ?? remoteAddresses();
+  const relayUrl = d.relayUrl ?? (() => addresses.relayUrl());
+  const relays = d.relayUrl ? () => [d.relayUrl!()].filter((u) => u !== null) : () => addresses.relays();
   const remoteOn = d.remoteOn ?? (async () => (await getRemoteAccess()).enabled);
   const subscribeChanges = d.subscribeChanges ?? ((fn: () => void) => subscribeBackgroundChanges(() => fn()));
   const getName = d.macName ?? (() => macName());
 
   const stopFns: Array<() => void> = [];
   let stopped = false;
-  let link: RelayLink | null = null;
-  let linkGroups = new Set<string>();
+  let link: RelayLinks | null = null;
+  /** Since when the relay is wanted and not there. */
+  let unreachedSince: number | null = null;
   let relayState: GatewayStatus["relay"]["state"] = "off";
   let trustedKnown = false;
   let lastUnconfigured = false;
@@ -197,51 +204,55 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   const linkAdapter = {
     send: (n: string, m: Uint8Array | null, t: Uint8Array, p: Uint8Array, o?: { priority?: boolean; last?: boolean }) => link?.send(n, m, t, p, o) ?? false,
     queuedBytes: (n: string) => link?.queuedBytes(n) ?? 0,
-    open: (spec: Parameters<RelayLink["open"]>[0]) => {
-      const l = ensureLink();
-      if (!l) return;
-      l.open(spec);
-      linkGroups.add(spec.name);
-    },
-    close: (name: string) => {
-      link?.close(name);
-      linkGroups.delete(name);
-    },
+    open: (spec: Parameters<RelayLinks["open"]>[0]) => ensureLink()?.open(spec),
+    close: (name: string) => link?.close(name),
   };
 
   function recomputeRelayState(): void {
     if (!link) {
       relayState = lastUnconfigured ? "unconfigured" : "off";
+      unreachedSince = null;
       return;
     }
-    const states: LinkState[] = [...linkGroups].map((g) => link!.state(g));
+    const states: LinkState[] = link.names().map((g) => link!.state(g));
     relayState = states.includes("up") ? "up" : states.includes("connecting") ? "connecting" : "down";
+    unreachedSince = relayState === "up" || states.length === 0 ? null : (unreachedSince ?? Date.now());
   }
 
-  function ensureLink(): RelayLink | null {
+  /** The link, on the relays of right now: after a move it joins the new one here, and leaves an old one when its time is over. */
+  function ensureLink(): RelayLinks | null {
     if (stopped) return null;
-    if (link) return link;
-    const url = relayUrl();
-    if (!url) {
+    const urls = relays();
+    if (urls.length === 0) {
       if (!lastUnconfigured) log("[agetor] remote: no relay is configured; the gateway stays down");
       lastUnconfigured = true;
       recomputeRelayState();
       return null;
     }
     lastUnconfigured = false;
-    link = new RelayLink({
-      url,
+    link ??= new RelayLinks({
+      ...d.linkOptions,
       handlers: {
         onDeliver: (name, frame) => (name === PAIRING_GROUP ? pairing.onFrame(frame) : sessions.onFrame(name, frame)),
-        onPeer: (name, _m, present) => sessions.setPeer(name, present),
+        onPeer: (name, present) => sessions.setPeer(name, present),
         isStaleTag: (name, tag) => sessions.isStaleTag(name, tag),
         onState: () => recomputeRelayState(),
         onReplaced: (name) => log(`[agetor] remote: another core took over the mailbox of ${name === PAIRING_GROUP ? "pairing" : "a device"}`),
-        onFull: () => undefined,
       },
-      ...d.linkOptions,
     });
+    link.use(urls);
     return link;
+  }
+
+  /** Read the addresses again when it is time to, and follow a relay that moved. */
+  async function refreshAddresses(force = false): Promise<void> {
+    if (d.relayUrl) return;
+    const moved = await addresses.refresh({ unreachedSince, force });
+    if (moved) {
+      log(`[agetor] remote: the relay moved to ${moved.to}`);
+      await audit.event("relay-moved", { target: moved }).catch(() => undefined);
+    }
+    if (link) ensureLink();
   }
 
   // One pass at a time, each reading the trusted set after the one before it finished: two interleaved passes (the poll, a pairing, the
@@ -263,15 +274,14 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     const trustedIds = new Set(trusted.map((r) => r.id));
     // Leave the mailbox of a device that is no longer trusted (a revoke or an expiry made behind this gateway's back): end its session
     // instead of keeping it up until the next restart.
-    for (const name of [...linkGroups]) {
+    for (const name of l.names()) {
       if (name === PAIRING_GROUP || trustedIds.has(name)) continue;
       sessions.endDeviceSessions(name, "revoked");
       linkAdapter.close(name);
     }
     for (const row of trusted) {
-      if (linkGroups.has(row.id)) continue;
+      if (l.has(row.id)) continue;
       l.open({ name: row.id, keys: (now) => deviceMailboxKeys(row.linkSecret, now) });
-      linkGroups.add(row.id);
     }
     recomputeRelayState();
   }
@@ -282,7 +292,6 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     subsBySession.clear();
     link?.closeAll();
     link = null;
-    linkGroups = new Set();
     recomputeRelayState();
   }
 
@@ -494,6 +503,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   const trustedPoll = setInterval(() => {
     void remoteOn().then(async (on) => {
       if (!on || stopped) return;
+      void refreshAddresses();
       const before = trustedKnown;
       await refreshTrusted();
       if (trustedKnown || before) await openDeviceGroups().catch(() => undefined);
@@ -535,6 +545,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
 
   async function startPairing(): Promise<{ expiresAt: number; alreadyOpen: boolean }> {
     if (!(await remoteOn())) throw new Error("remote access is off");
+    if (!relayUrl()) await refreshAddresses(true);
     return await pairing.start();
   }
 

@@ -2,7 +2,7 @@
 
 The Companion is a phone app that watches and steers the tasks on this Mac. The Mac side lives in `src/bun/remote/` and the shared protocol in `packages/remote-protocol/`. The contract documents are `docs/specs/remote-readiness-spec.md` (as amended by the grill) and the plan `docs/plans/remote-readiness.md`; this file is the subsystem reference. The security argument (keys, trust, invariants, residual risks) is [security.md § The Companion](security.md#the-companion-keys-trust-and-the-fourteen-invariants).
 
-**It ships dark.** A release build compiles the Companion in but never starts it: `COMPANION_ENABLED` is false unless the build sets `AGETOR_COMPANION_BUILD=1`, the relay and push gateway addresses are null in this change, and no test seam survives in a release bundle. See [Ship dark](#ship-dark).
+**It ships dark.** A release build compiles the Companion in but never starts it: `COMPANION_ENABLED` is false unless the build sets `AGETOR_COMPANION_BUILD=1`, and no test seam survives in a release bundle. See [Ship dark](#ship-dark).
 
 ## The shape
 
@@ -33,9 +33,22 @@ key helper (Swift app) ── core key + Secure Enclave registry key + the nativ
 | `subscriptions.ts`, `projection.ts` | task and board streams to a phone, projected forms, 4 MB backpressure | |
 | `push.ts` | sealed pushes through the notification policy | |
 | `pairing.ts` | the pairing window's core half | 2 |
-| `relay-link.ts`, `relay-pacer.ts`, `relay-config.ts` | one WebSocket per mailbox group, opened at `<relay>/v1/<mailbox id>` (`relaySocketUrl`; the relay itself is [relay.md](relay.md)), pacing, the (null) addresses | |
+| `relay-link.ts`, `relay-pacer.ts` | one WebSocket per mailbox group, opened at `<relay>/v1/<mailbox id>` (`relaySocketUrl`; the relay itself is [relay.md](relay.md)), pacing | |
+| `relay-links.ts` | the relays the core is on: the one in use and, for a while after a move, the one before | |
+| `relay-config.ts`, `address-keys.ts` | [the addresses](#the-addresses) of the relay and the push gateway | |
 | `key-helper-api.ts`, `key-helper.ts`, `key-helper-fake.ts` | the helper client, the fake under a seam | 10 |
 | `remote-status.ts` | what the HTTP control routes answer | |
+
+## The addresses
+
+A signed file on the website names the relay and the push gateway, and nothing else does: no setting, no CLI command, no address in the build. So whoever controls the website or the network can't send a Mac or a phone elsewhere. The format and its checks are `packages/remote-protocol/src/remote-config.ts`, which the phone app follows too ([companion-ios.md](companion-ios.md)).
+
+- **Which file.** A release build reads `https://www.agetor.dev/.well-known/agetor-remote.json`, every other build `agetor-remote-staging.json`, each with its own two public keys (`address-keys.ts`: the one in use and the backup). With no key a build asks nobody and says that it has no relay. A redirect is not followed.
+- **When it is read.** Only while Remote access is on: when there is no copy, when the copy is over a day old, or when the relay has been out of reach for two minutes, and at most every ten minutes. Pair a Phone asks at once when there is no address yet.
+- **What is kept.** The last good file, in the data folder under the same name (0600), checked again when it is read back. An older version, a bad signature or a failed request changes nothing, and is logged once.
+- **A move.** The new file names the new relay and lists the old one in `previous`, with an end date. The core joins every mailbox on both (`RelayLinks`), so a phone that has not read the new file yet still finds it, and answers go out on the relay where the session's last frame came in. When the date passes it leaves the old one. The move is a `relay-moved` row in the audit log. The status, and the two minutes above, are about the new relay only.
+
+The owner makes the keys and signs, offline: `bun scripts/companion-address.ts new-key <file>`, then `sign <key file> <agetor-remote.json> <relay> <push gateway>` over a copy of the website's current file. It counts the version up and keeps a relay that was replaced listed for 7 days, so that relay has to run for that long. `verify-release.ts` fails a Companion release without two production keys.
 
 ## The session lifecycle
 
@@ -112,7 +125,7 @@ The phone terminal (a configure-level device with a signed attach that became on
 
 ## Audit
 
-`remote_audit` (migration 096) is append-only (triggers) and hash-chained (each row's hash covers the one before it). Rows: `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `route` (the attempt) and `route-result`, `unlock`, `replayed`, `refusal` (coalesced to one per device a minute when a device can repeat it at will), `expire`. The log is append-only, so the `terminal-attach` and `terminal-detach` rows an earlier build wrote stay in it, still display in `GET /remote-access/log` and still verify in the chain (`audit-old-terminal-rows.test.ts`); no code writes them any more. A row never holds a body or a key, only a body hash and the signature. A daily trim keeps one year or 50,000 rows and leaves an anchor row with the hash of the last dropped entry, so the chain still verifies from it. `GET /remote-access/log` pages it and reports the chain's integrity.
+`remote_audit` (migration 096) is append-only (triggers) and hash-chained (each row's hash covers the one before it). Rows: `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `route` (the attempt) and `route-result`, `unlock`, `replayed`, `refusal` (coalesced to one per device a minute when a device can repeat it at will), `expire`, `relay-moved`. The log is append-only, so the `terminal-attach` and `terminal-detach` rows an earlier build wrote stay in it, still display in `GET /remote-access/log` and still verify in the chain (`audit-old-terminal-rows.test.ts`); no code writes them any more. A row never holds a body or a key, only a body hash and the signature. A daily trim keeps one year or 50,000 rows and leaves an anchor row with the hash of the last dropped entry, so the chain still verifies from it. `GET /remote-access/log` pages it and reports the chain's integrity.
 
 ## Control routes
 
