@@ -33,6 +33,7 @@ const CUSTOM_SAYS: Record<CrewCustomPipelines, string> = {
 interface Props {
   crew: Crew;
   onChange: (patch: CrewPatch) => void;
+  onDuplicate: (crew: Crew) => void;
   onGone: () => void;
 }
 
@@ -45,7 +46,7 @@ interface Section {
 }
 
 /** The Settings tab of a project: groups of rows, and a menu of the groups beside them where there is room for one. */
-export function ProjectSettings({ crew, onChange, onGone }: Props) {
+export function ProjectSettings({ crew, onChange, onDuplicate, onGone }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [active, setActive] = useState(0);
   /** Where a press in the menu scrolled to. The last groups can't reach the top, so what was pressed stays marked until the next scroll. */
@@ -143,7 +144,7 @@ export function ProjectSettings({ crew, onChange, onGone }: Props) {
       body: <ProjectPulls crew={crew} onChange={onChange} />,
     },
     { id: "browser", title: "Browser", icon: Globe, what: "Whose accounts its tabs use.", body: <ProjectBrowser crew={crew} onChange={onChange} /> },
-    { id: "project", title: "Project", icon: FolderCog, what: "Share it, put it away or delete it.", body: <ProjectActions crew={crew} onChange={onChange} onGone={onGone} /> },
+    { id: "project", title: "Project", icon: FolderCog, what: "Share it, copy it, put it away or delete it.", body: <ProjectActions crew={crew} onChange={onChange} onDuplicate={onDuplicate} onGone={onGone} /> },
   ];
 
   const groups = () => [...scroller.current!.querySelectorAll<HTMLElement>("[data-settings-section]")];
@@ -197,7 +198,7 @@ export function ProjectSettings({ crew, onChange, onGone }: Props) {
   );
 }
 
-function ProjectActions({ crew, onChange, onGone }: Props) {
+function ProjectActions({ crew, onChange, onDuplicate, onGone }: Props) {
   const confirm = useConfirm();
   const [failed, setFailed] = useState<string | null>(null);
   const [exporting, setExporting] = useState<BundleSelection | null>(null);
@@ -222,6 +223,11 @@ function ProjectActions({ crew, onChange, onGone }: Props) {
         {crew.id !== EARLIER_TASKS_ID && (
           <SettingRow label="Export project" what="Its instructions, skills, pipelines and Agents as one file, to use elsewhere or share.">
             <Button size="sm" variant="outline" onClick={() => setExporting({ agentIds: [], pipelineIds: [], projectIds: [crew.id], all: false })} data-testid="export-project">Export…</Button>
+          </SettingRow>
+        )}
+        {crew.id !== EARLIER_TASKS_ID && (
+          <SettingRow label="Duplicate project" what="Opens a new project with the same setup and settings, to change before you create it.">
+            <Button size="sm" variant="outline" onClick={() => onDuplicate(crew)} data-testid="duplicate-project">Duplicate…</Button>
           </SettingRow>
         )}
         {crew.archivedAt === null ? (

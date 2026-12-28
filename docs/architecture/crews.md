@@ -130,7 +130,7 @@ The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of
 
 ### The settings tab
 
-`ProjectSettings` is one page of groups: Orchestrator (how far it goes by itself), Limits, [Git](crew-lead.md#acting-in-git), [Pull requests](crew-lead.md#following), [Browser](browser.md#profiles) and Project (export, archive, delete). While the orchestrator is off, its group and its limits are not there.
+`ProjectSettings` is one page of groups: Orchestrator (how far it goes by itself), Limits, [Git](crew-lead.md#acting-in-git), [Pull requests](crew-lead.md#following), [Browser](browser.md#profiles) and Project (export, [duplicate](#the-parts), archive, delete). While the orchestrator is off, its group and its limits are not there.
 
 - **A group is a card of rows** (`SettingRow.tsx`): what the setting is on the left, its control on the right, or below where there is no room for both. A new setting is one more `SettingRow` or `LimitRow` in its group.
 - **Levels go from the strictest on the left to the most on the right.** In the Git card each level has a column of its own.
@@ -138,6 +138,7 @@ The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of
 
 ### The parts
 
+- **Duplicate project**, in Settings, opens the New project dialog filled in from the open project (`crewCopy`): what is selected in it, its settings, and a free name ("Storefront (copy)"). Nothing is made before Create. The tasks, the chat, the notes and the trusted people stay with the first one. Earlier tasks has no such row.
 - **Export and import:** Settings has Export project, and the New project dialog has "Import from a file…". What the file holds is in [bundle.md](bundle.md#projects).
 - **`ProjectFields` is one form in two places**: the New project dialog, where nothing is saved before Create, and the Setup tab, where every change is saved (`useCrewEditor`): text 700 ms after the last key, a list at once, the rest when the tab closes. One save at a time, so an older one can't land over a newer. A refused list goes back to what is saved. Refused text stays, beside the error.
 - **`AttachDialog`** shows what is being attached and its "What it's for" text, which can be changed for this project only. **Stops for you** names what would make a task wait for a person: human steps, Agents that ask before each action, and steps that can't run now because the Agent is missing or its harness is off or signed out. A pipeline with human steps has a switch that hands them to the orchestrator.

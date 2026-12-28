@@ -32,13 +32,15 @@ interface Props {
   chatRequest: number;
   /** The orchestrator whose chat is on the screen, null when none is. */
   onChatShown: (leadId: string | null) => void;
+  /** Start a new project from this one. */
+  onDuplicate: (crew: Crew) => void;
   /** It was deleted: there is nothing left to show here. */
   onGone: () => void;
 }
 
 /** The middle of the project screen. Mount it under `key={crew.id}`: the tab
  *  and the unsaved edits belong to one project. */
-export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, chat, chatRequest, onChatShown, onGone }: Props) {
+export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, chat, chatRequest, onChatShown, onDuplicate, onGone }: Props) {
   const tabsId = useId();
   const [tab, setTab] = useState<Tab>("chat");
   useEffect(() => setTab("chat"), [chatRequest]);
@@ -99,7 +101,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
         </TabPanel>
       ) : tab === "settings" ? (
         <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
-          <ProjectSettings crew={value} onChange={change} onGone={onGone} />
+          <ProjectSettings crew={value} onChange={change} onDuplicate={onDuplicate} onGone={onGone} />
         </TabPanel>
       ) : (
         <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">

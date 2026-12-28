@@ -4,13 +4,15 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Notice } from "@/components/ui/notice";
 import { api } from "@/lib/api";
-import { createCrew } from "@/lib/crews";
+import { createCrew, crewCopy } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { type Crew, NEW_PROJECT_LEAD_PREF } from "../../../shared/crew.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { EMPTY_SELECTION, ProjectFields, type ProjectSelection } from "./ProjectFields";
 
-export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, onCreated, onImport }: {
+export function NewProjectDialog({ from, harnesses, agentStatuses, homeDir, onClose, onCreated, onImport }: {
+  /** The project to start from; without one the form is empty. */
+  from?: Crew;
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
@@ -20,7 +22,7 @@ export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, o
   onImport: () => void;
 }) {
   const uid = useId();
-  const [value, setValue] = useState<ProjectSelection>(EMPTY_SELECTION);
+  const [value, setValue] = useState<ProjectSelection>(() => (from ? crewCopy(from) : EMPTY_SELECTION));
   // What Settings says a new project starts with, unless the switch was moved
   // first. Left out while it isn't known, and then the server reads it.
   useEffect(() => {
@@ -50,7 +52,11 @@ export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, o
           <DialogTitle id={`${uid}-title`} className="flex items-center gap-2">
             <FolderKanban className="size-4" aria-hidden /> New project
           </DialogTitle>
-          <DialogDescription>Its tasks work with what you select here. You can change it any time.</DialogDescription>
+          <DialogDescription>
+            {from
+              ? `Starts as a copy of "${from.name}", settings included, without its tasks, chat and notes.`
+              : "Its tasks work with what you select here. You can change it any time."}
+          </DialogDescription>
         </div>
       </DialogHeader>
       <DialogBody>
@@ -67,7 +73,7 @@ export function NewProjectDialog({ harnesses, agentStatuses, homeDir, onClose, o
       </DialogBody>
       {error && <div className="px-4 pb-3"><Notice tone="danger">{error}</Notice></div>}
       <DialogFooter>
-        <Button variant="ghost" className="mr-auto" onClick={onImport} data-testid="import-project">Import from a file…</Button>
+        {!from && <Button variant="ghost" className="mr-auto" onClick={onImport} data-testid="import-project">Import from a file…</Button>}
         <Button variant="ghost" onClick={onClose}>Cancel</Button>
         <Button onClick={() => void create()} disabled={saving || !value.name.trim()} data-testid="create-project">Create project</Button>
       </DialogFooter>
