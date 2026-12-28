@@ -83,4 +83,6 @@ A later version must be able to read what this one stored, and this one what the
 - `test/failures.test.ts`: calls between two objects that fail (`failing-relay.ts`).
 - `test/core.test.ts`: a real headless core and the headless phone, each at its end: board, bursts, the core killed and started again, revoke.
 
+Two run against a relay that is deployed, from `agetor-cloud`'s workflows: `test/deployed.test.ts` (the contract, with `AGETOR_RELAY_URL`; only for staging, because it opens more connections in a minute than production allows) and `scripts/smoke.ts` (a frame each way through a few new mailboxes).
+
 `workerd` shows a close to a client that has never sent anything only when the socket goes away; the idle test pings once because of that.
