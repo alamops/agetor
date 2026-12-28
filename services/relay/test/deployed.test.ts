@@ -1,4 +1,4 @@
-/** The contract against a deployed relay: `AGETOR_RELAY_URL=wss://… bun test test/deployed.test.ts`. It opens more connections in a minute than production allows. */
+/** The contract against a deployed relay: `AGETOR_RELAY_URL=wss://… bun test test/deployed.test.ts`. It opens nearly as many connections as production allows an address in a minute, so it is for staging. */
 import { test } from "bun:test";
 import { relayConformance } from "../../../packages/remote-protocol/src/relay-conformance.ts";
 
