@@ -33,3 +33,25 @@ test("Harnesses → Behaviour shows the Claude Code and fx blocks", async ({ pag
   await expect(fx.getByTestId("settings-fx-auto-resume")).toBeVisible();
   await expect(fx.getByTestId("settings-fx-auto-resume-delay")).toBeVisible();
 });
+
+test("the default harness for new tasks is picked from a list with icons, and kept", async ({ page, freshBackend }) => {
+  await gotoApp(page, freshBackend.bootBase);
+  let dialog = await openSettingsGeneral(page);
+  const trigger = dialog.getByTestId("default-harness-trigger");
+  await expect(trigger).toHaveAccessibleName(/^Default harness for new tasks Claude Code\b/);
+  await trigger.click();
+  const copilot = page.getByTestId("default-harness-popover").locator('[data-value="copilot"]');
+  await expect(copilot.locator("svg").first()).toBeVisible();
+  // Escape closes the list, not Settings.
+  await page.keyboard.press("Escape");
+  await expect(copilot).toHaveCount(0);
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await copilot.click();
+  await expect(trigger).toHaveAttribute("data-value", "copilot");
+  await expect(trigger.locator("svg")).toHaveCount(2);
+
+  await page.reload();
+  dialog = await openSettingsGeneral(page);
+  await expect(dialog.getByTestId("default-harness-trigger")).toHaveAttribute("data-value", "copilot");
+});

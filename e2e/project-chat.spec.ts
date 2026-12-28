@@ -46,6 +46,12 @@ const leadOf = async (backend: E2EBackend, crew: Crew): Promise<Task | undefined
 const chat = (page: Page): Locator => page.getByTestId("project-chat");
 const box = (page: Page): Locator => chat(page).getByTestId("send-textarea");
 const log = (page: Page): Locator => chat(page).getByTestId("transcript-log");
+const harnessPicker = (page: Page): Locator => chat(page).getByTestId("lead-harness-trigger");
+const harnessOption = (page: Page, id: string): Locator => page.getByTestId("lead-harness-popover").locator(`[data-value="${id}"]`);
+const pickHarness = async (page: Page, id: string): Promise<void> => {
+  await harnessPicker(page).click();
+  await harnessOption(page, id).click();
+};
 const row = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
 const tab = (page: Page, name: string): Locator => page.getByRole("tablist", { name: "Project" }).getByRole("tab", { name });
 
@@ -225,7 +231,15 @@ test.describe("A project's chat", () => {
     await project(freshBackend, "Storefront");
     await gotoApp(page, freshBackend.bootBase);
     await expect(chat(page).getByTestId("lead-loose")).toHaveCount(0);
-    await chat(page).getByTestId("lead-harness").selectOption("rovo");
+    await expect(harnessPicker(page)).toHaveAccessibleName(/^Harness of the orchestrator Claude Code\b/);
+    // The picked harness and every one in the list show their icon.
+    await expect(harnessPicker(page).locator("svg")).toHaveCount(2);
+    await harnessPicker(page).click();
+    const options = page.getByTestId("lead-harness-option");
+    await expect(harnessOption(page, "rovo")).toBeVisible();
+    for (const option of await options.all()) await expect(option.locator("svg").first()).toBeVisible();
+    await harnessOption(page, "rovo").click();
+    await expect(harnessPicker(page)).toHaveAttribute("data-value", "rovo");
     await expect(chat(page).getByTestId("lead-loose")).toContainText("if your own Rovo settings allow it");
   });
 
@@ -254,8 +268,7 @@ test.describe("A project's chat", () => {
     await expect(log(page).getByTestId("project-brief-block")).toHaveCount(1);
     await expect.poll(async () => (await leadOf(freshBackend, crew))?.column).not.toBe("running");
 
-    const harness = chat(page).getByTestId("lead-harness");
-    await harness.selectOption(work.id);
+    await pickHarness(page, work.id);
     await expect(log(page)).toContainText("The conversation goes on with Claude work");
     await box(page).fill(ASK);
     await box(page).press("Enter");
@@ -263,12 +276,12 @@ test.describe("A project's chat", () => {
     await expect(log(page).getByTestId("project-brief-block")).toHaveCount(2);
     await expect(chat(page).getByTestId("lead-stop")).toBeVisible();
 
-    await harness.selectOption("claude-code");
+    await pickHarness(page, "claude-code");
     await expect(chat(page).getByTestId("project-chat-bar")).toContainText("after this turn");
     expect((await leadOf(freshBackend, crew))?.agent).toBe(work.id);
     await chat(page).getByTestId("lead-stop").click();
     await expect(chat(page).getByTestId("project-chat-bar")).not.toContainText("after this turn");
-    await expect(harness).toHaveValue("claude-code");
+    await expect(harnessPicker(page)).toHaveAttribute("data-value", "claude-code");
     await expect(log(page)).toContainText("The conversation goes on with Claude Code");
   });
 

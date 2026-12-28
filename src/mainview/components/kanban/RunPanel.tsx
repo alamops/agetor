@@ -235,6 +235,8 @@ import { parseUserMessage, splitReferences, parseMessageSegments, normalizeDeliv
 import { isHandoffReminderMarker, mapTextOutsideHandoffSpans } from "../../../shared/pipeline.ts";
 import { isImageSourceMetaBreadcrumb, stripImagePlaceholders } from "../../../shared/attachments.ts";
 import { AgentIcon } from "./AgentIcon";
+import { HarnessPicker } from "./HarnessPicker";
+import { harnessStatusTone } from "@/lib/launch-state";
 import { AgentProfileCard } from "./AgentProfileCard";
 import { AgentProfileDetailsDialog } from "./AgentProfileDetailsDialog";
 import { AttachmentChips } from "./AttachmentChips";
@@ -1164,6 +1166,11 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   const effort = pick.effort ?? resolveDefaultEffort(kind, model, models) ?? "";
   const effortRows = !effort || efforts.some((e) => e.id === effort) ? efforts : [...efforts, { id: effort, label: effortLabelFor(effort) }];
   const archived = lead.archivedAt != null;
+  const harnessLabelId = useId();
+  const selectable = useMemo(
+    () => harnesses.filter((h) => h.id === agent || h.id === lead.agent || h.enabled),
+    [harnesses, agent, lead.agent],
+  );
 
   const save = async (patch: { agent?: string; model?: string; effort?: string | null }) => {
     try {
@@ -1182,18 +1189,23 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-5 py-1.5" data-testid="project-chat-bar">
       <div className="flex min-w-0 items-center gap-1.5 [&>div]:min-w-0">
-        <Select
-          aria-label="Harness of the orchestrator"
-          data-testid="lead-harness"
-          className="h-7 max-w-[11rem] text-xs"
+        <span id={harnessLabelId} className="sr-only">Harness of the orchestrator</span>
+        <HarnessPicker
+          testId="lead-harness"
+          labelId={harnessLabelId}
+          className="max-w-[11rem]"
+          triggerClassName="h-7 gap-1.5 bg-transparent px-2 text-xs"
+          popoverMinWidth={240}
           value={agent}
           disabled={archived}
-          onChange={(e) => void save({ agent: e.target.value })}
-        >
-          {harnesses.filter((h) => h.id === agent || h.id === lead.agent || h.enabled).map((h) => (
-            <option key={h.id} value={h.id}>{h.label}{agents.find((a) => a.harnessId === h.id)?.loggedIn === false ? " (not signed in)" : ""}</option>
-          ))}
-        </Select>
+          onChange={(next) => {
+            if (next !== agent) void save({ agent: next });
+          }}
+          harnesses={selectable}
+          agents={agents}
+          stacks={NO_STACKS}
+          statusTone={(id) => harnessStatusTone(agents.find((a) => a.harnessId === id))}
+        />
         <Select
           aria-label="Model of the orchestrator"
           data-testid="lead-model"
@@ -10705,6 +10717,7 @@ function TaskDetails({
                       value={task.agent}
                       harnesses={harnesses}
                       agents={agents}
+                      stacks={stacks}
                       stackOptions={pickerOptions}
                       disabled={switchingAgent}
                       onChange={onAgentChange}
@@ -11098,6 +11111,7 @@ function AgentSelect({
   value,
   harnesses,
   agents,
+  stacks,
   stackOptions = null,
   disabled = false,
   onChange,
@@ -11106,6 +11120,7 @@ function AgentSelect({
   value: string;
   harnesses: Harness[];
   agents: AgentStatus[];
+  stacks: HarnessStack[];
   /** A stacked task lists only its stack's members (`stackPickerOptions`,
    *  already labelled with position / cooling / availability); null keeps the
    *  full account list. */
@@ -11113,28 +11128,25 @@ function AgentSelect({
   disabled?: boolean;
   onChange: (next: string) => void;
 }) {
+  const labelId = useId();
   return (
-    <Select
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      disabled={disabled}
-      aria-label="Harness account"
-      className="h-6 text-[11px]"
-    >
-      {stackOptions
-        ? stackOptions.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)
-        : harnesses.map((h) => {
-        const status = agents.find((a) => a.harnessId === h.id);
-        const available = status?.available ?? true;
-        const loggedOut = available && status?.loggedIn === false;
-        const suffix = !available ? " (unavailable)" : loggedOut ? " (not logged in)" : "";
-        return (
-          <option key={h.id} value={h.id}>
-            {h.label}{suffix}
-          </option>
-        );
-      })}
-    </Select>
+    <>
+      <span id={labelId} className="sr-only">Harness account</span>
+      <HarnessPicker
+        testId="task-harness"
+        labelId={labelId}
+        triggerClassName="h-6 bg-transparent pr-2 text-2xs"
+        popoverMinWidth={240}
+        value={value}
+        onChange={onChange}
+        harnesses={harnesses}
+        options={stackOptions}
+        agents={agents}
+        stacks={stacks}
+        disabled={disabled}
+        statusTone={(id) => harnessStatusTone(agents.find((a) => a.harnessId === id))}
+      />
+    </>
   );
 }
 

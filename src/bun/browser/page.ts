@@ -170,6 +170,8 @@ export class LivePage {
   #refused: { url: string; entry: number | null } | null = null;
   /** What is wrong with the page Chrome has there. */
   #failure: BrowserProblem | null = null;
+  /** Chrome said what that is. */
+  #knowsWhy = false;
   #visits = 0;
   /** An address that led to no page, such as that of a download. */
   loadedNothing: string | null = null;
@@ -195,8 +197,9 @@ export class LivePage {
   /** What it already shows, for a page another page opened. */
   async begin(): Promise<void> {
     const failed = await this.#reread();
-    // Why, it says when it is asked again.
-    if (failed) await this.go(failed);
+    // Why, it says when it is asked again. Not when that is known or something else was asked meanwhile: of two loads
+    // at once Chrome can drop the later one, such as that of a certificate the user just trusted.
+    if (failed && this.#visits === 0 && !this.#knowsWhy) await this.go(failed);
   }
 
   /** What it shows now. Answers the address when that is Chrome's own page about one that failed. */
@@ -231,6 +234,7 @@ export class LivePage {
         this.#refs.clear();
         this.#refOf.clear();
         const lost = frame.unreachableUrl;
+        this.#knowsWhy = this.#failed.has(frame.loaderId);
         this.state.problem = this.#failure = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
         this.#took(lost ?? fullUrl(frame));
