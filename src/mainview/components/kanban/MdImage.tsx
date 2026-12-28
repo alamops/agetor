@@ -56,7 +56,7 @@ import { cn } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { iconForRef, refBasename } from "@/lib/file-icons";
 import { classifyMdImageSrc } from "@/lib/md-image";
-import { openLink } from "@/lib/open-link";
+import { linkMenu, openLink } from "@/lib/open-link";
 import { NEUTRAL_CHIP_CLASS, previewFailureTitle } from "@/lib/preview-copy";
 import { AuthedImg } from "@/components/ui/authed-img";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "./AttachmentDialogs";
@@ -174,6 +174,7 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
           data-testid="md-image-fallback"
           title={`Image not found: ${source.url}`}
           onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
+          onContextMenu={linkMenu(source.url)}
           className={FALLBACK_CHIP_CLASS}
         >
           <ImageOff className="size-3 shrink-0" aria-hidden />
@@ -195,6 +196,7 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
             role="button"
             tabIndex={0}
             onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
+            onContextMenu={linkMenu(source.url)}
             onKeyDown={(e) => {
               if (isActivationKey(e)) stopAnd(e, () => openLink(source.url));
             }}

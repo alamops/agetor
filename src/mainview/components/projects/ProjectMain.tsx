@@ -56,7 +56,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   const { value, change, saving, error } = useCrewEditor(crew);
   const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
   const browserOpen = useBrowserOpen(browserOwner);
-  useBrowserPlace(browserOwner);
+  useBrowserPlace(browserOwner, crew.id);
   const [chatWidth, setChatWidth] = useState(readChatWidth);
   const main = (
     <section

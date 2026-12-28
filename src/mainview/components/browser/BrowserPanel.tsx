@@ -177,7 +177,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   }, [theOwner]);
 
   // Not before the tabs are known: the last one shown would come over the link's.
-  useLinks(key, ready && tabs !== null, (url) => send({ t: "open", url }));
+  useLinks(key, ready && tabs !== null, (link) => send({ t: "open", ...link }));
 
   // Which page, and how large it is here. An empty answer to `shown` also stops the one before.
   useEffect(() => {

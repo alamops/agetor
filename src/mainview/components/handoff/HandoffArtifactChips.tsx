@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "@/components/kanban/AttachmentDialogs";
 import type { HandoffArtifact } from "@/lib/handoff-artifacts";
-import { openLinkOrThrow } from "@/lib/open-link";
+import { linkMenu, openLinkOrThrow, showLinkMenu } from "@/lib/open-link";
 import {
   artifactCandidatePaths,
   artifactOpenOrder,
@@ -67,7 +67,7 @@ function useArtifactActions(
   const [clickedMissing, setClickedMissing] = useState<ReadonlySet<string>>(new Set());
   const [notFoundPath, setNotFoundPath] = useState<string | null>(null);
   const [openError, setOpenError] = useState<{ path: string; message: string } | null>(null);
-  const [menu, setMenu] = useState<{ artifact: LinkArtifact; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ artifact: PathArtifact; x: number; y: number } | null>(null);
 
   const isMissing = useCallback(
     (a: PathArtifact) => clickedMissing.has(a.raw) || pathArtifactStatus(a, stats).missing,
@@ -137,23 +137,20 @@ function useArtifactActions(
     [openUrl, runPath],
   );
 
-  const openMenu = useCallback((artifact: LinkArtifact, x: number, y: number) => setMenu({ artifact, x, y }), []);
+  const openMenu = useCallback((artifact: LinkArtifact, x: number, y: number) => {
+    if (artifact.kind === "url") showLinkMenu({ url: artifact.url, x, y });
+    else setMenu({ artifact, x, y });
+  }, []);
 
   const menuItems: ContextMenuItem[] = useMemo(() => {
     if (menu === null) return [];
     const a = menu.artifact;
-    if (a.kind === "url") {
-      return [
-        { id: "open-link", label: "Open link", onSelect: () => void openUrl(a) },
-        { id: "copy-link", label: "Copy link", onSelect: () => void copyText(a.url) },
-      ];
-    }
     return [
       { id: "open", label: "Open", onSelect: () => activate(a) },
       { id: "reveal", label: "Reveal in Finder", onSelect: () => void runPath(a, "reveal") },
       { id: "copy", label: "Copy path", onSelect: () => void copyText(artifactPrimaryPath(a, stats)) },
     ];
-  }, [menu, activate, openUrl, runPath, stats]);
+  }, [menu, activate, runPath, stats]);
 
   const overlays = (
     <>
@@ -242,7 +239,7 @@ export function HandoffArtifactChips({ variant, artifacts, hiddenCount = 0, onMo
                 data-missing={missing ? "true" : undefined}
                 title={title}
                 onClick={() => activate(a)}
-                onContextMenu={onContextMenuFor((x, y) => openMenu(a, x, y))}
+                onContextMenu={a.kind === "url" ? linkMenu(a.url) : onContextMenuFor((x, y) => openMenu(a, x, y))}
                 className={cn(
                   "inline-flex max-w-[16rem] items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px]",
                   missing
@@ -296,7 +293,7 @@ export function HandoffArtifactChips({ variant, artifacts, hiddenCount = 0, onMo
                 data-missing={missing ? "true" : undefined}
                 title={a.kind === "path" ? artifactPrimaryPath(a, statsMap) : a.url}
                 onClick={() => activate(a)}
-                onContextMenu={onContextMenuFor((x, y) => openMenu(a, x, y))}
+                onContextMenu={a.kind === "url" ? linkMenu(a.url) : onContextMenuFor((x, y) => openMenu(a, x, y))}
                 className={cn(
                   "flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted/50",
                   missing && "text-warning opacity-70",

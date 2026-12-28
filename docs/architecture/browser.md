@@ -14,7 +14,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 to 123 |
 | Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-common.ts` (what its tools and those of devices share), `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `recorder.ts` and `mp4.ts` (videos), `components/browser/BrowserShotsCard.tsx` |
 | Tests of the project | `src/shared/web-tests.ts`, `src/bun/browser/test-run.ts`, `test-line.ts` (the secret address), `test-report.ts` (what the command says), `/tasks/:id/tests` in `server.ts`, `src/mainview/lib/task-tests.ts`, `components/browser/TaskTests.tsx` |
-| Links that open here | `src/mainview/lib/open-link.ts`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
+| Links that open here | `src/mainview/lib/open-link.ts`, `components/browser/LinkMenu.tsx`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
 ## The Chrome behind it
@@ -107,6 +107,8 @@ A web link in Agetor opens here, in a new tab beside the task or project it is i
 Pages where the user signs in to an agent or makes a token always open in their own browser: those call `api.openExternal`, and everything else calls `openLink`.
 
 `openInBrowser` keeps the address until the panel has its line and knows its tabs, and only then asks for the tab. A link gets the profile a new tab would get.
+
+**A right-click on a link** chooses another one: its menu (`LinkMenu`, mounted once in `App.tsx`) has every profile, with the default marked, Incognito, the user's own browser and **Copy link**. The profiles are there also when Settings opens links in the user's own browser, and are left out when a page can't open here (the list above). A profile that was chosen never turns into the user's own browser, which has other accounts: when the Git dialog holds something that was written, a notice says so instead. Whatever opens a web link gets the menu with `linkMenu`, or `linkTo` for a button that does nothing else; a terminal asks xterm which link is under the pointer. A link inside a larger selection of text keeps the system's menu, with Copy (`inSelection`).
 
 ## Agents
 

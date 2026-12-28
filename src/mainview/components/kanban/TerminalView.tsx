@@ -6,7 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Plus, X, TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
-import { openLink } from "@/lib/open-link";
+import { openLink, showLinkMenu } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
 import { useFontSize } from "../font-size-provider.tsx";
 import { useTheme } from "../theme-provider.tsx";
@@ -122,6 +122,22 @@ function TerminalPane({
     const host = hostRef.current;
     if (!host) return;
 
+    // The link under the pointer, which only xterm knows.
+    let pointed: string | null = null;
+    const pointing = { hover: (_: MouseEvent, url: string) => void (pointed = url), leave: () => void (pointed = null) };
+    const onMenu = (e: MouseEvent) => {
+      // Selected text keeps the system's menu, with Copy. What the right-click selects by itself comes after this.
+      if (!pointed || !pointed.includes(term.getSelection().trim())) return;
+      e.preventDefault();
+      e.stopPropagation();
+      showLinkMenu({ url: pointed, x: e.clientX, y: e.clientY });
+    };
+    host.addEventListener("contextmenu", onMenu, true);
+    // xterm follows a link with every button.
+    const follow = (e: MouseEvent, url: string) => {
+      if (e.button === 0) openLink(url, e);
+    };
+
     const term = new Terminal({
       fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: terminalFontSize(fontSizePercentRef.current),
@@ -136,9 +152,9 @@ function TerminalPane({
       // On Windows/Linux xterm already maps Alt→Meta, so this is a no-op there.
       macOptionIsMeta: true,
       // The links a program marks as such. The ones that are only written out are the addon's.
-      linkHandler: { activate: (e, url) => openLink(url, e) },
+      linkHandler: { activate: follow, ...pointing },
     });
-    term.loadAddon(new WebLinksAddon((e, url) => openLink(url, e)));
+    term.loadAddon(new WebLinksAddon(follow, pointing));
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(host);
@@ -245,6 +261,7 @@ function TerminalPane({
     ro.observe(host);
 
     return () => {
+      host.removeEventListener("contextmenu", onMenu, true);
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (resizeTimer) clearTimeout(resizeTimer);

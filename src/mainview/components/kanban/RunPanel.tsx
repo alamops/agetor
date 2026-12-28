@@ -872,7 +872,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
 
   // The browser stands left of the panel, which makes room for it.
   const browserOpen = useBrowserOpen(mountedTask && browserOwnerOf(mountedTask));
-  useBrowserPlace(open && mountedTask ? browserOwnerOf(mountedTask) : null);
+  useBrowserPlace(open && mountedTask ? browserOwnerOf(mountedTask) : null, mountedTask?.crewId ?? null);
   const shownWidth = browserOpen ? Math.max(RUN_PANEL_MIN_WIDTH, Math.min(width, window.innerWidth - BROWSER_MIN_WIDTH)) : width;
 
   // Single owner for every non-React consumer of the width: publish it as a
