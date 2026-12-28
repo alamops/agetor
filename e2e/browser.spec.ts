@@ -444,6 +444,10 @@ test("an agent works in the browser of its task, in sight of the user, and shows
   await expect(tabs(page).first()).toContainText("Size Large");
   await expect(tabs(page).getByLabel("Opened by an agent")).toBeVisible();
 
+  // Its pictures first: a page that asks something can't be taken a picture of.
+  const shots = page.getByTestId("browser-shots");
+  await expect(shots).toHaveCount(1, { timeout: 30_000 });
+
   // The page has the size the agent gave it, and still takes clicks.
   await expect(page.getByTestId("browser-size")).toContainText("An agent keeps this page at 390 × 844");
   await expect(picture(page)).toBeVisible();
@@ -458,7 +462,6 @@ test("an agent works in the browser of its task, in sight of the user, and shows
   await expect(page.getByTestId("browser-size")).toHaveCount(0);
 
   // Its pictures are in the conversation.
-  const shots = page.getByTestId("browser-shots");
   await shots.scrollIntoViewIfNeeded();
   await expect(shots).toContainText("The checkout");
   await expect(shots.locator("img")).toHaveCount(2);
