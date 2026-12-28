@@ -241,6 +241,17 @@ describe("the Mac's name and the removed phone-terminal Detach route", () => {
     expect((await (await call("GET", "/remote-access")).json() as RemoteAccessStatus).macName).toBe(stored as string);
   });
 
+  test("the expiry of phones is the app's to set, and one of the choices", async () => {
+    const put = (value: string, token?: string) => call("PUT", "/preferences/remoteDeviceExpiry", { ...(token ? { token } : {}), body: { value } });
+    const read = async () => ((await (await call("GET", "/remote-access")).json()) as RemoteAccessStatus).deviceExpiry;
+    expect(await read()).toBe("60");
+    expect((await put("never", cli)).status).toBe(403);
+    expect((await put("30", cli)).status).toBe(403);
+    expect((await put("61")).status).toBe(400);
+    expect((await put("never")).status).toBe(204);
+    expect(await read()).toBe("never");
+  });
+
   test("DELETE /tasks/:id/phone-terminal is gone", async () => {
     const res = await call("DELETE", "/tasks/t1/phone-terminal", { token: cli });
     expect(res.status).toBe(404);

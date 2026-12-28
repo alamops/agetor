@@ -355,6 +355,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
       void openDeviceGroups().catch(() => undefined);
     },
     macName: getName,
+    deviceCount: async () => (await registry.trustedDevices()).trusted.length,
     relayUrl,
     enabled: () => companion,
     mode: () => (opts.mode === "app" ? "app" : "headless"),

@@ -102,6 +102,7 @@ private let messageTypes: [any ProtocolMessage.Type] = [
             #expect(invitation.mailbox.hex == payload["mailbox"]?.stringValue)
             #expect(invitation.pairingSecret.hex == payload["pairingSecret"]?.stringValue)
             #expect(invitation.expiresAt == payload["expiresAt"]?.intValue)
+            #expect(invitation.macName == payload["macName"]?.stringValue)
             #expect(throws: ParseError.self) { try PairingInvitation(scanned: text + "=") }
 
             var other = try #require(payload.objectValue)

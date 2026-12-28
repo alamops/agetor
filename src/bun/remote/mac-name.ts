@@ -50,7 +50,7 @@ export async function macName(deps: MacNameDeps = {}): Promise<string> {
  * control and invisible characters, and not empty once cleaned. Returns the cleaned name or null.
  */
 export function validateMacName(raw: unknown): string | null {
-  if (typeof raw !== "string" || Array.from(raw.trim()).length > 40) return null;
+  if (typeof raw !== "string" || raw.trim().length > 40) return null;
   const cleaned = cleanDeviceName(raw);
   return cleaned.length > 0 ? cleaned : null;
 }

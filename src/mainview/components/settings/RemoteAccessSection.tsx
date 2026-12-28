@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { DEVICE_EXPIRY_CHOICES, isDeviceExpiry, type DeviceExpiry } from "../../../shared/device-expiry.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../../shared/remote-types.ts";
 import type { RemoteAccessStatus } from "../../../shared/types.ts";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { useConfirm } from "@/components/ui/confirm";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
@@ -36,6 +38,7 @@ export interface RemoteAccessViewProps {
   now?: number;
   onNameChange(v: string): void;
   onNameSave(): void;
+  onExpiry(choice: DeviceExpiry): void;
   onRevoke(id: string, name: string): void;
   onRevokeAll(): void;
   onMoreLog(): void;
@@ -120,6 +123,26 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
           </Button>
         )}
       </div>
+
+      <Field controlId="remote-device-expiry">
+        <FieldLabel>Remove a phone that isn't used for</FieldLabel>
+        <Select
+          id="remote-device-expiry"
+          data-testid="remote-device-expiry"
+          value={p.status.deviceExpiry}
+          disabled={p.busy}
+          onChange={(e) => {
+            if (isDeviceExpiry(e.target.value)) p.onExpiry(e.target.value);
+          }}
+        >
+          {DEVICE_EXPIRY_CHOICES.map((choice) => (
+            <option key={choice} value={choice}>
+              {choice === "never" ? "Never remove it" : choice === "365" ? "1 year" : `${choice} days`}
+            </option>
+          ))}
+        </Select>
+        <FieldDescription>It has to be paired again to come back.</FieldDescription>
+      </Field>
 
       <div className="space-y-1">
         <div className="text-xs text-muted-foreground">Activity</div>
@@ -277,6 +300,9 @@ export function RemoteAccessSection() {
           await api.setMacName(nameDraft.trim());
           nameTouchedRef.current = false;
         });
+      }}
+      onExpiry={(choice) => {
+        void run(() => api.setDeviceExpiry(choice));
       }}
       onRevoke={(id, name) => {
         void (async () => {

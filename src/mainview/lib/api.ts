@@ -117,6 +117,7 @@ import type {
 } from "../../shared/types.ts";
 import type { BrowserOwner, BrowserProfile, BrowserProfilePatch } from "../../shared/browser.ts";
 import type { TaskWebTests, WebTestAsk } from "../../shared/web-tests.ts";
+import { DEVICE_EXPIRY_PREF, type DeviceExpiry } from "../../shared/device-expiry.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
 import type {
   DictationErrorCode,
@@ -2958,6 +2959,10 @@ export const api = {
   /** The name phones show for this Mac (at most 40 characters). */
   setMacName: (name: string) =>
     j<void>("/preferences/remoteMacName", { method: "PUT", body: JSON.stringify({ value: name }) }),
+
+  /** How long a phone that isn't used stays paired. */
+  setDeviceExpiry: (choice: DeviceExpiry) =>
+    j<void>(`/preferences/${DEVICE_EXPIRY_PREF}`, { method: "PUT", body: JSON.stringify({ value: choice }) }),
 
   subscribeRun(runId: string, onEvent: (e: RunEvent) => void): () => void {
     return openEventStream(

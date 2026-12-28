@@ -6,13 +6,16 @@ import { sasCode } from "@agetor/remote-protocol/derive";
 import { signEs256 } from "@agetor/remote-protocol/es256";
 import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
 import { FakeKeyHelper, fakeKeyHelperControl } from "./key-helper-fake.ts";
-import { EXPIRY_MS, createRegistry, registryEntryJson, type RegistryStore } from "./registry.ts";
+import { DEFAULT_DEVICE_EXPIRY, deviceExpiryMs, type DeviceExpiry } from "../../shared/device-expiry.ts";
+import { createRegistry, registryEntryJson, type RegistryStore } from "./registry.ts";
 
 const helpers: FakeKeyHelper[] = [];
 afterEach(() => {
   for (const h of helpers.splice(0)) h.close();
   fakeKeyHelperControl.reset();
 });
+
+const EXPIRY_MS = deviceExpiryMs(DEFAULT_DEVICE_EXPIRY);
 
 function memoryStore(): RegistryStore & { rows: RemoteDeviceRow[]; revokes: Array<{ ids: string[]; reason: string }> } {
   const rows: RemoteDeviceRow[] = [];
@@ -50,14 +53,14 @@ async function pairDevice(helper: FakeKeyHelper, n: number, level: "respond" | "
   };
 }
 
-function rig() {
+function rig(expiry: DeviceExpiry = DEFAULT_DEVICE_EXPIRY) {
   const helper = new FakeKeyHelper();
   helpers.push(helper);
   const store = memoryStore();
   const audited: Array<{ action: string; deviceId?: string | null }> = [];
   const notices: string[] = [];
   const registry = createRegistry({
-    helper: () => helper, store, audit: { event: async (action, f) => (audited.push({ action, deviceId: f?.deviceId }), { seq: 1, hash: "" }) },
+    helper: () => helper, store, expiry: async () => expiry, audit: { event: async (action, f) => (audited.push({ action, deviceId: f?.deviceId }), { seq: 1, hash: "" }) },
     notify: (n) => void notices.push(n.title),
   });
   return { helper, store, registry, audited, notices };
@@ -307,6 +310,20 @@ describe("revoking", () => {
     r.store.rows.push(d);
     expect(await r.registry.expireStale(1_000 + EXPIRY_MS)).toEqual([]);
     expect(await r.registry.expireStale(1_000 + EXPIRY_MS + 1)).toEqual([d.id]);
+  });
+});
+
+describe("the owner's choice", () => {
+  test("a shorter time expires a phone earlier, and never keeps it", async () => {
+    const at = 1_000 + 31 * 24 * 60 * 60 * 1000;
+    for (const [choice, gone] of [["30", 1], ["60", 0], ["never", 0]] as const) {
+      const r = rig(choice);
+      r.store.rows.push(await pairDevice(r.helper, 1, "respond", 1_000));
+      expect(await r.registry.expireStale(at)).toHaveLength(gone);
+    }
+    const r = rig("never");
+    r.store.rows.push(await pairDevice(r.helper, 1, "respond", 1_000));
+    expect(await r.registry.expireStale(Number.MAX_SAFE_INTEGER)).toEqual([]);
   });
 });
 

@@ -8,7 +8,8 @@ import type { RemoteDeviceInsert } from "../../shared/remote-types.ts";
 import type { AppEvent } from "../../shared/types.ts";
 import { KeyHelperError, type KeyHelper } from "./key-helper-api.ts";
 import { FakeKeyHelper, fakeKeyHelperControl } from "./key-helper-fake.ts";
-import { PairingError, createPairing, type Pairing, type PairingDeps } from "./pairing.ts";
+import { decodeQr } from "@agetor/remote-protocol/qr";
+import { MAX_DEVICES, PairingError, createPairing, type Pairing, type PairingDeps } from "./pairing.ts";
 import { RelayLink } from "./relay-link.ts";
 
 let relay: TestRelay | null = null;
@@ -80,6 +81,7 @@ function rig(over: Partial<PairingDeps> = {}, helperOverride?: (h: FakeKeyHelper
     },
     addDevice: async (device, a) => void added.push({ device, audit: a }),
     macName: async () => "Test Mac",
+    deviceCount: async () => 0,
     relayUrl: () => relay!.url,
     enabled: () => true,
     mode: () => "app",
@@ -98,6 +100,20 @@ async function openPhone(timeoutMs = 5000): Promise<TestPhone> {
   phones.push(p);
   return p;
 }
+
+describe("the most devices one Mac takes", () => {
+  test("with five paired, no window opens", async () => {
+    let count = MAX_DEVICES;
+    const r = rig({ deviceCount: async () => count });
+    expect(await r.pairing.start().catch((e: PairingError) => e.code)).toBe("too-many-devices");
+    expect(r.pairing.isOpen()).toBe(false);
+    expect(r.lastQr()).toBeNull();
+    count = MAX_DEVICES - 1;
+    await r.pairing.start();
+    expect(r.pairing.isOpen()).toBe(true);
+    expect(decodeQr(r.lastQr()!).macName).toBe("Test Mac");
+  });
+});
 
 describe("a successful pairing", () => {
   for (const level of ["respond", "operate", "configure"] as const) {

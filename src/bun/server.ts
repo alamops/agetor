@@ -62,6 +62,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { withPhoneFacts } from "./remote/phone-task.ts";
 import { projectEvent } from "./remote/projection.ts";
+import { DEVICE_EXPIRY_CHOICES, DEVICE_EXPIRY_PREF, isDeviceExpiry } from "../shared/device-expiry.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
@@ -4956,6 +4957,13 @@ export function startApiServer(
             }
             await setRemoteAccessOff();
             return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }
+          if (req.params.key === DEVICE_EXPIRY_PREF) {
+            // It can keep a phone paired for longer, and an agent can read the CLI token.
+            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+            if (!isDeviceExpiry(body.value)) {
+              return json({ error: `one of ${DEVICE_EXPIRY_CHOICES.join(", ")} required` }, { status: 400, headers: corsHeaders(req) });
+            }
           }
           if (req.params.key === MAC_NAME_PREF) {
             // The name phones show for this Mac: cleaned of control and invisible characters, at most 40, never empty.

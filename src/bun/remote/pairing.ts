@@ -38,7 +38,10 @@ export const PAIRING_GROUP = "pairing";
 /** How long the result may take to leave the relay link before the mailbox is closed. */
 const DRAIN_GRACE_MS = 3000;
 
-export type PairingStartError = "disabled" | "not-app-core" | "relay-not-configured" | "helper-failed";
+export type PairingStartError = "disabled" | "not-app-core" | "relay-not-configured" | "too-many-devices" | "helper-failed";
+
+/** Phones and tablets that can be paired with one Mac at a time (owner decision). */
+export const MAX_DEVICES = 5;
 
 export class PairingError extends Error {
   constructor(
@@ -64,6 +67,8 @@ export interface PairingDeps {
   /** Write the device row and its `pair` audit entry, one transaction (op `remote.addDevice`). */
   addDevice(device: RemoteDeviceInsert, audit: { ts: number; target?: unknown }): Promise<unknown>;
   macName: () => Promise<string>;
+  /** How many devices are trusted now. */
+  deviceCount: () => Promise<number>;
   relayUrl: () => string | null;
   /** Whether the Companion is compiled in (`COMPANION_ENABLED`). */
   enabled: () => boolean;
@@ -189,6 +194,13 @@ export function createPairing(deps: PairingDeps): Pairing {
     if (deps.mode() !== "app") throw new PairingError("not-app-core", "pairing needs the Agetor app");
     const relayUrl = deps.relayUrl();
     if (!relayUrl) throw new PairingError("relay-not-configured", "no relay is configured");
+    let count: number;
+    try {
+      count = await deps.deviceCount();
+    } catch (e) {
+      throw e instanceof KeyHelperError ? new PairingError(e.code, e.message) : new PairingError("helper-failed");
+    }
+    if (count >= MAX_DEVICES) throw new PairingError("too-many-devices", `${MAX_DEVICES} devices are paired already`);
     const expiresAt = now() + ttl;
     let begun;
     try {

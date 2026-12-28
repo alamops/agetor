@@ -381,5 +381,7 @@ export function cleanDeviceName(raw: string): string {
     if (!control && !invisible) out += ch;
   }
   out = out.replace(/\s+/g, " ").trim();
-  return Array.from(out).slice(0, DEVICE_NAME_MAX).join("").trim();
+  // Counted as the message specs count, and never cut inside a character.
+  while (out.length > DEVICE_NAME_MAX) out = Array.from(out).slice(0, -1).join("");
+  return out.trim();
 }

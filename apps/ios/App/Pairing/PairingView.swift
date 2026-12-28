@@ -131,6 +131,11 @@ private struct Naming: View {
     var body: some View {
         Form {
             Section {
+                LabeledContent("Mac", value: model.macName)
+            } footer: {
+                Text("Check that this is the Mac in front of you.")
+            }
+            Section {
                 TextField("Name", text: $model.name).submitLabel(.done).onSubmit { model.pair() }
             } header: {
                 Text("What to call this phone")
@@ -138,7 +143,7 @@ private struct Naming: View {
                 Text("Your Mac shows this name in its list of phones and in its activity log.")
             }
             Section {
-                Button("Go on") { model.pair() }.disabled(!model.canPair)
+                Button("Pair with \(model.macName)") { model.pair() }.disabled(!model.canPair)
             } footer: {
                 Text("Face ID or Touch ID comes next: this phone approves with it from now on.")
             }

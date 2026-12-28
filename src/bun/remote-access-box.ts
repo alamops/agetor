@@ -114,6 +114,7 @@ export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "nee
     const code = (err as { code?: string } | null)?.code;
     const detail =
       code === "relay-not-configured" ? "This build has no relay configured, so a phone cannot connect yet."
+      : code === "too-many-devices" ? "5 devices are paired with this Mac, and that is the most it takes. Revoke one in Settings › Remote access first."
       : code === "no-secure-enclave" || code === "keychain-unavailable" ? "This Mac cannot keep the pairing keys safe (Secure Enclave or keychain unavailable), so pairing is refused."
       : code === "helper-missing" || code === "helper-crashed" ? "The pairing helper could not start. Reinstall Agetor and try again."
       : err instanceof Error ? err.message : "Something went wrong.";
