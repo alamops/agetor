@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew } from "../shared/crew.ts";
+import { CREW_LIMITS, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew } from "../shared/crew.ts";
 import type { Task } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
@@ -361,4 +361,113 @@ test("a new process picks the line up in the same order", async () => {
   expect(running()).toEqual([tasks[2]!.id]);
   await stop(tasks[2]!);
   await until("the second runs", () => running()[0] === tasks[1]!.id);
+});
+
+// ── moving a task to another project ────────────────────────────────────────
+
+const move = (t: Task, to: string, token = appToken) => call("PUT", `/tasks/${t.id}/project`, { crewId: to }, token);
+const moved = (t: Task, to: string) => ok<{ task: Task; addedFolders: string[] }>(move(t, to));
+
+test("a task moves with its worktree and runs, and its folder comes along when the project lacks it", async () => {
+  const from = await makeCrew();
+  const to = await makeCrew({ name: "Backend", folders: [{ path: API, base: "main" }] });
+  const task = await makeTask(from, { isolation: "worktree", prompt: "hi" });
+  await start(task);
+  await until("it is done", () => row(task).column === "review");
+  const before = row(task);
+  const answer = await moved(task, to.id);
+  expect(answer.addedFolders).toEqual([SHOP]);
+  expect(answer.task).toEqual({ ...before, crewId: to.id });
+  expect(mod.runs.listForTask(task.id)).toHaveLength(1);
+  expect((await ok<Crew>(call("GET", `/crews/${to.id}`))).folders).toEqual([{ path: API, base: "main" }, { path: SHOP, base: null }]);
+  // The project it left keeps its folders, and going back adds none.
+  expect(await moved(task, from.id)).toMatchObject({ addedFolders: [], task: { crewId: from.id } });
+  // Where it is already is no move.
+  expect(await moved(task, from.id)).toMatchObject({ addedFolders: [], task: { crewId: from.id } });
+});
+
+test("a task on two repositories brings those that are missing, and one from a folder inside brings none", async () => {
+  const from = await makeCrew();
+  const to = await makeCrew({ name: "Backend", folders: [{ path: API }] });
+  const both = await makeTask(from, { workdir: undefined, isolation: "worktree", repositories: [{ path: SHOP }, { path: API }] });
+  expect((await moved(both, to.id)).addedFolders).toEqual([SHOP]);
+  const inside = await makeTask(from);
+  mod.db.run(`UPDATE tasks SET workdir = ? WHERE id = ?`, [path.join(API, "src"), inside.id]);
+  expect((await moved(inside, to.id)).addedFolders).toEqual([]);
+});
+
+test("where a task can't move to is refused, and only the app moves one", async () => {
+  const from = await makeCrew();
+  const task = await makeTask(from);
+  const old = await makeCrew({ name: "Old", folders: [] });
+  await ok(call("PATCH", `/crews/${old.id}`, { archived: true }));
+  const full = await makeCrew({ name: "Full", folders: [] });
+  for (let i = 0; i < CREW_LIMITS.folders; i++) mod.db.run(`INSERT INTO crew_folders (crew_id, path, base, pos) VALUES (?, ?, NULL, ?)`, [full.id, `/f/${i}`, i]);
+  const lead = await ok<Task>(call("POST", `/crews/${from.id}/lead`, {}));
+  const refusals: [Promise<Response>, number, string | undefined][] = [
+    [move(task, "nope"), 404, "not-found"],
+    [move({ id: "nope" } as Task, from.id), 404, "not-found"],
+    [move(task, ""), 400, undefined],
+    [move(task, old.id), 409, "archived"],
+    [move(task, full.id), 409, "full"],
+    [move(lead, full.id), 409, "crew-lead"],
+    [move(task, full.id, cliToken), 403, "desktop-only"],
+  ];
+  for (const [asked, status, code] of refusals) {
+    const res = await asked;
+    expect([res.status, ((await res.json()) as { code?: string }).code]).toEqual([status, code]);
+  }
+  expect(row(task).crewId).toBe(from.id);
+});
+
+test("a task that waits goes on waiting in the other project's line, by when it got in line", async () => {
+  const from = await makeCrew({ maxParallel: 1 });
+  const to = await makeCrew({ name: "Backend", maxParallel: 1 });
+  const [works, waits] = [await makeTask(from), await makeTask(from)];
+  const [busy, later] = [await makeTask(to), await makeTask(to)];
+  for (const t of [works, waits, busy, later]) await start(t);
+  const { crewQueuedAt } = row(waits);
+  expect((await moved(waits, to.id)).task).toMatchObject({ column: "ready", crewQueuedAt });
+  await stop(works);
+  await Bun.sleep(100);
+  expect(row(waits).column).toBe("ready");
+  await stop(busy);
+  await until("it runs there", () => row(waits).column === "running");
+  expect(row(later).column).toBe("ready");
+  // Where there is no limit, one that waits starts at once.
+  const open = await makeCrew({ name: "Open" });
+  await moved(later, open.id);
+  await until("it runs at once", () => row(later).column === "running");
+});
+
+test("a task at work takes its place along: the next one starts where it was", async () => {
+  const from = await makeCrew({ maxParallel: 1 });
+  const to = await makeCrew({ name: "Backend", maxParallel: 1 });
+  const [works, next, there] = [await makeTask(from), await makeTask(from), await makeTask(to)];
+  await start(works);
+  await start(next);
+  const { runId } = row(works);
+  await moved(works, to.id);
+  expect(row(works)).toMatchObject({ column: "running", runId });
+  await until("the next one runs", () => row(next).column === "running");
+  expect(await start(there)).toMatchObject({ queued: true, position: 1 });
+});
+
+test("a start that waited for the line while its task moved waits in the new one", async () => {
+  const from = await makeCrew();
+  const to = await makeCrew({ name: "Backend", maxParallel: 1 });
+  const [busy, task] = [await makeTask(to), await makeTask(from)];
+  await start(busy);
+  let free!: () => void;
+  const held = queue.withCrewLock(from.id, () => new Promise<void>((resolve) => { free = resolve; }));
+  const moving = moved(task, to.id);
+  await Bun.sleep(30);
+  const starting = start(task);
+  await Bun.sleep(30);
+  free();
+  await held;
+  await moving;
+  expect(await starting).toMatchObject({ queued: true, position: 1 });
+  await stop(busy);
+  await until("it runs", () => row(task).column === "running");
 });

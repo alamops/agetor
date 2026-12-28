@@ -1,3 +1,4 @@
+import type { Crew } from "../../shared/crew.ts";
 import type { Task } from "../../shared/types.ts";
 import { isTaskFxPaused } from "../../shared/fx-recovery.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
@@ -22,6 +23,7 @@ export type TaskMenuAction =
   | "mark-done"
   | "archive"
   | "unarchive"
+  | "move-to-project"
   | "diff"
   | "open-in-finder"
   | "view-pr"
@@ -58,7 +60,9 @@ export interface TaskMenuEntry {
   id?: string;
   /** For `view-pr` / `view-repo-pr`: the pull request this entry opens. */
   prUrl?: string;
-  /** Present on the `view-prs` entry: the PRs it groups into a submenu. */
+  /** For `move-to-project`: the project this entry moves the task to. */
+  crewId?: string;
+  /** The entry opens a submenu of these: the PRs of `view-prs`, the projects of `move-to-project`. */
   children?: TaskMenuEntry[];
 }
 
@@ -85,8 +89,12 @@ export const MAX_FLAT_PR_ENTRIES = 3;
  * panel for this task is already open, matching the card's own dot
  * suppression (messages streamed while open are marked seen on close, not
  * mid-session).
+ *
+ * `ctx.crews` are the projects, in the order they are shown: "Move to project"
+ * offers those that are not archived and don't have the task already. A step
+ * moves with its pipeline's task.
  */
-export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean }): TaskMenuEntry[] {
+export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean; crews?: readonly Crew[] }): TaskMenuEntry[] {
   // The same flags `TaskCardActions` reads (`taskActionFlags`), so the menu
   // and the card's buttons cannot disagree about what a task can do.
   //
@@ -144,6 +152,15 @@ export function buildTaskContextMenu(task: Task, ctx: { isOpen: boolean }): Task
   }
   if (archived && !isStepTask) {
     entries.push({ action: "unarchive", label: "Unarchive", group: "primary" });
+  }
+  const moves = isStepTask ? [] : (ctx.crews ?? []).filter((c) => c.archivedAt === null && c.id !== task.crewId);
+  if (moves.length > 0) {
+    entries.push({
+      action: "move-to-project",
+      label: "Move to project",
+      group: "primary",
+      children: moves.map((c) => ({ action: "move-to-project", id: `move-to-project-${c.id}`, label: c.name, group: "primary", crewId: c.id })),
+    });
   }
 
   // inspect

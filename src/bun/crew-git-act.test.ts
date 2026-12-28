@@ -365,3 +365,21 @@ test("the agent of a task gets the tools of its project, and a step acts for the
   expect(await taskServerOf(task)).toBeNull();
   expect((await taskTools(task.id)).tools).toEqual([]);
 });
+
+test("what a task wants to do in Git waits in the project it was moved to", async () => {
+  host(visible(false), ...ISSUE, POSTED);
+  const task = await worked();
+  await does(COMMENT, task);
+  await does(COMMENT);
+  const { op } = await import("./db-async.ts");
+  const made = await op("crew.create", [{ name: "Backend", folders: [] }]);
+  if (!made.ok) throw new Error(made.error);
+  const { moveTaskToCrew } = await import("./crew/move.ts");
+  expect(await moveTaskToCrew(task.id, made.crew.id)).toMatchObject({ ok: true, addedFolders: [SHOP] });
+  // The orchestrator's own stays.
+  expect(now().actions).toMatchObject([{ byLead: true }]);
+  const [action] = db.crews.get(made.crew.id)!.actions;
+  expect(action).toMatchObject({ byLead: false, taskId: task.id, git: { act: "comment" } });
+  expect(await actions.decideAction(made.crew.id, action!.id, true)).toEqual({ ok: true });
+  expect(sent("POST")).toHaveLength(1);
+});

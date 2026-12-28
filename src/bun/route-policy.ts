@@ -495,6 +495,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/tasks/:id/start": { POST: CLI },
   "/tasks/:id/unqueue": { POST: CLI },
+  // Another project can allow its tasks more, so only the user moves one.
+  "/tasks/:id/project": { PUT: APP },
   // Only the user has a task go on by itself, or not.
   "/tasks/:id/follow": { GET: CLI, PUT: APP },
   "/tasks/:id/claude-session/retry": { POST: CLI },

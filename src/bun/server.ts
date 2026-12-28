@@ -379,6 +379,7 @@ import { taskTools } from "./crew/task-tools.ts";
 import { recordTaskPr } from "./task-prs.ts";
 import { stopEverything } from "./crew/autonomy.ts";
 import { handleLeadMcp } from "./crew/lead-tools.ts";
+import { moveTaskToCrew } from "./crew/move.ts";
 import { isFull, leaveQueue, lookAtQueueSoon, startOrQueue } from "./crew/queue.ts";
 import type { CrewWriteResult } from "./db-core/ops/crew-ops.ts";
 import { BUNDLE_MAX_BYTES, findInvisibleChar } from "../shared/bundle.ts";
@@ -7712,6 +7713,19 @@ export function startApiServer(
         POST: authed(async (req) => {
           if (!(await tasks.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           return json({ removed: await leaveQueue(req.params.id) }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Move a task to another project (docs/architecture/crews.md#moving-a-task). Only in the app: an agent that can run the
+      // command line would pick the project whose settings allow it more.
+      "/tasks/:id/project": {
+        PUT: authed(async (req) => {
+          const { crewId } = ((await req.json().catch(() => null)) ?? {}) as { crewId?: unknown };
+          if (typeof crewId !== "string" || !crewId) return json({ error: "crewId must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
+          if ((await tasks.get(req.params.id))?.crewLeadOf) return crewLeadRefusal(req);
+          const moved = await moveTaskToCrew(req.params.id, crewId);
+          if (!moved.ok) return json({ error: moved.error, code: moved.code }, { status: moved.code === "not-found" ? 404 : 409, headers: corsHeaders(req) });
+          return json({ task: moved.task, addedFolders: moved.addedFolders }, { headers: corsHeaders(req) });
         }),
       },
 

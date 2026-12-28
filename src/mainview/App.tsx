@@ -9,6 +9,8 @@ import {
   CheckCircle2,
   CircleDot,
   Copy,
+  FolderInput,
+  FolderKanban,
   FolderOpen,
   Folder,
   GitBranch,
@@ -92,6 +94,7 @@ import { publishPipelineGlobalEvent } from "@/lib/pipeline-events";
 import { parseThemePreference } from "@/lib/theme";
 import { parsePullNumber } from "@/lib/pr-url";
 import { hasTextSelection, keepsNativeContextMenu } from "@/lib/context-menu";
+import { refBasename } from "@/lib/path";
 import { buildTaskContextMenu, type TaskMenuAction, type TaskMenuEntry, type TaskMenuGroup } from "@/lib/task-context-menu";
 import { issueProjectPath, taskProjectPath } from "@/lib/repo-selection";
 import { multiRepoDeleteFallback, openFolderUnavailableReason, taskSearchText } from "@/lib/multi-repo-ui";
@@ -202,6 +205,7 @@ const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
   "mark-done": CheckCircle2,
   archive: Archive,
   unarchive: ArchiveRestore,
+  "move-to-project": FolderInput,
   diff: GitCompare,
   "open-in-finder": Folder,
   "view-pr": GitPullRequest,
@@ -2014,6 +2018,9 @@ function AppInner() {
   );
 
   const { crews, loaded: crewsLoaded, error: crewsError } = useCrews();
+  // Read by the task menu, which keeps the projects as they were when it opened.
+  const crewsRef = useRef(crews);
+  crewsRef.current = crews;
 
   // --- Onboarding derivation (pure lib/onboarding.ts, thin wiring here) ---
   const enabledHarnessIds = useMemo(
@@ -2477,6 +2484,22 @@ function AppInner() {
       await refresh();
     }
   }, [refresh, surfaceError]);
+  const moveToProject = useCallback(async (t: Task, crewId: string) => {
+    try {
+      setError(null);
+      const { addedFolders } = await api.moveTaskToProject(t.id, crewId);
+      await refresh();
+      const name = crewsRef.current.find((c) => c.id === crewId)?.name ?? "the other project";
+      toast.success(`Moved to “${name}”`, {
+        // Not silently: the project's other tasks and its orchestrator can work there from now on.
+        ...(addedFolders.length > 0 ? { description: `Its folders now include ${addedFolders.map(refBasename).join(", ")}.` } : {}),
+        action: { label: "Open project", onClick: () => openProject(crewId) },
+      });
+    } catch (e) {
+      surfaceError(e);
+      await refresh();
+    }
+  }, [refresh, surfaceError, openProject]);
   const del = useCallback(async (t: Task) => {
     // Ask the core which branches the delete would remove — `t.branch`, plus
     // the branch a drifted worktree is actually on — so the confirm names
@@ -2680,7 +2703,7 @@ function AppInner() {
   }, []);
 
   // Task context menu (right-click on a board card). `taskMenu` freezes a
-  // snapshot of the task (and whether it was the open one) at the moment the
+  // snapshot of the task (whether it was the open one, and the projects) at the moment the
   // menu opens, rather than re-resolving from `tasks` on every render — the
   // board polls every 2s, and re-resolving would let a task's column change
   // (e.g. `running` settling to `review`) rewrite the menu's entries *under
@@ -2691,9 +2714,9 @@ function AppInner() {
   // is resolved only when an action actually fires (see `runTaskMenuAction`
   // below), so actions still act on current state (e.g. `cancel` sees the
   // current `runId`) even though the menu itself is a snapshot.
-  const [taskMenu, setTaskMenu] = useState<{ task: Task; isOpen: boolean; x: number; y: number } | null>(null);
+  const [taskMenu, setTaskMenu] = useState<{ task: Task; isOpen: boolean; crews: readonly Crew[]; x: number; y: number } | null>(null);
   const openTaskMenu = useCallback((t: Task, pos: { x: number; y: number }) => {
-    setTaskMenu({ task: t, isOpen: t.id === selectedIdRef.current, x: pos.x, y: pos.y });
+    setTaskMenu({ task: t, isOpen: t.id === selectedIdRef.current, crews: crewsRef.current, x: pos.x, y: pos.y });
   }, []);
   const selectedTaskId = selected?.id ?? null;
   const menuTaskId = taskMenu?.task.id ?? null;
@@ -2771,7 +2794,7 @@ function AppInner() {
   // (`view-pr` / `copy-*`) read the field from the SNAPSHOT the entry was
   // gated on, falling back to the live task — the live value can't be
   // trusted to still be set, and a `!` would only hide that.
-const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, repoName?: string, entryPrUrl?: string) => {
+const runTaskMenuAction = useCallback(({ action, repoName, prUrl: entryPrUrl, crewId }: TaskMenuEntry, snapshot: Task) => {
     const t = tasksRef.current.find((x) => x.id === snapshot.id) ?? snapshot;
     switch (action) {
       case "open":
@@ -2814,6 +2837,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         break;
       case "unarchive":
         void unarchive(t);
+        break;
+      case "move-to-project":
+        if (crewId) void moveToProject(t, crewId);
         break;
       case "diff":
         showDiff(t);
@@ -2886,7 +2912,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         return exhaustive;
       }
     }
-  }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard, noteBoardDeparture, showDiff]);
+  }, [start, stopFromBoard, markDone, archive, unarchive, moveToProject, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard, noteBoardDeparture, showDiff]);
 
   const handleCloseRunPanel = useCallback(() => {
     setSelected(null);
@@ -2910,7 +2936,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
   // the menu is open (see `taskMenu`'s doc comment above).
   const taskMenuItems = useMemo<ContextMenuItem[]>(() => {
     if (!taskMenu) return [];
-    const entries = buildTaskContextMenu(taskMenu.task, { isOpen: taskMenu.isOpen });
+    const entries = buildTaskContextMenu(taskMenu.task, taskMenu);
     const items: ContextMenuItem[] = [];
     let prevGroup: TaskMenuGroup | null = null;
     for (const entry of entries) {
@@ -2922,8 +2948,8 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         id: e.id ?? (e.repoName ? `${e.action}-${e.repoName}` : e.action),
         label: e.label,
         danger: e.danger,
-        icon: ICON_BY_ACTION[e.action],
-        onSelect: () => runTaskMenuAction(e.action, taskMenu.task, e.repoName, e.prUrl),
+        icon: e.crewId ? FolderKanban : ICON_BY_ACTION[e.action],
+        onSelect: () => runTaskMenuAction(e, taskMenu.task),
       });
       if (entry.children) {
         items.push({
