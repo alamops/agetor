@@ -28,7 +28,7 @@ public struct EnclaveKeys: KeyMaker {
             let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: Data(stored))
             return ApproveKey(stored: Data(stored), publicKey: Bytes(key.publicKey.x963Representation), reason: reason)
         } catch {
-            throw ApprovalError.keyIsGone
+            throw ApprovalError.failed
         }
     }
 
@@ -122,10 +122,15 @@ public enum Biometry {
     }
 
     fileprivate static func confirm(with context: LAContext, control: SecAccessControl, reason: String) async throws {
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-            context.evaluateAccessControl(control, operation: .useKeySign, localizedReason: reason) { yes, error in
-                if yes { done.resume() } else { done.resume(throwing: error ?? LAError(.authenticationFailed)) }
+        // Closes the prompt when what it was for is over, such as a pairing whose time is up.
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
+                context.evaluateAccessControl(control, operation: .useKeySign, localizedReason: reason) { yes, error in
+                    if yes { done.resume() } else { done.resume(throwing: error ?? LAError(.authenticationFailed)) }
+                }
             }
+        } onCancel: {
+            context.invalidate()
         }
     }
 }

@@ -32,7 +32,7 @@ public actor Addresses {
     }
 
     private let origin: Origin
-    public private(set) var config: RemoteConfig?
+    private var config: RemoteConfig?
     private var fetchedAt: Date?
     private var triedAt: Date?
     private var fetching: Task<Void, Never>?
@@ -58,12 +58,18 @@ public actor Addresses {
         }
     }
 
+    /// The file that the app has. One that couldn't be read before, because the phone was locked, is read now.
+    public var signed: RemoteConfig? {
+        if !isLoaded, case .signed(let source, let storage, _) = origin { (isLoaded, config) = Self.stored(source, storage) }
+        return config
+    }
+
     /// The local test relay of a debug build.
     public init(relay: String, push: String?) { origin = .fixed(relay: relay, push: push) }
 
     public var relay: String? {
         switch origin {
-        case .signed(let source, _, _): config?.relayURL ?? source.builtInRelay
+        case .signed(let source, _, _): signed?.relayURL ?? source.builtInRelay
         case .fixed(let relay, _): relay
         }
     }
@@ -71,12 +77,12 @@ public actor Addresses {
     /// `relay`, then the ones from before that Agetor still runs.
     public func relays(now: Date = .now) -> [String] {
         let milliseconds = Int64(now.timeIntervalSince1970 * 1000)
-        return [relay].compactMap(\.self) + (config?.previous.filter { $0.until > milliseconds }.map(\.relayURL) ?? [])
+        return [relay].compactMap(\.self) + (signed?.previous.filter { $0.until > milliseconds }.map(\.relayURL) ?? [])
     }
 
     public var push: String? {
         switch origin {
-        case .signed(let source, _, _): config?.pushURL ?? source.builtInPush
+        case .signed(let source, _, _): signed?.pushURL ?? source.builtInPush
         case .fixed(_, let push): push
         }
     }
@@ -118,10 +124,10 @@ public actor Addresses {
     }
 
     private func adopt(_ file: Bytes, _ source: Source, _ storage: any AddressStorage, _ now: Date) {
-        if !isLoaded { (isLoaded, config) = Self.stored(source, storage) }
+        let known = signed
         guard isLoaded else { return }
         do {
-            config = try RemoteConfig(signed: file, publicKeys: source.publicKeys, newerThan: config?.version)
+            config = try RemoteConfig(signed: file, publicKeys: source.publicKeys, newerThan: known?.version)
             fetchedAt = now
             try? storage.save(file)
         } catch RemoteConfig.Refusal.version {

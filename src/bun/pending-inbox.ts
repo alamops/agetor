@@ -6,7 +6,8 @@
 
 import type { InboxCard, InboxGate, PendingInbox } from "../shared/interactions-inbox.ts";
 import { pendingHumanSteps } from "../shared/pipeline.ts";
-import { classifyTmuxChoice } from "../shared/tmux-choice-class.ts";
+import { classifyTmuxChoice, isClaudeTrustCard } from "../shared/tmux-choice-class.ts";
+import { trustCardId } from "./claude-cards.ts";
 import { tasks } from "./db-async.ts";
 import { listPendingForTask, pendingCountsByTask, type AnyRequest } from "./interactions.ts";
 
@@ -68,7 +69,8 @@ export async function buildPendingInbox(): Promise<PendingInbox<AnyRequest>> {
  */
 export function withPhoneAnswers<Card extends AnyRequest>(cards: readonly Card[]): Card[] {
   return cards.map((card) => {
-    if (card.kind !== "tmux_prompt") return card;
+    // Only the trust card that Agetor registered itself is one; a phone may answer no other that reads like it.
+    if (card.kind !== "tmux_prompt" || (isClaudeTrustCard(card.paneText) && card.id !== trustCardId(card.runId))) return card;
     const choices = card.choices.map((choice) => {
       const phoneAnswer = classifyTmuxChoice(card.paneText, choice);
       return phoneAnswer === "always" || phoneAnswer === "unknown" ? choice : { ...choice, phoneAnswer };

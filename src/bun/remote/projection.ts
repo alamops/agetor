@@ -66,7 +66,7 @@ function projectUser(ev: RunEvent): Record<string, unknown> | null {
   if (isHarnessStackContinuation(text)) return { kind: "hidden" };
   const news = projectNewsBody(text);
   if (news !== null) return { kind: "news", headlines: newsHeadlines(news) };
-  const same = canonicalizeAttachmentText(canonicalizeUserText(ev.data.replace(/\r\n?/g, "\n"))).trim().slice(0, 200);
+  const same = canonicalizeAttachmentText(canonicalizeUserText(ev.data.replace(/\r\n?/g, "\n"))).trim().slice(0, 200).toWellFormed();
   return { kind: "user", lines: userMessageLines(ev.data), same };
 }
 

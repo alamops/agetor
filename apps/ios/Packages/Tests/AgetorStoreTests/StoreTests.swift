@@ -70,6 +70,12 @@ import Testing
         }
     }
 
+    @Test func aPageThatCannotBeReadIsNoDamage() {
+        #expect(!DatabaseError(check: "Tree 5 page 3: unable to get the page. error code=6410").isDamaged)
+        #expect(DatabaseError(check: "Tree 5 page 3: unable to get the page. error code=11").isDamaged)
+        #expect(DatabaseError(check: "Tree 5 page 3 cell 0: Rowid 9 out of order").isDamaged)
+    }
+
     @Test func forgettingAMacLeavesNothingOfItInTheFile() async throws {
         try await inFolder { folder in
             let store = try Store(folder: folder, secrets: MemorySecrets())

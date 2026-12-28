@@ -119,6 +119,8 @@ public struct Pairing: Sendable {
                             name: name, platform: .ios, appVersion: appVersion, sessionPub: keys.session.publicKey,
                             approvePub: keys.approve.publicKey, pushPub: keys.pushPublicKey, sessionSig: try await keys.session.sign(hash),
                             approveSig: try await keys.approve.sign(hash))
+                        // The Face ID prompt can stay open for longer than the pairing.
+                        try Task.checkCancellation()
                         send(try channel.seal(request, id: "pairing"))
                         await showCode(Derive.pairingCode(handshakeHash: hash))
                         continue

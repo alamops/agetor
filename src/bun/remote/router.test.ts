@@ -248,7 +248,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
     const r = rig();
     const p = principal("operate");
     const send = { method: "POST" as const, path: "/tasks/t1/seen", body: {} };
-    for (const [status, answer] of [[200, { delivered: false, reason: LAUNCHES_FROZEN_REASON }], [409, { error: LAUNCHES_FROZEN_REASON }]] as const) {
+    for (const [status, answer] of [[200, { delivered: false, reason: LAUNCHES_FROZEN_REASON }], [409, { error: LAUNCHES_FROZEN_REASON }], [409, { error: `approval message not delivered: ${LAUNCHES_FROZEN_REASON}` }]] as const) {
       Object.assign(r.handlerStatus, { value: status, body: answer });
       const refused = await r.call(p, send);
       expect(refused.status).toBe(503);
@@ -258,7 +258,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
     const sent = await r.call(p, send);
     expect([sent.status, sent.replayed === true]).toEqual([200, false]);
     expect((await r.call(p, send)).replayed).toBe(true);
-    expect(r.calls).toHaveLength(3);
+    expect(r.calls).toHaveLength(4);
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws is 500 and the key is released, so the retry runs", async () => {
     const r = rig();

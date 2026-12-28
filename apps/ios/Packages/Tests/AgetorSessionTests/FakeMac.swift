@@ -13,6 +13,8 @@ actor FakeMac {
         /// The one relay where the Mac is, if it isn't at all of them.
         var relay: String?
         var welcomes = true
+        /// A relay that takes connections and says nothing.
+        var deadRelay: String?
         var protocolVersion: Int64 = 1
         var minimumVersion: Int64 = 1
         /// Another static key than the one the phone pinned.
@@ -88,6 +90,7 @@ actor FakeMac {
         switch try RelayFrame(decoding: bytes) {
         case .hello(let role, let keys):
             guard role == .device, settings.welcomes else { return }
+            if let dead = settings.deadRelay, urls.last?.absoluteString.hasPrefix(dead) == true { return }
             mailboxes = keys.map { Derive.mailboxId(key: $0) }
             put(.welcome(ids: mailboxes, queued: 0))
             let isHere = settings.present && (settings.relay.map { urls.last?.absoluteString.hasPrefix($0) == true } ?? true)

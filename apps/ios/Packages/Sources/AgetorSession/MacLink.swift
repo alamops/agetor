@@ -109,6 +109,7 @@ public actor MacLink {
         guard work == nil else { return }
         failures = 0
         drops = 0
+        turn = 0
         setStatus(.connecting)
         work = Task { await run() }
     }
@@ -165,6 +166,8 @@ public actor MacLink {
             } catch {}
             guard !Task.isCancelled else { return }
             nextRelay?.cancel()
+            // A relay that can't be reached is no reason to stay away from the others.
+            if present.isEmpty { turn += 1 }
             relay = nil
             present = [:]
             dropSession(.closed)
@@ -377,7 +380,8 @@ public actor MacLink {
                 let response = try await session.call(request)
                 drops = 0
                 // Another copy of Agetor is about to take over on the Mac, which hasn't kept this answer.
-                if response.status == 503, (try? response.json())?["code"] == "launches-frozen", deadline - .now > .seconds(1) {
+                // The same call goes to that one; a signature is good for one session only, so a signed call goes back to the screen.
+                if response.status == 503, request.decision == nil, (try? response.json())?["code"] == "launches-frozen", deadline - .now > .seconds(1) {
                     try await Task.sleep(for: .seconds(1))
                     continue
                 }

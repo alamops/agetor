@@ -82,7 +82,7 @@ import Testing
             #expect(await !addresses.allows(relay: "wss://a.example.test", now: start))
             #expect(await addresses.relay == "wss://new.example.test")
         }
-        #expect(await addresses.config?.version == 5)
+        #expect(await addresses.signed?.version == 5)
     }
 
     @Test func aStoredCopyThatWasChangedDoesNotCount() async throws {
@@ -100,7 +100,7 @@ import Testing
         shelf.lock(false)
         await addresses.refreshSometimes(now: start + 700)
         #expect(await addresses.relay == "wss://seven.example.test")
-        #expect(await addresses.config?.version == 7)
+        #expect(await addresses.signed?.version == 7)
     }
 
     @Test func everyoneWhoAsksWaitsForTheSameReading() async throws {

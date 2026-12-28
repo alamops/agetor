@@ -48,6 +48,7 @@ describe("what the panel shows once, in words, or not at all", () => {
   test("the message as it was sent and as the agent wrote it down are the same one", () => {
     expect(same("/implement add a thing")).toBe(same("<command-message>implement</command-message>\n<command-name>/implement</command-name>\n<command-args>add a thing</command-args>"));
     expect(same("line one\nline two ")).toBe(same('<pasted_content id="ab12">\nline one\rline two\n</pasted_content id="ab12">'));
+    expect(same("a".repeat(199) + "🎉")).toBe("a".repeat(199) + "\ufffd");
     expect(same("go on")).not.toBe(same("go on, please"));
   });
 

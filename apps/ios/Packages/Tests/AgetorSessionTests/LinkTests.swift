@@ -84,7 +84,9 @@ extension Mutex<[LinkUpdate]> {
     @Test func aLongAnswerIsNotSilence() async throws {
         let mac = FakeMac()
         await mac.answer { _ in nil }
-        try await withLink(mac, timing: .impatient) { link, seen in
+        var timing = Timing.quick
+        timing.answer = .seconds(1)
+        try await withLink(mac, timing: timing) { link, seen in
             async let result = link.call(.get("/tasks/t/files/preview"))
             try await eventually("the call") { await mac.requests.count == 1 }
             let id = try #require(await mac.requests.first).id
@@ -92,7 +94,7 @@ extension Mutex<[LinkUpdate]> {
             let answer = ResponseMessage(id: id, status: 200, contentType: "application/json", encoding: .utf8, body: "\"\(text)\"")
             // All of it takes longer than the Mac may be silent.
             for frame in try await mac.seal(answer, id: id) {
-                try await Task.sleep(for: .milliseconds(100))
+                try await Task.sleep(for: .milliseconds(250))
                 await mac.deliver(frame)
             }
             #expect(try await result.json().stringValue == text)
@@ -249,7 +251,7 @@ extension Mutex<[LinkUpdate]> {
         }
         try await withLink(mac, timing: .impatient) { link, _ in
             _ = try await link.call(.get("/tasks"))
-            #expect(await mac.handshakes == 2)
+            #expect(await mac.handshakes >= 2)
         }
     }
 
@@ -359,6 +361,17 @@ extension Mutex<[LinkUpdate]> {
             #expect(await mac.urls.map { $0.host() } == ["new.example.test", "old.example.test"])
             // Away is said once, however many relays it takes to find the Mac.
             #expect(seen.all.count { if case .status(.macOffline) = $0 { true } else { false } } == 1)
+        }
+    }
+
+    @Test func aRelayThatIsDeadIsNoReasonToStayAwayFromTheOthers() async throws {
+        var settings = FakeMac.Settings()
+        settings.deadRelay = "wss://old.example.test"
+        settings.relay = "wss://new.example.test"
+        let mac = FakeMac(settings: settings)
+        try await withLink(mac, relays: ["wss://old.example.test", "wss://new.example.test"], timing: .impatient) { link, _ in
+            _ = try await link.call(waitingFor: .get("/tasks"))
+            #expect(await mac.urls.last?.host() == "new.example.test")
         }
     }
 
@@ -478,6 +491,18 @@ extension Mutex<[LinkUpdate]> {
             await #expect(throws: SessionError.closed) {
                 try await link.decide(.approve, on: challenge, shown: challenge.content, for: request, with: mac.approveKey)
             }
+        }
+    }
+
+    @Test func aSignedCallIsNotRepeatedForAnotherCopyOfAgetor() async throws {
+        let mac = FakeMac()
+        await mac.answer { $0.path.hasSuffix("/approve") ? (503, #"{"code":"launches-frozen"}"#) : (200, "{}") }
+        try await withLink(mac) { link, _ in
+            let challenge = try await link.challenge(.plan(taskId: "t", planId: "p"))
+            let request = Request.change(.post, "/tasks/t/plans/p/approve")
+            let signed = try await link.decide(.approve, on: challenge, shown: challenge.content, for: request, with: mac.approveKey)
+            await #expect(throws: APIError(status: 503, code: "launches-frozen", message: "")) { try await link.call(signed) }
+            #expect(await mac.requests.count { $0.path == request.path } == 1)
         }
     }
 

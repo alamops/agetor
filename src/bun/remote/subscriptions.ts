@@ -129,12 +129,14 @@ export function createSubscriptions(channel: PhoneChannel, deps: SubscriptionDep
           if (subs.get(s.sub) !== s || overloaded(s)) return;
           if (typeof ev.id === "number") s.lastId = Math.max(s.lastId ?? 0, ev.id);
           const p = projectEvent(ev);
-          channel.send("task-event", {
-            sub: s.sub,
-            event: p.raw,
-            ...(p.parsed ? { parsed: p.parsed } : {}),
-            ...(p.truncated ? { truncated: p.truncated } : {}),
-          }, { heavy: p.truncated !== undefined || ev.data.length > 8192 });
+          const cut = p.truncated ? { truncated: p.truncated } : {};
+          const heavy = { heavy: p.truncated !== undefined || ev.data.length > 8192 };
+          try {
+            channel.send("task-event", { sub: s.sub, event: p.raw, ...(p.parsed ? { parsed: p.parsed } : {}), ...cut }, heavy);
+          } catch {
+            // The session refuses text that a tool cut in the middle of an emoji, and a form that is too large. The row must not get lost.
+            channel.send("task-event", { sub: s.sub, event: { ...p.raw, data: p.raw.data.toWellFormed() }, ...cut }, heavy);
+          }
         },
       },
     );

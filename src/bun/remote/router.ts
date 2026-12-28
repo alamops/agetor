@@ -223,12 +223,15 @@ export interface Router {
   isStopCall(method: string, path: string): boolean;
 }
 
-/** Handlers say it in different ways: a message that was not delivered is a 200 with a `reason`, a refused start a 503 or 409 with an `error`. */
+/**
+ * Handlers say it in different ways: a message that was not delivered is a 200 with a `reason`, a refused start a 503 or 409 with an
+ * `error`, and a plan's approval says first what was not delivered.
+ */
 function refusedForHandover(body: Uint8Array): boolean {
   if (body.length > 1024) return false;
   try {
     const answer = JSON.parse(new TextDecoder().decode(body)) as { reason?: unknown; error?: unknown } | null;
-    return answer?.reason === LAUNCHES_FROZEN_REASON || answer?.error === LAUNCHES_FROZEN_REASON;
+    return [answer?.reason, answer?.error].some((text) => typeof text === "string" && text.endsWith(LAUNCHES_FROZEN_REASON));
   } catch {
     return false;
   }
@@ -427,7 +430,8 @@ export function createRouter(deps: RouterDeps): Router {
     const res = await handler(request, NO_SERVER);
     if (!res) return errorResult(404, "not-found", "no such route");
     const body = new Uint8Array(await res.arrayBuffer());
-    // This core is about to end and another takes over. The phone sends the same call to that one.
+    // This core is about to end and another takes over. The phone sends the same call to that one, or asks for a new signature: the
+    // challenge of a signed one is used up.
     if (req.method !== "GET" && refusedForHandover(body)) return errorResult(503, "launches-frozen", LAUNCHES_FROZEN_REASON);
     return { status: res.status, contentType: res.headers.get("content-type") ?? "application/octet-stream", body };
   }

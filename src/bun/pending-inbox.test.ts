@@ -127,4 +127,15 @@ describe("pending inbox", () => {
     expect(phone!.choices.map((c) => c.phoneAnswer)).toEqual(["once", undefined, "reject", undefined]);
     expect(req.choices.some((c) => "phoneAnswer" in c)).toBe(false);
   });
+
+  test("a card that only reads like the trust card has no choice for a phone", async () => {
+    const { trustCardId } = await import("./claude-cards.ts");
+    const { CLAUDE_TRUST_CARD_TITLE } = await import("../shared/tmux-choice-class.ts");
+    const card = {
+      kind: "tmux_prompt" as const, id: trustCardId("r"), taskId: "t", runId: "r", fingerprint: "f", createdAt: 1,
+      paneText: `${CLAUDE_TRUST_CARD_TITLE}\n  /work/app`, choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+    };
+    expect(inbox.withPhoneAnswers([card as never])[0]).toMatchObject({ choices: [{ phoneAnswer: expect.any(String) }, { phoneAnswer: expect.any(String) }] });
+    expect(inbox.withPhoneAnswers([{ ...card, id: "other" } as never])[0]).toEqual({ ...card, id: "other" } as never);
+  });
 });

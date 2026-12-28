@@ -115,7 +115,8 @@ public actor Store {
         try database.run("PRAGMA auto_vacuum = FULL")
         try database.run("PRAGMA foreign_keys = ON")
         // Damage in the middle of the file would show only when a Mac is looked for, at every start of the app.
-        guard try database.run("PRAGMA quick_check(1)") == [[.text("ok")]] else { throw DatabaseError(code: SQLITE_CORRUPT) }
+        let check = try database.run("PRAGMA quick_check(1)").first?.first?.text ?? ""
+        guard check == "ok" else { throw DatabaseError(check: check) }
         let version = try database.run("PRAGMA user_version").first?.first?.integer ?? 0
         for (index, migration) in migrations.enumerated().dropFirst(Int(version)) {
             try database.transaction {

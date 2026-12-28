@@ -5,6 +5,16 @@ import SQLite3
 struct DatabaseError: Error {
     /// SQLite's extended result code.
     let code: Int32
+
+    init(code: Int32) { self.code = code }
+
+    /// What `PRAGMA quick_check` found. A page that can't be read, because the phone was locked at that moment, is no damage, though
+    /// SQLite lists it like one: everything would be deleted for it.
+    init(check: String) {
+        let isUnreadable = check.contains("unable to get the page. error code=") && !check.hasSuffix("=\(SQLITE_CORRUPT)")
+        code = isUnreadable ? SQLITE_IOERR : SQLITE_CORRUPT
+    }
+
     var isDamaged: Bool { [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF) }
 }
 
