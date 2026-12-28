@@ -3558,6 +3558,193 @@ describe("live transcript: the words appear in the field while the user speaks",
     expect(el.value).toBe("one two three");
   });
 
+  const FIRST = "I want to change the way the sidebar works.";
+  const LATER = "Then open a pull request when you are done with it.";
+
+  test("a final text that lost its beginning: the preview's words stay, and only the audio after them is asked again", async () => {
+    c.live.current = true;
+    const el = focused("Hi.");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(said(`${FIRST} Then open a pull`));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    const final = await stopAndTranscribe();
+    expect(pcmSamples(calls("transcribeDictation").at(-1)!)).toBe(7 * 16000);
+    final.resolve(said(LATER));
+    await flush();
+    expect(pcmSamples(calls("transcribeDictation").at(-1)!)).toBe(2 * 16000);
+    expect(getDictationPhase()).toBe("transcribing");
+    c.transcribes.at(-1)!.resolve(said("request when you are done with it."));
+    await flush();
+    expect(el.value).toBe(`Hi. ${FIRST} ${LATER}`);
+    expect(isDictationActive()).toBe(false);
+  });
+
+  test("a final text that lost words but has more than the preview wins", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 10))!.resolve(said(`${FIRST} ${LATER}`));
+    await flush();
+    // It lost FIRST, a whole run the preview had; the preview lacks the longer end.
+    const more = "After that we should also look at the menu, which never closes by itself, and at every button that has no label people can understand.";
+    cap.pcm = new Int16Array(11 * 16000).fill(100);
+    const before = c.transcribes.length;
+    (await stopAndTranscribe()).resolve(said(`${LATER} ${more}`));
+    await flush();
+    expect(c.transcribes.length).toBe(before + 1);
+    expect(el.value).toBe(`${LATER} ${more}`);
+  });
+
+  const spoken = (text: string, language: string): TranscribeResult => ({ text, language, noSpeech: false });
+  const KOREAN = "사이드바가 작동하는 방식을 모두에게 더 쉽게 바꾸고 싶어요.";
+  const MISHEARD = "I want to change the way the side bar works so that it is easier for everyone here";
+
+  test("a preview in another language than the final text was misheard: the final text wins", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(MISHEARD, "en"));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    const before = c.transcribes.length;
+    (await stopAndTranscribe()).resolve(spoken(KOREAN, "ko"));
+    await flush();
+    expect(c.transcribes.length).toBe(before + 1);
+    expect(el.value).toBe(KOREAN);
+  });
+
+  test("so was an earlier preview answer: the newer one replaces it", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = (await startRecording(el)) as LiveCapture;
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(MISHEARD, "en"));
+    await flush();
+    (await hearUntil(cap, 7))!.resolve(spoken(KOREAN, "ko"));
+    await flush();
+    expect(el.value).toBe(KOREAN);
+  });
+
+  test("the audio after the kept words is asked for in their language", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(spoken(`${FIRST} Then open a pull`, "en"));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    (await stopAndTranscribe()).resolve(spoken(LATER, "en"));
+    await flush();
+    expect(decodeDictationBody(calls("transcribeDictation").at(-1)!.args[0] as Uint8Array)!.meta.languageHint).toBe("en");
+    c.transcribes.at(-1)!.resolve(spoken("request when you are done with it.", "en"));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER}`);
+  });
+
+  test("Escape during that second request drops everything, like during the first", async () => {
+    c.live.current = true;
+    const el = focused("Hi.");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(said(`${FIRST} Then open a pull`));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    (await stopAndTranscribe()).resolve(said(LATER));
+    await flush();
+    const rest = c.transcribes.at(-1)!;
+    cancelDictation("escape");
+    rest.resolve(said("request"));
+    await flush();
+    expect(el.value).toBe("Hi.");
+  });
+
+  test("a final answer of no speech does not take the preview's words away", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(said(FIRST));
+    await flush();
+    const final = await stopAndTranscribe();
+    final.resolve({ text: "", language: null, noSpeech: true });
+    await flush();
+    expect(el.value).toBe(FIRST);
+    expect(noticeTexts()).toEqual([]);
+  });
+
+  test("Try again keeps them too", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(said(`${FIRST} Then open a pull`));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    const final = await stopAndTranscribe();
+    final.reject(err("internal"));
+    await flush();
+    retryDictation();
+    await flush();
+    c.transcribes.at(-1)!.resolve(said(LATER));
+    await flush();
+    c.transcribes.at(-1)!.resolve(said("request when you are done with it."));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER}`);
+  });
+
+  test("a preview answer that lost words shown before leaves them, and the next request starts after their audio", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = (await startRecording(el)) as LiveCapture;
+    releaseDictation();
+    (await hearUntil(cap, 10))!.resolve(said(`${FIRST} ${LATER}`));
+    await flush();
+    (await hearUntil(cap, 12))!.resolve(said(`${LATER} And tell me.`));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER}`);
+    (await hearUntil(cap, 12.5))!.resolve(said("And tell me."));
+    await flush();
+    expect(cap.ranges.at(-1)).toEqual([10 * 16000, 12.5 * 16000]);
+    expect(el.value).toBe(`${FIRST} ${LATER} And tell me.`);
+  });
+
+  test("a short piece after kept words is asked for in their language, so a final text without them is still caught", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(`${FIRST} ${LATER}`, "en"));
+    await flush();
+    (await hearUntil(cap, 7))!.resolve(spoken("And tell me.", "en"));
+    await flush();
+    const piece = (await hearUntil(cap, 8))!;
+    expect(decodeDictationBody(calls("transcribeDictation").at(-1)!.args[0] as Uint8Array)!.meta.languageHint).toBe("en");
+    piece.resolve(spoken("And tell me.", "en"));
+    await flush();
+    cap.pcm = new Int16Array(8 * 16000).fill(100);
+    (await stopAndTranscribe()).resolve(spoken("And tell me.", "en"));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER} And tell me.`);
+  });
+
+  test("a piece's answer that ends at its cut is whole: the words after the cut come with the next piece, once", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = (await startRecording(el)) as LiveCapture;
+    releaseDictation();
+    (await hearUntil(cap, 23))!.resolve(said(`${FIRST} ${LATER}`));
+    await flush();
+    (await hearUntil(cap, 26))!.resolve(said(FIRST));
+    await flush();
+    (await hearUntil(cap, 27.5))!.resolve(said(LATER));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER}`);
+  });
+
   test("a capture that cannot give slices gets no preview: only the final request goes out", async () => {
     const el = focused("");
     const cap = await startRecording(el);
