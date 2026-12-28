@@ -21,6 +21,7 @@ It is under construction: so far it has the libraries below and an app that show
 | `AgetorModels` | the messages and the bodies of the routes the app reads |
 | `AgetorSession` | everything that talks to a Mac: the connection to the relay, sessions, calls and subscriptions, pairing, signed decisions, and which addresses the app may use |
 | `AgetorStore` | everything the phone keeps: keys and secrets, and the database. The notification extension uses it too, so it has no code that talks to the network |
+| `AgetorFeatures` | what the screens show and do, without the screens: observable models for the app, a Mac, a task, a decision and the pairing, and the parts of a transcript. It reaches a Mac through the `MacClient` protocol only, so tests and the demo stand in for one |
 
 - iOS and iPadOS 18 and later, Swift 6 language mode, Xcode 27.1 or later.
 - **Libraries build for macOS too**, so `swift test --package-path apps/ios/Packages` runs their tests without a simulator. Code that needs UIKit belongs in `App/`.
@@ -51,6 +52,13 @@ It is under construction: so far it has the libraries below and an app that show
 - **It stops trying** when only the user can help: `removed` (the Mac said that it removed this phone), `updateMac`, `updateApp`. A Mac that is there and doesn't answer is `unanswered`: it may have removed the phone while it was away, and it can't say so outside a session.
 - **Decisions.** `challenge` fetches the content to show with its hash; `Challenge` refuses content whose bytes don't have that hash. `decide` signs what was shown and gets a fresh challenge when the first is older than 90 seconds, refusing if the content is no longer the same.
 - **Addresses.** The relay and the push gateway come from the signed file on agetor.dev (`RemoteConfig`, `Addresses`; the format is `packages/remote-protocol/src/remote-config.ts`), checked against public keys built into the app, also when it is read back from the phone. An older file never replaces a newer one. `Pairing` refuses a code that names another relay before it connects. The file may name relays from before that Agetor still runs; when the Mac isn't at the current one, the app looks for it there.
+
+## Behind the screens
+
+- **One `MacModel` for each Mac on screen.** It owns what the inbox and the board show, reads it again when the Mac says that something changed, and keeps the last of it for a start without a connection. `TaskModel` follows one task; `DecisionModel` is one thing to approve.
+- **The Mac decides, the app shows.** What a phone may do arrives with the data: `phone` on a task (its mode in words, whether it runs without asking), `phoneAnswer` on a card's choices. The app has no copy of those rules.
+- **A decision shows `DecisionContent` and nothing else** as the thing to approve: it is built from the bytes that are signed. What an agent wrote is set apart from what Agetor knows, and characters that hide or reorder text are made visible (`ReadableText`).
+- **Every refusal has words** in `Problem`. After a refused decision the content is loaded again, because its challenge is used up.
 
 ## What the phone keeps
 
