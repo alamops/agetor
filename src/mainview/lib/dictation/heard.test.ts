@@ -48,6 +48,7 @@ describe("lostWords", () => {
     const spelled = "five five five one two three four five six seven";
     expect(lostWords(`Call ${spelled} for this order.`, "Call 5551234567 for this order.")).toBe(0);
     expect(lostWords(`My number is ${spelled}`, "My number is 555-123-4567.", { fresh: 5 })).toBe(0);
+    expect(lostWords(`My order number is 5551234567 and I want ${B}`, "My order number is 555-123-4567.")).toBeGreaterThan(0);
     expect(lostWords("It costs 1,000,000,000 dollars in total.", "It costs one billion dollars in total.")).toBe(0);
   });
 

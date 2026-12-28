@@ -3712,6 +3712,25 @@ describe("live transcript: the words appear in the field while the user speaks",
     expect(el.value).toBe(`${FIRST} ${LATER} And tell me.`);
   });
 
+  test("a short piece after kept words is asked for in their language, so a final text without them is still caught", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(`${FIRST} ${LATER}`, "en"));
+    await flush();
+    (await hearUntil(cap, 7))!.resolve(spoken("And tell me.", "en"));
+    await flush();
+    const piece = (await hearUntil(cap, 8))!;
+    expect(decodeDictationBody(calls("transcribeDictation").at(-1)!.args[0] as Uint8Array)!.meta.languageHint).toBe("en");
+    piece.resolve(spoken("And tell me.", "en"));
+    await flush();
+    cap.pcm = new Int16Array(8 * 16000).fill(100);
+    (await stopAndTranscribe()).resolve(spoken("And tell me.", "en"));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER} And tell me.`);
+  });
+
   test("a piece's answer that ends at its cut is whole: the words after the cut come with the next piece, once", async () => {
     c.live.current = true;
     const el = focused("");

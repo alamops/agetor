@@ -640,7 +640,9 @@ function liveTick(s: Session, now: number): void {
     stopLiveRequest(live);
   }, LIVE_REQUEST_LIMIT_MS);
   live.request = req;
-  const body = encodeDictationBody({ requestId: id, languageHint: languageFor(s), projectWords: s.target.projectWords ?? [] }, pcm);
+  // A piece after kept words is short at first, too short to detect a language from: it is in theirs until the early detect answers.
+  const languageHint = languageFor(s) ?? (live.committed ? live.language : null);
+  const body = encodeDictationBody({ requestId: id, languageHint, projectWords: s.target.projectWords ?? [] }, pcm);
   Promise.resolve(dictationApi().transcribeDictation(body, abort.signal)).then(
     (r) => {
       if (current !== s || live.request !== req || live.gen !== gen) return;
