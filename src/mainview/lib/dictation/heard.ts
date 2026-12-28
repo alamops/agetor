@@ -14,6 +14,8 @@ interface Token {
   key: string;
   /** In words: a character of a script written without spaces is about half of one, and what a better text writes as a mark, or not at all, is none. */
   weight: number;
+  /** The most words it may stand for where it is the newer text: "555" is said as three, "1,000" as no more than four. */
+  said: number;
 }
 
 /** A run counts as left out from this many words on: shorter ones are the model wording something differently, or dropping an "um". */
@@ -36,7 +38,9 @@ function tokensOf(text: string): Token[] {
   const out: Token[] = [];
   for (const m of text.matchAll(WORD)) {
     const key = m[0].toLowerCase().replace(/['’]/g, "");
-    if (key) out.push({ key, weight: NO_SPACE_CHAR.test(key) ? 0.5 : (key.length === 1 && /\p{L}/u.test(key)) || UNCOUNTED.has(key) ? 0 : 1 });
+    if (!key) continue;
+    const weight = NO_SPACE_CHAR.test(key) ? 0.5 : (key.length === 1 && /\p{L}/u.test(key)) || UNCOUNTED.has(key) ? 0 : 1;
+    out.push({ key, weight, said: Math.max(weight, key.match(/\p{Nd}/gu)?.length ?? 0) });
   }
   return out;
 }
@@ -98,9 +102,9 @@ function isRepeat(t: Token[], from: number, to: number): boolean {
   return false;
 }
 
-const weigh = (t: Token[], from: number, to: number): number => {
+const weigh = (t: Token[], from: number, to: number, by: "weight" | "said" = "weight"): number => {
   let sum = 0;
-  for (let i = from; i < to; i++) sum += t[i]!.weight;
+  for (let i = from; i < to; i++) sum += t[i]![by];
   return sum;
 };
 
@@ -123,7 +127,7 @@ export function lostWords(heard: string, next: string, opts: { fresh?: number; b
   for (const [ai, bj, n] of [...anchors, [a.length, b.length, 0] as const]) {
     const atEnd = n === 0;
     const missing = weigh(a, i, ai) - (atEnd ? opts.beyond ?? 0 : 0);
-    const written = weigh(b, j, bj);
+    const written = weigh(b, j, bj, "said");
     // Words at the end of `next` may be new ones, or the missing ones said differently: only a longer run is surely lost then,
     // and none when the two texts have nothing in common and the later one is as long (another language, say).
     const other = anchors.length === 0 && written >= missing;

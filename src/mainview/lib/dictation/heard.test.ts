@@ -45,6 +45,10 @@ describe("lostWords", () => {
     expect(lostWords("The dictate shun with live trans crypt shun", "So the dictation with the live transcription has a bug", { fresh: 6 })).toBe(0);
     expect(lostWords("The total is one thousand two hundred thirty four point five six dollars for this month.", "The total is $1,234.56 for this month.")).toBe(0);
     expect(lostWords("Call five five five one two three four five six seven for this order.", "Call 555-123-4567 for this order.")).toBe(0);
+    const spelled = "five five five one two three four five six seven";
+    expect(lostWords(`Call ${spelled} for this order.`, "Call 5551234567 for this order.")).toBe(0);
+    expect(lostWords(`My number is ${spelled}`, "My number is 555-123-4567.", { fresh: 5 })).toBe(0);
+    expect(lostWords("It costs 1,000,000,000 dollars in total.", "It costs one billion dollars in total.")).toBe(0);
   });
 
   test("what is said but not written as words is no loss: the marks of a path or an address, sounds between words", () => {
@@ -55,8 +59,9 @@ describe("lostWords", () => {
 
   test("each side can miss a run of its own: the numbers say which text has more", () => {
     const preview = `${A} ${C}`;
-    const final = `${B} And after that we should look at the menu. ${C}`;
-    expect(lostWords(final, preview)).toBeGreaterThan(lostWords(preview, final));
+    const final = `${C} After that we should also look at the menu, which never closes by itself, and at every button that has no label people can understand.`;
+    expect(lostWords(preview, final, { fresh: 4 })).toBeGreaterThan(0);
+    expect(lostWords(final, preview, { beyond: 6 })).toBeGreaterThan(lostWords(preview, final, { fresh: 4 }));
   });
 
   test("scripts written without spaces are compared by character", () => {

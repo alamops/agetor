@@ -348,7 +348,7 @@ interface Session {
   /** The live transcript, or null when this session shows none (a capture that cannot give slices, a retry). */
   live: Live | null;
   /** What the preview made of the first `to` samples of `pcm`: kept when the final text comes back without some of it. */
-  heard: { text: string; to: number };
+  heard: { text: string; to: number; language: string | null };
   /** Callers waiting for this session to end (`finishDictationForSubmit`). They get `outcome` unless the text is still being placed. */
   waiters: Array<(ok: boolean) => void>;
   /** What the waiters hear when the session ends: true when the Enter that waits may go on (nothing to place, or it was placed). */
@@ -368,6 +368,8 @@ interface Live {
   committed: string;
   current: string;
   covered: number;
+  /** The language of the newest answer with words, as the helper reports it (the one it was told, or the one it detected). */
+  language: string | null;
   /** The audio the field's preview covers (it can lag `covered` while a send is pending or a composition is open). */
   shownCovered: number;
   /** Words of this recording were kept in the field as the user's own (the region was lost after they were shown). */
@@ -489,7 +491,7 @@ function newSession(target: DictationTarget, via: "button" | "keys", phase: Sess
     hadSink: Boolean(target.taskId && taskSinks.has(target.taskId)),
     detached: false,
     live: null,
-    heard: { text: "", to: 0 },
+    heard: { text: "", to: 0, language: null },
     waiters: [],
     outcome: false,
   };
@@ -599,6 +601,11 @@ function spokenText(r: { text: string; noSpeech: boolean } | null | undefined): 
   return r && !r.noSpeech && typeof r.text === "string" && /[\p{L}\p{N}]/u.test(r.text) ? r.text : "";
 }
 
+/** Two texts in different languages cannot be compared word by word: the first was misheard, and the newer one stands. */
+function anotherLanguage(heard: string | null, next: { text: string; language: string | null }): boolean {
+  return next.text !== "" && heard !== null && next.language !== null && heard !== next.language;
+}
+
 /** How many words `samples` of audio hold (none when it is negative). */
 function wordsIn(samples: number, perSecond = WORDS_PER_SECOND): number {
   return Math.ceil((Math.max(0, samples) / DICTATION_LIMITS.sampleRate) * perSecond);
@@ -640,7 +647,11 @@ function liveTick(s: Session, now: number): void {
       deps.clearTimeout(req.timer);
       live.request = null;
       const text = spokenText(r);
-      if (lostWords(live.current, text, { fresh: wordsIn(end - live.covered), beyond: wordsIn(live.covered - end, FAST_WORDS_PER_SECOND) }) > 0) {
+      const language = r?.language ?? null;
+      if (
+        !anotherLanguage(live.language, { text, language }) &&
+        lostWords(live.current, text, { fresh: wordsIn(end - live.covered), beyond: wordsIn(live.covered - end, FAST_WORDS_PER_SECOND) }) > 0
+      ) {
         // The words shown stay, as the text of the audio they came from, and the next piece starts where that audio ends.
         live.committed = joinLiveText(live.committed, live.current, s.target.kind);
         live.current = "";
@@ -655,6 +666,7 @@ function liveTick(s: Session, now: number): void {
         live.current = text;
       }
       live.covered = end;
+      if (text) live.language = language;
       showLive(s);
     },
     (e: unknown) => {
@@ -877,6 +889,7 @@ async function begin(s: Session): Promise<void> {
       committed: "",
       current: "",
       covered: 0,
+      language: null,
       shownCovered: 0,
       adopted: false,
       gen: 0,
@@ -1147,7 +1160,7 @@ function runTranscribe(s: Session): void {
 }
 
 /** One request of the final transcript. Answers its words ("" for no speech), or null when the session ended meanwhile, by this request's failure too. */
-async function requestFinal(s: Session, pcm: Int16Array): Promise<string | null> {
+async function requestFinal(s: Session, pcm: Int16Array, languageHint = languageFor(s)): Promise<{ text: string; language: string | null } | null> {
   const requestId = deps.randomId();
   s.requestId = requestId;
   s.fetchAbort = new AbortController();
@@ -1158,12 +1171,12 @@ async function requestFinal(s: Session, pcm: Int16Array): Promise<string | null>
     abortTranscription(s);
   }, TRANSCRIBE_BASE_MS + (pcm.length / DICTATION_LIMITS.sampleRate) * 1000);
   const body = encodeDictationBody(
-    { requestId, languageHint: languageFor(s), projectWords: s.target.projectWords ?? [] },
+    { requestId, languageHint, projectWords: s.target.projectWords ?? [] },
     pcm,
   );
   try {
     const result = await dictationApi().transcribeDictation(body, s.fetchAbort.signal);
-    return current === s ? spokenText(result) : null;
+    return current === s ? { text: spokenText(result), language: result?.language ?? null } : null;
   } catch (e) {
     if (current === s) transcriptionFailed(s, e);
     return null;
@@ -1186,7 +1199,7 @@ async function transcribe(s: Session): Promise<void> {
       pcm = pcm.subarray(Math.min(live.base, pcm.length));
       s.pcm = pcm;
     }
-    s.heard = { text: joinLiveText(live.committed, live.current, s.target.kind), to: Math.min(live.covered - live.base, pcm.length) };
+    s.heard = { text: joinLiveText(live.committed, live.current, s.target.kind), to: Math.min(live.covered - live.base, pcm.length), language: live.language };
   }
   if (!pcm || pcm.length === 0) {
     // Everything heard is already in the field (adopted from the preview): nothing more to say.
@@ -1195,18 +1208,21 @@ async function transcribe(s: Session): Promise<void> {
     finish(s);
     return;
   }
-  let text = await requestFinal(s, pcm);
-  if (text === null) return;
+  const final = await requestFinal(s, pcm);
+  if (final === null) return;
+  let text = final.text;
   const after = pcm.length - s.heard.to;
   if (
+    !anotherLanguage(s.heard.language, final) &&
     lostWords(s.heard.text, text, { fresh: wordsIn(after) }) >
     lostWords(text, s.heard.text, { beyond: wordsIn(after, FAST_WORDS_PER_SECOND) })
   ) {
     // The final text wins, except when it lost words the preview had (and more than the preview lost itself): then the
-    // preview's words stay, and only the audio after them is transcribed.
-    const rest = after > 0 ? await requestFinal(s, pcm.subarray(s.heard.to)) : "";
-    if (rest === null) return;
-    text = joinLiveText(s.heard.text, rest, s.target.kind);
+    // preview's words stay, and only the audio after them is transcribed, in their language: a second or two is too little to
+    // detect it from.
+    const rest = after > 0 ? await requestFinal(s, pcm.subarray(s.heard.to), languageFor(s) ?? s.heard.language) : null;
+    if (after > 0 && rest === null) return;
+    text = joinLiveText(s.heard.text, rest?.text ?? "", s.target.kind);
   }
   if (!text) {
     // Enter may still send what the box holds. Words adopted from the preview are speech: no "No speech heard" for them.

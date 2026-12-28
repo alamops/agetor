@@ -3588,12 +3588,61 @@ describe("live transcript: the words appear in the field while the user speaks",
     releaseDictation();
     (await hearUntil(cap, 10))!.resolve(said(`${FIRST} ${LATER}`));
     await flush();
-    const more = "The menu should close by itself, and every button in it needs a label that people can understand.";
+    // It lost FIRST, a whole run the preview had; the preview lacks the longer end.
+    const more = "After that we should also look at the menu, which never closes by itself, and at every button that has no label people can understand.";
+    cap.pcm = new Int16Array(11 * 16000).fill(100);
     const before = c.transcribes.length;
-    (await stopAndTranscribe()).resolve(said(`${more} ${LATER}`));
+    (await stopAndTranscribe()).resolve(said(`${LATER} ${more}`));
     await flush();
     expect(c.transcribes.length).toBe(before + 1);
-    expect(el.value).toBe(`${more} ${LATER}`);
+    expect(el.value).toBe(`${LATER} ${more}`);
+  });
+
+  const spoken = (text: string, language: string): TranscribeResult => ({ text, language, noSpeech: false });
+  const KOREAN = "사이드바가 작동하는 방식을 모두에게 더 쉽게 바꾸고 싶어요.";
+  const MISHEARD = "I want to change the way the side bar works so that it is easier for everyone here";
+
+  test("a preview in another language than the final text was misheard: the final text wins", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(MISHEARD, "en"));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    const before = c.transcribes.length;
+    (await stopAndTranscribe()).resolve(spoken(KOREAN, "ko"));
+    await flush();
+    expect(c.transcribes.length).toBe(before + 1);
+    expect(el.value).toBe(KOREAN);
+  });
+
+  test("so was an earlier preview answer: the newer one replaces it", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = (await startRecording(el)) as LiveCapture;
+    releaseDictation();
+    (await hearUntil(cap, 6))!.resolve(spoken(MISHEARD, "en"));
+    await flush();
+    (await hearUntil(cap, 7))!.resolve(spoken(KOREAN, "ko"));
+    await flush();
+    expect(el.value).toBe(KOREAN);
+  });
+
+  test("the audio after the kept words is asked for in their language", async () => {
+    c.live.current = true;
+    const el = focused("");
+    const cap = await startRecording(el);
+    releaseDictation();
+    (await hearUntil(cap, 5))!.resolve(spoken(`${FIRST} Then open a pull`, "en"));
+    await flush();
+    cap.pcm = new Int16Array(7 * 16000).fill(100);
+    (await stopAndTranscribe()).resolve(spoken(LATER, "en"));
+    await flush();
+    expect(decodeDictationBody(calls("transcribeDictation").at(-1)!.args[0] as Uint8Array)!.meta.languageHint).toBe("en");
+    c.transcribes.at(-1)!.resolve(spoken("request when you are done with it.", "en"));
+    await flush();
+    expect(el.value).toBe(`${FIRST} ${LATER}`);
   });
 
   test("Escape during that second request drops everything, like during the first", async () => {
