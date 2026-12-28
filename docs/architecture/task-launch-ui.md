@@ -56,6 +56,7 @@ Every Antigravity harness offers all five modes and every discovered model; only
 | Need | Use |
 |---|---|
 | choose one of many, searchable or long | `ui/picker.tsx` (`Picker`) |
+| choose a harness, with its icon and status | `HarnessPicker` (also above a project's chat, as `lead-harness`) |
 | choose one of 2–4 always-visible values | `ui/segmented-control.tsx` (a radiogroup): Type, Code \| Plan, Speed |
 | on / off | `ui/switch.tsx` with a `FieldLabel` (Isolate, Max Mode) |
 | a labelled control | `ui/field.tsx`: `Field controlId` + `FieldLabel htmlFor`; help text is a `FieldDescription` (or an element with `fieldDescriptionId(controlId)`) and the control names it in `aria-describedby`; an error is a `Notice` or a `role="alert"` line the control also names |

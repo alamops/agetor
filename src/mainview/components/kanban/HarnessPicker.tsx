@@ -53,6 +53,10 @@ export function HarnessPicker({
   labelId,
   "aria-describedby": describedBy,
   statusTone,
+  testId = "launch-harness-picker",
+  className,
+  triggerClassName,
+  popoverMinWidth,
 }: {
   value: string;
   onChange: (harnessId: string) => void;
@@ -64,6 +68,10 @@ export function HarnessPicker({
   labelId?: string;
   "aria-describedby"?: string;
   statusTone: (harnessId: string) => StatusTone;
+  testId?: string;
+  className?: string;
+  triggerClassName?: string;
+  popoverMinWidth?: number;
 }) {
   const byId = useMemo(() => new Map(harnesses.map((h) => [h.id, h])), [harnesses]);
   const items = useMemo<PickerItem[]>(
@@ -101,7 +109,10 @@ export function HarnessPicker({
 
   return (
     <Picker
-      testId="launch-harness-picker"
+      testId={testId}
+      className={className}
+      triggerClassName={triggerClassName}
+      popoverMinWidth={popoverMinWidth}
       id={id}
       aria-describedby={describedBy}
       aria-label="Harness"
