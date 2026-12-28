@@ -140,21 +140,25 @@ async function versionOf(bin: string): Promise<string | null> {
     if (process.platform === "darwin") return /<key>CFBundleShortVersionString<\/key>\s*<string>(\d+\.[\d.]+)</.exec(await Bun.file(path.join(path.dirname(bin), "../Info.plist")).text())?.[1] ?? null;
     // Beside it is a folder for each version, or a file. After an update that waits for a restart there are two.
     if (process.platform === "win32") return (await readdir(path.dirname(bin))).flatMap((f) => /^\d+\.\d+\.\d+\.\d+/.exec(f) ?? []).sort((a, b) => parseInt(a) - parseInt(b)).at(-1) ?? null;
-    const proc = coreSpawn([bin, "--version"], { stdio: ["ignore", "pipe", "ignore"], timeout: 5000 });
-    return /\d+\.\d+\.\d+\.\d+/.exec(await new Response(proc.stdout as ReadableStream<Uint8Array>).text())?.[0] ?? null;
+    const proc = coreSpawn([bin, "--version"], { stdio: ["ignore", "pipe", "ignore"], timeout: 5000, killSignal: "SIGKILL" });
+    // It can be a script, and what that started can hold the output open after it.
+    const said = await Promise.race([new Response(proc.stdout as ReadableStream<Uint8Array>).text(), Bun.sleep(5000).then(() => "")]);
+    return /\d+\.\d+\.\d+\.\d+/.exec(said)?.[0] ?? null;
   } catch {
     return null;
   }
 }
 
-/** The name with a window, which holds no more of the version and the system than this. */
-export async function expectedName(bin: string): Promise<BrowserName | null> {
-  const version = await versionOf(bin);
-  if (!version) return null;
-  const major = majorOf(version);
+/** The name of that version with a window, which holds no more of it and of the system than this. */
+function nameOf(bin: string, major: string): BrowserName {
   const system = process.platform === "darwin" ? "Macintosh; Intel Mac OS X 10_15_7" : process.platform === "win32" ? "Windows NT 10.0; Win64; x64" : "X11; Linux x86_64";
   const edge = /edge/i.test(path.basename(bin)) ? ` Edg/${major}.0.0.0` : "";
   return { major, userAgent: `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36${edge}` };
+}
+
+export async function expectedName(bin: string): Promise<BrowserName | null> {
+  const version = await versionOf(bin);
+  return version ? nameOf(bin, majorOf(version)) : null;
 }
 
 /** What it says without a window, but for the word that says so. */
@@ -163,8 +167,8 @@ export const nameWithWindow = (userAgent: string): string => userAgent.replaceAl
 /**
  * One the user browses in. It gives every site, frame and worker the name it has with a window. Said to a page alone, a frame of
  * another site and a service worker would still hear "HeadlessChrome", and a site that hears two names takes the user for a program.
- * Chrome takes the name only as it starts. When its files don't tell the version, or told another one, it is started to ask for the
- * name, and then again.
+ * Chrome takes the name only as it starts. When its files don't tell the version, or told another one, it is started a second
+ * time with what the first start told.
  */
 export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<Chrome> {
   const { bin } = foundBrowser();
@@ -177,7 +181,8 @@ export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<C
       return chrome;
     }
     names.delete(bin);
-    name = name ? null : { major, userAgent: nameWithWindow(chrome.userAgent) };
+    // With a name given, it says that one, and only its version is its own.
+    name = name ? nameOf(bin, major) : { major, userAgent: nameWithWindow(chrome.userAgent) };
     chrome.close();
     await chrome.ended;
   }
