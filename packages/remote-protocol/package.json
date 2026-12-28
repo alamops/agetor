@@ -10,7 +10,8 @@
   "scripts": {
     "test": "bun test",
     "gen:vectors": "bun scripts/gen-vectors.ts",
-    "gen:schemas": "bun scripts/gen-schemas.ts"
+    "gen:schemas": "bun scripts/gen-schemas.ts",
+    "gen:swift": "bun scripts/gen-swift.ts"
   },
   "dependencies": {
     "@noble/ciphers": "2.4.0",

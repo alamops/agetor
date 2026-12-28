@@ -1,0 +1,7 @@
+.build
+DerivedData
+xcuserdata
+*.xcuserstate
+.swiftpm
+# The team that signs a local build (Config/Shared.xcconfig includes it).
+Config/Local.xcconfig

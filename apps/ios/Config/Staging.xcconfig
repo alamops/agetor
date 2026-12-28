@@ -1,0 +1,7 @@
+// For internal testing: a release build that reads the staging relay config.
+#include "Shared.xcconfig"
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = STAGING
+SWIFT_COMPILATION_MODE = wholemodule
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+VALIDATE_PRODUCT = YES
+APS_ENVIRONMENT = production

@@ -1,0 +1,7 @@
+// What the App Store gets. It holds no test seam and reads only the production relay config.
+#include "Shared.xcconfig"
+SWIFT_ACTIVE_COMPILATION_CONDITIONS =
+SWIFT_COMPILATION_MODE = wholemodule
+DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
+VALIDATE_PRODUCT = YES
+APS_ENVIRONMENT = production
