@@ -15,6 +15,7 @@ Nothing runs yet: no gateway is deployed and `BUILT_IN_PUSH_URL` is null. This r
 | `src/apns.ts`, `src/apns-key.ts` | the request to Apple, and the token that proves who sends it |
 | `src/config.ts`, `src/ranges.ts` | settings, limits, switches and address ranges |
 | `scripts/build.ts` | `bun run build` → `dist/push-gateway.js`, one module: what the tests run and a deploy uploads |
+| `scripts/smoke.ts` | the check for a gateway that is deployed |
 
 `packages/remote-protocol/src/push-gateway.ts` makes the signed requests, for the core and the tests. Like the relay it is not a Bun workspace, and its build needs only the install at the root.
 
@@ -30,7 +31,7 @@ A `410` or `BadDeviceToken` from Apple deletes the registration, unless the phon
 
 **Apple's token.** The gateway runs in many places at once, and Apple refuses new provider tokens that come faster than every 20 minutes. So the time in the token only changes every 40 minutes, and the signature is deterministic: every copy makes the same token without talking to the others.
 
-**HTTP/2.** Apple takes nothing else. A deployed Worker's `fetch` uses it for Apple, by the reports of others who do this ([workerd#4841](https://github.com/cloudflare/workerd/issues/4841)); Cloudflare's documentation doesn't promise it, and the local runtime can't do it. **The first deploy has to prove it with a real push.** If it fails, `src/apns.ts` is the only part that has to move elsewhere.
+**HTTP/2.** Apple takes nothing else. A deployed Worker's `fetch` uses it for Apple, by the reports of others who do this ([workerd#4841](https://github.com/cloudflare/workerd/issues/4841)); Cloudflare's documentation doesn't promise it, and the local runtime can't do it. **The first deploy has to prove it**: `scripts/smoke.ts` does, without a phone ([Tests](#tests)). If it fails, `src/apns.ts` is the only part that has to move elsewhere.
 
 ## What is kept
 
@@ -98,3 +99,5 @@ A later version must be able to read what this one stored, and this one what the
 - `test/gateway.test.ts`: the contract, refusals, replays, Apple's answers, limits, switches, the schedule, a changed token key, and the database's files searched for tokens and keys.
 - `test/core.test.ts`: a real headless core and two headless phones: a question reaches both and only they can read it, a revoked phone's registration is deleted, and a dead token stops the pushes until the phone registers again.
 - `src/*.test.ts`: settings, address ranges and Apple's token.
+
+One check runs against a gateway that is deployed, staging or production: `bun services/push-gateway/scripts/smoke.ts <address>`. It registers made-up phones (4 of the 10 an address may register in a minute), replaces and deletes them, and pushes to both of Apple's services. The gateway answers `410` there only when Apple refused the made-up token, so a pass proves the deployed Worker talks HTTP/2 with Apple. A `502` there means that Apple didn't answer, or refused something else, such as a key. It doesn't prove that the keys and the topic are right, or that a phone shows a push: that takes a real one. A paused gateway fails the check, and a run that fails can leave one made-up registration, which goes after 90 days. Right after a deploy, Cloudflare may still answer with the old version for a moment.
