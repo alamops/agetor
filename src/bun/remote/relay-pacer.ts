@@ -12,6 +12,8 @@
 export const PACER_FRAMES_PER_SECOND = 45;
 export const PACER_BYTES_PER_10S = 1_900_000;
 export const PACER_MAX_QUEUED_BYTES = 4 * 1024 * 1024;
+/** The relay takes 50 frames a second and the pace is 45: this many more at once still fit. */
+const PACER_LAST_FRAMES = 5;
 /**
  * The relay keeps up to 256 KB of frames the phone has not yet acknowledged and answers `full` (dropping the frame) past that. The core
  * cannot see the phone's acks, so it never puts more than this many bytes on the wire in any one second: a phone that acks within a second
@@ -61,13 +63,18 @@ export class RelayPacer {
     this.cap = deps.maxQueuedBytes ?? PACER_MAX_QUEUED_BYTES;
   }
 
-  /** Queue a frame. A non-priority frame that would push the queue past its cap is refused (false); a priority frame always fits. */
-  enqueue(frame: Uint8Array, opts: { priority?: boolean } = {}): boolean {
+  /**
+   * Queue a frame. A non-priority frame that would push the queue past its cap is refused (false); a priority frame always fits. `last` is
+   * for a frame whose connection closes right after: it leaves now, behind what waits, when that is so little that the relay's own slack
+   * over the pace covers it.
+   */
+  enqueue(frame: Uint8Array, opts: { priority?: boolean; last?: boolean } = {}): boolean {
     if (this.closed) return false;
     if (!opts.priority && this.queued + frame.length > this.cap) return false;
     (opts.priority ? this.high : this.low).push({ frame });
     this.queued += frame.length;
-    this.pump();
+    if (opts.last && this.queuedFrames() <= PACER_LAST_FRAMES) while (this.queuedFrames() > 0) this.put(this.now());
+    else this.pump();
     return true;
   }
 
@@ -138,15 +145,21 @@ export class RelayPacer {
         }, wait);
         return;
       }
-      q.shift();
-      this.queued -= item.frame.length;
-      this.sent.push({ t, bytes: item.frame.length });
-      this.lastSentAt = t;
-      try {
-        this.deps.sendRaw(item.frame);
-      } catch {
-        /* the socket is gone: the link reconnects and the session layer ends the session */
-      }
+      this.put(t);
+    }
+  }
+
+  /** Send the next frame. */
+  private put(t: number): void {
+    const item = (this.high.length ? this.high : this.low).shift();
+    if (!item) return;
+    this.queued -= item.frame.length;
+    this.sent.push({ t, bytes: item.frame.length });
+    this.lastSentAt = t;
+    try {
+      this.deps.sendRaw(item.frame);
+    } catch {
+      /* the socket is gone: the link reconnects and the session layer ends the session */
     }
   }
 }

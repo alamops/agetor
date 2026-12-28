@@ -385,6 +385,9 @@
         "number",
         "null"
       ]
+    },
+    "phone": {
+      "$ref": "#/definitions/PhoneTaskFacts"
     }
   },
   "required": [
@@ -2276,6 +2279,53 @@
         "behind-queue",
         "steer"
       ]
+    },
+    "PhoneTaskFacts": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/definitions/AgentKind"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": "string"
+        },
+        "runsWithoutAsking": {
+          "type": "boolean"
+        },
+        "runsCommandLines": {
+          "type": "boolean"
+        },
+        "planApproval": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "respond",
+            "operate",
+            null
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "harness",
+        "mode",
+        "model",
+        "runsWithoutAsking",
+        "runsCommandLines",
+        "planApproval"
+      ],
+      "additionalProperties": false
     }
   },
   "$id": "https://agetor.dev/schemas/remote/routes/Task.json",

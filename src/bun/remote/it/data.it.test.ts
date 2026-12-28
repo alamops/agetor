@@ -78,6 +78,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
     await until(() => phone.received("task-event").some((m) => (m.truncated as unknown) !== undefined), 6000, "a truncated event");
     const cut = phone.received("task-event").find((m) => m.truncated !== undefined)!;
     expect(cut.truncated).toMatchObject({ eventId: resultId });
+    // The same row on a page of older ones is cut the same way.
+    const page = await phone.request("GET", `/tasks/${taskId}/events/page`, null, { query: `beforeId=${resultId! + 1}` });
+    const row = (JSON.parse(page.text()) as { events: Array<{ id: number; data: string; truncated?: unknown }> }).events.at(-1)!;
+    expect(row).toMatchObject({ id: resultId!, truncated: { eventId: resultId! } });
+    expect(row.data.length).toBeLessThan(20_000);
     expect(JSON.stringify(cut.event).length).toBeLessThan(20_000);
     const whole = await phone.request("GET", `/tasks/${taskId}/events/${resultId}`);
     expect(whole.status).toBe(200);
@@ -114,11 +119,17 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the board", () => {
     expect(typeof cursor).toBe("string");
     await phone.subscribeGlobal("g1");
     await sleep(200);
-    await makeTask(core, "board push");
+    const taskId = await makeTask(core, "board push");
     await until(() => phone.received("global-event").some((m) => (m.event as { kind: string }).kind === "tasks-changed"), 8000, "tasks-changed");
     const delta = await phone.request("GET", "/tasks", null, { query: `delta=1&since=${encodeURIComponent(cursor)}` });
     const rows = delta.json<{ tasks: Array<{ title: string }> }>().tasks;
     expect(rows.map((t) => t.title)).toContain("board push");
+    // Each task says what it is in words and what it asks for; the app's own list has nothing of the kind.
+    const facts = { harness: "Claude Code", mode: "Auto", runsWithoutAsking: true, runsCommandLines: true };
+    const single = await phone.request("GET", `/tasks/${taskId}`);
+    expect(JSON.parse(single.text())).toMatchObject({ phone: facts });
+    expect((JSON.parse(delta.text()) as { tasks: unknown[] }).tasks).toContainEqual(expect.objectContaining({ phone: expect.objectContaining(facts) }));
+    expect(await (await core.api("GET", "/tasks?delta=1")).text()).not.toContain('"phone"');
   }, 90_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the inbox is one request and, with nothing pending, answers an empty list", async () => {

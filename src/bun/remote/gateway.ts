@@ -195,7 +195,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   const subsBySession = new Map<string, Subscriptions>();
 
   const linkAdapter = {
-    send: (n: string, m: Uint8Array | null, t: Uint8Array, p: Uint8Array, o?: { priority?: boolean }) => link?.send(n, m, t, p, o) ?? false,
+    send: (n: string, m: Uint8Array | null, t: Uint8Array, p: Uint8Array, o?: { priority?: boolean; last?: boolean }) => link?.send(n, m, t, p, o) ?? false,
     queuedBytes: (n: string) => link?.queuedBytes(n) ?? 0,
     open: (spec: Parameters<RelayLink["open"]>[0]) => {
       const l = ensureLink();

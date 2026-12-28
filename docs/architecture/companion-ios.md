@@ -2,7 +2,7 @@
 
 The native app in `apps/ios/` that shows what the agents on a Mac need and answers them. It speaks the protocol of `packages/remote-protocol/` to the remote gateway ([remote-gateway.md](remote-gateway.md)), through a relay that sees only ciphertext. The wire contract is `docs/specs/remote-relay-contract.md`; the keys and what may be trusted are in [security.md](security.md#the-companion-keys-trust-and-the-fourteen-invariants).
 
-It is under construction: so far it has the protocol, the types and an app that shows its first screen.
+It is under construction: so far it has the libraries below and an app that shows its first screen.
 
 ## The project
 
@@ -19,6 +19,9 @@ It is under construction: so far it has the protocol, the types and an app that 
 |---|---|
 | `AgetorCrypto` | Noise NK and NKpsk0, opening sealed pushes (HPKE), ES256 checks, canonical JSON (RFC 8785), key derivations, padding, envelopes and relay frames. CryptoKit only |
 | `AgetorModels` | the messages and the bodies of the routes the app reads |
+| `AgetorSession` | everything that talks to a Mac: the connection to the relay, sessions, calls and subscriptions, pairing, signed decisions, and which addresses the app may use |
+| `AgetorStore` | everything the phone keeps: keys and secrets, and the database. The notification extension uses it too, so it has no code that talks to the network |
+| `AgetorFeatures` | what the screens show and do, without the screens: observable models for the app, a Mac, a task, a decision and the pairing, and the parts of a transcript. It reaches a Mac through the `MacClient` protocol only, so tests and the demo stand in for one |
 
 - iOS and iPadOS 18 and later, Swift 6 language mode, Xcode 27.1 or later.
 - **Libraries build for macOS too**, so `swift test --package-path apps/ios/Packages` runs their tests without a simulator. Code that needs UIKit belongs in `App/`.
@@ -40,8 +43,39 @@ It is under construction: so far it has the protocol, the types and an app that 
 - **Any failure of `Transport`, `Reassembler` or a message's parser ends the session.** None of them can go on after an error.
 - **The vectors are the contract.** The tests read `packages/remote-protocol/vectors/` in place. A change of the protocol changes the vectors, and both sides must pass them.
 
+## The connection
+
+`MacLink` is the one object that the screens use to talk to a paired Mac. `start()` when the app comes on screen, `stop(finishing:)` when it leaves; in between it reaches the relay, opens a session when the Mac is there, and starts a new one when that ends.
+
+- **Nothing is sent while the Mac is away.** `call` fails at once with `macOffline`; there is no queue. A call that lost its connection halfway is sent again on the next session with the same `idem` key, so the Mac answers with the stored result and does nothing twice. Silence for 20 seconds ends the session; a long answer that is still arriving does not count as silence.
+- **Subscriptions outlive sessions.** `follow(task:)` resumes after the last event it handed on, or says with `.meta` that what follows starts from scratch.
+- **It stops trying** when only the user can help: `removed` (the Mac said that it removed this phone), `updateMac`, `updateApp`. A Mac that is there and doesn't answer is `unanswered`: it may have removed the phone while it was away, and it can't say so outside a session.
+- **Decisions.** `challenge` fetches the content to show with its hash; `Challenge` refuses content whose bytes don't have that hash. `decide` signs what was shown and gets a fresh challenge when the first is older than 90 seconds, refusing if the content is no longer the same.
+- **Addresses.** The relay and the push gateway come from the signed file on agetor.dev (`RemoteConfig`, `Addresses`; the format is `packages/remote-protocol/src/remote-config.ts`), checked against public keys built into the app, also when it is read back from the phone. An older file never replaces a newer one. `Pairing` refuses a code that names another relay before it connects. The file may name relays from before that Agetor still runs; when the Mac isn't at the current one, the app looks for it there.
+
+## Behind the screens
+
+- **One `MacModel` for each Mac on screen.** It owns what the inbox and the board show, reads it again when the Mac says that something changed, and keeps the last of it for a start without a connection. `TaskModel` follows one task; `DecisionModel` is one thing to approve.
+- **The Mac decides, the app shows.** What a phone may do arrives with the data: `phone` on a task (its mode in words, whether it runs without asking), `phoneAnswer` on a card's choices. The app has no copy of those rules.
+- **A decision shows `DecisionContent` and nothing else** as the thing to approve: it is built from the bytes that are signed. What an agent wrote is set apart from what Agetor knows, and characters that hide or reorder text are made visible (`ReadableText`).
+- **Every refusal has words** in `Problem`. After a refused decision the content is loaded again, because its challenge is used up.
+
+## What the phone keeps
+
+- **Keys** (`Keyring`). Each paired Mac has three of its own, made at the pairing and saved only when it is complete. The two signing keys are made in the Secure Enclave (`EnclaveKeys`); the keychain holds what the Enclave wrapped, which works on this phone only. The approve key needs the faces or fingers that were set up at the pairing and has no passcode fallback; when they change it stops signing, which `MacRecord.canApprove` tells from what iOS says about them. `SoftwareKeys` is for tests, the demo and debug builds.
+- **Keychain** (`Keychain`). Every item names its access group: without one a new item goes into the first group of the entitlements. Items are this-device-only and open while the phone is unlocked; the push key alone opens from the first unlock on, because a notification has to be read on a locked phone.
+- **The database** (`Store`) has complete file protection, is in no backup, and overwrites what it deletes. It holds the paired Macs, the last inbox and board, unsent text, and what was read of the 20 tasks that were opened last, 50 MB at most.
+- **Starting clean.** iOS keeps keychain items when an app is deleted. When the database isn't there, everything in the keychain goes before anything else happens. The same when the database is damaged: without it nobody knows which Mac a key is for.
+- **Forgetting a Mac** is `Store.forget` and `Keyring.forget`; both must be called.
+
 ## Checks
 
-`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, a Release build for a device (unsigned), and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
+`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, a Release build for a device (unsigned), and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
+
+**Against a real core.** `CoreTests` are off unless `src/bun/remote/it/companion-host.ts` starts them. It runs the headless core with fake agents and the local test relay, plays the Mac's pairing window, and gives the tests two paired phones:
+
+```bash
+bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter CoreTests
+```
 
 Without a Mac, the libraries also build with the Swift toolchain on Linux when `CryptoKit` is replaced by `Crypto` from Apple's `swift-crypto`, which has the same interface. That is a quick check while writing, not a supported platform.

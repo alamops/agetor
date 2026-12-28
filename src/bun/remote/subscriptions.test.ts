@@ -88,6 +88,22 @@ describe("task subscriptions", () => {
     expect(c.sent[0]!.body.truncated).toEqual({ eventId: 9, fullBytes: expect.any(Number) });
   });
 
+  test("an event that the session refuses arrives without its projection, and without half an emoji", () => {
+    const c = fakeChannel();
+    const s = fakeStream();
+    const ch: PhoneChannel = {
+      ...c.ch,
+      send: (type, body, opts) => {
+        const { parsed, event } = body as { parsed?: unknown; event: RunEvent };
+        if (parsed || !event.data.isWellFormed()) throw new Error("not canonical");
+        c.ch.send(type, body, opts);
+      },
+    };
+    createSubscriptions(ch, { openTaskEventStream: s.open }).subscribeTask("a", "t1", null, null);
+    s.opens[0]!.sink.event(ev(9, "user", "cut \ud83c"));
+    expect(c.sent.map((m) => (m.body.event as RunEvent).data)).toEqual(["cut \ufffd"]);
+  });
+
   test("unsubscribe and re-subscribing the same id release the old stream", () => {
     const c = fakeChannel();
     const s = fakeStream();

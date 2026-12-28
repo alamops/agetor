@@ -112,4 +112,30 @@ describe("pending inbox", () => {
     expect(got.map((g) => [g.taskId, g.stepId, g.seq])).toEqual([[live, "gate-1", 4]]);
     expect(got[0]!.arrivals[0]!.fromStepId).toBe("s0");
   });
+
+  test("a phone hears which choices of a card it may make, and nobody else does", async () => {
+    tasks.insert(row("t-phone"));
+    const reg = interactions.registerTmuxPrompt({
+      taskId: "t-phone", runId: "r", paneText: "Allow this command?", fingerprint: "fp-phone",
+      choices: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for ls" }, { key: "3", label: "No" }, { key: "4", label: "Yes, but only today" }],
+    });
+    void reg.answer.catch(() => undefined);
+    const req = reg.req;
+    const [plain] = await inbox.pendingCardsForTask("t-phone");
+    expect(plain).toEqual(req);
+    const [phone] = inbox.withPhoneAnswers([req]);
+    expect(phone!.choices.map((c) => c.phoneAnswer)).toEqual(["once", undefined, "reject", undefined]);
+    expect(req.choices.some((c) => "phoneAnswer" in c)).toBe(false);
+  });
+
+  test("a card that only reads like the trust card has no choice for a phone", async () => {
+    const { trustCardId } = await import("./claude-cards.ts");
+    const { CLAUDE_TRUST_CARD_TITLE } = await import("../shared/tmux-choice-class.ts");
+    const card = {
+      kind: "tmux_prompt" as const, id: trustCardId("r"), taskId: "t", runId: "r", fingerprint: "f", createdAt: 1,
+      paneText: `${CLAUDE_TRUST_CARD_TITLE}\n  /work/app`, choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }],
+    };
+    expect(inbox.withPhoneAnswers([card as never])[0]).toMatchObject({ choices: [{ phoneAnswer: expect.any(String) }, { phoneAnswer: expect.any(String) }] });
+    expect(inbox.withPhoneAnswers([{ ...card, id: "other" } as never])[0]).toEqual({ ...card, id: "other" } as never);
+  });
 });

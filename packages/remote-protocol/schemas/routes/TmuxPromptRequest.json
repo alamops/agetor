@@ -54,6 +54,9 @@
         },
         "label": {
           "type": "string"
+        },
+        "phoneAnswer": {
+          "$ref": "#/definitions/PhoneAnswer"
         }
       },
       "required": [
@@ -61,6 +64,16 @@
         "label"
       ],
       "additionalProperties": false
+    },
+    "PhoneAnswer": {
+      "type": "string",
+      "enum": [
+        "once",
+        "reject",
+        "plan-auto",
+        "plan-manual",
+        "plan-revise"
+      ]
     }
   },
   "$id": "https://agetor.dev/schemas/remote/routes/TmuxPromptRequest.json",

@@ -1,3 +1,4 @@
+import { LAUNCHES_FROZEN_REASON } from "./launch-freeze.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { lstat, rm } from "node:fs/promises";
@@ -2710,9 +2711,7 @@ export async function waitForLaunchesToSettle(timeoutMs: number): Promise<boolea
   }
 }
 
-/** Why a launch was refused once this process stopped taking new work. */
-export const LAUNCHES_FROZEN_REASON =
-  "Agetor is handing its work over to another process — try again in a moment";
+export { LAUNCHES_FROZEN_REASON };
 
 /** True once `freezeLaunches` ran: this process is about to exit. */
 let launchesFrozenFlag = false;

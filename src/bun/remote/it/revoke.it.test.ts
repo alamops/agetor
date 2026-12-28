@@ -40,6 +40,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () =>
     // the core leaves the revoked device's mailbox within a second ...
     await until(() => !coreOnDeviceMailbox(core, 0), 1000, "the core to leave the revoked device's mailbox");
     expect(Date.now() - t0).toBeLessThan(1500);
+    // ... after telling it, inside the session, that it was removed ...
+    await core.devices[0]!.phone.waitEnded();
+    expect(core.devices[0]!.phone.received("error")).toEqual([expect.objectContaining({ id: null, code: "revoked" })]);
     // ... the revoked device can no longer open a session ...
     await expect(connectDevice(core, 0)).rejects.toThrow();
     // ... and the other one still answers
@@ -54,6 +57,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () =>
     expect((await core.api("DELETE", "/remote-access/devices")).status).toBe(200);
     await until(() => !coreOnRelay(core.relay), 3000, "the link to drop with no trusted device left");
     expect((await devices(core)).every((d) => d.trust !== "trusted")).toBe(true);
+    for (const d of core.devices) expect(d.phone.received("error").map((e) => e.code)).toEqual(["revoked"]);
     await expect(connectDevice(core, 0)).rejects.toThrow();
   }, 90_000);
 

@@ -139,7 +139,7 @@ export class RelayLink {
    * Send ciphertext on a group's mailbox (today's by default). False when the link is not up or the pacer's queue is full: nothing is
    * held across a reconnect, the session layer's retry and the idempotency key cover that.
    */
-  send(name: string, mailbox: Uint8Array | null, tag: Uint8Array, payload: Uint8Array, opts: { priority?: boolean } = {}): boolean {
+  send(name: string, mailbox: Uint8Array | null, tag: Uint8Array, payload: Uint8Array, opts: { priority?: boolean; last?: boolean } = {}): boolean {
     const g = this.groups.get(name);
     if (!g || g.state !== "up" || !g.pacer) return false;
     const mb = mailbox ?? g.ids[0];

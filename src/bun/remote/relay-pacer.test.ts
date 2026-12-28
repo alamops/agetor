@@ -134,4 +134,18 @@ describe("relay pacer", () => {
     r.advance(100);
     expect(n).toBe(2);
   });
+
+  test("a last frame leaves at once behind the few that wait, and is paced like the others when many do", () => {
+    const few = rig();
+    for (let i = 1; i <= 3; i++) few.pacer.enqueue(frame(10, i));
+    few.pacer.enqueue(frame(10, 9), { last: true });
+    expect(few.sent.map((s) => s.first)).toEqual([1, 2, 3, 9]);
+    few.pacer.close();
+    const many = rig();
+    for (let i = 1; i <= 8; i++) many.pacer.enqueue(frame(10, i));
+    many.pacer.enqueue(frame(10, 9), { last: true });
+    expect(many.sent.map((s) => s.first)).toEqual([1]);
+    many.advance(1000);
+    expect(many.sent.map((s) => s.first)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
 });

@@ -275,11 +275,12 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
         swift: "BoardTask",
         fields: [
           "id", "title", "prompt", "column", "agent", "workdir", "taskType", "branch", "worktreePath", "prs", "agentProfile", "pipelineId", "pipelineRun",
-          "pipelineParentId", "pipelineStepId", "helperOfTaskId", "crewId", "crewLeadOf", "crewReason", "crewHeld", "mode", "model", "effort", "backlog", "plans", "runId",
+          "pipelineParentId", "pipelineStepId", "helperOfTaskId", "crewId", "crewLeadOf", "crewReason", "crewHeld", "crewQueuedAt", "mode", "model", "effort", "backlog", "plans", "runId",
           "hasOpenableRun", "pendingInteractionCount", "todoProgress", "sentFiles", "fxRecovery", "checkoutBranch", "repositories", "unread", "createdAt", "updatedAt",
-          "archivedAt", "runningSubagents", "queuedInputs", "stalledSince",
+          "archivedAt", "runningSubagents", "queuedInputs", "stalledSince", "phone",
         ],
       },
+      PhoneTaskFacts: { swift: "TaskFacts", fields: ["kind", "harness", "mode", "model", "runsWithoutAsking", "runsCommandLines", "planApproval"] },
       TaskPr: { swift: "TaskPullRequest", fields: ["url", "number"] },
       AgentProfileSnapshot: { swift: "AgentProfile", fields: ["name", "harnessKind", "harnessLabel", "model"] },
       PipelineRunState: { swift: "PipelineRun", fields: ["pipelineName", "snapshot", "status", "active", "blocked", "history", "humanSteps", "startedAt", "endedAt"] },
@@ -292,9 +293,9 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
       PipelineStepRecord: { swift: "PipelineStepRecord", fields: ["seq", "stepId", "taskId", "startedAt", "endedAt", "outcome", "handoff"] },
       PipelineHumanStep: { swift: "PipelineGateState", fields: ["stepId", "seq", "startedAt", "arrivals"] },
       PipelineJoinArrival: { swift: "HandoffArrival", fields: ["fromStepId", "seq", "handoff", "comment"] },
-      Handoff: { swift: "Handoff", fields: ["purpose", "summary", "reason", "artifacts", "openQuestions", "status"] },
+      Handoff: { swift: "Handoff", fields: ["purpose", "summary", "reason", "next", "artifacts", "openQuestions", "status"] },
       BacklogMessage: { swift: "SavedDraft", fields: ["id", "text", "createdAt"] },
-      TaskPlan: { swift: "TaskPlan", fields: ["id", "name", "content", "editedContent", "status", "createdAt"] },
+      TaskPlan: { swift: "TaskPlan", fields: ["id", "name", "content", "editedContent", "status", "runId", "createdAt"] },
       SentFileEntry: { swift: "SentFile", fields: ["path", "size", "mediaType", "isImage", "sentAt"] },
       TaskFxRecovery: { swift: "PausedRecovery", fields: ["cause", "message", "pausedAt"] },
       TaskRepository: { swift: "TaskRepository", fields: ["name", "path", "branch", "worktreePath", "prs"] },
@@ -325,7 +326,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
     file: "TmuxPromptRequest",
     types: {
       $root: { swift: "PromptCard", fields: ["id", "taskId", "runId", "pipelineParentId", "paneText", "choices", "createdAt"] },
-      TmuxPromptChoice: { swift: "PromptChoice", fields: ["key", "label"] },
+      TmuxPromptChoice: { swift: "PromptChoice", fields: ["key", "label", "phoneAnswer"] },
     },
   },
   {
@@ -339,7 +340,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
 ];
 
 /** Names for enums the schemas leave unnamed, by `<Swift type>.<field>`. */
-const ENUM_NAMES: Record<string, string> = { "TaskPlan.status": "PlanStatus", "PipelineStepRecord.outcome": "StepOutcome", "PipelineStep.type": "StepType" };
+const ENUM_NAMES: Record<string, string> = { "TaskPlan.status": "PlanStatus", "PipelineStepRecord.outcome": "StepOutcome", "PipelineStep.type": "StepType", "TaskFacts.planApproval": "PlanApproval" };
 
 /** Lists the app only shows. An item it cannot read is left out of these; anywhere else one bad item refuses the whole object. */
 const SHOWN_ONLY = new Set([
