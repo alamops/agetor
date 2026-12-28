@@ -14,30 +14,30 @@ const ev = (stream: RunEvent["stream"], data: string, over: Partial<RunEvent> = 
 describe("user messages", () => {
   test("a plain message has no tagged form, and its text is delivered clean", () => {
     const p = projectEvent(ev("user", "please continue"));
-    expect(p.parsed).toEqual({ kind: "user", text: "please continue", message: null, lines: [{ label: "you›", text: "please continue", tone: "user" }], same: "please continue" });
+    expect(p.parsed).toEqual({ kind: "user", lines: [{ label: "you›", text: "please continue", tone: "user" }], same: "please continue" });
     expect(p.raw.data).toBe("please continue");
   });
 
   test("a slash-command expansion is parsed into a command", () => {
     const text = "<command-message>implement</command-message>\n<command-name>/implement</command-name>\n<command-args>add a thing</command-args>";
     const p = projectEvent(ev("user", text));
-    expect(p.parsed).toMatchObject({ kind: "user", message: { kind: "command", command: { name: "/implement" } } });
+    expect(p.parsed).toMatchObject({ kind: "user", lines: [{ label: "you›", text: "/implement add a thing" }] });
   });
 
   test("local command output is parsed", () => {
     const p = projectEvent(ev("user", "<local-command-stdout>ok done</local-command-stdout>"));
-    expect(p.parsed).toMatchObject({ message: { kind: "command-output", output: "ok done" } });
+    expect(p.parsed).toMatchObject({ lines: [{ label: "cmd›", text: "ok done", tone: "machine" }] });
   });
 
   test("a tagged message with control tags carries its segments", () => {
     const p = projectEvent(ev("user", "<system-reminder>be careful</system-reminder>\nhello"));
-    expect((p.parsed as { message: { kind: string } }).message.kind).toBe("tagged");
+    expect((p.parsed as { lines: Array<{ text: string; tone: string }> }).lines.map((l) => l.tone)).toEqual(["tag", "user"]);
   });
 
   test("a bracketed paste wrapper is unwrapped in the text, the raw stays raw", () => {
     const wrapped = '<pasted_content id="ab12">\nmy follow-up\n</pasted_content id="ab12">';
     const p = projectEvent(ev("user", wrapped));
-    expect((p.parsed as { text: string }).text).toBe("my follow-up");
+    expect(p.parsed).toMatchObject({ lines: [{ text: "my follow-up" }] });
     expect(p.raw.data).toBe(wrapped);
   });
 });
@@ -70,12 +70,16 @@ describe("what the panel shows once, in words, or not at all", () => {
 });
 
 describe("assistant text", () => {
-  test("a handoff block is located, with its inner text", () => {
-    const text = 'Done.\n<handoff>{"summary":"x","next":"review"}</handoff>';
+  test("a handoff is a part of its own between the words around it", () => {
+    const text = 'Done.\n<handoff>{"summary":"x"}</handoff>\nBye.';
     const p = projectEvent(ev("assistant", JSON.stringify({ text })));
-    const blocks = (p.parsed as { blocks: Array<{ inner: string }> }).blocks;
-    expect(p.parsed).toMatchObject({ kind: "handoff" });
-    expect(blocks[0]!.inner).toBe('{"summary":"x","next":"review"}');
+    expect(p.parsed).toMatchObject({ kind: "handoff", parts: [{ text: "Done." }, { handoff: { summary: "x", artifacts: [] } }, { text: "Bye." }] });
+  });
+
+  test("a form that is more than a phone takes is left out", () => {
+    const p = projectEvent(ev("user", "é\n".repeat(400_000)));
+    expect(p.parsed).toBeNull();
+    expect(p.raw.data).toHaveLength(800_000);
   });
 
   test("plain text and text with no handoff have no parsed form", () => {

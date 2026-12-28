@@ -15,4 +15,18 @@ public struct Challenge: Sendable, Equatable {
     let value: Bytes
     let session: Bytes
     let asked: ContinuousClock.Instant
+
+    init(target: DecisionTarget, content: Bytes, macHash: String, value: Bytes, session: Bytes, asked: ContinuousClock.Instant) {
+        self.target = target
+        self.content = content
+        self.macHash = macHash
+        self.value = value
+        self.session = session
+        self.asked = asked
+    }
+
+    /// Without a Mac behind it, for the demo and tests. No session takes it.
+    public init(target: DecisionTarget, content: Bytes) {
+        self.init(target: target, content: content, macHash: Derive.contentHash(content), value: [], session: [], asked: .now)
+    }
 }

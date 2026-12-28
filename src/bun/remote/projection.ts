@@ -28,11 +28,12 @@ import { gitNoticeText, parseGitNotice } from "../../shared/crew-git.ts";
 import { newsHeadlines, parseCrewTaskNotice, projectNewsBody } from "../../shared/crew-lead.ts";
 import { findHandoffBlocks, mayContainHandoffOpenTag } from "../../shared/handoff-locator.ts";
 import { formatHarnessSwapNotice, isHarnessStackContinuation, parseHarnessSwapNotice } from "../../shared/harness-stack.ts";
+import { parseHandoffInner } from "../../shared/pipeline.ts";
 import { SENT_FILES_TOOL_NAME, parseSentFilesToolResult, parseSentFilesToolUse, sanitizeToolResultAttachments } from "../../shared/sent-files.ts";
 import { deriveTodoProgress } from "../../shared/todo-progress.ts";
 import { trimToolResultData, utf8Length } from "../../shared/tool-result-trim.ts";
-import { HARNESS_SWAP_STATUS_PREFIX, PHONE_TOOL_RESULT_BYTES, isInternalStatusSentinel, type RunEvent } from "../../shared/types.ts";
-import { canonicalizeUserText, normalizeDeliveredUserText, parseUserMessage, unwrapPastedContent, userMessageLines } from "../../shared/user-message.ts";
+import { HARNESS_SWAP_STATUS_PREFIX, PHONE_TOOL_RESULT_BYTES, isInternalStatusSentinel, type Handoff, type RunEvent } from "../../shared/types.ts";
+import { canonicalizeUserText, normalizeDeliveredUserText, userMessageLines } from "../../shared/user-message.ts";
 
 export interface Truncated {
   eventId: number;
@@ -60,14 +61,13 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 function projectUser(ev: RunEvent): Record<string, unknown> | null {
-  const text = normalizeDeliveredUserText(unwrapPastedContent(ev.data));
+  const text = normalizeDeliveredUserText(ev.data);
   // A message Agetor sent itself to go on with another account; the panel hides it too.
-  if (isHarnessStackContinuation(normalizeDeliveredUserText(ev.data))) return { kind: "hidden" };
-  const news = projectNewsBody(normalizeDeliveredUserText(ev.data));
+  if (isHarnessStackContinuation(text)) return { kind: "hidden" };
+  const news = projectNewsBody(text);
   if (news !== null) return { kind: "news", headlines: newsHeadlines(news) };
-  const message = parseUserMessage(ev.data);
   const same = canonicalizeAttachmentText(canonicalizeUserText(ev.data.replace(/\r\n?/g, "\n"))).trim().slice(0, 200);
-  return { kind: "user", text, message, lines: userMessageLines(ev.data), same };
+  return { kind: "user", lines: userMessageLines(ev.data), same };
 }
 
 function projectStatus(ev: RunEvent): Record<string, unknown> | null {
@@ -92,7 +92,22 @@ function projectAssistant(ev: RunEvent): Record<string, unknown> | null {
   if (!mayContainHandoffOpenTag(text)) return null;
   const blocks = findHandoffBlocks(text);
   if (blocks.length === 0) return null;
-  return { kind: "handoff", blocks: blocks.map((b) => ({ ...b, inner: text.slice(b.openEnd, b.closeStart) })) };
+  const parts: Array<{ text: string } | { handoff: Handoff }> = [];
+  const say = (from: number, to: number) => {
+    const words = text.slice(from, to).trim();
+    if (words) parts.push({ text: words });
+  };
+  let from = 0;
+  for (const block of blocks) {
+    const read = parseHandoffInner(text.slice(block.openEnd, block.closeStart));
+    // One that can't be read stays as the agent wrote it.
+    if (!read.ok) continue;
+    say(from, block.start);
+    parts.push({ handoff: read.handoff });
+    from = block.end;
+  }
+  say(from, text.length);
+  return parts.some((part) => "handoff" in part) ? { kind: "handoff", parts } : null;
 }
 
 function projectToolUse(ev: RunEvent): Record<string, unknown> | null {
@@ -122,6 +137,8 @@ function projectToolResult(ev: RunEvent): Record<string, unknown> | null {
 function projectCompaction(ev: RunEvent): Record<string, unknown> | null {
   return { kind: "compaction-summary", line: compactionSummaryLine(ev.data), bytes: compactionSummaryBytes(ev.data) };
 }
+
+const PHONE_PARSED_CHARS = 1_000_000;
 
 /** Project one stored event for a phone. Never throws: a parser that cannot handle a row leaves `parsed: null`. */
 export function projectEvent(ev: RunEvent, now: number = Date.now()): ProjectedEvent {
@@ -159,6 +176,8 @@ export function projectEvent(ev: RunEvent, now: number = Date.now()): ProjectedE
       default:
         parsed = null;
     }
+    // More than a phone takes (`task-event` in packages/remote-protocol/src/messages.ts). It has the row itself.
+    if (parsed && JSON.stringify(parsed).length > PHONE_PARSED_CHARS) parsed = null;
   } catch {
     parsed = null;
   }

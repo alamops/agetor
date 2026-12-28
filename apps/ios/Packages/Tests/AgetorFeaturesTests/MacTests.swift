@@ -1,0 +1,320 @@
+import AgetorCrypto
+import AgetorModels
+import AgetorSession
+import AgetorStore
+import Foundation
+import Testing
+
+@testable import AgetorFeatures
+
+@MainActor @Suite struct MacTests {
+    @Test func readsTheListsAndKeepsThemForTheNextTime() async throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let desk = try await Desk(folder: folder)
+        desk.stub.answer("GET /tasks", board(row()))
+        await desk.mac.open()
+        desk.stub.arrive()
+        try await eventually("the lists") { desk.mac.isCurrent }
+        #expect(desk.mac.inbox.running.map(\.id) == ["t1"])
+        #expect(desk.mac.record.name == "Studio")
+
+        desk.stub.answer("GET /tasks", ["cursor": "c2", "snapshot": false, "tasks": [row("t2")], "removedIds": ["t1"], "decorations": [:]])
+        desk.stub.say(.change(["kind": "tasks-changed", "cursor": "c2"]))
+        try await eventually("the change") { desk.mac.tasks.keys.sorted() == ["t2"] }
+        #expect(desk.stub.calls(of: "GET /tasks").last?.query == "delta=1&archived=exclude&since=c1")
+        await desk.mac.close()
+
+        // The next start shows it before the Mac answers, and asks only for what changed since.
+        let next = MacModel(record: desk.mac.record, client: StubMac(), store: desk.store) { _ in MemoryKey() }
+        await next.open()
+        #expect(next.tasks.keys.sorted() == ["t2"])
+        #expect(!next.isCurrent)
+        await next.refresh()
+        #expect((next.client as? StubMac)?.calls(of: "GET /tasks").first?.query?.hasSuffix("since=c2") == true)
+    }
+
+    @Test func saysWhenTheHistoryOfTheMacIsAnother() async throws {
+        let desk = try await Desk()
+        await desk.mac.open()
+        desk.stub.arrive(head: AuditHead(seq: 5, hash: [5]))
+        try await eventually("the first head") { desk.mac.record.auditHead?.seq == 5 }
+        desk.stub.arrive(head: AuditHead(seq: 9, hash: [9]))
+        try await eventually("a later head") { desk.mac.record.auditHead?.seq == 9 }
+        #expect(!desk.mac.historyChanged)
+        desk.stub.arrive(head: AuditHead(seq: 4, hash: [4]))
+        try await eventually("a warning") { desk.mac.historyChanged }
+    }
+
+    @Test func theBadgeSaysWhereThingsStand() async throws {
+        let desk = try await Desk()
+        await desk.mac.open()
+        #expect(desk.mac.badge == "Not connected")
+        for (status, badge) in [
+            (LinkStatus.connecting, "Reconnecting"), (.connected, "Relayed"), (.updateMac, "Update Agetor on your Mac"), (.updateApp, "Update the app"),
+        ] {
+            desk.stub.say(.status(status))
+            try await eventually(badge) { desk.mac.badge == badge }
+        }
+        desk.stub.say(.status(.connected))
+        desk.stub.say(.latency(.milliseconds(180)))
+        try await eventually("the time") { desk.mac.badge == "Relayed · 180 ms" }
+        desk.stub.say(.status(.macOffline(since: .now)))
+        try await eventually("offline") { desk.mac.badge.hasPrefix("Mac offline since ") }
+    }
+
+    @Test func contentForATaskThatRunsWithoutAskingUnlocksOnce() async throws {
+        let desk = try await Desk()
+        desk.stub.answer("GET /tasks", board(row()))
+        await desk.mac.open()
+        desk.stub.arrive()
+        try await eventually("the lists") { desk.mac.isCurrent }
+        let card = try QuestionCard(json: [
+            "id": "q", "taskId": "t1", "runId": "r1", "createdAt": 1, "questions": [["question": "Which?", "options": [["label": "Red"], ["label": "Green"]]]],
+        ])
+        var form = QuestionForm(card)
+        #expect(!form.isComplete)
+        form.pick(0, of: 0)
+        form.pick(1, of: 0)
+        form.answers[0].words = " dark "
+        #expect(form.isComplete)
+        #expect(!form.canSkip)
+        try await desk.mac.answer(form)
+        #expect(desk.stub.calls(of: "POST /ask-questions/q/answer").first?.body == ["answers": [["selected": ["Green"], "custom": "dark"]]])
+        #expect(desk.stub.state.withLock { $0.unlocks } == 1)
+        try await eventually("the window") { desk.mac.isUnlocked }
+        try await desk.mac.answer(form)
+        #expect(desk.stub.state.withLock { $0.unlocks } == 1)
+
+        // The Mac knows better, and the call is the same one again.
+        desk.stub.refuse("POST /ask-questions/q/answer", "unlock")
+        try await desk.mac.answer(form)
+        #expect(desk.stub.state.withLock { $0.unlocks } == 2)
+        #expect(Set(desk.stub.calls(of: "POST /ask-questions/q/answer").suffix(2).map(\.idem)).count == 1)
+
+        // Somebody was faster.
+        desk.stub.answer("POST /ask-questions/q/answer", ["ok": false])
+        await #expect(throws: Problem.changed) { try await desk.mac.answer(form) }
+    }
+
+    @Test func aFormSendsTheIdsOfItsOptions() throws {
+        let card = try QuestionCard(json: [
+            "id": "q", "taskId": "t1", "runId": "r1", "createdAt": 1, "source": "opencode",
+            "questions": [
+                ["question": "Which?", "multiSelect": true, "options": [["id": "a", "label": "Red"], ["id": "b", "label": "Green"]]],
+                ["question": "Why?", "allowCustom": true, "options": []],
+            ],
+        ])
+        var form = QuestionForm(card)
+        form.pick(1, of: 0)
+        form.pick(0, of: 0)
+        #expect(!form.takesWords(0))
+        #expect(!form.isComplete)
+        form.answers[1].words = "Because"
+        #expect(form.isComplete)
+        #expect(form.canSkip)
+        #expect(form.body == ["answers": [["selected": [], "selectedOptionIds": ["a", "b"]], ["selected": [], "custom": "Because"]]])
+    }
+}
+
+@MainActor @Suite struct DecisionTests {
+    private func desk(_ content: JSONValue, level: RemoteLevel = .operate) async throws -> Desk {
+        let desk = try await Desk()
+        desk.stub.answer("GET /tasks", board(row()))
+        desk.stub.state.withLock { $0.content = content }
+        await desk.mac.open()
+        desk.stub.arrive(level: level)
+        try await eventually("the lists") { desk.mac.isCurrent }
+        return desk
+    }
+
+    private let plan: JSONValue = ["kind": "claude-plan", "taskId": "t1", "promptId": "c", "row": "manual", "mode": "plan", "plan": "# Do it"]
+    private let choice = try! PromptChoice(json: ["key": "2", "label": "Yes, manually approve edits", "phoneAnswer": "plan-manual"])
+
+    @Test func aPlanIsApprovedAfterItsEndAndOverWhatWasShown() async throws {
+        let desk = try await desk(plan, level: .respond)
+        let sheet = DecisionModel(.approval(Approval(.claudePlan(card: "c", choice: choice, auto: false), of: "t1")), on: desk.mac)
+        await sheet.load()
+        #expect(sheet.content?.body == .plan(name: nil, text: "# Do it"))
+        #expect(!sheet.mayApprove)
+        sheet.hasSeenEnd = true
+        #expect(sheet.mayApprove)
+        await sheet.approve()
+        #expect(sheet.phase == .done)
+        #expect(desk.stub.changes == ["POST /tmux-prompts/c/answer"])
+        #expect(try desk.stub.state.withLock { $0.signed.map(\.shown) } == [plan.canonicalBytes()])
+        #expect(desk.stub.state.withLock { $0.unlocks } == 0)
+
+        // The row that lets the task go on without asking takes more.
+        let auto = DecisionModel(.approval(Approval(.claudePlan(card: "c", choice: choice, auto: true), of: "t1")), on: desk.mac)
+        await auto.load()
+        auto.hasSeenEnd = true
+        #expect(auto.obstacle != nil)
+        #expect(!auto.mayApprove)
+    }
+
+    @Test func aChangeOnTheMacShowsTheNewContent() async throws {
+        let desk = try await desk(plan)
+        let sheet = DecisionModel(.approval(Approval(.claudePlan(card: "c", choice: choice, auto: false), of: "t1")), on: desk.mac)
+        await sheet.load()
+        sheet.hasSeenEnd = true
+        desk.stub.refuse("POST /tmux-prompts/c/answer", "content-changed")
+        var changed = plan.objectValue!
+        changed["plan"] = "# Do something else"
+        desk.stub.state.withLock { $0.content = .object(changed) }
+        await sheet.approve()
+        #expect(sheet.problem == .changed)
+        #expect(sheet.phase == .ready)
+        #expect(sheet.content?.body == .plan(name: nil, text: "# Do something else"))
+        // Seen was the other one.
+        #expect(!sheet.mayApprove)
+    }
+
+    @Test func aReviewSignsItsComment() async throws {
+        let handoff: JSONValue = ["schemaVersion": 1, "purpose": "Build", "summary": "Done", "reason": "", "next": nil, "artifacts": [], "openQuestions": []]
+        let desk = try await desk([
+            "kind": "gate", "taskId": "t1", "stepId": "s", "seq": 2, "mode": nil, "nextStepIds": ["ship"],
+            "handoffs": [["fromStepId": "build", "seq": 1, "handoff": handoff, "comment": nil]],
+        ])
+        let gate = PipelineGate(taskId: "t1", taskTitle: "Ship", stepId: "s", seq: 2, startedAt: 1, arrivals: [])
+        let sheet = DecisionModel(.gate(gate), on: desk.mac)
+        await sheet.load()
+        guard case .gate(let work, let next) = sheet.content?.body else {
+            Issue.record("no gate")
+            return
+        }
+        #expect(work.map(\.handoff?.summary) == ["Done"])
+        #expect(next == ["ship"])
+        await sheet.review(accept: false, comment: " Add tests ")
+        #expect(sheet.phase == .done)
+        #expect(desk.stub.state.withLock { $0.signed.map(\.comment) } == ["Add tests"])
+        #expect(
+            desk.stub.calls(of: "POST /tasks/t1/pipeline/review").first?.body == ["stepId": "s", "seq": 2, "decision": "return", "comment": "Add tests"])
+    }
+
+    @Test func whatIsApprovedReadsAsWhatItIs() throws {
+        let content = try DecisionContent(
+            JSONValue(content: #"{"kind":"fx-permission","mode":"ask","toolCall":{"title":"rm ‮txt.exe","rawInput":{"command":"a\nb","n":2}},"options":[{"optionId":"x","name":"Yes"}]}"#)
+                .canonicalBytes())
+        #expect(
+            content.body
+                == .permission(title: "rm \\u{202E}txt.exe", details: "rawInput:\n  command:\n    a\n    b\n  n: 2", options: ["Yes"]))
+        #expect("👩‍💻 ok\tmore\n".visible == "👩‍💻 ok\tmore\n")
+        #expect("a\u{200B}b\r".visible == "a\\u{200B}b\\u{D}")
+    }
+}
+
+@MainActor @Suite struct TaskTests {
+    private func open(_ more: JSONObject = [:], level: RemoteLevel = .operate) async throws -> (Desk, TaskModel) {
+        let desk = try await Desk()
+        desk.stub.answer("GET /tasks", board(row("t1", more)))
+        desk.stub.answer("GET /tasks/t1", row("t1", more))
+        desk.stub.answer("GET /tasks/t1/runs", [["id": "r1", "status": "running", "startedAt": 1]])
+        await desk.mac.open()
+        desk.stub.arrive(level: level)
+        try await eventually("the lists") { desk.mac.isCurrent }
+        let task = TaskModel(id: "t1", on: desk.mac)
+        await task.open()
+        try await eventually("the runs") { !task.runs.isEmpty }
+        return (desk, task)
+    }
+
+    @Test func followsTheHistoryAndReadsWhatCameBefore() async throws {
+        let (desk, task) = try await open()
+        desk.stub.send(.meta(ReplayMeta(earliestId: 5, hasMore: true)))
+        desk.stub.send(5, "assistant", "five")
+        desk.stub.send(6, "assistant", "six")
+        try await eventually("the events") { task.transcript.rows.count == 2 }
+        #expect(task.hasOlder)
+        desk.stub.answer(
+            "GET /tasks/t1/events/page",
+            ["events": [["id": 4, "runId": "r1", "taskId": "t1", "stream": "assistant", "data": "four", "ts": 4]], "earliestId": 4, "hasMore": false])
+        await task.readOlder()
+        #expect(task.transcript.rows.map(\.content) == [.agent("four"), .agent("five"), .agent("six")])
+        #expect(!task.hasOlder)
+        task.close()
+
+        // The next time it goes on from there, without the Mac at first.
+        try await Task.sleep(for: .milliseconds(100))
+        let again = TaskModel(id: "t1", on: desk.mac)
+        await again.open()
+        #expect(again.transcript.rows.count == 3)
+        #expect(desk.stub.state.withLock { $0.followed.last?.after } == 6)
+        desk.stub.send(.meta(ReplayMeta(earliestId: nil, hasMore: false, resumedAfter: 6)))
+        desk.stub.send(7, "assistant", "seven")
+        try await eventually("the next event") { again.transcript.rows.count == 4 }
+
+        // Too much happened: what comes is the newest part, and not a continuation.
+        desk.stub.send(.meta(ReplayMeta(earliestId: 90, hasMore: true, snapshotRequired: true)))
+        desk.stub.send(90, "assistant", "ninety")
+        try await eventually("the new part") { again.transcript.rows.map(\.content) == [.agent("ninety")] }
+        #expect(again.hasOlder)
+    }
+
+    @Test func aFollowUpStaysUntilTheMacHasIt() async throws {
+        let (desk, task) = try await open()
+        task.text = "go on"
+        desk.stub.answer("POST /runs/r1/input", ["delivered": false, "reason": "the run ended"])
+        await task.send()
+        #expect(task.text == "go on")
+        #expect(task.problem?.text == "Your Mac refused that: the run ended")
+        desk.stub.answer("POST /runs/r1/input", ["delivered": true])
+        await task.send()
+        #expect(task.text == "")
+        #expect(task.problem == nil)
+        #expect(desk.stub.calls(of: "POST /runs/r1/input").last?.body == ["line": "go on", "typed": true])
+    }
+
+    @Test func whatWasTypedIsKept() async throws {
+        let (desk, task) = try await open()
+        for text in ["h", "ha", "hal", "half"] { task.text = text }
+        var kept: String?
+        while kept != "half" { kept = try await desk.store.draft(for: "t1", of: desk.mac.id) }
+        let again = TaskModel(id: "t1", on: desk.mac)
+        await again.open()
+        #expect(again.text == "half")
+    }
+
+    @Test func aCommandLineTakesAPhoneThatOperates() async throws {
+        let (desk, task) = try await open(level: .respond)
+        task.text = "go on"
+        #expect(task.canSend)
+        task.text = " !rm -rf build"
+        #expect(!task.canSend)
+        #expect(task.obstacle?.contains("command") == true)
+        await task.send()
+        #expect(desk.stub.changes.isEmpty)
+        desk.stub.say(.status(.macOffline(since: .now)))
+        task.text = "go on"
+        try await eventually("nothing to do") { !task.canSend && !task.canStop }
+    }
+
+    @Test func stopsWithoutAsking() async throws {
+        let (desk, task) = try await open(level: .respond)
+        #expect(task.canStop)
+        await task.stop()
+        #expect(desk.stub.changes == ["POST /runs/r1/cancel"])
+        #expect(desk.stub.state.withLock { $0.unlocks } == 0)
+    }
+
+    @Test func aPipelineShowsItsSteps() throws {
+        let task = try BoardTask(json: row("p", [
+            "pipelineId": "x",
+            "pipelineRun": [
+                "pipelineName": "Ship", "status": "blocked", "active": [], "startedAt": 1,
+                "snapshot": [
+                    "graph": [
+                        "startStepId": "a", "edges": [],
+                        "steps": [["id": "a", "name": "Build", "agentProfileId": "p1"], ["id": "b", "name": "Check", "type": "human"], ["id": "c", "name": "Ship", "agentProfileId": "p1"]],
+                    ], "profiles": ["p1": ["name": "Builder", "harnessKind": "codex", "harnessLabel": "Codex", "model": "gpt-6"]],
+                ],
+                "history": [["seq": 1, "stepId": "a", "taskId": "s1", "startedAt": 1, "endedAt": 2, "outcome": "succeeded"], ["seq": 2, "stepId": "c", "taskId": "s2", "startedAt": 3]],
+                "blocked": [["stepId": "c", "taskId": "s2", "kind": "handoff-missing", "message": "No handoff"]],
+                "humanSteps": [["stepId": "b", "seq": 2, "startedAt": 3, "arrivals": []]],
+            ],
+        ]))
+        let overview = try #require(PipelineOverview(task))
+        #expect(overview.steps.map(\.state) == [.done, .review, .blocked("No handoff")])
+        #expect(overview.steps.map(\.harness) == ["Codex, gpt-6", nil, "Codex, gpt-6"])
+        #expect(overview.steps.map(\.taskId) == ["s1", nil, "s2"])
+    }
+}

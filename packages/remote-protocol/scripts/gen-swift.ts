@@ -275,7 +275,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
         swift: "BoardTask",
         fields: [
           "id", "title", "prompt", "column", "agent", "workdir", "taskType", "branch", "worktreePath", "prs", "agentProfile", "pipelineId", "pipelineRun",
-          "pipelineParentId", "pipelineStepId", "helperOfTaskId", "crewId", "crewLeadOf", "crewReason", "crewHeld", "mode", "model", "effort", "backlog", "plans", "runId",
+          "pipelineParentId", "pipelineStepId", "helperOfTaskId", "crewId", "crewLeadOf", "crewReason", "crewHeld", "crewQueuedAt", "mode", "model", "effort", "backlog", "plans", "runId",
           "hasOpenableRun", "pendingInteractionCount", "todoProgress", "sentFiles", "fxRecovery", "checkoutBranch", "repositories", "unread", "createdAt", "updatedAt",
           "archivedAt", "runningSubagents", "queuedInputs", "stalledSince", "phone",
         ],
@@ -293,7 +293,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
       PipelineStepRecord: { swift: "PipelineStepRecord", fields: ["seq", "stepId", "taskId", "startedAt", "endedAt", "outcome", "handoff"] },
       PipelineHumanStep: { swift: "PipelineGateState", fields: ["stepId", "seq", "startedAt", "arrivals"] },
       PipelineJoinArrival: { swift: "HandoffArrival", fields: ["fromStepId", "seq", "handoff", "comment"] },
-      Handoff: { swift: "Handoff", fields: ["purpose", "summary", "reason", "artifacts", "openQuestions", "status"] },
+      Handoff: { swift: "Handoff", fields: ["purpose", "summary", "reason", "next", "artifacts", "openQuestions", "status"] },
       BacklogMessage: { swift: "SavedDraft", fields: ["id", "text", "createdAt"] },
       TaskPlan: { swift: "TaskPlan", fields: ["id", "name", "content", "editedContent", "status", "createdAt"] },
       SentFileEntry: { swift: "SentFile", fields: ["path", "size", "mediaType", "isImage", "sentAt"] },

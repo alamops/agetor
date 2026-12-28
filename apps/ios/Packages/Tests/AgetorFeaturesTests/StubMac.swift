@@ -1,0 +1,141 @@
+import AgetorCrypto
+import AgetorModels
+import AgetorSession
+import AgetorStore
+import Foundation
+import Synchronization
+
+@testable import AgetorFeatures
+
+/// A Mac that answers what a test tells it to.
+final class StubMac: MacClient {
+    struct State {
+        var answers: [String: JSONValue] = [
+            "GET /crews": [], "GET /interactions/pending": ["cards": [], "gates": []],
+            "GET /tasks": ["cursor": "c1", "snapshot": true, "tasks": [], "removedIds": [], "decorations": [:]],
+        ]
+        var refusals: [String: [APIError]] = [:]
+        var calls: [Request] = []
+        var followed: [(task: String, after: Int64?)] = []
+        var stream: AsyncStream<TaskUpdate>.Continuation?
+        var content: JSONValue = [:]
+        var signed: [(decision: Decision, comment: String?, shown: Bytes)] = []
+        var unlocks = 0
+    }
+
+    let updates: AsyncStream<LinkUpdate>
+    private let output: AsyncStream<LinkUpdate>.Continuation
+    let state = Mutex(State())
+
+    init() { (updates, output) = AsyncStream.makeStream(of: LinkUpdate.self) }
+
+    func say(_ update: LinkUpdate) { output.yield(update) }
+
+    /// What a new session brings.
+    func arrive(level: RemoteLevel = .operate, head: AuditHead? = nil) {
+        say(.status(.connected))
+        say(
+            .hello(
+                HelloMessage(
+                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 1, count: 16), level: level, routes: [], auditHead: head,
+                    clock: Int64(Date.now.timeIntervalSince1970 * 1000), macName: "Studio")))
+    }
+
+    func answer(_ route: String, _ body: JSONValue) { state.withLock { $0.answers[route] = body } }
+    func refuse(_ route: String, _ code: String, status: Int = 403) {
+        state.withLock { $0.refusals[route, default: []].append(APIError(status: status, code: code, message: "")) }
+    }
+    var changes: [String] { state.withLock { $0.calls.filter { $0.method != .get }.map(\.route) } }
+    func calls(of route: String) -> [Request] { state.withLock { $0.calls.filter { $0.route == route } } }
+
+    func start() {}
+    func stop(finishing limit: Duration) { say(.status(.stopped)) }
+
+    func call(_ request: Request) throws -> Response {
+        try state.withLock { state in
+            state.calls.append(request)
+            if state.refusals[request.route]?.isEmpty == false { throw state.refusals[request.route]!.removeFirst() }
+            let body: JSONValue? = state.answers[request.route] ?? (request.method == .get ? Optional.none : ["ok": true])
+            guard let body else { throw APIError(status: 404, code: "", message: "not found") }
+            return Response(status: 200, contentType: "application/json", body: try body.canonicalBytes())
+        }
+    }
+
+    func follow(task: String, after event: Int64?, maxBytes: Int64) -> AsyncStream<TaskUpdate> {
+        let (stream, continuation) = AsyncStream.makeStream(of: TaskUpdate.self)
+        state.withLock {
+            $0.followed.append((task, event))
+            $0.stream = continuation
+        }
+        return stream
+    }
+
+    func send(_ update: TaskUpdate) { state.withLock { _ = $0.stream?.yield(update) } }
+
+    func send(_ id: Int64, _ stream: String, _ data: String) {
+        send(.event(TaskEventMessage(sub: "s", event: RunEvent(id: id, runId: "r1", taskId: "t1", stream: stream, data: data, ts: id))))
+    }
+
+    func challenge(_ target: DecisionTarget) throws -> Challenge {
+        try state.withLock { Challenge(target: target, content: try $0.content.canonicalBytes()) }
+    }
+
+    func decide(
+        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+    ) throws -> Request {
+        guard shown == challenge.content else { throw DecisionError.contentDiffers }
+        state.withLock { $0.signed.append((decision, comment, shown)) }
+        return request
+    }
+
+    func unlock(with key: any SigningKey) async throws {
+        _ = try await key.sign([])
+        state.withLock { $0.unlocks += 1 }
+        say(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + 600) * 1000)))
+    }
+
+    func lock() { say(.unlocked(until: nil)) }
+    func registerPush(reference: String, sendKey: Bytes) {}
+    func revokeSelf() {}
+}
+
+/// A task's row as the Mac sends it.
+func row(_ id: String = "t1", _ more: JSONObject = [:]) -> JSONValue {
+    var row: JSONObject = [
+        "id": .string(id), "title": "Fix the login", "prompt": "p", "column": "running", "agent": "claude-code", "workdir": "/Users/a/shop", "taskType": "task",
+        "backlog": [], "plans": [], "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": 1, "updatedAt": 10, "runId": "r1",
+        "phone": [
+            "kind": "claude-code", "harness": "Claude Code", "mode": "Auto", "model": "Opus 5.5", "runsWithoutAsking": true, "runsCommandLines": true,
+        ],
+    ]
+    for entry in more.entries { row[entry.key] = entry.value }
+    return .object(row)
+}
+
+func board(_ rows: JSONValue..., cursor: String = "c1") -> JSONValue {
+    ["cursor": .string(cursor), "snapshot": true, "tasks": .array(rows), "removedIds": [], "decorations": [:]]
+}
+
+@MainActor struct Desk {
+    let stub = StubMac()
+    let store: Store
+    let mac: MacModel
+
+    init(folder: URL = .temporaryDirectory.appending(path: UUID().uuidString)) async throws {
+        store = try Store(folder: folder, secrets: MemorySecrets())
+        let record = MacRecord(
+            deviceId: Bytes(repeating: 1, count: 16), name: "Mac", corePublicKey: Bytes(repeating: 2, count: 32), level: .observe, enrollment: nil)
+        try await store.save(record)
+        mac = MacModel(record: record, client: stub, store: store) { _ in MemoryKey() }
+    }
+}
+
+struct TimedOut: Error { let what: String }
+
+@MainActor func eventually(_ what: String, _ condition: () throws -> Bool) async throws {
+    let end = ContinuousClock.now + .seconds(10)
+    while try !condition() {
+        guard ContinuousClock.now < end else { throw TimedOut(what: what) }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+}

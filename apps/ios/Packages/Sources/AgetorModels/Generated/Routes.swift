@@ -116,6 +116,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
     public var crewLeadOf: String?
     public var crewReason: String?
     public var crewHeld: CrewHold?
+    public var crewQueuedAt: Int64?
     public var mode: String?
     public var model: String?
     public var effort: String?
@@ -138,7 +139,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
     public var stalledSince: Int64?
     public var phone: TaskFacts?
 
-    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil, phone: TaskFacts? = nil) {
+    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, crewQueuedAt: Int64? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil, phone: TaskFacts? = nil) {
         self.id = id
         self.title = title
         self.prompt = prompt
@@ -159,6 +160,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         self.crewLeadOf = crewLeadOf
         self.crewReason = crewReason
         self.crewHeld = crewHeld
+        self.crewQueuedAt = crewQueuedAt
         self.mode = mode
         self.model = model
         self.effort = effort
@@ -204,6 +206,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         crewLeadOf = try object.optional("crewLeadOf") { try Lenient.string($0) }
         crewReason = try object.optional("crewReason") { try Lenient.string($0) }
         crewHeld = try object.optional("crewHeld") { try Lenient.choice($0) }
+        crewQueuedAt = try object.optional("crewQueuedAt") { try Lenient.integer($0) }
         mode = try object.optional("mode") { try Lenient.string($0) }
         model = try object.optional("model") { try Lenient.string($0) }
         effort = try object.optional("effort") { try Lenient.string($0) }
@@ -748,14 +751,16 @@ public struct Handoff: Sendable, Equatable {
     public var purpose: String
     public var summary: String
     public var reason: String
+    public var next: String?
     public var artifacts: [String]
     public var openQuestions: [String]
     public var status: HandoffStatus?
 
-    public init(purpose: String, summary: String, reason: String, artifacts: [String], openQuestions: [String], status: HandoffStatus? = nil) {
+    public init(purpose: String, summary: String, reason: String, next: String? = nil, artifacts: [String], openQuestions: [String], status: HandoffStatus? = nil) {
         self.purpose = purpose
         self.summary = summary
         self.reason = reason
+        self.next = next
         self.artifacts = artifacts
         self.openQuestions = openQuestions
         self.status = status
@@ -766,6 +771,7 @@ public struct Handoff: Sendable, Equatable {
         purpose = try object.required("purpose") { try Lenient.string($0) }
         summary = try object.required("summary") { try Lenient.string($0) }
         reason = try object.required("reason") { try Lenient.string($0) }
+        next = try object.optional("next") { try Lenient.string($0) }
         artifacts = try object.required("artifacts") { try Lenient.array($0) { try Lenient.string($0) } }
         openQuestions = try object.required("openQuestions") { try Lenient.array($0) { try Lenient.string($0) } }
         status = try object.optional("status") { try Lenient.choice($0) }
