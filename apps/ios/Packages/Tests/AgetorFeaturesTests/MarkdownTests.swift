@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import AgetorFeatures
@@ -92,14 +93,24 @@ private typealias Run = MarkdownText.Run
         #expect(MarkdownText("rm --force \"a\"...").blocks == [.paragraph([Run("rm --force \"a\"...")])])
     }
 
-    /// On a task's small stack, as the app parses.
+    /// With the stack that Apple gives every thread but the first: half a megabyte.
+    private func onSmallStack(_ work: @escaping @Sendable () -> Bool) async -> Bool {
+        await withCheckedContinuation { done in
+            let thread = Thread { done.resume(returning: work()) }
+            thread.stackSize = 512 << 10
+            thread.start()
+        }
+    }
+
     @Test(arguments: [">", "- ", "*", "*a ", "_a *b ", "[", "1. ", "~~a **b "]) func survivesAnyDepth(_ piece: String) async {
         for count in [90, 180, 740, 100_000] {
             let text = String(repeating: piece, count: count) + "x" + String(repeating: "*", count: count)
-            let blocks = await Task.detached { MarkdownText(text).blocks }.value
-            #expect(!blocks.isEmpty)
+            #expect(await onSmallStack { !MarkdownText(text).blocks.isEmpty })
         }
+        // More levels than a screen has room for.
+        let quotes = String(repeating: "> ", count: 13) + "x"
+        #expect(MarkdownText(quotes).blocks == [.paragraph([Run(quotes)])])
         let nested = (0..<600).map { String(repeating: "  ", count: $0) + "- a" }.joined(separator: "\n")
-        #expect(await Task.detached { !MarkdownText(nested).blocks.isEmpty }.value)
+        #expect(await onSmallStack { !MarkdownText(nested).blocks.isEmpty })
     }
 }

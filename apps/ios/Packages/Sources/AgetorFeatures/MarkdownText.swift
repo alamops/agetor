@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import Synchronization
 
 /// Text an agent wrote, as the blocks that the app draws with its own views. Nothing in it can act: an image is a word in its place, a
 /// link is text that says where it leads, and HTML is shown as it was written.
@@ -60,15 +61,38 @@ public struct MarkdownText: Sendable, Equatable {
 
     public init(_ text: String) {
         let text = text.visible
-        if Self.isTooDeep(text) {
-            blocks = [.paragraph([Run(text)])]
-        } else {
-            blocks = Document(parsing: text, options: [.disableSmartOpts]).children.compactMap(Self.block)
+        let layout = Self.isTooDeep(text) ? nil : Self.layout(of: text)
+        blocks = layout ?? [.paragraph([Run(text)])]
+    }
+
+    /// nil for more levels than a screen has room for. SwiftUI goes deeper for each of them too.
+    private static func layout(of text: String) -> [Block]? {
+        final class Answer: Sendable { let blocks = Mutex<[Block]?>(nil) }
+        let (answer, done) = (Answer(), DispatchSemaphore(value: 0))
+        // The parser and `block` go one call deeper for each level, and the stack of a usual thread is half a megabyte. The parser's tree
+        // is also freed here.
+        let thread = Thread {
+            let blocks = Document(parsing: text, options: [.disableSmartOpts]).children.compactMap(block)
+            if blocks.allSatisfy({ fits($0, within: 12) }) { answer.blocks.withLock { $0 = blocks } }
+            done.signal()
+        }
+        thread.stackSize = 32 << 20
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        done.wait()
+        return answer.blocks.withLock { $0 }
+    }
+
+    private static func fits(_ block: Block, within levels: Int) -> Bool {
+        guard levels >= 0 else { return false }
+        return switch block {
+        case .quote(let blocks): blocks.allSatisfy { fits($0, within: levels - 1) }
+        case .list(let items): items.allSatisfy { $0.blocks.allSatisfy { fits($0, within: levels - 1) } }
+        default: true
         }
     }
 
-    /// The parser and this file go one call deeper for each level, and an agent could write enough of them to crash the app. No text that a
-    /// person would read comes near these limits.
+    /// An agent could write enough levels to use up any stack. No text that a person would read comes near these limits.
     private static func isTooDeep(_ text: String) -> Bool {
         let bytes = text.utf8
         guard bytes.count <= 1 << 20 else { return true }
