@@ -39,7 +39,7 @@ import Testing
     }
 
     @Test func aPlanOfAnAgentThatEndsItsTurnNeedsTheUserToo() throws {
-        let plan: JSONValue = ["id": "p1", "content": "# Do it", "status": "pending", "createdAt": 4]
+        let plan: JSONValue = ["id": "p1", "content": "# Do it", "status": "pending", "runId": "r1", "createdAt": 4]
         let facts: JSONValue = ["kind": "cursor", "harness": "Cursor", "model": "Auto", "runsWithoutAsking": false, "runsCommandLines": false, "planApproval": "operate"]
         let inbox = Inbox(
             tasks: try tasks(
@@ -48,6 +48,28 @@ import Testing
                 row("t2", ["column": "review", "plans": [plan]])), pending: PendingInbox(cards: [], gates: []), projects: [])
         #expect(inbox.needsYou.map(\.id) == ["plan-p1"])
         #expect(inbox.review.map(\.id) == ["t2"])
+
+        // The user wrote on instead, or the task is done. A pipeline's hidden step asks under the name of its pipeline.
+        let others = Inbox(
+            tasks: try tasks(
+                row("t1", ["column": "review", "runId": "r2", "plans": [plan], "phone": facts]), row("t2", ["column": "done", "plans": [plan], "phone": facts]),
+                row("s", ["column": "review", "plans": [plan], "phone": facts, "pipelineParentId": "t3"]), row("t3", ["title": "Ship"])),
+            pending: PendingInbox(cards: [], gates: []), projects: [])
+        #expect(others.needsYou.map(\.taskId) == ["t3"])
+        #expect(others.needsYou.first?.title == "Ship")
+        guard case .plan(_, of: "s") = others.needsYou.first?.need else {
+            Issue.record("the step has the plan")
+            return
+        }
+    }
+
+    @Test func aPauseIsOverWhenTheTaskGoesOn() throws {
+        let paused: JSONValue = ["cause": "network", "message": "lost", "pausedAt": 3]
+        let inbox = Inbox(
+            tasks: try tasks(row("t1", ["fxRecovery": paused]), row("t2", ["column": "ready", "fxRecovery": paused])),
+            pending: PendingInbox(cards: [], gates: []), projects: [])
+        #expect(inbox.needsYou.map(\.id) == ["paused-t2"])
+        #expect(inbox.running.map(\.id) == ["t1"])
     }
 
     @Test func theBoardIsFilteredByTitle() throws {

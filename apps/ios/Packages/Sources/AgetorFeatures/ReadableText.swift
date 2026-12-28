@@ -13,6 +13,14 @@ extension String {
     }
 }
 
+extension String {
+    /// The start of it on one line, for a title.
+    public var oneLine: String {
+        let line = split(whereSeparator: \.isNewline).joined(separator: " ").visible
+        return line.count > 120 ? line.prefix(120) + "…" : line
+    }
+}
+
 extension Unicode.Scalar {
     fileprivate var hides: Bool {
         switch value {

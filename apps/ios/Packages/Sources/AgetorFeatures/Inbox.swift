@@ -8,8 +8,8 @@ public struct Inbox: Sendable, Equatable {
         case question(QuestionCard)
         /// A plan that Claude asks about.
         case planPrompt(PromptCard)
-        /// A plan of an agent that ends its turn with it.
-        case plan(TaskPlan)
+        /// A plan of an agent that ends its turn with it. The task that wrote it can be a hidden step.
+        case plan(TaskPlan, of: String)
         case prompt(PromptCard)
         case permission(PermissionCard)
         /// Something that a project's orchestrator, or a task of it, wants to do.
@@ -17,7 +17,7 @@ public struct Inbox: Sendable, Equatable {
         case gate(PipelineGate)
         case blocked([PipelineBlock])
         /// fx stopped after a failure, and goes on when the user says so.
-        case paused(PausedRecovery)
+        case paused(PausedRecovery, of: String)
 
         fileprivate var rank: Int {
             switch self {
@@ -34,8 +34,8 @@ public struct Inbox: Sendable, Equatable {
             case .question: "Asks a question"
             case .planPrompt, .plan: "Has a plan for you to approve"
             case .prompt: "Asks for permission"
-            case .permission(let card): card.toolCall.title.map { "Wants to run: \($0)" } ?? "Asks for permission"
-            case .action(let action, _): action.title
+            case .permission(let card): card.toolCall.title.map { "Wants to run: \($0.oneLine)" } ?? "Asks for permission"
+            case .action(let action, _): action.title.oneLine
             case .gate: "Waits for your review"
             case .blocked: "Is blocked"
             case .paused: "Paused after a failure"
@@ -87,16 +87,24 @@ public struct Inbox: Sendable, Equatable {
             }
         }
         for task in tasks.values where task.archivedAt == nil {
+            // A hidden step is not on the board: its pipeline is.
+            let shown = task.pipelineParentId ?? task.id
+            guard shown == task.id || tasks[shown]?.archivedAt == nil else { continue }
             let since = Date(milliseconds: task.updatedAt)
-            if let plan = task.planToApprove {
-                needs.append(Entry(id: "plan-\(plan.id)", need: .plan(plan), taskId: task.id, title: task.title, since: Date(milliseconds: plan.createdAt)))
+            // A plan stays open when the user writes on instead of approving it. Then it is over here, though the task still offers it.
+            if let plan = task.planToApprove, plan.runId == task.runId, task.column != .done {
+                needs.append(
+                    Entry(id: "plan-\(plan.id)", need: .plan(plan, of: task.id), taskId: shown, title: title(shown), since: Date(milliseconds: plan.createdAt)))
             }
             if let run = task.pipelineRun, run.status == .blocked {
                 needs.append(Entry(id: "blocked-\(task.id)", need: .blocked(run.blocked), taskId: task.id, title: task.title, since: since))
             }
-            if let paused = task.fxRecovery {
+            // The Mac keeps the pause until the task has gone on to its end.
+            if let paused = task.fxRecovery, task.column != .running {
                 needs.append(
-                    Entry(id: "paused-\(task.id)", need: .paused(paused), taskId: task.id, title: task.title, since: Date(milliseconds: paused.pausedAt)))
+                    Entry(
+                        id: "paused-\(task.id)", need: .paused(paused, of: task.id), taskId: shown, title: title(shown),
+                        since: Date(milliseconds: paused.pausedAt)))
             }
         }
         needsYou = needs.sorted { ($0.need.rank, $0.since, $0.id) < ($1.need.rank, $1.since, $1.id) }

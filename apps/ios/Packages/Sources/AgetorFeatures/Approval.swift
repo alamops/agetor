@@ -90,14 +90,6 @@ public struct Approval: Sendable, Equatable, Identifiable {
         }
     }
 
-    /// A plan is approved only by someone who has seen its end.
-    public var isPlan: Bool {
-        switch kind {
-        case .claudePlan, .plan: true
-        default: false
-        }
-    }
-
     /// Whether this lets a task act without asking from now on, which takes a phone that may operate, and the unlock window.
     func raises(_ task: BoardTask?) -> Bool {
         switch kind {

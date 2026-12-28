@@ -15,7 +15,12 @@ final class StubMac: MacClient {
             "GET /tasks": ["cursor": "c1", "snapshot": true, "tasks": [], "removedIds": [], "decorations": [:]],
         ]
         var refusals: [String: [APIError]] = [:]
+        /// Thrown once, after the Mac has taken the call.
+        var failures: [String: any Error] = [:]
+        /// Seconds by which the Mac's clock is ahead.
+        var ahead = 0.0
         var calls: [Request] = []
+        var ended = 0
         var followed: [(task: String, after: Int64?)] = []
         var stream: AsyncStream<TaskUpdate>.Continuation?
         var content: JSONValue = [:]
@@ -38,10 +43,11 @@ final class StubMac: MacClient {
             .hello(
                 HelloMessage(
                     protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 1, count: 16), level: level, routes: [], auditHead: head,
-                    clock: Int64(Date.now.timeIntervalSince1970 * 1000), macName: "Studio")))
+                    clock: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead }) * 1000), macName: "Studio")))
     }
 
     func answer(_ route: String, _ body: JSONValue) { state.withLock { $0.answers[route] = body } }
+    func fail(_ route: String, _ error: any Error) { state.withLock { $0.failures[route] = error } }
     func refuse(_ route: String, _ code: String, status: Int = 403) {
         state.withLock { $0.refusals[route, default: []].append(APIError(status: status, code: code, message: "")) }
     }
@@ -54,6 +60,7 @@ final class StubMac: MacClient {
     func call(_ request: Request) throws -> Response {
         try state.withLock { state in
             state.calls.append(request)
+            if let failure = state.failures.removeValue(forKey: request.route) { throw failure }
             if state.refusals[request.route]?.isEmpty == false { throw state.refusals[request.route]!.removeFirst() }
             let body: JSONValue? = state.answers[request.route] ?? (request.method == .get ? Optional.none : ["ok": true])
             guard let body else { throw APIError(status: 404, code: "", message: "not found") }
@@ -63,6 +70,7 @@ final class StubMac: MacClient {
 
     func follow(task: String, after event: Int64?, maxBytes: Int64) -> AsyncStream<TaskUpdate> {
         let (stream, continuation) = AsyncStream.makeStream(of: TaskUpdate.self)
+        continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.ended += 1 } }
         state.withLock {
             $0.followed.append((task, event))
             $0.stream = continuation
@@ -91,7 +99,7 @@ final class StubMac: MacClient {
     func unlock(with key: any SigningKey) async throws {
         _ = try await key.sign([])
         state.withLock { $0.unlocks += 1 }
-        say(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + 600) * 1000)))
+        say(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead } + 600) * 1000)))
     }
 
     func lock() { say(.unlocked(until: nil)) }

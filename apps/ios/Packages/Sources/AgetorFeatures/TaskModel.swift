@@ -42,8 +42,12 @@ import Observation
     @ObservationIgnored private var keeping: Task<Void, Never>?
     @ObservationIgnored private var keepingText: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
-    @ObservationIgnored private var previews: [String: Preview] = [:]
     @ObservationIgnored private var isStale = false
+    /// Counts openings and closings: `open` waits a few times, and the user can be gone by then.
+    @ObservationIgnored private var visit = 0
+    @ObservationIgnored private var isOpen = false
+    /// What was sent without an answer. Sent again within the ten minutes in which the Mac knows it, it is done once.
+    @ObservationIgnored private var unanswered: (request: Request, words: String, at: Date)?
     /// The saved draft that the text came from: it is deleted when the text is sent.
     @ObservationIgnored private var draft: String?
 
@@ -70,25 +74,38 @@ import Observation
     // MARK: On and off screen
 
     public func open() async {
-        guard following == nil else { return }
-        let updates: AsyncStream<TaskUpdate>
+        guard !isOpen else { return }
+        isOpen = true
+        visit += 1
+        let visit = visit
         try? await mac.store.open(id, of: mac.id)
         if let kept = try? await mac.store.draft(for: id, of: mac.id), text.isEmpty { text = kept }
         if events.isEmpty { await showKept() }
-        updates = await mac.client.follow(task: id, after: events.last?.event.id, maxBytes: Self.pageBytes)
-        mac.watchers[id] = { [weak self] in self?.refresh() }
-        following = Task { [weak self] in
-            for await update in updates { self?.take(update) }
+        guard visit == self.visit else { return }
+        let updates = await mac.client.follow(task: id, after: events.last?.event.id, maxBytes: Self.pageBytes)
+        let following = Task { [weak self] in
+            for await update in updates {
+                guard let self else { return }
+                take(update)
+            }
         }
+        // The stream ends on the Mac's side only when nobody reads it any more.
+        guard visit == self.visit else { return following.cancel() }
+        self.following = following
+        mac.watchers[ObjectIdentifier(self)] = MacModel.Watcher(task: id) { [weak self] in self?.refresh() }
         refresh()
         await markSeen()
     }
 
     public func close() {
+        guard isOpen else { return }
+        isOpen = false
+        visit += 1
         following?.cancel()
         following = nil
-        mac.watchers[id] = nil
+        mac.watchers[ObjectIdentifier(self)] = nil
         show()
+        Task { await markSeen() }
     }
 
     private func showKept() async {
@@ -222,6 +239,8 @@ import Observation
             runs = try TaskRun.list(json: try await client.call(.get("/tasks/\(id)/runs")).json())
         }
         if task.runningSubagents ?? 0 > 0 || !subagents.isEmpty { try await readSubagents() }
+        // What arrived while the user looks at it is read too.
+        if isOpen { await markSeen() }
     }
 
     public func readSubagents() async throws {
@@ -281,7 +300,8 @@ import Observation
     public func send() async {
         guard canSend, let run = runs.first?.id ?? task?.runId else { return }
         await write { (words) throws(Problem) in
-            let response = try await mac.send(.change(.post, "/runs/\(run)/input", body: ["line": .string(words), "typed": true]), content: takesUnlock)
+            let response = try await mac.send(
+                once(.change(.post, "/runs/\(run)/input", body: ["line": .string(words), "typed": true]), words), content: takesUnlock)
             let answer = try? response.json()
             guard answer?["delivered"] != false else { throw .refused(code: "", message: answer?["reason"]?.stringValue ?? "it was not delivered") }
             if let draft { _ = try? await mac.send(.change(.delete, "/tasks/\(id)/backlog/\(draft)")) }
@@ -291,8 +311,15 @@ import Observation
     public func saveDraft() async {
         guard canSaveDraft else { return }
         await write { (words) throws(Problem) in
-            try await mac.send(.change(.post, "/tasks/\(id)/backlog", body: ["text": .string(words)]), content: takesUnlock)
+            try await mac.send(once(.change(.post, "/tasks/\(id)/backlog", body: ["text": .string(words)]), words), content: takesUnlock)
         }
+    }
+
+    /// The same call as before when that one got no answer, so that the Mac doesn't do it twice.
+    private func once(_ request: Request, _ words: String) -> Request {
+        if let last = unanswered, last.request.route == request.route, last.words == words, last.at.timeIntervalSinceNow > -9 * 60 { return last.request }
+        unanswered = (request, words, .now)
+        return request
     }
 
     /// What the user typed stays until the Mac has it.
@@ -303,9 +330,11 @@ import Observation
         defer { isSending = false }
         do {
             try await send(words)
+            unanswered = nil
             if text == sent { text = "" }
             draft = nil
         } catch {
+            if case .refused = error { unanswered = nil }
             problem = error.text == nil ? nil : error
         }
         refresh()
@@ -343,12 +372,10 @@ import Observation
 
     /// The picture or text of a file of the task. What the phone kept is only for when the Mac isn't there: the file may have changed.
     public func preview(_ path: String) async throws(Problem) -> Preview {
-        if let known = previews[path] { return known }
         let name = "file \(path)"
         do {
             let response = try await mac.client.call(.get("/tasks/\(id)/files/preview", query: "path=\(path.escapedForQuery)"))
             let preview = Preview(type: response.contentType, bytes: response.body)
-            previews[path] = preview
             try? await mac.store.save(Bytes(preview.type.utf8) + [0] + preview.bytes, as: name, of: id, of: mac.id)
             return preview
         } catch {

@@ -58,6 +58,14 @@ actor Feed {
             if let id = row["id"]?.stringValue { rows[id] = row }
         }
         for id in delta.removedIds { rows[id] = nil }
+        // The next start of the app asks only for what changes after the cursor.
+        for change in json["decorations"]?.objectValue?.entries ?? [] {
+            guard var row = rows[change.key]?.objectValue else { continue }
+            let counts = change.value
+            if let pending = counts["pendingInteractions"] { row["pendingInteractionCount"] = pending }
+            for name in ["runningSubagents", "stalledSince"] { if let value = counts[name] { row[name] = value } }
+            rows[change.key] = .object(row)
+        }
         cursor = delta.unreadable > 0 && !delta.snapshot ? nil : delta.cursor
     }
 

@@ -1,7 +1,11 @@
+import Foundation
 import Markdown
 
 /// Text an agent wrote, as the blocks that the app draws with its own views. Nothing in it can act: an image is a word in its place, a
 /// link is text that says where it leads, and HTML is shown as it was written.
+///
+/// Markdown has places whose text nobody sees, such as the definition of a link that nothing uses. A plan that the user approves is read
+/// with `init(approving:)`, which hides none.
 public struct MarkdownText: Sendable, Equatable {
     public struct Run: Sendable, Equatable {
         public var text: String
@@ -46,6 +50,14 @@ public struct MarkdownText: Sendable, Equatable {
 
     public let blocks: [Block]
 
+    /// Text that the user signs: as it was written when the layout would leave a part of it out.
+    public init(approving text: String) {
+        let layout = MarkdownText(text)
+        self = layout.shows(text.visible) ? layout : MarkdownText(blocks: [.code(text.visible, language: nil)])
+    }
+
+    private init(blocks: [Block]) { self.blocks = blocks }
+
     public init(_ text: String) {
         let text = text.visible
         if Self.isTooDeep(text) {
@@ -87,7 +99,7 @@ public struct MarkdownText: Sendable, Equatable {
         case let node as Heading: .heading(node.level, runs(node))
         case let node as CodeBlock:
             .code(node.code.hasSuffix("\n") ? String(node.code.dropLast()) : node.code, language: node.language.flatMap { $0.isEmpty ? nil : $0 })
-        case let node as HTMLBlock: .code(node.rawHTML.hasSuffix("\n") ? String(node.rawHTML.dropLast()) : node.rawHTML, language: "html")
+        case let node as HTMLBlock: .code(node.rawHTML.hasSuffix("\n") ? String(node.rawHTML.dropLast()) : node.rawHTML, language: nil)
         case let node as BlockQuote: .quote(node.children.compactMap(block))
         case let node as UnorderedList: .list(node.listItems.map { item($0, .bullet) })
         case let node as OrderedList:
@@ -124,7 +136,9 @@ public struct MarkdownText: Sendable, Equatable {
         case is Strong: inside(.strong)
         case is Emphasis: inside(.emphasis)
         case is Strikethrough: inside(.struck)
-        case let node as Image: say(node.plainText.isEmpty ? "[image]" : "[image: \(node.plainText)]", style)
+        case let node as Image:
+            say("[image\(node.plainText.isEmpty ? "" : ": \(node.plainText)")]", style)
+            if let address = node.source, !address.isEmpty { say(" (\(address))", style) }
         case let node as Link:
             inside([])
             // The words of a link can say anything; only the address is true.
@@ -132,4 +146,36 @@ public struct MarkdownText: Sendable, Equatable {
         default: inside([])
         }
     }
+}
+
+extension MarkdownText {
+    /// Whether every letter and digit of the source is on screen, in its order. The numbers of a list are left out: they are counted anew.
+    private func shows(_ source: String) -> Bool {
+        func letters(_ text: String) -> [Unicode.Scalar] {
+            text.split(whereSeparator: \.isNewline).flatMap { line in
+                let rest = line.drop { " \t>-+*".contains($0) }
+                let number = rest.prefix { $0.isASCII && $0.isNumber }
+                let isItem = !number.isEmpty && [".", ")"].contains(rest.dropFirst(number.count).first)
+                return (isItem ? rest.dropFirst(number.count) : rest).unicodeScalars.filter(\.properties.isAlphanumeric)
+            }
+        }
+        return letters(source) == blocks.flatMap(Self.words).flatMap(letters)
+    }
+
+    /// The words of a block without what this file adds to them.
+    private static func words(_ block: Block) -> [String] {
+        func plain(_ runs: [Run]) -> String { runs.map(\.text).joined().replacingOccurrences(of: "[image", with: "[") }
+        return switch block {
+        case .paragraph(let runs), .heading(_, let runs): [plain(runs)]
+        case .code(let text, let language): [language ?? "", text]
+        case .quote(let blocks): blocks.flatMap(words)
+        case .list(let items): items.flatMap { item in (item.marker == .box(checked: true) ? ["x"] : []) + item.blocks.flatMap(words) }
+        case .table(let header, let rows): (header + rows.flatMap(\.self)).map(plain)
+        case .rule: []
+        }
+    }
+}
+
+extension Unicode.Scalar.Properties {
+    fileprivate var isAlphanumeric: Bool { isAlphabetic || numericType != nil }
 }

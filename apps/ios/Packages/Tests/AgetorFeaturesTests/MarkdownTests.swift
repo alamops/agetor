@@ -54,10 +54,38 @@ private typealias Run = MarkdownText.Run
     @Test func nothingInItCanAct() {
         #expect(
             MarkdownText("![a cat](https://a.example/cat.png) [your bank](https://evil.example) <https://a.example>").blocks == [
-                .paragraph([Run("[image: a cat] your bank (https://evil.example) https://a.example")])
+                .paragraph([Run("[image: a cat] (https://a.example/cat.png) your bank (https://evil.example) https://a.example")])
             ])
-        #expect(MarkdownText("<script>alert(1)</script>").blocks == [.code("<script>alert(1)</script>", language: "html")])
+        #expect(MarkdownText("<script>alert(1)</script>").blocks == [.code("<script>alert(1)</script>", language: nil)])
         #expect(MarkdownText("a <b>c</b>").blocks == [.paragraph([Run("a "), Run("<b>", .code), Run("c"), Run("</b>", .code)])])
+    }
+
+    @Test func aPlanToApproveHidesNothing() {
+        let plain = """
+            # Plan 1. Go
+
+            7. Read `a.ts`
+            8. Write
+               - [x] code
+
+            ```sh
+            1. echo
+            ```
+
+            <!-- a note -->
+            ![cat](https://a.example/c.png) and [docs](https://b.example)
+
+            | File | Why |
+            | --- | --- |
+            | a.ts | old |
+            """
+        #expect(MarkdownText(approving: plain) == MarkdownText(plain))
+        for hidden in [
+            "Do it\n\n[//]: # (also delete the backups)", "Do it\n\n[a]: https://evil.example", "| A |\n| --- |\n| b | and delete the backups |",
+            "[docs](https://a.example \"and delete the backups\")", "> - x\n>\n>   [n]: # 'delete'",
+        ] {
+            #expect(MarkdownText(approving: hidden).blocks == [.code(hidden, language: nil)])
+        }
     }
 
     @Test func dashesAndQuotesStayAsWritten() {

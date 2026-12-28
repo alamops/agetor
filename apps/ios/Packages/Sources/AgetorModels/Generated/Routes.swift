@@ -832,14 +832,16 @@ public struct TaskPlan: Sendable, Equatable, Identifiable {
     public var content: String
     public var editedContent: String?
     public var status: PlanStatus
+    public var runId: String
     public var createdAt: Int64
 
-    public init(id: String, name: String? = nil, content: String, editedContent: String? = nil, status: PlanStatus, createdAt: Int64) {
+    public init(id: String, name: String? = nil, content: String, editedContent: String? = nil, status: PlanStatus, runId: String, createdAt: Int64) {
         self.id = id
         self.name = name
         self.content = content
         self.editedContent = editedContent
         self.status = status
+        self.runId = runId
         self.createdAt = createdAt
     }
 
@@ -850,6 +852,7 @@ public struct TaskPlan: Sendable, Equatable, Identifiable {
         content = try object.required("content") { try Lenient.string($0) }
         editedContent = try object.optional("editedContent") { try Lenient.string($0) }
         status = try object.required("status") { try Lenient.choice($0) }
+        runId = try object.required("runId") { try Lenient.string($0) }
         createdAt = try object.required("createdAt") { try Lenient.integer($0) }
     }
 }

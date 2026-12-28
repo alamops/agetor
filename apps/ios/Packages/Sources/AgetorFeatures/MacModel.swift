@@ -11,7 +11,7 @@ import Observation
     public private(set) var record: MacRecord
     public private(set) var status = LinkStatus.stopped
     public private(set) var latency: Duration?
-    /// Until when content reaches tasks that run without asking.
+    /// Until when content reaches tasks that run without asking, by this phone's clock.
     public private(set) var unlockedUntil: Date?
     public private(set) var tasks: [String: BoardTask] = [:]
     public private(set) var projects: [Project] = []
@@ -33,8 +33,16 @@ import Observation
     @ObservationIgnored private var reading: Task<Void, Never>?
     @ObservationIgnored private var locking: Task<Void, Never>?
     @ObservationIgnored private var stale: Set<List> = []
-    /// What to do when something happened to an open task, by the task's id.
-    @ObservationIgnored var watchers: [String: @MainActor () -> Void] = [:]
+    /// The open tasks, by their models: one can be on screen twice for a moment.
+    @ObservationIgnored var watchers: [ObjectIdentifier: Watcher] = [:]
+    /// Lists that couldn't be read. They are as old as before.
+    @ObservationIgnored private var failed: Set<List> = []
+
+    struct Watcher {
+        let task: String
+        /// What to do when something happened to it.
+        let changed: @MainActor () -> Void
+    }
     /// Called for each new session.
     @ObservationIgnored public var onSession: (@MainActor () -> Void)?
     /// Called once, when the Mac says that it removed this phone.
@@ -116,18 +124,18 @@ import Observation
             case .other: break
             }
         case .changesMissed: refreshAll()
-        case .unlocked(let until): unlocked(until: until.map(Date.init(milliseconds:)))
+        case .unlocked(let until): unlocked(until: until.map { Date(milliseconds: $0) - clockOffset })
         case .complaint: break
         }
     }
 
     private func changed(_ ids: String?...) {
-        for id in ids { if let id { watchers[id]?() } }
+        for watcher in watchers.values where ids.contains(watcher.task) { watcher.changed() }
     }
 
     private func refreshAll() {
         refresh(Set(List.allCases))
-        for watcher in watchers.values { watcher() }
+        for watcher in watchers.values { watcher.changed() }
     }
 
     private func keepRecord() async { try? await store.save(record) }
@@ -148,16 +156,20 @@ import Observation
                     case .tasks:
                         let before = tasks
                         tasks = try await feed.readTasks()
-                        for (id, watcher) in watchers where tasks[id] != before[id] { watcher() }
+                        for watcher in watchers.values where tasks[watcher.task] != before[watcher.task] { watcher.changed() }
                     case .pending: pending = try await feed.readPending()
                     case .projects: projects = try await feed.readProjects()
                     }
                     failures = 0
-                    if stale.isEmpty { isCurrent = true }
+                    failed.remove(next)
+                    if stale.isEmpty, failed.isEmpty { isCurrent = true }
                     sort()
                 } catch {
                     // Without a connection the next one reads everything again.
-                    guard error is APIError || error is ParseError, failures < 4 else { continue }
+                    guard error is APIError || error is ParseError, failures < 4 else {
+                        failed.insert(next)
+                        continue
+                    }
                     failures += 1
                     stale.insert(next)
                     try? await Task.sleep(for: .seconds(failures))
@@ -234,6 +246,8 @@ import Observation
             let signed = try await client.decide(decision, comment: comment, on: challenge, shown: shown, for: request, with: try signer(reason))
             return try await client.call(signed)
         } catch {
+            // The window is over, whatever the app thought: the next try opens a new one.
+            if (error as? APIError)?.code == "unlock" { self.unlocked(until: nil) }
             throw Problem(error)
         }
     }

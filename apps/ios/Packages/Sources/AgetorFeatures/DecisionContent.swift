@@ -4,7 +4,7 @@ import AgetorModels
 /// What the Mac wants shown before a decision, read from the very bytes that the signature covers.
 public struct DecisionContent: Sendable, Equatable {
     public enum Body: Sendable, Equatable {
-        /// Markdown.
+        /// Markdown, to show with `MarkdownText(approving:)`.
         case plan(name: String?, text: String)
         case prompt(question: String, choices: [String])
         case permission(title: String?, details: String, options: [String])
@@ -43,8 +43,8 @@ public struct DecisionContent: Sendable, Equatable {
         }
         body =
             switch json["kind"]?.stringValue {
-            case "plan": .plan(name: json["name"]?.stringValue, text: try text("markdown"))
-            case "plan-edit": .plan(name: json["name"]?.stringValue, text: try text("body"))
+            case "plan": .plan(name: json["name"]?.stringValue?.oneLine, text: try text("markdown"))
+            case "plan-edit": .plan(name: json["name"]?.stringValue?.oneLine, text: try text("body"))
             case "claude-plan": .plan(name: nil, text: try text("plan"))
             case "tmux-card": .prompt(question: try text("question").visible, choices: try list("choices").map { ($0["label"]?.stringValue ?? "?").visible })
             case "fx-permission":
@@ -56,10 +56,21 @@ public struct DecisionContent: Sendable, Equatable {
                     try list("handoffs").map { arrival in
                         // A handoff that can't be read must not look like one that isn't there.
                         let handoff = try arrival["handoff"].flatMap { $0.isNull ? nil : try Handoff(json: $0) }
-                        return Work(step: arrival["fromStepId"]?.stringValue ?? "?", handoff: handoff, comment: arrival["comment"]?.stringValue)
-                    }, next: try list("nextStepIds").compactMap(\.stringValue))
+                        return Work(
+                            step: (arrival["fromStepId"]?.stringValue ?? "?").oneLine, handoff: handoff?.visible,
+                            comment: arrival["comment"]?.stringValue?.visible)
+                    }, next: try list("nextStepIds").compactMap(\.stringValue?.oneLine))
             default: .facts(json.without("kind").without("mode").without("taskId").readable)
             }
+    }
+}
+
+extension Handoff {
+    /// All of its text with nothing hidden in it.
+    var visible: Handoff {
+        Handoff(
+            purpose: purpose.visible, summary: summary.visible, reason: reason.visible, next: next?.visible, artifacts: artifacts.map(\.visible),
+            openQuestions: openQuestions.map(\.visible), status: status)
     }
 }
 

@@ -295,7 +295,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
       PipelineJoinArrival: { swift: "HandoffArrival", fields: ["fromStepId", "seq", "handoff", "comment"] },
       Handoff: { swift: "Handoff", fields: ["purpose", "summary", "reason", "next", "artifacts", "openQuestions", "status"] },
       BacklogMessage: { swift: "SavedDraft", fields: ["id", "text", "createdAt"] },
-      TaskPlan: { swift: "TaskPlan", fields: ["id", "name", "content", "editedContent", "status", "createdAt"] },
+      TaskPlan: { swift: "TaskPlan", fields: ["id", "name", "content", "editedContent", "status", "runId", "createdAt"] },
       SentFileEntry: { swift: "SentFile", fields: ["path", "size", "mediaType", "isImage", "sentAt"] },
       TaskFxRecovery: { swift: "PausedRecovery", fields: ["cause", "message", "pausedAt"] },
       TaskRepository: { swift: "TaskRepository", fields: ["name", "path", "branch", "worktreePath", "prs"] },

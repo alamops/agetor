@@ -29,7 +29,7 @@ import Observation
     /// What the Mac wants shown. The sheet draws this and nothing else as the thing to approve.
     public private(set) var content: DecisionContent?
     public private(set) var problem: Problem?
-    /// Set by the sheet once the end of the content has been on screen.
+    /// Set by the sheet once the end of the content has been on screen, which is at once when all of it fits.
     public var hasSeenEnd = false
 
     @ObservationIgnored private let mac: MacModel
@@ -73,21 +73,20 @@ import Observation
     }
 
     public var mayApprove: Bool {
-        guard phase == .ready, content != nil, obstacle == nil else { return false }
-        if case .approval(let approval) = subject, approval.isPlan { return hasSeenEnd }
-        return true
+        // What an agent asks for can be longer than the screen, with the part that matters at its end.
+        phase == .ready && content != nil && obstacle == nil && hasSeenEnd
     }
 
     public func approve() async {
-        guard case .approval(let approval) = subject else { return }
+        guard mayApprove, case .approval(let approval) = subject else { return }
         var unlocked = raises
         if case .editedPlan = approval.kind { unlocked = task?.phone?.runsWithoutAsking ?? true }
-        await decide(approval.decision, for: approval.request, reason: "\(approval.reason) “\(task?.title ?? "this task")”", unlocked: unlocked)
+        await decide(approval.decision, for: approval.request, reason: "\(approval.reason) “\((task?.title ?? "this task").oneLine)”", unlocked: unlocked)
     }
 
     /// Hands the pipeline on, or back to the steps before with what is to change.
     public func review(accept: Bool, comment: String) async {
-        guard case .gate(let gate) = subject else { return }
+        guard !accept || mayApprove, case .gate(let gate) = subject else { return }
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = comment.isEmpty ? nil : comment
         let decision: Decision = accept ? .accept : .return
@@ -95,7 +94,7 @@ import Observation
         if let words { body["comment"] = .string(words) }
         await decide(
             decision, comment: words, for: .change(.post, "/tasks/\(gate.taskId)/pipeline/review", body: .object(body)),
-            reason: "\(accept ? "Accept" : "Return") the work of “\(gate.taskTitle)”", unlocked: false)
+            reason: "\(accept ? "Accept" : "Return") the work of “\(gate.taskTitle.oneLine)”", unlocked: false)
     }
 
     private func decide(_ decision: Decision, comment: String? = nil, for request: Request, reason: String, unlocked: Bool) async {

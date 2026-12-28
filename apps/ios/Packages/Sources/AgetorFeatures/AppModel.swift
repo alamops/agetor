@@ -76,6 +76,8 @@ public struct AppServices: Sendable {
         let last = try? await store.setting(Setting.mac)
         if let record = macs.first(where: { $0.id == last }) ?? macs.first { await show(record) }
         isLoading = false
+        // The app can have come on screen while this was read.
+        await connect()
     }
 
     // MARK: On and off screen

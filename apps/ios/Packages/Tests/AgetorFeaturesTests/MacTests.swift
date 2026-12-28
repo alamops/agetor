@@ -96,6 +96,34 @@ import Testing
         await #expect(throws: Problem.changed) { try await desk.mac.answer(form) }
     }
 
+    @Test func theUnlockWindowGoesByThisPhonesClock() async throws {
+        let desk = try await Desk()
+        desk.stub.state.withLock { $0.ahead = -3600 }
+        await desk.mac.open()
+        desk.stub.arrive()
+        try await eventually("the lists") { desk.mac.isCurrent }
+        try await desk.mac.unlock()
+        try await eventually("the window") { desk.mac.isUnlocked }
+        let left = try #require(desk.mac.unlockedUntil).timeIntervalSinceNow
+        #expect(left > 590 && left < 610)
+    }
+
+    @Test func whatIsKeptCountsWhatWaits() async throws {
+        let desk = try await Desk()
+        desk.stub.answer("GET /tasks", board(row()))
+        await desk.mac.open()
+        desk.stub.arrive()
+        try await eventually("the lists") { desk.mac.isCurrent }
+        desk.stub.answer(
+            "GET /tasks", ["cursor": "c2", "snapshot": false, "tasks": [], "removedIds": [], "decorations": ["t1": ["pendingInteractions": 1, "stalledSince": nil]]])
+        await desk.mac.refresh()
+        #expect(desk.mac.tasks["t1"]?.pendingInteractionCount == 1)
+        await desk.mac.close()
+        let again = MacModel(record: desk.mac.record, client: StubMac(), store: desk.store) { _ in MemoryKey() }
+        await again.open()
+        #expect(again.tasks["t1"]?.pendingInteractionCount == 1)
+    }
+
     @Test func aFormSendsTheIdsOfItsOptions() throws {
         let card = try QuestionCard(json: [
             "id": "q", "taskId": "t1", "runId": "r1", "createdAt": 1, "source": "opencode",
@@ -184,6 +212,10 @@ import Testing
         }
         #expect(work.map(\.handoff?.summary) == ["Done"])
         #expect(next == ["ship"])
+        // To accept takes having seen all of it; to send it back doesn't.
+        #expect(!sheet.mayApprove)
+        await sheet.review(accept: true, comment: "")
+        #expect(desk.stub.changes.isEmpty)
         await sheet.review(accept: false, comment: " Add tests ")
         #expect(sheet.phase == .done)
         #expect(desk.stub.state.withLock { $0.signed.map(\.comment) } == ["Add tests"])
@@ -262,6 +294,52 @@ import Testing
         #expect(task.text == "")
         #expect(task.problem == nil)
         #expect(desk.stub.calls(of: "POST /runs/r1/input").last?.body == ["line": "go on", "typed": true])
+    }
+
+    @Test func aFollowUpWithoutAnAnswerIsTheSameOneAgain() async throws {
+        let (desk, task) = try await open()
+        let route = "POST /runs/r1/input"
+        task.text = "go on"
+        desk.stub.fail(route, LinkError.timedOut)
+        await task.send()
+        #expect(task.problem == .timedOut)
+        desk.stub.fail(route, LinkError.timedOut)
+        await task.send()
+        #expect(Set(desk.stub.calls(of: route).map(\.idem)).count == 1)
+        task.text = "go on, please"
+        await task.send()
+        task.text = "go on, please"
+        await task.send()
+        #expect(Set(desk.stub.calls(of: route).map(\.idem)).count == 3)
+    }
+
+    @Test func aTaskThatIsLeftWhileItOpensIsNotFollowed() async throws {
+        let (desk, task) = try await open()
+        task.close()
+        try await eventually("the end") { desk.stub.state.withLock { $0.ended } == 1 }
+        #expect(desk.mac.watchers.isEmpty)
+        async let opening: Void = task.open()
+        await Task.yield()
+        task.close()
+        await opening
+        #expect(desk.mac.watchers.isEmpty)
+        try await eventually("no stream is left") { desk.stub.state.withLock { $0.ended == $0.followed.count } }
+
+        // One model of a task that is closed late takes nothing from the next one.
+        let next = TaskModel(id: "t1", on: desk.mac)
+        await task.open()
+        await next.open()
+        task.close()
+        #expect(desk.mac.watchers.count == 1)
+    }
+
+    @Test func whatArrivesWhileTheUserLooksIsRead() async throws {
+        let (desk, task) = try await open()
+        desk.stub.answer("GET /tasks/t1", row("t1", ["unread": true, "updatedAt": 11]))
+        desk.stub.answer("GET /tasks", board(row("t1", ["unread": true, "updatedAt": 11]), cursor: "c2"))
+        await desk.mac.refresh()
+        try await eventually("it is read") { desk.stub.changes.contains("POST /tasks/t1/seen") }
+        #expect(task.task?.unread == true)
     }
 
     @Test func whatWasTypedIsKept() async throws {
