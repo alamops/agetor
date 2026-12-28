@@ -392,7 +392,7 @@ public struct RequestMessage: Sendable, Equatable, ProtocolMessage {
         method = try Strict.choice(try object.required("method"), at: "\(location).method")
         path = try Strict.string(try object.required("path"), 1...2000, .path, at: "\(location).path")
         query = try Strict.nullable(try object.required("query")) { try Strict.string($0, 0...4000, .query, at: "\(location).query") }
-        body = try Strict.nullable(try object.required("body")) { $0 }
+        body = try Strict.nullable(try object.required("body")) { try Strict.json($0, maxChars: 1048576, at: "\(location).body") }
         idem = try Strict.nullable(try object.required("idem")) { try Strict.hex($0, bytes: 16, at: "\(location).idem") }
         decision = try Strict.nullable(try object.required("decision")) { try SignedDecision(strict: $0, at: "\(location).decision") }
     }
@@ -917,7 +917,7 @@ public struct TaskEventMessage: Sendable, Equatable, ProtocolMessage {
         let object = try StrictObject(json, fields: ["sub", "event", "parsed", "truncated"], at: location)
         sub = try Strict.string(try object.required("sub"), 1...64, .id, at: "\(location).sub")
         event = try RunEvent(strict: try object.required("event"), at: "\(location).event")
-        parsed = object["parsed"]
+        parsed = try object["parsed"].map { try Strict.json($0, maxChars: 1048576, at: "\(location).parsed") }
         truncated = try object["truncated"].map { try Truncation(strict: $0, at: "\(location).truncated") }
     }
 
@@ -944,7 +944,7 @@ public struct GlobalEventMessage: Sendable, Equatable, ProtocolMessage {
     public init(strict json: JSONValue, at location: String) throws {
         let object = try StrictObject(json, fields: ["sub", "event"], at: location)
         sub = try Strict.string(try object.required("sub"), 1...64, .id, at: "\(location).sub")
-        event = try object.required("event")
+        event = try Strict.json(try object.required("event"), maxChars: 1048576, at: "\(location).event")
     }
 
     public var json: JSONValue {

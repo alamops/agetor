@@ -43,6 +43,15 @@ import Testing
     @Test func oneUnreadableTaskDoesNotEmptyTheBoard() throws {
         let read = try delta(snapshot: true, tasks: [try task("a"), ["id": "broken"], try task("b")])
         #expect(read.tasks.map(\.id) == ["a", "b"])
+        #expect(read.unreadable == 1)
+    }
+
+    @Test func aBadItemOfAListThatIsOnlyShownIsLeftOut() throws {
+        let read = try BoardTask(json: task("t", #","queuedInputs":[{"id":"q"},{"id":"r","state":"queued","text":"hi","hidden":false}]"#))
+        #expect(read.queuedInputs?.map(\.id) == ["r"])
+        // A choice that is missing would mislead, so the whole card is refused.
+        let card = try JSONValue(content: #"{"kind":"tmux_prompt","id":"p","taskId":"t","runId":"r","paneText":"?","choices":[{"key":"1","label":"Yes"},{"key":"2"}],"createdAt":1}"#)
+        #expect(throws: ParseError.self) { try InteractionCard(json: card) }
     }
 
     @Test func deltasApplyInOrder() throws {
@@ -60,6 +69,10 @@ import Testing
         let third = try delta(snapshot: false, tasks: [], decorations: ["b": ["stalledSince": nil]]).applied(to: second)
         #expect(third["b"]?.stalledSince == nil)
         #expect(third["b"]?.pendingInteractionCount == 2)
+
+        // What a decoration does not name stays, and a removal wins.
+        #expect(try delta(snapshot: false, tasks: [], decorations: ["b": ["pendingInteractions": 1]]).applied(to: second)["b"]?.stalledSince == 9)
+        #expect(try delta(snapshot: false, tasks: [try task("b")], removed: ["b"]).applied(to: second)["b"] == nil)
 
         #expect(try delta(snapshot: true, tasks: [try task("z")]).applied(to: third).keys.sorted() == ["z"])
     }

@@ -67,7 +67,8 @@ public struct Reassembler: Sendable {
         var bytes = Bytes()
     }
 
-    private var inflight: [String: Pending] = [:]
+    /// By the bytes of the id: Swift takes two spellings of "é" as one string.
+    private var inflight: [Bytes: Pending] = [:]
 
     public init() {}
 
@@ -76,11 +77,12 @@ public struct Reassembler: Sendable {
     /// The whole message when its last chunk arrives, nil before that. Any violation throws, and ends the session.
     public mutating func push(_ plaintext: Bytes) throws -> AppMessage? {
         let chunk = try Envelope.open(plaintext)
-        if inflight[chunk.id] == nil {
+        let key = Bytes(chunk.id.utf8)
+        if inflight[key] == nil {
             guard chunk.index == 0 else { throw EnvelopeError(reason: "chunk out of order") }
             guard inflight.count < ProtocolConstants.maxInflightMessages else { throw EnvelopeError(reason: "too many messages in flight") }
         }
-        var pending = inflight.removeValue(forKey: chunk.id) ?? Pending(type: chunk.type, count: chunk.count)
+        var pending = inflight.removeValue(forKey: key) ?? Pending(type: chunk.type, count: chunk.count)
         guard pending.type == chunk.type, pending.count == chunk.count else { throw EnvelopeError(reason: "chunk header changed") }
         guard chunk.index == pending.next else {
             throw EnvelopeError(reason: chunk.index < pending.next ? "duplicate chunk" : "chunk out of order")
@@ -91,7 +93,7 @@ public struct Reassembler: Sendable {
         pending.bytes += chunk.bytes
         pending.next += 1
         if pending.next == pending.count { return AppMessage(type: pending.type, id: chunk.id, body: pending.bytes) }
-        inflight[chunk.id] = pending
+        inflight[key] = pending
         return nil
     }
 }

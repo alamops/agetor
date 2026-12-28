@@ -70,6 +70,11 @@ private let messageTypes: [any ProtocolMessage.Type] = [
         #expect(throws: ParseError.self) { try long.encoded() }
         let space = RequestMessage(id: "a", method: .get, path: "/tasks and", query: nil, body: nil, idem: nil, decision: nil)
         #expect(throws: ParseError.self) { try space.encoded() }
+        func request(_ count: Int) -> RequestMessage {
+            RequestMessage(id: "a", method: .post, path: "/x", query: nil, body: .string(String(repeating: "é", count: count)), idem: nil, decision: nil)
+        }
+        #expect(throws: Never.self) { try request(1_048_574).encoded() }
+        #expect(throws: ParseError.self) { try request(1_048_575).encoded() }
     }
 
     @Test func decisionVectors() throws {

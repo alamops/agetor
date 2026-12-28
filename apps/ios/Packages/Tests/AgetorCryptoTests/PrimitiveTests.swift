@@ -124,6 +124,9 @@ import Testing
         #expect(throws: EncodingError.self) { try Bytes(hex: "abc") }
         #expect(throws: EncodingError.self) { try Bytes(base64: "ab c") }
         #expect(throws: EncodingError.self) { try Bytes(base64: "abc") }
+        for text in ["====", "QQ=Q", "QQQQ====", "9C=g=", "Q===", "QQ==\n", "-_-_"] { #expect(throws: EncodingError.self, "\(text)") { try Bytes(base64: text) } }
+        #expect(try Bytes(base64: "") == [])
+        #expect(try Bytes(base64: "QQ==") == [0x41])
         #expect(throws: EncodingError.self) { try Bytes(base64url: "ab=") }
         #expect(throws: EncodingError.self) { try Bytes(base64url: "a") }
         for count in 0..<10 {

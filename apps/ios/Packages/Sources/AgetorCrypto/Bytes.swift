@@ -47,7 +47,11 @@ extension Array where Element == UInt8 {
 
     /// Strict standard base64 with padding.
     public init(base64: String) throws {
-        guard let data = Data(base64Encoded: base64) else { throw EncodingError("invalid base64") }
+        // Foundation lets some misplaced padding through.
+        let s = Bytes(base64.utf8)
+        let padding = s.suffix(2).reversed().prefix { $0 == 61 }.count
+        let inAlphabet = s.dropLast(padding).allSatisfy { (65...90).contains($0) || (97...122).contains($0) || (48...57).contains($0) || $0 == 43 || $0 == 47 }
+        guard s.count.isMultiple(of: 4), inAlphabet, let data = Data(base64Encoded: base64) else { throw EncodingError("invalid base64") }
         self = Bytes(data)
     }
 

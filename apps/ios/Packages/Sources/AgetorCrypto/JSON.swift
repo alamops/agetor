@@ -250,7 +250,8 @@ private struct Parser {
     mutating func object(depth: Int) throws -> JSONValue {
         i += 1
         var entries: [JSONObject.Entry] = []
-        var seen = Set<Data>()
+        // Not `Set<Data>`: that hashes only the first 80 bytes, and keys that share them would make this quadratic.
+        var seen = Set<Bytes>()
         skipSpace()
         if peek == UInt8(ascii: "}") {
             i += 1
@@ -260,7 +261,7 @@ private struct Parser {
             skipSpace()
             guard peek == UInt8(ascii: "\"") else { throw fail("expected key") }
             let key = try string()
-            guard seen.insert(Data(key.utf8)).inserted else { throw fail("duplicate key") }
+            guard seen.insert(Bytes(key.utf8)).inserted else { throw fail("duplicate key") }
             skipSpace()
             guard peek == UInt8(ascii: ":") else { throw fail("expected colon") }
             i += 1

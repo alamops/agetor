@@ -32,12 +32,12 @@ enum Strict {
             case .any: true
             case .id: text.utf8.allSatisfy { Self.isLetterOrDigit($0) || "._:~-".utf8.contains($0) } && !text.isEmpty
             case .contentHash:
-                text.hasPrefix("sha256:") && text.utf8.count == 71 && text.utf8.dropFirst(7).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+                text.utf8.starts(with: "sha256:".utf8) && text.utf8.count == 71 && text.utf8.dropFirst(7).allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
             case .path: text.utf8.first == UInt8(ascii: "/") && !text.unicodeScalars.contains { Self.isSpace($0) || $0 == "?" || $0 == "#" }
             case .query: !text.unicodeScalars.contains { Self.isSpace($0) || $0 == "#" }
             case .code: !text.isEmpty && text.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == UInt8(ascii: "-") }
             case .relay:
-                ["ws://", "wss://"].contains { text.hasPrefix($0) && text.utf8.count > $0.utf8.count } && !text.unicodeScalars.contains(where: Self.isSpace)
+                ["ws://", "wss://"].contains { text.utf8.starts(with: $0.utf8) && text.utf8.count > $0.utf8.count } && !text.unicodeScalars.contains(where: Self.isSpace)
             }
         }
 
@@ -97,8 +97,15 @@ enum Strict {
 
     static func base64(_ value: JSONValue, maxBytes: Int, at location: String) throws -> Bytes {
         guard let text = value.stringValue, let decoded = try? Bytes(base64: text) else { throw ParseError("\(location): expected base64") }
-        guard decoded.count <= maxBytes else { throw ParseError("\(location): too long") }
+        // The Mac's parser counts whole groups of four characters.
+        guard decoded.count <= maxBytes + 2 else { throw ParseError("\(location): too long") }
         return decoded
+    }
+
+    static func json(_ value: JSONValue, maxChars: Int, at location: String) throws -> JSONValue {
+        // The canonical text is as long as JavaScript's: only the order of the keys differs.
+        guard String(decoding: try value.canonicalBytes(), as: UTF8.self).utf16.count <= maxChars else { throw ParseError("\(location): too large") }
+        return value
     }
 
     static func nullable<T>(_ value: JSONValue, _ read: (JSONValue) throws -> T) throws -> T? {

@@ -191,7 +191,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         taskType = try object.required("taskType") { try Lenient.choice($0) }
         branch = try object.optional("branch") { try Lenient.string($0) }
         worktreePath = try object.optional("worktreePath") { try Lenient.string($0) }
-        prs = try object.optional("prs") { try Lenient.array($0) { try TaskPullRequest(json: $0) } }
+        prs = try object.optional("prs") { try Lenient.readable($0) { try TaskPullRequest(json: $0) } }
         agentProfile = try object.optional("agentProfile") { try AgentProfile(json: $0) }
         pipelineId = try object.optional("pipelineId") { try Lenient.string($0) }
         pipelineRun = try object.optional("pipelineRun") { try PipelineRun(json: $0) }
@@ -205,22 +205,22 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         mode = try object.optional("mode") { try Lenient.string($0) }
         model = try object.optional("model") { try Lenient.string($0) }
         effort = try object.optional("effort") { try Lenient.string($0) }
-        backlog = try object.required("backlog") { try Lenient.array($0) { try SavedDraft(json: $0) } }
-        plans = try object.required("plans") { try Lenient.array($0) { try TaskPlan(json: $0) } }
+        backlog = try object.required("backlog") { try Lenient.readable($0) { try SavedDraft(json: $0) } }
+        plans = try object.required("plans") { try Lenient.readable($0) { try TaskPlan(json: $0) } }
         runId = try object.optional("runId") { try Lenient.string($0) }
         hasOpenableRun = try object.required("hasOpenableRun") { try Lenient.bool($0) }
         pendingInteractionCount = try object.required("pendingInteractionCount") { try Lenient.integer($0) }
         todoProgress = try object.optional("todoProgress") { try TodoCount(json: $0) }
-        sentFiles = try object.optional("sentFiles") { try Lenient.array($0) { try SentFile(json: $0) } }
+        sentFiles = try object.optional("sentFiles") { try Lenient.readable($0) { try SentFile(json: $0) } }
         fxRecovery = try object.optional("fxRecovery") { try PausedRecovery(json: $0) }
         checkoutBranch = try object.optional("checkoutBranch") { try Lenient.string($0) }
-        repositories = try object.optional("repositories") { try Lenient.array($0) { try TaskRepository(json: $0) } }
+        repositories = try object.optional("repositories") { try Lenient.readable($0) { try TaskRepository(json: $0) } }
         unread = try object.optional("unread") { try Lenient.bool($0) }
         createdAt = try object.required("createdAt") { try Lenient.integer($0) }
         updatedAt = try object.required("updatedAt") { try Lenient.integer($0) }
         archivedAt = try object.optional("archivedAt") { try Lenient.integer($0) }
         runningSubagents = try object.optional("runningSubagents") { try Lenient.integer($0) }
-        queuedInputs = try object.optional("queuedInputs") { try Lenient.array($0) { try QueuedInput(json: $0) } }
+        queuedInputs = try object.optional("queuedInputs") { try Lenient.readable($0) { try QueuedInput(json: $0) } }
         stalledSince = try object.optional("stalledSince") { try Lenient.integer($0) }
     }
 }
@@ -371,8 +371,8 @@ public struct PipelineRun: Sendable, Equatable {
         snapshot = try object.optional("snapshot") { try PipelineSnapshot(json: $0) }
         status = try object.required("status") { try Lenient.choice($0) }
         active = try object.required("active") { try Lenient.array($0) { try PipelineActiveStep(json: $0) } }
-        blocked = try object.required("blocked") { try Lenient.array($0) { try PipelineBlock(json: $0) } }
-        history = try object.required("history") { try Lenient.array($0) { try PipelineStepRecord(json: $0) } }
+        blocked = try object.required("blocked") { try Lenient.readable($0) { try PipelineBlock(json: $0) } }
+        history = try object.required("history") { try Lenient.readable($0) { try PipelineStepRecord(json: $0) } }
         humanSteps = try object.optional("humanSteps") { try Lenient.array($0) { try PipelineGateState(json: $0) } }
         startedAt = try object.optional("startedAt") { try Lenient.integer($0) }
         endedAt = try object.optional("endedAt") { try Lenient.integer($0) }
@@ -856,7 +856,7 @@ public struct TaskRepository: Sendable, Equatable {
         path = try object.required("path") { try Lenient.string($0) }
         branch = try object.optional("branch") { try Lenient.string($0) }
         worktreePath = try object.optional("worktreePath") { try Lenient.string($0) }
-        prs = try object.optional("prs") { try Lenient.array($0) { try TaskPullRequest(json: $0) } }
+        prs = try object.optional("prs") { try Lenient.readable($0) { try TaskPullRequest(json: $0) } }
     }
 }
 
@@ -1166,7 +1166,7 @@ public struct GitStatus: Sendable, Equatable {
         ahead = try object.required("ahead") { try Lenient.integer($0) }
         hasUpstream = try object.required("hasUpstream") { try Lenient.bool($0) }
         branch = try object.optional("branch") { try Lenient.string($0) }
-        repositories = try object.optional("repositories") { try Lenient.array($0) { try RepositoryGitStatus(json: $0) } }
+        repositories = try object.optional("repositories") { try Lenient.readable($0) { try RepositoryGitStatus(json: $0) } }
     }
 }
 

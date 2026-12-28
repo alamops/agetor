@@ -37,35 +37,64 @@ public struct TaskDelta: Sendable, Equatable {
     public var tasks: [BoardTask]
     public var removedIds: [String]
     /// Counts that change without the task itself changing.
-    public var decorations: [String: TaskDecorations]
+    public var decorations: [String: Decoration]
+    /// How many changed tasks this version of the app could not read. What it holds of them is old, so it asks for all of them again.
+    public var unreadable: Int
 
-    public init(cursor: String, snapshot: Bool, tasks: [BoardTask], removedIds: [String] = [], decorations: [String: TaskDecorations] = [:]) {
+    /// A field that is nil is left as it is.
+    public struct Decoration: Sendable, Equatable {
+        public var pendingInteractions: Int64?
+        public var runningSubagents: Int64?
+        /// `.some(nil)` when the task is not stalled any more.
+        public var stalledSince: Int64??
+
+        public init(pendingInteractions: Int64? = nil, runningSubagents: Int64? = nil, stalledSince: Int64?? = nil) {
+            self.pendingInteractions = pendingInteractions
+            self.runningSubagents = runningSubagents
+            self.stalledSince = stalledSince
+        }
+
+        init(json: JSONValue) throws {
+            let values = try TaskDecorations(json: json)
+            pendingInteractions = values.pendingInteractions
+            runningSubagents = values.runningSubagents
+            stalledSince = json["stalledSince"].map { _ in values.stalledSince }
+        }
+    }
+
+    public init(cursor: String, snapshot: Bool, tasks: [BoardTask], removedIds: [String] = [], decorations: [String: Decoration] = [:], unreadable: Int = 0) {
         self.cursor = cursor
         self.snapshot = snapshot
         self.tasks = tasks
         self.removedIds = removedIds
         self.decorations = decorations
+        self.unreadable = unreadable
     }
 
     public init(json: JSONValue) throws {
         let object = try LenientObject(json, "TaskDelta")
         cursor = try object.required("cursor") { try Lenient.string($0) }
         snapshot = try object.required("snapshot") { try Lenient.bool($0) }
-        tasks = try object.required("tasks") { try Lenient.readable($0) { try BoardTask(json: $0) } }
+        var total = 0
+        tasks = try object.required("tasks") {
+            total = $0.arrayValue?.count ?? 0
+            return try Lenient.readable($0) { try BoardTask(json: $0) }
+        }
+        unreadable = total - tasks.count
         removedIds = try object.required("removedIds") { try Lenient.array($0) { try Lenient.string($0) } }
-        decorations = try object.required("decorations") { try Lenient.map($0) { try TaskDecorations(json: $0) } }
+        decorations = try object.required("decorations") { try Lenient.map($0) { try Decoration(json: $0) } }
     }
 
-    /// The task list after this delta.
+    /// The task list after this delta, by the rules of `src/shared/task-delta.ts`.
     public func applied(to tasks: [String: BoardTask]) -> [String: BoardTask] {
         var out = snapshot ? [:] : tasks
-        for id in removedIds { out[id] = nil }
         for task in self.tasks { out[task.id] = task }
+        for id in removedIds { out[id] = nil }
         for (id, decoration) in decorations {
             guard var task = out[id] else { continue }
             if let count = decoration.pendingInteractions { task.pendingInteractionCount = count }
             if let count = decoration.runningSubagents { task.runningSubagents = count }
-            task.stalledSince = decoration.stalledSince
+            if let since = decoration.stalledSince { task.stalledSince = since }
             out[id] = task
         }
         return out

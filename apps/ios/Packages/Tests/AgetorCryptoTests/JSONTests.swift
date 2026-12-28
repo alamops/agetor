@@ -63,6 +63,13 @@ import Testing
         #expect(value["e\u{301}"] == 2)
     }
 
+    /// An agent chooses the keys of a tool's input. Keys alike for longer than a hash looks at must not make reading them slow.
+    @Test(.timeLimit(.minutes(1))) func manyKeysWithALongCommonStartReadQuickly() throws {
+        let prefix = String(repeating: "/folder", count: 20)
+        let text = "{" + (0..<60_000).map { "\"\(prefix)\($0)\":1" }.joined(separator: ",") + "}"
+        #expect(try JSONValue(content: text).objectValue?.count == 60_000)
+    }
+
     @Test func randomBytesNeverCrashTheParser() {
         let alphabet = Bytes("{}[]\",:\\u0123eE+-.tfn ".utf8) + [0xc3, 0xff, 0x00]
         for _ in 0..<20_000 {

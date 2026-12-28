@@ -149,8 +149,8 @@ ${core.map((t) => `        case .${camel(t)}: self = .${camel(t)}(try ${pascal(t
       case "lit": return `Strict.literal(${v}, ${typeof spec.value === "string" ? quoted(spec.value) : String(spec.value)}, at: ${at})`;
       case "hex": return `Strict.hex(${v}, bytes: ${spec.bytes}, at: ${at})`;
       case "b64": return `Strict.base64(${v}, maxBytes: ${spec.maxBytes}, at: ${at})`;
-      case "json": return v;
-      case "nullable": return `Strict.nullable(${v}) { ${spec.of.t === "json" ? "$0" : `try ${this.read(spec.of, "$0", path, at)}`} }`;
+      case "json": return `Strict.json(${v}, maxChars: ${spec.maxChars}, at: ${at})`;
+      case "nullable": return `Strict.nullable(${v}) { try ${this.read(spec.of, "$0", path, at)} }`;
       case "array": return `Strict.array(${v}, max: ${spec.max}, at: ${at}) { try ${this.read(spec.of, "$0", `${path}[]`, at)} }`;
       case "enum": return `Strict.choice(${v}, at: ${at})`;
       case "object": case "union": return `${this.type(spec, path)}(strict: ${v}, at: ${at})`;
@@ -184,9 +184,8 @@ ${core.map((t) => `        case .${camel(t)}: self = .${camel(t)}(try ${pascal(t
       const required = `try object.required(${quoted(f.key)})`;
       if (f.constant) return `        _ = try ${this.read(f.s, required, `${path}.${f.key}`, at)}`;
       if (f.s.t === "lit") return `        ${ident(f.key)} = try object[${quoted(f.key)}].map { try ${this.read(f.s, "$0", "", at)} } ?? false`;
-      if (f.optional && f.s.t === "json") return `        ${ident(f.key)} = object[${quoted(f.key)}]`;
       if (f.optional) return `        ${ident(f.key)} = try object[${quoted(f.key)}].${f.s.t === "nullable" ? "flatMap" : "map"} { try ${this.read(f.s, "$0", `${path}.${f.key}`, at)} }`;
-      return `        ${ident(f.key)} = ${f.s.t === "json" ? required : `try ${this.read(f.s, required, `${path}.${f.key}`, at)}`}`;
+      return `        ${ident(f.key)} = try ${this.read(f.s, required, `${path}.${f.key}`, at)}`;
     });
     const writes = fields.map((f) => {
       const key = quoted(f.key);
@@ -342,6 +341,12 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
 /** Names for enums the schemas leave unnamed, by `<Swift type>.<field>`. */
 const ENUM_NAMES: Record<string, string> = { "TaskPlan.status": "PlanStatus", "PipelineStepRecord.outcome": "StepOutcome", "PipelineStep.type": "StepType" };
 
+/** Lists the app only shows. An item it cannot read is left out of these; anywhere else one bad item refuses the whole object. */
+const SHOWN_ONLY = new Set([
+  "BoardTask.prs", "BoardTask.backlog", "BoardTask.plans", "BoardTask.sentFiles", "BoardTask.repositories", "BoardTask.queuedInputs",
+  "PipelineRun.blocked", "PipelineRun.history", "TaskRepository.prs", "GitStatus.repositories",
+]);
+
 interface JsonSchema {
   $ref?: string;
   type?: string | string[];
@@ -439,13 +444,15 @@ ${values.map((v) => `        case .${camel(v)}: ${quoted(v)}`).join("\n")}
       return this.value(target, name, definitions, types, nestedKey);
     }
     if (s.enum) {
+      if (s.enum.some((v) => v !== null && typeof v !== "string")) throw new Error(`${where}: an enum of something else than words`);
       const values = s.enum.filter((v): v is string => typeof v === "string");
       const name = ENUM_NAMES[where] ?? where.split(".").map(upper).join("");
       return { type: this.enumType(name, values), read: `Lenient.choice($0)`, nullable: s.enum.includes(null) };
     }
     const kinds = Array.isArray(s.type) ? s.type : [s.type];
     const nullable = kinds.includes("null");
-    const kind = kinds.find((k) => k !== "null");
+    const [kind, ...others] = kinds.filter((k) => k !== "null");
+    if (others.length > 0) throw new Error(`${where}: a union the generator does not read`);
     switch (kind) {
       case "string": return { type: "String", read: "Lenient.string($0)", nullable };
       case "boolean": return { type: "Bool", read: "Lenient.bool($0)", nullable };
@@ -453,7 +460,7 @@ ${values.map((v) => `        case .${camel(v)}: ${quoted(v)}`).join("\n")}
       case "array": {
         const inline = types[nestedKey];
         const item = inline && s.items?.properties ? { type: inline.swift, read: `${inline.swift}(json: $0)`, nullable: false } : this.value(s.items!, where, definitions, types, nestedKey);
-        return { type: `[${item.type}]`, read: `Lenient.array($0) { try ${item.read} }`, nullable };
+        return { type: `[${item.type}]`, read: `Lenient.${SHOWN_ONLY.has(where) ? "readable" : "array"}($0) { try ${item.read} }`, nullable };
       }
       case "object": {
         if (typeof s.additionalProperties === "object") {
