@@ -56,6 +56,7 @@ import {
 import type { Task } from "../../../shared/types.ts";
 import { drainCapture, mapCaptureError, startCapture, type Capture, type CaptureErrorCode } from "./capture.ts";
 import { isComposingIn, waitForCompositionEnd } from "./composition.ts";
+import { lostWords } from "./heard.ts";
 import { insertTranscript } from "./insert.ts";
 import {
   joinLiveText,
@@ -145,6 +146,9 @@ const LIVE_CUT_FROM_SECONDS = 14;
 const LIVE_RETRY_MS = 1_500;
 /** A preview request slower than this is dropped, and so is the preview for the rest of the recording: the Mac is too slow for it. */
 const LIVE_REQUEST_LIMIT_MS = 20_000;
+/** How many words a second of audio usually holds, and how many it holds at the most. */
+const WORDS_PER_SECOND = 3.5;
+const FAST_WORDS_PER_SECOND = 6;
 
 const defaultDeps: ControllerDeps = {
   now: () => Date.now(),
@@ -343,6 +347,8 @@ interface Session {
   detached: boolean;
   /** The live transcript, or null when this session shows none (a capture that cannot give slices, a retry). */
   live: Live | null;
+  /** What the preview made of the first `to` samples of `pcm`: kept when the final text comes back without some of it. */
+  heard: { text: string; to: number };
   /** Callers waiting for this session to end (`finishDictationForSubmit`). They get `outcome` unless the text is still being placed. */
   waiters: Array<(ok: boolean) => void>;
   /** What the waiters hear when the session ends: true when the Enter that waits may go on (nothing to place, or it was placed). */
@@ -382,6 +388,7 @@ interface RetrySlot {
   hadSink: boolean;
   pcm: Int16Array;
   languageHint: string | null;
+  heard: Session["heard"];
   noticeId: number;
   /** The failure code the pill's `error` field shows while this audio is kept. */
   code: string;
@@ -482,6 +489,7 @@ function newSession(target: DictationTarget, via: "button" | "keys", phase: Sess
     hadSink: Boolean(target.taskId && taskSinks.has(target.taskId)),
     detached: false,
     live: null,
+    heard: { text: "", to: 0 },
     waiters: [],
     outcome: false,
   };
@@ -583,6 +591,19 @@ function showLive(s: Session): void {
   else adoptLive(s);
 }
 
+/**
+ * The words of an answer. Noise that comes back as only punctuation or symbols ("." from music that got past the speech detector)
+ * is no speech (R6-S4); any letter or digit, in any script, is.
+ */
+function spokenText(r: { text: string; noSpeech: boolean } | null | undefined): string {
+  return r && !r.noSpeech && typeof r.text === "string" && /[\p{L}\p{N}]/u.test(r.text) ? r.text : "";
+}
+
+/** How many words `samples` of audio hold (none when it is negative). */
+function wordsIn(samples: number, perSecond = WORDS_PER_SECOND): number {
+  return Math.ceil((Math.max(0, samples) / DICTATION_LIMITS.sampleRate) * perSecond);
+}
+
 /** Ask for the next preview piece when enough new audio has arrived and no request is out. */
 function liveTick(s: Session, now: number): void {
   const live = s.live;
@@ -618,7 +639,14 @@ function liveTick(s: Session, now: number): void {
       if (current !== s || live.request !== req || live.gen !== gen) return;
       deps.clearTimeout(req.timer);
       live.request = null;
-      const text = r && !r.noSpeech && typeof r.text === "string" && /[\p{L}\p{N}]/u.test(r.text) ? r.text : "";
+      const text = spokenText(r);
+      if (lostWords(live.current, text, { fresh: wordsIn(end - live.covered), beyond: wordsIn(live.covered - end, FAST_WORDS_PER_SECOND) }) > 0) {
+        // The words shown stay, as the text of the audio they came from, and the next piece starts where that audio ends.
+        live.committed = joinLiveText(live.committed, live.current, s.target.kind);
+        live.current = "";
+        live.pieceStart = live.covered;
+        return;
+      }
       if (piece) {
         live.committed = joinLiveText(live.committed, text, s.target.kind);
         live.current = "";
@@ -1118,6 +1146,30 @@ function runTranscribe(s: Session): void {
   });
 }
 
+/** One request of the final transcript. Answers its words ("" for no speech), or null when the session ended meanwhile, by this request's failure too. */
+async function requestFinal(s: Session, pcm: Int16Array): Promise<string | null> {
+  const requestId = deps.randomId();
+  s.requestId = requestId;
+  s.fetchAbort = new AbortController();
+  if (s.deadline !== null) deps.clearTimeout(s.deadline);
+  s.deadline = deps.setTimeout(() => {
+    if (current !== s) return;
+    s.timedOut = true;
+    abortTranscription(s);
+  }, TRANSCRIBE_BASE_MS + (pcm.length / DICTATION_LIMITS.sampleRate) * 1000);
+  const body = encodeDictationBody(
+    { requestId, languageHint: languageFor(s), projectWords: s.target.projectWords ?? [] },
+    pcm,
+  );
+  try {
+    const result = await dictationApi().transcribeDictation(body, s.fetchAbort.signal);
+    return current === s ? spokenText(result) : null;
+  } catch (e) {
+    if (current === s) transcriptionFailed(s, e);
+    return null;
+  }
+}
+
 async function transcribe(s: Session): Promise<void> {
   let pcm = s.pcm;
   const live = s.live;
@@ -1134,6 +1186,7 @@ async function transcribe(s: Session): Promise<void> {
       pcm = pcm.subarray(Math.min(live.base, pcm.length));
       s.pcm = pcm;
     }
+    s.heard = { text: joinLiveText(live.committed, live.current, s.target.kind), to: Math.min(live.covered - live.base, pcm.length) };
   }
   if (!pcm || pcm.length === 0) {
     // Everything heard is already in the field (adopted from the preview): nothing more to say.
@@ -1142,32 +1195,20 @@ async function transcribe(s: Session): Promise<void> {
     finish(s);
     return;
   }
-  const requestId = deps.randomId();
-  s.requestId = requestId;
-  s.fetchAbort = new AbortController();
-  const seconds = pcm.length / DICTATION_LIMITS.sampleRate;
-  s.deadline = deps.setTimeout(() => {
-    if (current !== s) return;
-    s.timedOut = true;
-    abortTranscription(s);
-  }, TRANSCRIBE_BASE_MS + seconds * 1000);
-
-  const body = encodeDictationBody(
-    { requestId, languageHint: languageFor(s), projectWords: s.target.projectWords ?? [] },
-    pcm,
-  );
-  let result: { text: string; language: string | null; noSpeech: boolean };
-  try {
-    result = await dictationApi().transcribeDictation(body, s.fetchAbort.signal);
-  } catch (e) {
-    if (current !== s) return;
-    transcriptionFailed(s, e);
-    return;
+  let text = await requestFinal(s, pcm);
+  if (text === null) return;
+  const after = pcm.length - s.heard.to;
+  if (
+    lostWords(s.heard.text, text, { fresh: wordsIn(after) }) >
+    lostWords(text, s.heard.text, { beyond: wordsIn(after, FAST_WORDS_PER_SECOND) })
+  ) {
+    // The final text wins, except when it lost words the preview had (and more than the preview lost itself): then the
+    // preview's words stay, and only the audio after them is transcribed.
+    const rest = after > 0 ? await requestFinal(s, pcm.subarray(s.heard.to)) : "";
+    if (rest === null) return;
+    text = joinLiveText(s.heard.text, rest, s.target.kind);
   }
-  if (current !== s) return;
-  // Noise that comes back as only punctuation or symbols ("." from music that got past the speech detector) is no speech either:
-  // a prose box would get a stray mark (R6-S4). Any letter or digit, in any script, is speech.
-  if (result.noSpeech || !/[\p{L}\p{N}]/u.test(result.text)) {
+  if (!text) {
     // Enter may still send what the box holds. Words adopted from the preview are speech: no "No speech heard" for them.
     s.outcome = true;
     if (!live?.adopted) info(TEXT.noSpeech);
@@ -1191,14 +1232,14 @@ async function transcribe(s: Session): Promise<void> {
     for (const w of waiters) w(ok);
   };
   if (lostPreview) {
-    problem(TEXT.editedMeanwhile, { label: "Copy", type: "copy", text: result.text });
+    problem(TEXT.editedMeanwhile, { label: "Copy", type: "copy", text });
     settle(false);
     return;
   }
-  deliver(delivery, result.text, region).then(settle, (err: unknown) => {
+  deliver(delivery, text, region).then(settle, (err: unknown) => {
     // Whatever went wrong, the words are not lost: they go behind a Copy button.
     console.warn("[agetor] dictation delivery failed", err);
-    problem(TEXT.discarded, { label: "Copy", type: "copy", text: result.text });
+    problem(TEXT.discarded, { label: "Copy", type: "copy", text });
     settle(false);
   });
 }
@@ -1256,6 +1297,7 @@ function keepForRetry(s: Session, text: string, code: string): void {
         hadSink: s.hadSink,
         pcm,
         languageHint: s.languageHint,
+        heard: s.heard,
         noticeId: 0,
         code,
       }
@@ -1297,6 +1339,7 @@ export function retryDictation(): void {
   s.hadSink = slot.hadSink;
   s.pcm = slot.pcm;
   s.languageHint = slot.languageHint;
+  s.heard = slot.heard;
   s.pressHeld = false;
   // Try again after the dialog closed or the field stopped taking dictation: the first tick must not cancel the audio.
   // It goes on to `deliver()`, which places the text or ends in the Copy notice.
