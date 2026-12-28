@@ -115,7 +115,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, [Earlier tasks](#earlier-tasks) last, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote. What waits is what can be answered there (`openActions`, `leadDecides`): while the orchestrator is off, only what tasks ask in Git and what strangers wrote to them |
-| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and Settings: how far the orchestrator goes by itself, the limits, [Git](crew-lead.md#acting-in-git), duplicate, export, archive, delete |
+| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and [Settings](#the-settings-tab) |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board
@@ -127,6 +127,14 @@ The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of
 - **The Tasks panel is there only for New task**, and leaves with the form.
 - **It keeps its place**, on both axes and per project, for as long as the window is open (`lib/board-scroll.ts`). The way back from a pipeline that was opened from its card brings that card into view, once, if it moved out of it.
 - **The switch** is **Orchestrator** in Setup and in the New project dialog. Settings → General has what new projects start with. Neither the tasks nor the chat are lost either way ([crew-lead.md](crew-lead.md#its-life)).
+
+### The settings tab
+
+`ProjectSettings` is one page of groups: Orchestrator (how far it goes by itself), Limits, [Git](crew-lead.md#acting-in-git), [Pull requests](crew-lead.md#following), [Browser](browser.md#profiles) and Project (export, [duplicate](#the-parts), archive, delete). While the orchestrator is off, its group and its limits are not there.
+
+- **A group is a card of rows** (`SettingRow.tsx`): what the setting is on the left, its control on the right, or below where there is no room for both. A new setting is one more `SettingRow` or `LimitRow` in its group.
+- **Levels go from the strictest on the left to the most on the right.** In the Git card each level has a column of its own.
+- **The menu of the groups** stands beside them when the middle is at least 52rem wide (a container query, since the browser and the side panels take from it). It scrolls to a group and gives it the focus. The mark follows the scroll. A group near the end can't reach the top, so what was pressed stays marked until the next scroll.
 
 ### The parts
 
