@@ -1,6 +1,6 @@
 # K1V — live verification of the key helper (owner-gated)
 
-**Status: NOT RUN.** This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`) and a Developer ID provisioning profile for it (grill D2), and a Mac with a Secure Enclave. Nothing in this change could do it unattended, so it is recorded here as owner work, not as a result. The helper's source, its build script, its self-test and every TypeScript-side check are in the change and green; what is unproven is the one thing only real signing can prove: that the data-protection keychain item is created under the access group and that nothing but the helper can read it.
+**Status: the self-test of step 1 passed on the owner's Mac on 2026-12-28; the rest has not run.** The signed helper made its keys in the data-protection keychain and the Secure Enclave and used them. This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`), a Developer ID provisioning profile for it (grill D2) and a Mac with a Secure Enclave, so it can't run unattended. Still open: that no other program can read the core key, a release build, and pairing with the real window.
 
 **If step 1 fails, stop.** Grill D3 removed the login-keychain fallback, so pairing would be impossible and the owner must re-decide (plan §8).
 
@@ -20,16 +20,18 @@
    vendor/keyhelper/AgetorKeyHelper.app/Contents/MacOS/keyhelper selftest
    ```
 
-   Must show: the Secure Enclave is available; the data-protection item was created under the access group `<TEAM>.dev.agetor.mac.keyhelper`. Then, from Bun (a different process), `security find-generic-password -l <the item's label>` must NOT be able to read the core key.
+   Must show: the Secure Enclave is available; the data-protection item was created under the access group `<TEAM>.dev.agetor.mac.keyhelper`. Then `security find-generic-password -s dev.agetor.mac.keyhelper.core-key` (a different process) must NOT find the core key.
 2. `bun run release:build-only` (or `bun run build`) passes `scripts/verify-release.ts`: the helper at `Contents/Resources/app/bin/AgetorKeyHelper.app`, a valid signature, the profile embedded, the profile's team equal to the signature's, the `keychain-access-groups` entitlement, and (a dark release) no Companion marker or test seam in the shipped JS.
-3. Against `~/.agetor-dev` (never `~/.agetor`) with `AGETOR_E2E_HARNESS_SEAMS=1` and `AGETOR_REMOTE_RELAY_URL` at a local test relay (`packages/remote-protocol/src/test-relay.ts`): a headless phone (`test-client.ts`) pairs with the REAL helper (the native window, a typed code, Touch ID, a level choice), connects and reads the board.
-4. Revoke from Settings › Remote access closes that phone's session within one second.
+3. `bun scripts/qa/companion-pairing.ts`: a headless phone (`test-client.ts`) pairs with the REAL helper (the native window, a typed code, a level choice, Touch ID), connects over a local test relay (`test-relay.ts`) and reads the board. The script runs Agetor's API and gateway in its own process on a temporary data folder, so it touches neither `~/.agetor` nor `~/.agetor-dev`. Must end with `pairing test ok`.
+4. The same script then revokes the phone through the route that Settings › Remote access uses: its session must close within one second, it must not be able to come back, and the helper must remember the revoke.
+
+The script doesn't cover the desktop app around this (the menu item, the Settings page) or a camera reading the QR code: the phone takes the code's text from the helper's answer. Those are checked with the first Companion build and a real phone.
 
 ## Record (fill in when run)
 
 | Step | macOS | Command | Output | Result |
 |---|---|---|---|---|
-| 1 | | | | |
+| 1 | | `keyhelper selftest` | `selftest ok` (2026-12-28) | passed; the read by another program is still to run |
 | 2 | | | | |
 | 3 | | | | |
 | 4 | | | | |
