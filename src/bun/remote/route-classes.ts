@@ -56,7 +56,7 @@ export interface ClassifyLookups {
  * Kinds whose REPL acts on a line's first character: in Claude Code `!` runs the rest as a shell command and `/` runs a slash command, both
  * without the model or the task's mode in between. agetor's own slash detection trims leading blanks too (`sendInput`).
  */
-const DIRECT_COMMAND_KINDS: ReadonlySet<string> = new Set(["claude-code"]);
+export const DIRECT_COMMAND_KINDS: ReadonlySet<string> = new Set(["claude-code"]);
 
 /** Whether a follow-up line would run a command on the Mac directly (a `!` shell line or a `/` command) rather than reach the model. */
 export function isDirectCommandLine(line: string): boolean {

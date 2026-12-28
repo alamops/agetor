@@ -2961,6 +2961,23 @@ export interface Task {
    * stalled.
    */
   stalledSince?: number | null;
+  /** What a paired phone needs besides the row, added only to its own responses (docs/architecture/remote-gateway.md). */
+  phone?: PhoneTaskFacts;
+}
+
+/** The facts of a task in words, and what the Mac asks of a phone for it, so that the phone has no copy of either table. */
+export interface PhoneTaskFacts {
+  kind: AgentKind;
+  /** The name of the harness: a second account has its own. */
+  harness: string;
+  mode: string | null;
+  model: string;
+  /** What is written to it needs the unlock window (`remote/autonomy.ts`). */
+  runsWithoutAsking: boolean;
+  /** A line that starts with `!` or `/` is a command (`remote/route-classes.ts`). */
+  runsCommandLines: boolean;
+  /** Whether its pending plan is approved by `POST /tasks/:id/plans/:planId/approve`, and the level that takes. A Claude plan is a card. */
+  planApproval: "respond" | "operate" | null;
 }
 
 /** Why a worktree is flagged `stale` in {@link WorktreeInfo}. A worktree can

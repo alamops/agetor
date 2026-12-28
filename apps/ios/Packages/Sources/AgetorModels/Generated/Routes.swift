@@ -136,8 +136,9 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
     public var runningSubagents: Int64?
     public var queuedInputs: [QueuedInput]?
     public var stalledSince: Int64?
+    public var phone: TaskFacts?
 
-    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil) {
+    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil, phone: TaskFacts? = nil) {
         self.id = id
         self.title = title
         self.prompt = prompt
@@ -178,6 +179,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         self.runningSubagents = runningSubagents
         self.queuedInputs = queuedInputs
         self.stalledSince = stalledSince
+        self.phone = phone
     }
 
     public init(json: JSONValue) throws {
@@ -222,22 +224,7 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         runningSubagents = try object.optional("runningSubagents") { try Lenient.integer($0) }
         queuedInputs = try object.optional("queuedInputs") { try Lenient.readable($0) { try QueuedInput(json: $0) } }
         stalledSince = try object.optional("stalledSince") { try Lenient.integer($0) }
-    }
-}
-
-public struct TaskPullRequest: Sendable, Equatable {
-    public var url: String
-    public var number: Int64?
-
-    public init(url: String, number: Int64? = nil) {
-        self.url = url
-        self.number = number
-    }
-
-    public init(json: JSONValue) throws {
-        let object = try LenientObject(json, "TaskPullRequest")
-        url = try object.required("url") { try Lenient.string($0) }
-        number = try object.optional("number") { try Lenient.integer($0) }
+        phone = try object.optional("phone") { try TaskFacts(json: $0) }
     }
 }
 
@@ -282,6 +269,76 @@ public enum AgentKind: Sendable, Hashable, LenientChoice {
         case .rovo: "rovo"
         case .unknown(let value): value
         }
+    }
+}
+
+public enum PlanApproval: Sendable, Hashable, LenientChoice {
+    case respond
+    case operate
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "respond": self = .respond
+        case "operate": self = .operate
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .respond: "respond"
+        case .operate: "operate"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct TaskFacts: Sendable, Equatable {
+    public var kind: AgentKind
+    public var harness: String
+    public var mode: String?
+    public var model: String
+    public var runsWithoutAsking: Bool
+    public var runsCommandLines: Bool
+    public var planApproval: PlanApproval?
+
+    public init(kind: AgentKind, harness: String, mode: String? = nil, model: String, runsWithoutAsking: Bool, runsCommandLines: Bool, planApproval: PlanApproval? = nil) {
+        self.kind = kind
+        self.harness = harness
+        self.mode = mode
+        self.model = model
+        self.runsWithoutAsking = runsWithoutAsking
+        self.runsCommandLines = runsCommandLines
+        self.planApproval = planApproval
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "TaskFacts")
+        kind = try object.required("kind") { try Lenient.choice($0) }
+        harness = try object.required("harness") { try Lenient.string($0) }
+        mode = try object.optional("mode") { try Lenient.string($0) }
+        model = try object.required("model") { try Lenient.string($0) }
+        runsWithoutAsking = try object.required("runsWithoutAsking") { try Lenient.bool($0) }
+        runsCommandLines = try object.required("runsCommandLines") { try Lenient.bool($0) }
+        planApproval = try object.optional("planApproval") { try Lenient.choice($0) }
+    }
+}
+
+public struct TaskPullRequest: Sendable, Equatable {
+    public var url: String
+    public var number: Int64?
+
+    public init(url: String, number: Int64? = nil) {
+        self.url = url
+        self.number = number
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "TaskPullRequest")
+        url = try object.required("url") { try Lenient.string($0) }
+        number = try object.optional("number") { try Lenient.integer($0) }
     }
 }
 

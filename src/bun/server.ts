@@ -60,6 +60,7 @@ import { isNotificationKind, UNBLOCKED_REMOVAL_KINDS, type NotificationKind, typ
 import { notificationTargetTaskId } from "./notification-hooks.ts";
 import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
+import { withPhoneFacts } from "./remote/phone-task.ts";
 import { projectEvent } from "./remote/projection.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
@@ -7080,10 +7081,8 @@ export function startApiServer(
           // task-delta-route.ts); without it the answer below is unchanged.
           const params = new URL(req.url).searchParams;
           if (params.get("delta") === "1") {
-            return json(
-              await buildTaskDelta({ since: params.get("since"), ...query, toListRow: toTaskListRow }),
-              { headers: corsHeaders(req) },
-            );
+            const delta = await buildTaskDelta({ since: params.get("since"), ...query, toListRow: toTaskListRow });
+            return json(callerOf(req) === "device" ? { ...delta, tasks: await withPhoneFacts(delta.tasks) } : delta, { headers: corsHeaders(req) });
           }
           const counts = await subagents.runningCountsByTask();
           return json(
@@ -7209,9 +7208,9 @@ export function startApiServer(
       "/tasks/:id": {
         GET: authed(async (req) => {
           const t = await tasks.get(req.params.id);
-          return t
-            ? json(await withRunningSubagents(t), { headers: corsHeaders(req) })
-            : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          if (!t) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          const task = await withRunningSubagents(t);
+          return json(callerOf(req) === "device" ? (await withPhoneFacts([task]))[0] : task, { headers: corsHeaders(req) });
         }),
         PATCH: authed(async (req) => {
           // Parse first, then load the row. Every guard below — the archived
@@ -8014,8 +8013,9 @@ export function startApiServer(
           );
           const steps = (await tasks.stepsForParent(task.id))
             .filter((t) => !t.helperOfTaskId || t.archivedAt == null || named.has(t.id));
+          const shown = await Promise.all(steps.map(withRunningSubagents));
           return json(
-            { task: await withRunningSubagents(task), steps: await Promise.all(steps.map(withRunningSubagents)) },
+            { task: await withRunningSubagents(task), steps: callerOf(req) === "device" ? await withPhoneFacts(shown) : shown },
             { headers: corsHeaders(req) },
           );
         }),

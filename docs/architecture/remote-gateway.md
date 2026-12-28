@@ -29,6 +29,7 @@ key helper (Swift app) ── core key + Secure Enclave registry key + the nativ
 | `rate-limit.ts` | per-device buckets; `stop` class is never limited | 9 |
 | `idempotency.ts` | stored results of every non-GET (SQLite, migration 097) | |
 | `audit.ts`, `audit-retention.ts` | the hash-chained log, attempt before handler | 12 |
+| `phone-task.ts` | what a task is and asks for, in the words a phone shows | |
 | `subscriptions.ts`, `projection.ts` | task and board streams to a phone, projected forms, 4 MB backpressure | |
 | `push.ts` | sealed pushes through the notification policy | |
 | `pairing.ts` | the pairing window's core half | 2 |
@@ -89,7 +90,7 @@ A phone asks for a **challenge** for a target; the core builds the exact bytes t
 
 A phone sees the projects of v2 ([crews.md](crews.md)) through four routes: `GET /crews`, `POST /crews/:id/messages`, `POST /crews/:id/stop` and `POST /crews/:id/actions/:actionId`, with the rules above. Which project a task is in is on the task (`crewId`), and the orchestrator's chat is an ordinary task stream of the hidden task with `crewLeadOf`.
 
-`GET /crews` answers a phone with `PhoneProject` (`phoneProject`, `src/shared/crew.ts`): what a list and a waiting card need. The instructions, the notes and the texts from outside stay on the Mac. It is written out field by field, so a new field of `Crew` reaches a phone only when someone adds it there, and it is one of the generated schemas (`packages/remote-protocol/scripts/gen-schemas.ts`).
+`GET /tasks?delta=1`, `/tasks/:id` and `/tasks/:id/pipeline` add `phone` to each task for a phone (`phone-task.ts`): the names of its harness, mode and model, whether what is written to it needs the unlock window, whether a `!` or `/` line is a command, and what approving its plan takes. The app shows and greys out by these, so it has no copy of the tables. `GET /crews` answers a phone with `PhoneProject` (`phoneProject`, `src/shared/crew.ts`): what a list and a waiting card need. The instructions, the notes and the texts from outside stay on the Mac. It is written out field by field, so a new field of `Crew` reaches a phone only when someone adds it there, and it is one of the generated schemas (`packages/remote-protocol/scripts/gen-schemas.ts`).
 
 What stays on the Mac: making, changing, archiving and deleting a project, its notes, picking who leads it, trusting text from outside (`POST /crews/:id/trust`), and starting a task the orchestrator prepared (`POST /tasks/:id/start`, closed to phones like every start).
 
