@@ -122,6 +122,8 @@ public enum Biometry {
     }
 
     fileprivate static func confirm(with context: LAContext, control: SecAccessControl, reason: String) async throws {
+        // The system calls back on a thread of its own, and a context may be ended from any.
+        nonisolated(unsafe) let (context, control) = (context, control)
         // Closes the prompt when what it was for is over, such as a pairing whose time is up.
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
