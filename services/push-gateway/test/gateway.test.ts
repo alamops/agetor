@@ -230,6 +230,16 @@ describe("with the usual settings", () => {
     expect(g.pushes).toHaveLength(4);
   });
 
+  test("the check for a deployed gateway passes when Apple refuses its made-up tokens, and fails when Apple gives another answer", async () => {
+    const smoke = () => Bun.spawn(["bun", join(import.meta.dir, "../scripts/smoke.ts"), g.url], { stdout: "ignore", stderr: "ignore" }).exited;
+    const refusal = { status: 400, reason: "BadDeviceToken" };
+    g.answers.push(refusal, refusal);
+    expect(await smoke()).toBe(0);
+    expect(g.pushes.map((p) => p.host)).toEqual(["api.sandbox.push.apple.com", "api.push.apple.com"]);
+    g.answers.push(refusal, { status: 403, reason: "InvalidProviderToken" });
+    expect(await smoke()).not.toBe(0);
+  });
+
   test("nothing else is served", async () => {
     expect(await (await fetch(g.url)).text()).toBe("Agetor push gateway");
     for (const [method, path] of [["GET", "/v1/push"], ["GET", "/v1/register"], ["GET", `/v1/register/${"0".repeat(32)}`], ["DELETE", "/v1/register/abc"], ["POST", "/v2/push"], ["GET", "/favicon.ico"]] as const) {
