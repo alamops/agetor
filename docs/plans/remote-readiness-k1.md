@@ -1,6 +1,6 @@
 # K1V — live verification of the key helper (owner-gated)
 
-**Status: the self-test of step 1 passed on the owner's Mac on 2026-12-28; the rest has not run.** The signed helper made its keys in the data-protection keychain and the Secure Enclave and used them. This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`), a Developer ID provisioning profile for it (grill D2) and a Mac with a Secure Enclave, so it can't run unattended. Still open: that no other program can read the core key, a release build, and pairing with the real window.
+**Status: PASSED on the owner's Mac on 2026-12-28.** The signed helper keeps its keys in the data-protection keychain and the Secure Enclave, another program can't find the core key, a release build passes its checks, and a headless phone paired through the real window with Touch ID and was cut off by a revoke. This verification needs the owner's Apple Developer App ID (`dev.agetor.mac.keyhelper`), a Developer ID provisioning profile for it (grill D2) and a Mac with a Secure Enclave, so it can't run unattended.
 
 **If step 1 fails, stop.** Grill D3 removed the login-keychain fallback, so pairing would be impossible and the owner must re-decide (plan §8).
 
@@ -31,9 +31,9 @@ The script doesn't cover the desktop app around this (the menu item, the Setting
 
 | Step | macOS | Command | Output | Result |
 |---|---|---|---|---|
-| 1 | | `keyhelper selftest` | `selftest ok` (2026-12-28) | passed; the read by another program is still to run |
-| 2 | | | | |
-| 3 | | | | |
-| 4 | | | | |
+| 1 | not recorded | `keyhelper selftest`, then `security find-generic-password` | `selftest ok`; the item could not be found | passed 2026-12-28 |
+| 2 | not recorded | `bun run release:build-only` | `release artifacts ready (version 1.3.1)` | passed 2026-12-28 |
+| 3 | not recorded | `bun scripts/qa/companion-pairing.ts` | paired at the level respond; the sample task was read | passed 2026-12-28 |
+| 4 | not recorded | the same run | the session ended after 14 ms; the phone could not come back; the helper kept the revoke | passed 2026-12-28 |
 
 What the unattended work already established: the helper builds ad hoc on a Mac with `swiftc`, passes `selftest-vectors` against the SAS, canonical-JSON and QR vectors (`scripts/build-keyhelper.test.ts`), and the TypeScript client drives a process speaking its JSON-lines protocol (`src/bun/remote/key-helper.test.ts`). An ad-hoc helper cannot use the data-protection keychain: its keychain operations fail with `keychain-unavailable` and the gateway refuses to pair, which is the intended fail-closed behavior.
