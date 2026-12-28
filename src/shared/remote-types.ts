@@ -50,6 +50,8 @@ export type RemoteAuditAction =
   | "refusal"
   | "route"
   | "route-result"
+  /** The relay is another one now. */
+  | "relay-moved"
   /** Rows an earlier version wrote when a phone attached to a task's terminal. Nothing writes them now; they still display and the chain still verifies. */
   | "terminal-attach"
   | "terminal-detach"

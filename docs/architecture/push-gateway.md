@@ -2,7 +2,7 @@
 
 The Companion's push gateway passes sealed pushes from a Mac to Apple. The requests, answers and what the app has to do are in [push-gateway-contract.md](../specs/push-gateway-contract.md); this file is about the service. The Mac's side is `src/bun/remote/push.ts` ([remote-gateway.md](remote-gateway.md#push)).
 
-Nothing runs yet: no gateway is deployed and `BUILT_IN_PUSH_URL` is null. This repository holds the code and its tests, never a Cloudflare or Apple credential. Deploys come from the private `alamops/agetor-cloud` repository, which pins a commit of this one.
+Nothing runs yet: no gateway is deployed, and no signed file names one ([the addresses](remote-gateway.md#the-addresses)). This repository holds the code and its tests, never a Cloudflare or Apple credential. Deploys come from the private `alamops/agetor-cloud` repository, which pins a commit of this one.
 
 ## Parts
 

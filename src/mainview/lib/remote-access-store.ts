@@ -84,6 +84,7 @@ const ACTION_TEXT: Record<string, string> = {
   replayed: "Repeat answered from the stored result",
   expire: "Phone expired after 60 days",
   route: "Request",
+  "relay-moved": "The relay has a new address",
   anchor: "Older entries trimmed",
 };
 

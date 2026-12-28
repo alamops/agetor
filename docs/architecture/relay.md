@@ -2,7 +2,7 @@
 
 The Companion's relay passes sealed frames between a Mac and its phones. It holds no key that can read or make one. What every relay must do is [remote-relay-contract.md](../specs/remote-relay-contract.md); this file is about the one Agetor runs, on Cloudflare Workers. The Mac's side of the connection is [remote-gateway.md](remote-gateway.md).
 
-Nothing runs yet: no relay is deployed and `BUILT_IN_RELAY_URL` is null. This repository holds the code and its tests, never a Cloudflare credential. Deploys come from the private `alamops/agetor-cloud` repository, which pins a commit of this one.
+Nothing runs yet: no relay is deployed, and no signed file names one ([the addresses](remote-gateway.md#the-addresses)). This repository holds the code and its tests, never a Cloudflare credential. Deploys come from the private `alamops/agetor-cloud` repository, which pins a commit of this one.
 
 ## Parts
 

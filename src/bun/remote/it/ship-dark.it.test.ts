@@ -78,14 +78,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a release build ships the Companion dark",
     expect(j).toMatchObject({ enabled: false, pairing: "undefined", status: { companion: false, relay: { url: null, state: "off" } } });
   }, 120_000);
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("the seams are refused in a release bundle of their own modules: relayUrl() is null and the key helper is the real client", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the seams are refused in a release bundle of their own modules: there is no relay and the key helper is the real client", async () => {
     const relayCfg = await bundle("src/bun/remote/relay-config.ts", { AGETOR_RELEASE_BUILD: "1" }, "relay-config-dark.js");
     const keyApi = await bundle("src/bun/remote/key-helper-api.ts", { AGETOR_RELEASE_BUILD: "1" }, "key-api-dark.js");
     const r = run(
       `const rc = await import(${JSON.stringify(relayCfg)});
        const ka = await import(${JSON.stringify(keyApi)});
        const h = ka.getKeyHelper();
-       console.log("RESULT " + JSON.stringify({ relay: rc.relayUrl(), push: rc.pushUrl(), helper: h.constructor.name }));
+       console.log("RESULT " + JSON.stringify({ relay: rc.remoteAddresses().relayUrl(), push: rc.remoteAddresses().pushUrl(), helper: h.constructor.name }));
        process.exit(0);`,
       SEAMS,
     );
@@ -97,7 +97,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a release build ships the Companion dark",
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the same modules in a DEVELOPMENT bundle do honour the seams (the guard is the only thing in the way)", async () => {
     const relayCfg = await bundle("src/bun/remote/relay-config.ts", {}, "relay-config-dev.js");
-    const r = run(`const rc = await import(${JSON.stringify(relayCfg)}); console.log("RESULT " + JSON.stringify({ relay: rc.relayUrl() })); process.exit(0);`, SEAMS);
+    const r = run(`const rc = await import(${JSON.stringify(relayCfg)}); console.log("RESULT " + JSON.stringify({ relay: rc.remoteAddresses().relayUrl() })); process.exit(0);`, SEAMS);
     expect((JSON.parse(r.out.split("RESULT ")[1]!.split("\n")[0]!) as { relay: string | null }).relay).toBe("ws://127.0.0.1:9");
   }, 120_000);
 });
