@@ -1,7 +1,7 @@
 import XCTest
 
 /// The app against a real Agetor core, over a relay. They run when `src/bun/remote/it/companion-host.ts` starts them.
-final class CoreTests: XCTestCase {
+final class CoreTests: AppTestCase {
     private struct Info: Decodable {
         struct Device: Decodable { let id, level, linkSecret, sessionSecret, approveSecret: String }
         let relay, api, token, workdir, corePub: String
@@ -30,13 +30,6 @@ final class CoreTests: XCTestCase {
         let (data, response) = try await URLSession.shared.data(for: request)
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
         return data
-    }
-
-    @MainActor private func keep(_ name: String) {
-        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        picture.name = name
-        picture.lifetime = .keepAlways
-        add(picture)
     }
 
     /// From the code on the Mac to a paired Mac on the phone.

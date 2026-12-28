@@ -1,6 +1,6 @@
 import XCTest
 
-final class WelcomeTests: XCTestCase {
+final class WelcomeTests: AppTestCase {
     @MainActor func testTheAppOpensOnTheWelcomeScreen() {
         let app = XCUIApplication()
         app.launchArguments = ["-clean"]

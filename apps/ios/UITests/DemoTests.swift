@@ -1,7 +1,7 @@
 import XCTest
 
 /// Goes through the app in its demo, and keeps a picture of every screen.
-final class DemoTests: XCTestCase {
+final class DemoTests: AppTestCase {
     @MainActor private func launch(_ more: String...) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -9,13 +9,6 @@ final class DemoTests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
         return app
-    }
-
-    @MainActor private func keep(_ name: String) {
-        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        picture.name = name
-        picture.lifetime = .keepAlways
-        add(picture)
     }
 
     @MainActor private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
@@ -68,14 +61,16 @@ final class DemoTests: XCTestCase {
         app.buttons["Close"].tap()
         if !app.segmentedControls.firstMatch.isHittable { back(app) }
         app.segmentedControls.buttons["Board"].tap()
-        XCTAssertTrue(app.staticTexts["Keep the cart for a week"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Let people review products"].waitForExistence(timeout: 20))
         keep("10 board")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Keep the cart for a week"]))
         app.segmentedControls.buttons["Projects"].tap()
-        XCTAssertTrue(app.staticTexts["Tasks"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Stop everything in it"].waitForExistence(timeout: 20))
         keep("11 projects")
         app.buttons["Settings"].tap()
-        XCTAssertTrue(app.staticTexts["Versions"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Leave the demo"].waitForExistence(timeout: 20))
         keep("12 settings")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Versions"]))
     }
 
     /// The largest text of iOS, in the dark.
