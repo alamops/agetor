@@ -69,7 +69,12 @@ test("after Apple calls a token dead, the Mac sends nothing until the phone regi
   gateway.pushes.length = 0;
   gateway.answers.push({ status: 410, reason: "Unregistered" });
   await startTask("First");
-  await until(async () => (await registrations()) === 0, 20_000, "the registration to go");
+  const pushRegistered = async () => {
+    const { devices } = (await (await core.api("GET", "/remote-access/devices")).json()) as { devices: Array<{ id: string; pushRegistered: boolean }> };
+    return devices.find((d) => d.id === core.devices[0]!.id)!.pushRegistered;
+  };
+  await until(async () => !(await pushRegistered()), 20_000, "the Mac to hear of it");
+  expect(await registrations()).toBe(0);
   await startTask("Second");
   await Bun.sleep(3000);
   expect(gateway.pushes).toHaveLength(1);

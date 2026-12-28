@@ -1,6 +1,6 @@
 /** The database (migrations/). It sees push references and nonces, never a token or a send key. */
 import type { Limits } from "./config.ts";
-import type { D1Database } from "@cloudflare/workers-types";
+import type { D1Database, D1PreparedStatement } from "@cloudflare/workers-types";
 import type { SealedRegistration, Vault } from "./vault.ts";
 
 export type StoredRegistration = Pick<SealedRegistration, "keyVersion" | "sealed">;
@@ -20,19 +20,27 @@ export class Store {
     return meta.changes > 0;
   }
 
-  /** Adds one and, when its token has too many, deletes those unused for longest. */
+  async isReady(): Promise<boolean> {
+    return await this.db.prepare("SELECT 1 FROM registrations, nonces LIMIT 1").all().then(() => true, () => false);
+  }
+
+  /** Deletes a token's registrations over the limit, those unused for longest first and never `keep`. */
+  private trim(keep: string, allTokenTags: string[], limits: Limits): D1PreparedStatement {
+    return this.db
+      .prepare(
+        `DELETE FROM registrations WHERE rowid IN (
+           SELECT rowid FROM registrations WHERE token_tag IN (SELECT value FROM json_each(?))
+           ORDER BY push_ref = ? DESC, used_on DESC, rowid DESC LIMIT -1 OFFSET ?)`,
+      )
+      .bind(JSON.stringify(allTokenTags), keep, limits.registrationsPerToken);
+  }
+
   async add(pushRef: string, r: SealedRegistration, allTokenTags: string[], limits: Limits, now: number): Promise<void> {
     await this.db.batch([
       this.db
         .prepare("INSERT INTO registrations (push_ref, token_tag, key_version, sealed, used_on) VALUES (?, ?, ?, ?, ?)")
         .bind(pushRef, r.tokenTag, r.keyVersion, r.sealed, day(now)),
-      this.db
-        .prepare(
-          `DELETE FROM registrations WHERE rowid IN (
-             SELECT rowid FROM registrations WHERE token_tag IN (SELECT value FROM json_each(?))
-             ORDER BY used_on DESC, rowid DESC LIMIT -1 OFFSET ?)`,
-        )
-        .bind(JSON.stringify(allTokenTags), limits.registrationsPerToken),
+      this.trim(pushRef, allTokenTags, limits),
     ]);
   }
 
@@ -41,11 +49,14 @@ export class Store {
   }
 
   /** False when the registration is no longer what was read (`was`). */
-  replace(pushRef: string, was: StoredRegistration, r: SealedRegistration, now: number): Promise<boolean> {
-    return this.changed(
-      "UPDATE registrations SET token_tag = ?, key_version = ?, sealed = ?, used_on = ? WHERE push_ref = ? AND sealed = ?",
-      r.tokenTag, r.keyVersion, r.sealed, day(now), pushRef, was.sealed,
-    );
+  async replace(pushRef: string, was: StoredRegistration, r: SealedRegistration, allTokenTags: string[], limits: Limits, now: number): Promise<boolean> {
+    const [updated] = await this.db.batch([
+      this.db
+        .prepare("UPDATE registrations SET token_tag = ?, key_version = ?, sealed = ?, used_on = ? WHERE push_ref = ? AND sealed = ?")
+        .bind(r.tokenTag, r.keyVersion, r.sealed, day(now), pushRef, was.sealed),
+      this.trim(pushRef, allTokenTags, limits),
+    ]);
+    return updated!.meta.changes > 0;
   }
 
   async remove(pushRef: string): Promise<void> {

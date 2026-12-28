@@ -1,6 +1,6 @@
 /**
  * The push gateway: a phone registers its push token, its Mac sends sealed pushes to that registration, and Apple gets them with one of
- * three fixed texts (docs/specs/push-gateway-contract.md). It can't read a push and doesn't learn which Mac or phone it is for.
+ * three fixed texts (docs/specs/push-gateway-contract.md). It can't read a push, and a Mac is only an address to it.
  *
  * Nothing here is logged: no address, no reference, no error text.
  */
@@ -28,8 +28,14 @@ const limited = () => refuse(429, "limited", { "retry-after": "60" });
 const paused = () => refuse(503, "paused", { "retry-after": "600" });
 const notDelivered = () => refuse(502, "not-delivered");
 
-/** Settings only change with a new version of the Worker, which starts anew. */
-let config: Promise<Config> | undefined;
+let current: { settings: string; config: Config } | undefined;
+
+/** Cloudflare may give a running Worker new settings without starting it anew, so they are compared each time. */
+async function configFor(env: Env): Promise<Config> {
+  const settings = JSON.stringify(Object.entries(env).filter(([, value]) => typeof value === "string"));
+  if (current?.settings !== settings) current = { settings, config: await readConfig(env) };
+  return current.config;
+}
 
 interface Proven {
   stored: StoredRegistration;
@@ -54,7 +60,9 @@ class Gateway {
 
     const { pathname } = new URL(request.url);
     const route = `${request.method} ${pathname}`;
-    if (route === "GET /") return new Response("Agetor push gateway");
+    if (route === "GET /") {
+      return (await this.store.isReady()) ? new Response("Agetor push gateway") : new Response("the database has no tables: apply the migrations", { status: 500 });
+    }
     if (route === "POST /v1/push") return this.push(request);
     if (route === "POST /v1/register") return this.register(request, address);
     const pushRef = /^\/v1\/register\/([0-9a-f]{32})$/.exec(pathname)?.[1];
@@ -65,7 +73,9 @@ class Gateway {
 
   private async register(request: Request, address: string): Promise<Response> {
     if (this.config.switches.pauseRegistrations) return paused();
-    if (!(await this.env.REGISTRATIONS.limit({ key: addressKey(address) })).success) return limited();
+    // A /48 for IPv6, where other requests count by /64: whoever has a /48 has 65,536 of those, and a registration takes space for 90 days.
+    const network = addressKey(address).split(":").slice(0, 3).join(":");
+    if (!(await this.env.REGISTRATIONS.limit({ key: network })).success) return limited();
     const token = await readRegister(request);
     if (!token) return malformed();
     const { vault, limits } = this.config;
@@ -81,9 +91,12 @@ class Gateway {
     const proven = await this.prove(request, body);
     if (proven instanceof Response) return proven;
     const { platform, environment, token } = body;
-    const sealed = await this.config.vault.seal(pushRef, { platform, environment, token, sendKey: proven.registration.sendKey });
+    const { vault, limits } = this.config;
+    const sealed = await vault.seal(pushRef, { platform, environment, token, sendKey: proven.registration.sendKey });
     // It fails when the schedule encrypted the registration anew just now, or it was deleted: the phone asks again and gets the answer.
-    return (await this.store.replace(pushRef, proven.stored, sealed, Date.now())) ? new Response(null, { status: 204 }) : refuse(503, "try-again", { "retry-after": "1" });
+    return (await this.store.replace(pushRef, proven.stored, sealed, vault.tags(token), limits, Date.now()))
+      ? new Response(null, { status: 204 })
+      : refuse(503, "try-again", { "retry-after": "1" });
   }
 
   private async unregister(request: Request, pushRef: string): Promise<Response> {
@@ -130,14 +143,14 @@ class Gateway {
 export default {
   async fetch(request, env): Promise<Response> {
     try {
-      return await new Gateway(env, await (config ??= readConfig(env))).handle(request);
+      return await new Gateway(env, await configFor(env)).handle(request);
     } catch (e) {
       return new Response(e instanceof ConfigError ? e.message : null, { status: 500 });
     }
   },
 
   async scheduled(_event, env): Promise<void> {
-    const { limits, vault } = await (config ??= readConfig(env));
+    const { limits, vault } = await configFor(env);
     const store = new Store(env.DB);
     await store.deleteOld(limits, Date.now());
     await store.reencrypt(vault);

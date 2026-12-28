@@ -124,6 +124,13 @@ describe("the phone sink", () => {
     expect(g.received).toHaveLength(1);
   });
 
+  test("a 410 that can't be written down does not keep the push from the other phones", async () => {
+    const g = gateway(410);
+    const sink = createPhoneSink({ devices: async () => [device("a1"), device("b2")], pushUrl: () => g.url, atTheMac: () => false, markDead: () => Promise.reject(new Error("no database")) });
+    await sink.deliver(decision("waiting"));
+    expect(g.received.map((r) => r.body.push_ref)).toEqual(["ref-a1", "ref-b2"]);
+  });
+
   test("with no gateway configured it sends nothing and says so; an unreachable gateway never throws", async () => {
     const sink = createPhoneSink({ devices: async () => [device("a1")], pushUrl: () => null, atTheMac: () => false });
     await sink.deliver(decision("waiting"));

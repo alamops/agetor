@@ -2,16 +2,18 @@
 
 What the push gateway, the core and the phone apps agree on. It fills in the "Push gateway" sections of the Agetor Relay and Push Gateway Spec, which leaves open how the requests look and how a phone signs its own. [push-gateway.md](../architecture/push-gateway.md) is about the service that does this.
 
-The gateway passes a sealed push from a Mac to Apple. It can't open it, takes no text to show, and doesn't learn which Mac sent it.
+The gateway passes a sealed push from a Mac to Apple. It can't open it and takes no text to show. All it sees of a Mac is the address that a push comes from.
 
 ## 1. How a push reaches a phone
 
 1. The app asks Apple for a push token and registers it: `POST /v1/register`. It gets a `push_ref` and a `send_key`.
-2. It gives both to its Mac over the encrypted session (`push-register`, `pushRef` and `sendKey`).
+2. It gives both to its Mac over the encrypted session: `push-register` with an `id`, `pushRef` and `sendKey`. The Mac answers `ok` with that `id`, or `error`.
 3. The Mac seals a push to the phone's push key and sends it: `POST /v1/push`.
 4. The gateway gives it to Apple with a fixed text. The app's notification service extension opens the sealed part and shows the real title.
 
 **One registration for each Mac.** A phone paired with two Macs registers twice, so that revoking it on one doesn't stop the other's pushes. One token can have 20 registrations; one more takes the place of the one unused for longest.
+
+**The gateway's address** comes with the relay's, from Agetor's signed remote config. The app and its Mac must use the same gateway: a registration made at staging is a `410` in production.
 
 ## 2. Requests
 
@@ -49,7 +51,9 @@ An error has the body `{"code": "…"}`.
 | `401` | `bad-proof` | wrong key, clock off by over five minutes, or a nonce used before | don't repeat it as it is |
 | `403` | `blocked` | the address is in a blocked range | |
 | `410` | `gone` | the registration doesn't exist, or Apple says that the token is dead | the core stops pushing; the phone registers again and tells its Mac. After a `DELETE` it means done |
-| `429` | `limited` | over a limit; `Retry-After` says how long | |
+| `404` | none | no such address | a bug |
+| `429` | `limited` | over a limit | wait at least as long as `Retry-After` says; at the hourly limit it can be longer |
+| `500` | none | the gateway has a problem of its own | keep the registration, try later |
 | `502` | `not-delivered` | Apple didn't take the push. It is dropped | nothing: the phone catches up when it opens |
 | `503` | `paused`, `try-again` | registrations or pushes are switched off, or another change came first | the phone tries later, a push is dropped |
 
@@ -58,9 +62,16 @@ An error has the body `{"code": "…"}`.
 - **Register** after pairing, and again after a `410`. Send the new `push_ref` and `send_key` to that Mac.
 - **Replace** (`PUT`) when Apple hands out a new token, and at least once a month: a registration that is unused for 90 days is deleted.
 - **Delete** when the user turns notifications off or removes a Mac in the app. The Mac deletes it when the phone is revoked there.
-- Keep `send_key` in the keychain. It can send this phone pushes with a fixed text, and nothing more.
+- Keep `send_key` in the keychain. Whoever has it can send this phone pushes with a fixed text, move the registration to another token, or delete it. It opens no push.
 
 **What arrives.** `aps.alert.title` is one of the fixed texts, `aps.thread-id` is `collapse`, and `sealed` at the top level holds the sealed push in base64. `openPush` in `packages/remote-protocol/src/push-payload.ts` shows how to open it. The push key is different for each Mac, so an app paired with several tries each of its keys.
+
+**What is inside:** `{"v": 1, "taskId", "kind", "title", "subtitle", "ts"}`, where `subtitle` can be null. This `kind` is more exact than the one the gateway sees, and new values will come: show the title and subtitle whatever it is.
+
+| Inner `kind` | `taskId` | Tapping it opens |
+| --- | --- | --- |
+| `device-paired`, `device-revoked` | `agetor`, which is not a task | the list of Macs, or nothing |
+| any other, for example `waiting`, `blocked`, `failed` | the task's id | that task |
 
 | `kind` | Fixed text | Interruption level | Priority |
 | --- | --- | --- | --- |
@@ -74,8 +85,8 @@ Apple keeps a push for an hour if it can't deliver it. If the extension can't op
 
 | Limit | Value |
 | --- | --- |
-| New registrations of one address | 10 a minute |
-| Requests of one address | 300 a minute |
+| New registrations of one address (IPv6: of one /48 network) | 10 a minute |
+| Requests of one address (IPv6: of one /64 network) | 300 a minute |
 | Pushes to one registration | 10 a minute and 60 an hour |
 | Registrations of one token | 20 |
 

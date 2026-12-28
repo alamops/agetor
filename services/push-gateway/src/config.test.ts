@@ -4,6 +4,9 @@ import { ConfigError, DEFAULT_LIMITS, parseLimits, parseSwitches, readConfig } f
 import type { Env } from "./env.ts";
 
 const good = async () => ({
+  DB: {},
+  REQUESTS: {},
+  REGISTRATIONS: {},
   APNS_TEAM_ID: "TEAM",
   APNS_TOPIC: "dev.example.companion",
   APNS_KEY_ID_DEVELOPMENT: "DEV",
@@ -13,7 +16,7 @@ const good = async () => ({
   TOKEN_KEY_2: `${newTokenKey()}\n`,
   TOKEN_KEY_10: newTokenKey(),
 });
-const read = (env: Record<string, string>) => readConfig(env as unknown as Env);
+const read = (env: Record<string, unknown>) => readConfig(env as unknown as Env);
 
 test("new records use the highest token key", async () => {
   expect((await read(await good())).vault.currentVersion).toBe(10);
@@ -24,8 +27,9 @@ test("a setting that is missing or wrong is named, and its value is not shown", 
   const without = (...names: string[]) => Object.fromEntries(Object.entries(env).filter(([name]) => !names.includes(name)));
   for (const [settings, message] of [
     [without("APNS_TOPIC"), "APNS_TOPIC"],
-    [without("APNS_P8_PROD"), "APNS_P8_PROD"],
-    [{ ...env, APNS_P8_DEV: "secret-value" }, "APNS_P8_DEV"],
+    [without("APNS_P8_PROD"), "APNS_KEY_ID_PRODUCTION"],
+    [without("REGISTRATIONS"), "REGISTRATIONS"],
+    [{ ...env, APNS_P8_DEV: "secret-value" }, "APNS_KEY_ID_DEVELOPMENT"],
     [without("TOKEN_KEY_2", "TOKEN_KEY_10"), "TOKEN_KEY_1"],
     [{ ...env, TOKEN_KEY_2: "secret-value" }, "TOKEN_KEY"],
     [{ ...env, TOKEN_KEY_2: "c2hvcnQ=" }, "TOKEN_KEY"],

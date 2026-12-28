@@ -182,7 +182,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
       devices: async () => (await registry.trustedDevices()).trusted,
       atTheMac: () => atTheMac(),
       device: async (id) => (await import("../db-async.ts")).remoteDevices.get(id),
-      markDead: async (id) => void (await (await import("../db-async.ts")).remoteDevices.markPushDead(id)),
+      markDead: async (id, ref) => void (await (await import("../db-async.ts")).remoteDevices.markPushDead(id, ref)),
       setPushRef: async (id, ref, key) => void (await (await import("../db-async.ts")).remoteDevices.setPushRef(id, ref, key)),
     });
 

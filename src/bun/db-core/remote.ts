@@ -232,8 +232,9 @@ export function makeRemote(conn: Database) {
     setPushRef(id: string, pushRef: string, sendKey: Uint8Array): void {
       conn.run(`UPDATE remote_devices SET push_ref = ?, push_send_key = ?, push_dead = 0 WHERE id = ?`, [pushRef, sendKey, id]);
     },
-    markPushDead(id: string, dead = true): void {
-      conn.run(`UPDATE remote_devices SET push_dead = ? WHERE id = ?`, [dead ? 1 : 0, id]);
+    /** Does nothing when the phone has registered another address since. */
+    markPushDead(id: string, pushRef: string): void {
+      conn.run(`UPDATE remote_devices SET push_dead = 1 WHERE id = ? AND push_ref = ?`, [id, pushRef]);
     },
   };
 

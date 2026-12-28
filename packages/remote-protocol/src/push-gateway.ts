@@ -64,6 +64,6 @@ export function replaceTokenRequest(gateway: string, sendKey: Uint8Array, pushRe
 }
 
 export function unregisterRequest(gateway: string, sendKey: Uint8Array, pushRef: string, stamp = newStamp()) {
-  // A push address is whatever a phone gave its Mac, so it is encoded: it must never lead to another path.
+  // A push address is whatever a phone gave its Mac, so it is encoded.
   return [at(gateway, `/v1/register/${encodeURIComponent(pushRef)}`), signedRequest("DELETE", { push_ref: pushRef, ...stamp }, sendKey)] as const;
 }

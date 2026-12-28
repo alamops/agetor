@@ -77,12 +77,13 @@ export function parseSwitches(json: string | undefined): Switches {
 }
 
 export async function readConfig(env: Env): Promise<Config> {
+  for (const name of ["DB", "REQUESTS", "REGISTRATIONS"] as const) if (!env[name]) fail(`the binding ${name} is missing`);
   const setting = (name: "APNS_TEAM_ID" | "APNS_TOPIC" | "APNS_KEY_ID_DEVELOPMENT" | "APNS_KEY_ID_PRODUCTION") => env[name] || fail(`${name} is missing`);
   const teamId = setting("APNS_TEAM_ID");
   const apnsKey = async (idSetting: "APNS_KEY_ID_DEVELOPMENT" | "APNS_KEY_ID_PRODUCTION") => {
     const keyId = setting(idSetting);
-    const p8 = env[`APNS_P8_${keyId}`] || fail(`the secret APNS_P8_${keyId}, which ${idSetting} names, is missing`);
-    return await ApnsKey.read(teamId, keyId, p8).catch(() => fail(`the secret APNS_P8_${keyId} is not a .p8 key`));
+    const p8 = env[`APNS_P8_${keyId}`] || fail(`the secret APNS_P8_<key id> for ${idSetting} is missing`);
+    return await ApnsKey.read(teamId, keyId, p8).catch(() => fail(`the secret APNS_P8_<key id> for ${idSetting} is not a .p8 key`));
   };
   const tokenKeys = new Map<number, string>();
   for (const [name, value] of Object.entries(env)) {

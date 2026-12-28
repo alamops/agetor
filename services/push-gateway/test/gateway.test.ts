@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } fr
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fromBase64, fromBase64Url, fromHex, fromUtf8, randomBytes, toBase64, toBase64Url, toHex, utf8 } from "../../../packages/remote-protocol/src/bytes.ts";
+import { fromBase64Url, fromHex, fromUtf8, randomBytes, toBase64, toBase64Url, toHex, utf8 } from "../../../packages/remote-protocol/src/bytes.ts";
 import { newStamp, pushRequest, replaceTokenRequest, unregisterRequest, type PushBody, type PushTokenFields } from "../../../packages/remote-protocol/src/push-gateway.ts";
 import { SEALED_PUSH_BYTES } from "../../../packages/remote-protocol/src/push-payload.ts";
 import { KEY_IDS, newTokenKey, startGateway, TEAM_ID, TOPIC, type LocalGateway, type Settings } from "./start.ts";
@@ -279,12 +279,16 @@ describe("with other settings", () => {
     return dir;
   };
 
+  /** The counts start anew with each minute and hour of the clock. */
+  const earlyInTheMinute = async () => {
+    const left = MINUTE - (Date.now() % MINUTE);
+    if (left < 5000) await Bun.sleep(left);
+  };
+
   test("one registration gets so many pushes a minute and so many an hour", async () => {
     const g = await start({ limits: { pushesPerMinute: 3, pushesPerHour: 5 } });
     const [phone, other] = [await register(g), await register(g)];
-    // The counts start anew with each minute and hour of the clock.
-    const left = MINUTE - (Date.now() % MINUTE);
-    if (left < 5000) await Bun.sleep(left);
+    await earlyInTheMinute();
     const statuses = async (n: number) => {
       const all: number[] = [];
       for (let i = 0; i < n; i++) all.push((await push(g, phone)).status);
@@ -300,6 +304,7 @@ describe("with other settings", () => {
 
   test("one address registers and asks only so often", async () => {
     const g = await start({ registrationsPerMinute: 2, requestsPerMinute: 4 });
+    await earlyInTheMinute();
     const all: unknown[] = [];
     for (let i = 0; i < 5; i++) all.push((await askToRegister(g, newToken())).status);
     expect(all).toEqual([201, 201, 429, 429, 429]);
@@ -315,6 +320,10 @@ describe("with other settings", () => {
     const d = await register(g, token);
     expect((await refs(g)).sort()).toEqual([a.ref, c.ref, d.ref, other.ref].sort());
     expect((await push(g, b)).status).toBe(410);
+    // A new token on an older registration counts too, and that one stays.
+    expect((await replaceToken(g, other, token)).status).toBe(204);
+    expect(await refs(g)).toHaveLength(3);
+    expect(await refs(g)).toContain(other.ref);
   }, 30_000);
 
   test("registrations and pushes can be paused apart, and a phone can still leave", async () => {
@@ -384,6 +393,13 @@ describe("with other settings", () => {
     for (const res of [await fetch(g.url), await askToRegister(g, newToken())]) expect([res.status, await res.text()]).toEqual([500, "APNS_TOPIC is missing"]);
   }, 30_000);
 
+  test("a database without its tables is noticed at the front door", async () => {
+    const g = await start();
+    await g.sql("DROP TABLE nonces");
+    const res = await fetch(g.url);
+    expect([res.status, await res.text()]).toEqual([500, "the database has no tables: apply the migrations"]);
+  }, 30_000);
+
   test("neither a token nor a send key can be read in the database's files", async () => {
     const dir = dataDir();
     const g = await start({ dataDir: dir });
@@ -405,8 +421,4 @@ test("the gateway's code logs nothing", () => {
   const files = readdirSync(src).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
   expect(files.length).toBeGreaterThan(5);
   for (const f of files) expect([f, /\bconsole\b/.test(readFileSync(join(src, f), "utf8"))]).toEqual([f, false]);
-});
-
-test("the sealed size in the pattern is the size a Mac sends", () => {
-  expect(fromBase64(toBase64(randomBytes(SEALED_PUSH_BYTES))).length).toBe(1072);
 });

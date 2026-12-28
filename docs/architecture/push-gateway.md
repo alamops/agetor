@@ -44,17 +44,25 @@ A `410` or `BadDeviceToken` from Apple deletes the registration, unless the phon
 | Addresses | go to Cloudflare's rate limiter and nowhere else |
 | Pushes | never stored |
 
-A registration goes when the phone or the Mac deletes it, when Apple calls its token dead, or after 90 days without use. **The code logs nothing** (`gateway.test.ts` fails on `console`), and an error is a `500` without a word, except that a wrong setting is named, never shown.
+**Deleted rows can be restored for a while.** D1 keeps every database's past ([Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)): 30 days on the Paid plan, 7 on the Free one, always on. Only the owner of the Cloudflare account can go back. The privacy note (G12) has to say so.
+
+A registration goes when the phone or the Mac deletes it, when Apple calls its token dead, or after 90 days without use. **The code logs nothing** (`gateway.test.ts` fails on `console`), and an error is a `500` without a word, except that a missing or wrong setting is named, never shown.
 
 ## Limits and switches
 
 | | Where |
 | --- | --- |
 | 10 pushes a minute and 60 an hour for a registration, 20 registrations for a token, 90 days unused | `DEFAULT_LIMITS` in `src/config.ts`; `LIMITS` overrides any, for example `{"pushesPerHour":30}` |
-| 10 new registrations and 300 requests a minute for an address (a /64 network for IPv6) | the two rate limit bindings |
+| 10 new registrations a minute for an address (a /48 network for IPv6) and 300 requests (a /64) | the two rate limit bindings |
 | Pause registrations, pause pushes, block address ranges for a time | `SWITCHES`, for example `{"pausePushes":true,"blocked":[{"range":"203.0.113.0/24","until":"2027-01-31T00:00:00Z"}]}` |
 
-Changing a variable in Cloudflare's dashboard works at once, and the next deploy sets it back to what agetor-cloud says. An unknown name or a wrong value in either stops the gateway instead of lifting a limit.
+Changing a variable in Cloudflare's dashboard works at once, and the next deploy sets it back to what agetor-cloud says. An unknown name or a wrong value in either stops the gateway instead of lifting a limit. A running copy of the gateway can get new settings without starting anew, so it compares them on every request (`configFor`).
+
+**What the limits don't stop.** There are no accounts, so:
+
+- Many addresses can together register made-up tokens. A row is about 1 KB and stays 90 days: some 8 million fill D1's 10 GB, or 400,000 the Free plan's 500 MB, and then no push goes out. Pausing registrations stops it.
+- On the Free plan, 100,000 row writes a day are for everyone together, and one sender within its limits can use them up in hours. **Use the Paid plan before the public launch.**
+- Who knows a phone's token can push its registrations out with 20 new ones. Only Apple, the phone and this gateway know it.
 
 ## What a deploy has to set
 
@@ -68,7 +76,7 @@ Changing a variable in Cloudflare's dashboard works at once, and the next deploy
 | Secrets | `APNS_P8_<key id>` for each of the two keys: the whole text of its `.p8` file. `TOKEN_KEY_1`: `openssl rand -base64 32` |
 | Logs | Workers Logs, Logpush and Tail off |
 
-Until all of it is there, every request gets a `500` that names what is missing. `GET /` answers `Agetor push gateway` once it is.
+Until all of it is there, `GET /` answers with a `500` that names what is missing, and then with `Agetor push gateway`. That Apple accepts the keys and the topic only shows with a real push.
 
 Each environment needs **both** Apple keys, the development (sandbox) and the production one, because a phone says which its token is for. Staging gets phones of both kinds too: a build from Xcode and one from TestFlight.
 

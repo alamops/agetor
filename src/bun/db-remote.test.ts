@@ -89,11 +89,13 @@ describe("remote.addDevice", () => {
     let d = (await asyncDb.remoteDevices.get(id(1)))!;
     expect(d).toMatchObject({ lastSeenAt: T0 + 5, pushRef: "ref-1", pushDead: false });
     expect(d.pushSendKey).toEqual(b(32, 9));
-    await asyncDb.remoteDevices.markPushDead(id(1));
+    await asyncDb.remoteDevices.markPushDead(id(1), "ref-1");
     expect((await asyncDb.remoteDevices.get(id(1)))!.pushDead).toBe(true);
     await asyncDb.remoteDevices.setPushRef(id(1), "ref-2", b(32, 8));
     d = (await asyncDb.remoteDevices.get(id(1)))!;
     expect(d).toMatchObject({ pushRef: "ref-2", pushDead: false });
+    await asyncDb.remoteDevices.markPushDead(id(1), "ref-1"); // a late answer about the old address
+    expect((await asyncDb.remoteDevices.get(id(1)))!.pushDead).toBe(false);
     expect(await asyncDb.remoteDevices.get("nope")).toBeNull();
   });
 });

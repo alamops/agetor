@@ -34,7 +34,8 @@ export interface PushDeps {
   atTheMac?: () => boolean;
   /** A device's row whatever its status: a revoked one is no longer among `devices`. */
   device?(deviceId: string): Promise<RemoteDeviceRow | null>;
-  markDead?(deviceId: string): Promise<void>;
+  /** Only while `pushRef` is still the device's: it may have registered anew since the push went out. */
+  markDead?(deviceId: string, pushRef: string): Promise<void>;
   setPushRef?(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
   /** Test seam: a fixed ephemeral key so a seal is reproducible. */
   ephemeral?: () => Uint8Array | undefined;
@@ -72,7 +73,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     if (!base || !device.pushRef || !device.pushSendKey || device.pushDead) return;
     const push = { push_ref: device.pushRef, kind, collapse: toBase64Url(collapseId(device.linkSecret, taskKey)), sealed: toBase64(sealed) };
     const res = await ask(pushRequest(base, device.pushSendKey, push, newStamp(now())));
-    if (res?.status === 410) await deps.markDead?.(device.id);
+    if (res?.status === 410) await deps.markDead?.(device.id, device.pushRef).catch(() => undefined); // the next push finds out again
   }
 
   return {
