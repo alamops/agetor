@@ -8,7 +8,8 @@
 //   AGETOR_KEYHELPER_PROFILE=<path to the Developer ID .provisionprofile, OUTSIDE the repo>
 //   ELECTROBUN_DEVELOPER_ID=<"Developer ID Application: … (TEAMID)">
 //     -> embeds the profile as Contents/embedded.provisionprofile, fills the entitlements template from the profile's team
-//        id (never committed) and signs with the hardened runtime and a timestamp.
+//        id (never committed) and signs with the hardened runtime and a timestamp. A profile that doesn't match the signature (another
+//        App ID, type or certificate) fails the build, because macOS would kill the helper as it starts (keyhelper-profile.ts).
 //   ELECTROBUN_DEVELOPER_ID alone (no profile)
 //     -> Developer ID signature with the hardened runtime and a timestamp, but no profile and no entitlements. Notarization
 //        accepts it (electrobun never re-signs Contents/Resources/app/bin, and an ad-hoc helper there fails notarization after a
@@ -24,14 +25,13 @@
 import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { keyHelperProfileProblems, parseKeyHelperProfile, signingCertificate } from "./keyhelper-profile.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 const SRC_DIR = path.join(REPO_ROOT, "native", "keyhelper");
 const SWIFT_FILES = ["main.swift", "Protocol.swift", "Keys.swift", "Revocation.swift", "PairingWindow.swift", "Canonical.swift", "SelfTest.swift"];
 const PLIST = path.join(SRC_DIR, "Info.plist");
 const ENTITLEMENTS_TEMPLATE = path.join(SRC_DIR, "entitlements.plist.template");
-
-export const KEYHELPER_BUNDLE_ID = "dev.agetor.mac.keyhelper";
 
 /** The team id from a decoded provisioning profile plist (`security cms -D -i <profile>`). */
 export function parseTeamId(profilePlist: string): string | null {
@@ -121,9 +121,10 @@ async function main() {
   if (typeof picked !== "string") fail(picked.error);
   const mode: KeyHelperSigningMode = picked;
   let teamId: string | null = null;
+  let decoded = "";
   if (mode === "signed") {
     if (!existsSync(profilePath)) fail(`AGETOR_KEYHELPER_PROFILE does not exist: ${profilePath}`);
-    const decoded = await run(["security", "cms", "-D", "-i", profilePath]);
+    decoded = await run(["security", "cms", "-D", "-i", profilePath]);
     teamId = parseTeamId(decoded);
     if (!teamId) fail("could not read the team id from the provisioning profile");
     const idTeam = teamIdFromIdentity(devId);
@@ -179,6 +180,15 @@ async function main() {
     await run(["codesign", "--force", "--sign", "-", app]);
   }
   await run(["codesign", "--verify", "--strict", app]);
+  if (mode === "signed") {
+    const signedWith = await signingCertificate(app, run);
+    const problems = keyHelperProfileProblems(parseKeyHelperProfile(decoded), teamId as string, signedWith ?? "(unreadable)");
+    if (problems.length) {
+      await rm(app, { recursive: true, force: true });
+      fail(`macOS would refuse to start this helper:\n${problems.map((p) => `  - ${p}`).join("\n")}\n`
+        + "Edit the profile at https://developer.apple.com/account/resources/profiles/list, download it again and point AGETOR_KEYHELPER_PROFILE at it.");
+    }
+  }
   await writeFile(stampFile, `${stamp}\n`);
 
   const arch = await run(["lipo", "-archs", exe]);
