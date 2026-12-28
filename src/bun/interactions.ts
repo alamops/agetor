@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 // once). Its database calls go through the async facade: writes whose order
 // matters are posted in call order (the worker answers FIFO) and not awaited,
 // and a failure is logged, never thrown into a registration or an answer.
+import type { PhoneAnswer } from "../shared/tmux-choice-class.ts";
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { cursorToolLineUuid } from "./cursor-events.ts";
@@ -163,6 +164,8 @@ export interface TmuxPromptChoice {
   key: string;
   /** Display label shown on the UI button. */
   label: string;
+  /** Only in what a phone gets (`withPhoneAnswers`): what this choice does, when a phone may make it at all. */
+  phoneAnswer?: PhoneAnswer;
 }
 
 export interface TmuxPromptRequest {

@@ -20,6 +20,9 @@
 
 export type TmuxChoiceClass = "once" | "reject" | "always" | "unknown" | "plan-auto" | "plan-manual" | "plan-revise";
 
+/** What a phone may answer. The other two are answered on the Mac. */
+export type PhoneAnswer = Exclude<TmuxChoiceClass, "always" | "unknown">;
+
 /** Exact labels that run or accept something one time. */
 const ONCE_LABELS: ReadonlySet<string> = new Set([
   "Yes",

@@ -78,6 +78,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
     await until(() => phone.received("task-event").some((m) => (m.truncated as unknown) !== undefined), 6000, "a truncated event");
     const cut = phone.received("task-event").find((m) => m.truncated !== undefined)!;
     expect(cut.truncated).toMatchObject({ eventId: resultId });
+    // The same row on a page of older ones is cut the same way.
+    const page = await phone.request("GET", `/tasks/${taskId}/events/page`, null, { query: `beforeId=${resultId! + 1}` });
+    const row = (JSON.parse(page.text()) as { events: Array<{ id: number; data: string; truncated?: unknown }> }).events.at(-1)!;
+    expect(row).toMatchObject({ id: resultId!, truncated: { eventId: resultId! } });
+    expect(row.data.length).toBeLessThan(20_000);
     expect(JSON.stringify(cut.event).length).toBeLessThan(20_000);
     const whole = await phone.request("GET", `/tasks/${taskId}/events/${resultId}`);
     expect(whole.status).toBe(200);

@@ -9,7 +9,7 @@ import { API_TOKEN, DEFAULT_API_HOST, formatHostForUrl, getApiPort, nonLoopbackB
 import { removeCoreCreds } from "./core-creds.ts";
 import { setServedRoutes, type ServedRoutes } from "./route-table.ts";
 import { openTaskEventStream, parseMaxBytesParam, type TaskEventStreamHandle } from "./task-event-stream.ts";
-import { buildPendingInbox, pendingCardsForTask } from "./pending-inbox.ts";
+import { buildPendingInbox, pendingCardsForTask, withPhoneAnswers } from "./pending-inbox.ts";
 import { setWebviewPresence } from "./presence.ts";
 import { applyRoutePolicy, callerOf, desktopOnlyResponse, isDbWorkerError, type ApiCaller } from "./route-policy.ts";
 import {
@@ -60,6 +60,7 @@ import { isNotificationKind, UNBLOCKED_REMOVAL_KINDS, type NotificationKind, typ
 import { notificationTargetTaskId } from "./notification-hooks.ts";
 import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
+import { projectEvent } from "./remote/projection.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
@@ -9359,14 +9360,20 @@ export function startApiServer(
       },
 
       "/tasks/:id/interactions/pending": {
-        GET: authed(async (req) => json(await pendingCardsForTask(req.params.id), { headers: corsHeaders(req) })),
+        GET: authed(async (req) => {
+          const cards = await pendingCardsForTask(req.params.id);
+          return json(callerOf(req) === "device" ? withPhoneAnswers(cards) : cards, { headers: corsHeaders(req) });
+        }),
       },
 
       // The cross-task "needs you" inbox: every pending card (a pipeline step's card folded into its parent through
       // `parentTaskId`) plus every pipeline gate waiting for a human. One request builds the phone's inbox instead of one per
       // task (docs/specs/remote-readiness-spec.md "One needs-you query"). Shares its builder with the per-task route above.
       "/interactions/pending": {
-        GET: authed(async (req) => json(await buildPendingInbox(), { headers: corsHeaders(req) })),
+        GET: authed(async (req) => {
+          const inbox = await buildPendingInbox();
+          return json(callerOf(req) === "device" ? { ...inbox, cards: withPhoneAnswers(inbox.cards) } : inbox, { headers: corsHeaders(req) });
+        }),
       },
 
       // What the webview can see: window focus, the open task and its view. The notification policy reads it (grill D5);
@@ -10959,7 +10966,11 @@ export function startApiServer(
           }));
           const earliestId = events.length > 0 ? events[0]!.id : null;
           const hasMore = earliestId !== null && await runs.hasEventsBefore(taskId, earliestId);
-          return json({ events, earliestId, hasMore }, { headers: corsHeaders(req) });
+          // A phone gets each row as its stream sends it: the ready form beside it, and a big tool result cut (docs/architecture/remote-gateway.md).
+          const shown = callerOf(req) === "device"
+            ? events.map((ev) => { const p = projectEvent(ev); return { ...p.raw, ...(p.parsed ? { parsed: p.parsed } : {}), ...(p.truncated ? { truncated: p.truncated } : {}) }; })
+            : events;
+          return json({ events: shown, earliestId, hasMore }, { headers: corsHeaders(req) });
         }),
       },
 

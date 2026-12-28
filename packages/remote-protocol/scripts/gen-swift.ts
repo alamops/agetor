@@ -325,7 +325,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
     file: "TmuxPromptRequest",
     types: {
       $root: { swift: "PromptCard", fields: ["id", "taskId", "runId", "pipelineParentId", "paneText", "choices", "createdAt"] },
-      TmuxPromptChoice: { swift: "PromptChoice", fields: ["key", "label"] },
+      TmuxPromptChoice: { swift: "PromptChoice", fields: ["key", "label", "phoneAnswer"] },
     },
   },
   {

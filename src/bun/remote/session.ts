@@ -49,7 +49,7 @@ export const REMOVAL_HEADROOM_OPS = 32;
 const SEEN_FRAMES_KEPT = 256;
 
 export interface SessionLink {
-  send(name: string, mailbox: Uint8Array | null, tag: Uint8Array, payload: Uint8Array, opts?: { priority?: boolean }): boolean;
+  send(name: string, mailbox: Uint8Array | null, tag: Uint8Array, payload: Uint8Array, opts?: { priority?: boolean; last?: boolean }): boolean;
   queuedBytes(name: string): number;
 }
 
@@ -185,6 +185,20 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     s.peerFns.clear();
     if (wasActive && opts.audit !== false) {
       void deps.audit.event("session-close", { deviceId: s.deviceId, sessionHash: toHex(s.handshakeHash), resultCode: reason }).catch(() => undefined);
+    }
+  }
+
+  /**
+   * The last message to a phone that was removed, so that it can say so and delete what it keeps of this Mac: from outside a session a
+   * removed phone only ever hears silence, which looks like a Mac that is away. Best effort: the mailbox is left right after.
+   */
+  function sayRevoked(s: Session): void {
+    if (s.state !== "active") return;
+    try {
+      const bytes = encodeMessage("error", { id: null, code: "revoked", message: "this device was removed" });
+      for (const plaintext of sealStream("error", "revoked", bytes)) deps.link.send(s.deviceId, s.mailbox, s.tag, s.send.encrypt(new Uint8Array(0), plaintext), { last: true });
+    } catch {
+      /* the session ends whether or not the phone hears of it */
     }
   }
 
@@ -490,10 +504,16 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     },
     endDeviceSessions(deviceId, reason) {
       const s = devices.get(deviceId)?.session;
-      if (s) end(s, reason);
+      if (!s) return;
+      if (reason === "revoked") sayRevoked(s);
+      end(s, reason);
     },
     endAllSessions(reason) {
-      for (const d of devices.values()) if (d.session) end(d.session, reason);
+      for (const d of devices.values()) {
+        if (!d.session) continue;
+        if (reason === "revoke-all") sayRevoked(d.session);
+        end(d.session, reason);
+      }
     },
     activeSessions: () =>
       [...devices.values()].flatMap((d) => (d.session && d.session.state === "active" && d.session.principal ? [{ deviceId: d.session.deviceId, sessionId: d.session.id, level: d.session.principal.level, since: d.session.startedAt }] : [])),

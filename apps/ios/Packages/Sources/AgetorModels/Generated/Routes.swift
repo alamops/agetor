@@ -1483,19 +1483,54 @@ public struct PromptCard: Sendable, Equatable, Identifiable {
     }
 }
 
+public enum PhoneAnswer: Sendable, Hashable, LenientChoice {
+    case once
+    case reject
+    case planAuto
+    case planManual
+    case planRevise
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "once": self = .once
+        case "reject": self = .reject
+        case "plan-auto": self = .planAuto
+        case "plan-manual": self = .planManual
+        case "plan-revise": self = .planRevise
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .once: "once"
+        case .reject: "reject"
+        case .planAuto: "plan-auto"
+        case .planManual: "plan-manual"
+        case .planRevise: "plan-revise"
+        case .unknown(let value): value
+        }
+    }
+}
+
 public struct PromptChoice: Sendable, Equatable {
     public var key: String
     public var label: String
+    public var phoneAnswer: PhoneAnswer?
 
-    public init(key: String, label: String) {
+    public init(key: String, label: String, phoneAnswer: PhoneAnswer? = nil) {
         self.key = key
         self.label = label
+        self.phoneAnswer = phoneAnswer
     }
 
     public init(json: JSONValue) throws {
         let object = try LenientObject(json, "PromptChoice")
         key = try object.required("key") { try Lenient.string($0) }
         label = try object.required("label") { try Lenient.string($0) }
+        phoneAnswer = try object.optional("phoneAnswer") { try Lenient.choice($0) }
     }
 }
 

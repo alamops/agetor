@@ -1,0 +1,275 @@
+{
+  "source": "Agetor: the signed address file. `file` is its text, `newerThan` the version already held, `loopback` whether ws:// and http:// on this machine count",
+  "publicKeys": [
+    "0483981c490124c7d05d29c922a815e8fd3fc430904f4dc9e9a7e10fe5daa988f0da828754c10366449cafb32b95d265986d199411b91321c6ff068c812d23c5dc",
+    "0478efb0ff78f085a49a67f1cb922554a2f56253f36a652c512c2f0455986e551b16cc5cd0513b1b8a2fa2b24cb46543eff40181a45931adc7f0942fd774b5e3e8"
+  ],
+  "accepted": [
+    {
+      "name": "current-key",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}",
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "wss://relay.example.test",
+        "pushUrl": "https://push.example.test/api",
+        "previous": [
+          {
+            "relayUrl": "wss://old-relay.example.test:8443",
+            "until": 1799084800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "backup-key",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"bcd5a892bfe5be7fe21260960a46b63aab4fd8bb555b5845c393c421460e462aff3653856d6ef8670a470ee65e41b613999cd2ef702e1cb8fb22a18c45fb4b97\"}",
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "wss://relay.example.test",
+        "pushUrl": "https://push.example.test/api",
+        "previous": [
+          {
+            "relayUrl": "wss://old-relay.example.test:8443",
+            "until": 1799084800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "newer-version",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}",
+      "newerThan": 6,
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "wss://relay.example.test",
+        "pushUrl": "https://push.example.test/api",
+        "previous": [
+          {
+            "relayUrl": "wss://old-relay.example.test:8443",
+            "until": 1799084800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "four-previous",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://r0.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r1.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r2.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r3.example.test\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"eac463f30c3e21e0de8b3b41d184aae1e1a4fd6774f8540b79476e19a47fc29bb58903b2208e3b1807da4e668b4743213167c1c205db04d7e6efc62a7e27bce8\"}",
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "wss://relay.example.test",
+        "pushUrl": "https://push.example.test/api",
+        "previous": [
+          {
+            "relayUrl": "wss://r0.example.test",
+            "until": 1799084800000
+          },
+          {
+            "relayUrl": "wss://r1.example.test",
+            "until": 1799084800000
+          },
+          {
+            "relayUrl": "wss://r2.example.test",
+            "until": 1799084800000
+          },
+          {
+            "relayUrl": "wss://r3.example.test",
+            "until": 1799084800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "spaces-and-another-order",
+      "file": "{\n \"sig\": \"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\",\n \"config\": {\n  \"issuedAt\": 1798480000000,\n  \"kind\": \"agetor-remote-config\",\n  \"previous\": [\n   {\n    \"relayUrl\": \"wss://old-relay.example.test:8443\",\n    \"until\": 1799084800000\n   }\n  ],\n  \"pushUrl\": \"https://push.example.test/api\",\n  \"relayUrl\": \"wss://relay.example.test\",\n  \"v\": 1,\n  \"version\": 7\n }\n}",
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "wss://relay.example.test",
+        "pushUrl": "https://push.example.test/api",
+        "previous": [
+          {
+            "relayUrl": "wss://old-relay.example.test:8443",
+            "until": 1799084800000
+          }
+        ]
+      }
+    },
+    {
+      "name": "loopback-in-a-test",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"http://localhost:8788\",\"relayUrl\":\"ws://127.0.0.1:8787\",\"v\":1,\"version\":7},\"sig\":\"2f6ddbc860a163d54254c582fe33780538df1a6c9d2118dc57b1eb6684cde59e028ca2223a015916c58207f8c1aa7cc718075ef68107e517319cee308c240762\"}",
+      "config": {
+        "kind": "agetor-remote-config",
+        "v": 1,
+        "version": 7,
+        "issuedAt": 1798480000000,
+        "relayUrl": "ws://127.0.0.1:8787",
+        "pushUrl": "http://localhost:8788",
+        "previous": [
+          {
+            "relayUrl": "wss://old-relay.example.test:8443",
+            "until": 1799084800000
+          }
+        ]
+      }
+    }
+  ],
+  "refused": [
+    {
+      "name": "another-key",
+      "code": "signature",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"7baa649cbc9b4f8d0cfda4332126c0915e1dce0b436ed8fc12d1ec54a240ad851c0654f4dd0433f9db12de6a756beb5a382bf818d770fcfe4218bcc3f1b5fae5\"}"
+    },
+    {
+      "name": "changed-after-signing",
+      "code": "signature",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://evil.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}"
+    },
+    {
+      "name": "same-version",
+      "code": "version",
+      "newerThan": 7,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}"
+    },
+    {
+      "name": "lower-version",
+      "code": "version",
+      "newerThan": 8,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}"
+    },
+    {
+      "name": "unknown-field",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"note\":\"x\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"e8ca5f3027a5ec71bed9a882341339c37c8301ccbfeaa1ada428312f176155923821849dd275b11502e8803beeb4abc4b043b2aedfd006c1f519a9e15c5ff1d9\"}"
+    },
+    {
+      "name": "unknown-field-outside",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\",\"zz\":1}"
+    },
+    {
+      "name": "another-kind",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"decision\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"71a7168d363bed0791b9a405882699e08f5f7af3cdda8fd8b16912ea81bc35c532f40dc2314a7fc8211d5f99e492cd0fd3e428ba4db1c279ce5c98b1b4e5a063\"}"
+    },
+    {
+      "name": "later-format",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":2,\"version\":7},\"sig\":\"38018714847952472e4991a527ae230a9b54d536540df154837879bb01042184e9c8ad953a9a25c0c8fea9968a2e9107e4927810811880f10cff19db08c44e6f\"}"
+    },
+    {
+      "name": "version-zero",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":0},\"sig\":\"6fbf1f6a33af92bc8eb4ffaa26f8f7093a2e519ab8f3c9860c2458e0b16bbad513d5040f4f9d42a245175cc1dedd11ad0e1b07b6c72f8fe413658b9c81df0eee\"}"
+    },
+    {
+      "name": "version-fraction",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7.5},\"sig\":\"5e7e9533b717e5ab8ad215e15886abdb598d5d54c6008542309873fe9f09e140017c103a3877c8a14e0795a9b8b4814045cea57a299b1676c91394f77fd1be55\"}"
+    },
+    {
+      "name": "fifth-previous",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://r0.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r1.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r2.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r3.example.test\",\"until\":1799084800000},{\"relayUrl\":\"wss://r4.example.test\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"2ca63b428785356f1b10b16cde1b64b13baa8cfd3cf11c90c9e9907d96f8c27f3a777161345ef561b42cc770e67c1fe40a9b5b78a2e194524c68d823e0015a48\"}"
+    },
+    {
+      "name": "plain-ws",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"ws://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"95e9848ae116e8511087969e2520833100ff085c7802f1d2dfd19aad6eeba21f2b9956d49ccde19a1152442281486d6dfedeaba8c5f54cdbe1f0a0f6a073bffd\"}"
+    },
+    {
+      "name": "plain-http",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"http://push.example.test\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"5b5e46ad72db2e3d7fcd33ec7d7f076b834433a63f9e6d9e73cebece8c98ebe18d719e62cbb05c65d46c35334cda78021832d6e1b69079baaac72ce833b53f54\"}"
+    },
+    {
+      "name": "loopback-outside-a-test",
+      "code": "format",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"ws://127.0.0.1:8787\",\"v\":1,\"version\":7},\"sig\":\"bbe7a9b66b6aec739ff0788b928701cb343ca0a1a6a7a4d393e2f4ae3d86ea56161cca17f7f6290055d192106e0046506b63168fc22b27cd4476a01b1a8d8f91\"}"
+    },
+    {
+      "name": "address https://push.example.test/",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"acbd0e8ac5b3e6d2b1f2f3f2806a2d3334e821d7cb8edab770f36c39e16cc9803e6c86c1a33a2a260b2143360060298daaafce8e8be4f31be97b453e2e425258\"}"
+    },
+    {
+      "name": "address https://push.example.test?a=1",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test?a=1\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"1c32560c2a7eb569c2556db0bc7f9b463614a3e5f645c4f6dd0effa8303009276fac17789143bebeb709384abd953128c748f90b41937456869324d5307954b8\"}"
+    },
+    {
+      "name": "address https://push.example.test#a",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test#a\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"cefc40be7302be29ab2c5c10dd1ed316ec5bcaca0f197ac3453b89799154824b294bb75dcbb0468e24b05d29f739131a49092f8fa3ffa74e1bb4e8b1139ec5b5\"}"
+    },
+    {
+      "name": "address https://user@push.example.test",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://user@push.example.test\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"23f6fda62a4bccf70278224cadf4f939464c1c949479c10ffe313a4f4574ed46c6f0cc13f588b7f89b909f4e0865ad27e15afd59ef92faecf79b6dd288931d55\"}"
+    },
+    {
+      "name": "address https://Push.example.test",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://Push.example.test\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"c7f2ce9ac38e733bbfa3cac85b8e5152e9678f5fb8143b641f2dd7f13bfc54dfe62429093dc4fc2466ce28812d936e32f153efad3bc5963bda63c37d83c02668\"}"
+    },
+    {
+      "name": "address https://push.example.test/a//b",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/a//b\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"b4097782b6f849c67e47b366f091c9c585b91a2c073b64ef93809ce3f29aa71593ef0e2498898b4fdf28a02e89005844a0935031c8a96a34132aebe6e7d12d77\"}"
+    },
+    {
+      "name": "address https://push.example.test ",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test \",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"dae8cc338d4b9ffdcd11d06b694e6cf48aa96399e4834982592f8c802e0c8c812844d0493eb92bf9d6b30125190855c442c31ce63c97630ec84172bba89de12e\"}"
+    },
+    {
+      "name": "address https://",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"6247fd424f3dbf2ca36879f3473c5f764bb0ecbf843eff3d5ceb332a49dd63806fb9dd4d4045d7054eab45a65ddbbf5ebc33f55aaf0d12aa80b30f2f9c911bd0\"}"
+    },
+    {
+      "name": "address ftp://push.example.test",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"ftp://push.example.test\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"3bbd0ed165fad1d9d3bf7a261ec961382e8b8eb6ea9a349e235627ef265a079256c8ccbacf0c256a45587757bf467b3fa7c232b156e246f7836cdf81bb770ba6\"}"
+    },
+    {
+      "name": "address http://localhost.example.test",
+      "code": "format",
+      "loopback": true,
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"http://localhost.example.test\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"031d5372c7abb5e56a11344cb7916abf36a7f3897ec186056137efcf9a705dbb4f239abdcce212c2b620aec1746fc91a3b27f27c0183ba8690cb901b5ff7b94a\"}"
+    },
+    {
+      "name": "over-8-kb",
+      "code": "size",
+      "file": "{\"config\":{\"issuedAt\":1798480000000,\"kind\":\"agetor-remote-config\",\"previous\":[{\"relayUrl\":\"wss://old-relay.example.test:8443\",\"until\":1799084800000}],\"pushUrl\":\"https://push.example.test/api\",\"relayUrl\":\"wss://relay.example.test\",\"v\":1,\"version\":7},\"sig\":\"914ee66039e67e996518c0fccb0c4f3051d5e82b41f1c73b88316aaafd62b4a17cf3f270a58815633e2729efd011945917999f9d2252bbcb509048df6bdbca3c\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                "
+    },
+    {
+      "name": "not-json",
+      "code": "format",
+      "file": "<html></html>"
+    }
+  ]
+}

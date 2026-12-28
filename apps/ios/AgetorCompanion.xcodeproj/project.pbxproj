@@ -9,7 +9,10 @@
 /* Begin PBXBuildFile section */
 		6A92266D18772DF1AFA3AD40 /* AgetorCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = 9FC49BF187D2ACDB98CF5A12 /* AgetorCrypto */; };
 		59B4A2EB96788D65D66058AE /* AgetorModels in Frameworks */ = {isa = PBXBuildFile; productRef = 78FBBD63486797B061C4DF51 /* AgetorModels */; };
+		A40B3C75ED24246CF7DD7BB2 /* AgetorSession in Frameworks */ = {isa = PBXBuildFile; productRef = 1EB2594AC1974C509FC09520 /* AgetorSession */; };
+		5EFD32128B7A9DDF0D5D02CC /* AgetorStore in Frameworks */ = {isa = PBXBuildFile; productRef = 15960D5D35305005C58ECC94 /* AgetorStore */; };
 		32583374698AD275184EFD3D /* AgetorCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = 6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */; };
+		81859CA47BB5CFFB94A0AC45 /* AgetorStore in Frameworks */ = {isa = PBXBuildFile; productRef = 7387036239ED78DB1870722A /* AgetorStore */; };
 		F8FA823337B9F741608E7F05 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9E221FAE78F0347883AC334C /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -80,6 +83,8 @@
 			files = (
 				6A92266D18772DF1AFA3AD40 /* AgetorCrypto in Frameworks */,
 				59B4A2EB96788D65D66058AE /* AgetorModels in Frameworks */,
+				A40B3C75ED24246CF7DD7BB2 /* AgetorSession in Frameworks */,
+				5EFD32128B7A9DDF0D5D02CC /* AgetorStore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -88,6 +93,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				32583374698AD275184EFD3D /* AgetorCrypto in Frameworks */,
+				81859CA47BB5CFFB94A0AC45 /* AgetorStore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -146,6 +152,8 @@
 			packageProductDependencies = (
 				9FC49BF187D2ACDB98CF5A12 /* AgetorCrypto */,
 				78FBBD63486797B061C4DF51 /* AgetorModels */,
+				1EB2594AC1974C509FC09520 /* AgetorSession */,
+				15960D5D35305005C58ECC94 /* AgetorStore */,
 			);
 			productName = AgetorCompanion;
 			productReference = E3E0474CCC677AB6F3F744C4 /* AgetorCompanion.app */;
@@ -169,6 +177,7 @@
 			name = NotificationService;
 			packageProductDependencies = (
 				6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */,
+				7387036239ED78DB1870722A /* AgetorStore */,
 			);
 			productName = NotificationService;
 			productReference = 9E221FAE78F0347883AC334C /* NotificationService.appex */;
@@ -500,9 +509,21 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = AgetorModels;
 		};
+		1EB2594AC1974C509FC09520 /* AgetorSession */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorSession;
+		};
+		15960D5D35305005C58ECC94 /* AgetorStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorStore;
+		};
 		6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = AgetorCrypto;
+		};
+		7387036239ED78DB1870722A /* AgetorStore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorStore;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

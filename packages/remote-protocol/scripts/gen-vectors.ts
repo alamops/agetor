@@ -1,13 +1,13 @@
 /**
  * Generates the language-neutral vectors this package owns: `bun scripts/gen-vectors.ts` rewrites
- * `vectors/agetor-{canonical-json,es256,derive,padding,relay-frames,envelope,push-gateway}.json`. The drift test
- * (`src/vectors.test.ts`) regenerates them in memory and fails on any difference, so a vector never changes silently.
+ * `vectors/agetor-{canonical-json,es256,derive,padding,relay-frames,envelope,push-gateway,remote-config}.json`. The drift
+ * test (`src/vectors.test.ts`) regenerates them in memory and fails on any difference, so a vector never changes silently.
  * The Swift and Kotlin implementations must pass these files too.
  */
 import { p256 } from "@noble/curves/nist.js";
 import { resolve } from "node:path";
 import { concat, toBase64, toBase64Url, toHex, u32be, utf8 } from "../src/bytes.ts";
-import { canonicalize } from "../src/canonical-json.ts";
+import { canonicalBytes, canonicalize } from "../src/canonical-json.ts";
 import { PADDING_BUCKETS } from "../src/constants.ts";
 import { coreId, collapseId, mailboxId, mailboxKey, pairingMailboxKey, pushRequestMac, sasCode } from "../src/derive.ts";
 import { seal } from "../src/envelope.ts";
@@ -16,6 +16,7 @@ import { pad } from "../src/padding.ts";
 import { pushRequest, replaceTokenRequest, REQUEST_MAC_HEADER, unregisterRequest } from "../src/push-gateway.ts";
 import { SEALED_PUSH_BYTES } from "../src/push-payload.ts";
 import { encodeFrame, type RelayFrame } from "../src/relay-frames.ts";
+import { signRemoteConfig, type RemoteConfig } from "../src/remote-config.ts";
 
 const seq = (n: number, start = 0): Uint8Array => Uint8Array.from({ length: n }, (_, i) => (start + i) & 0xff);
 const hex = toHex;
@@ -169,6 +170,60 @@ export function envelopeVectors() {
   };
 }
 
+export function remoteConfigVectors() {
+  const secrets = { current: seq(32, 3), backup: seq(32, 40), other: seq(32, 80) };
+  const config: RemoteConfig = {
+    kind: "agetor-remote-config", v: 1, version: 7, issuedAt: 1798480000000, relayUrl: "wss://relay.example.test", pushUrl: "https://push.example.test/api",
+    previous: [{ relayUrl: "wss://old-relay.example.test:8443", until: 1799084800000 }],
+  };
+  const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+  const file = (changes: Partial<RemoteConfig> = {}, secret = secrets.current) => text(signRemoteConfig({ ...config, ...changes }, secret, { allowLoopback: true }));
+  /** Signed as well, but a config that `signRemoteConfig` refuses to write. */
+  const bad = (changes: object) => {
+    const value = { ...config, ...changes };
+    return text(canonicalBytes({ config: value, sig: hex(signEs256(secrets.current, canonicalBytes(value))) }));
+  };
+  const previous = (n: number) => Array.from({ length: n }, (_, i) => ({ relayUrl: `wss://r${i}.example.test`, until: 1799084800000 }));
+  const refusedAddresses = [
+    "https://push.example.test/", "https://push.example.test?a=1", "https://push.example.test#a", "https://user@push.example.test", "https://Push.example.test",
+    "https://push.example.test/a//b", "https://push.example.test ", "https://", "ftp://push.example.test", "http://localhost.example.test",
+  ];
+  return {
+    source: "Agetor: the signed address file. `file` is its text, `newerThan` the version already held, `loopback` whether ws:// and http:// on this machine count",
+    publicKeys: [secrets.current, secrets.backup].map((secret) => hex(p256.getPublicKey(secret, false))),
+    accepted: [
+      { name: "current-key", file: file(), config },
+      { name: "backup-key", file: file({}, secrets.backup), config },
+      { name: "newer-version", file: file(), newerThan: 6, config },
+      { name: "four-previous", file: file({ previous: previous(4) }), config: { ...config, previous: previous(4) } },
+      { name: "spaces-and-another-order", file: JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(file()) as object).reverse()), null, 1), config },
+      {
+        name: "loopback-in-a-test", loopback: true, file: file({ relayUrl: "ws://127.0.0.1:8787", pushUrl: "http://localhost:8788" }),
+        config: { ...config, relayUrl: "ws://127.0.0.1:8787", pushUrl: "http://localhost:8788" },
+      },
+    ],
+    refused: [
+      { name: "another-key", code: "signature", file: file({}, secrets.other) },
+      { name: "changed-after-signing", code: "signature", file: file().replace("push.example.test", "evil.example.test") },
+      { name: "same-version", code: "version", newerThan: 7, file: file() },
+      { name: "lower-version", code: "version", newerThan: 8, file: file() },
+      { name: "unknown-field", code: "format", file: bad({ note: "x" }) },
+      { name: "unknown-field-outside", code: "format", file: file().replace(/}$/, ',"zz":1}') },
+      { name: "another-kind", code: "format", file: bad({ kind: "decision" }) },
+      { name: "later-format", code: "format", file: bad({ v: 2 }) },
+      { name: "version-zero", code: "format", file: bad({ version: 0 }) },
+      { name: "version-fraction", code: "format", file: bad({ version: 7.5 }) },
+      { name: "fifth-previous", code: "format", file: bad({ previous: previous(5) }) },
+      { name: "plain-ws", code: "format", file: bad({ relayUrl: "ws://relay.example.test" }) },
+      { name: "plain-http", code: "format", file: bad({ pushUrl: "http://push.example.test" }) },
+      { name: "loopback-outside-a-test", code: "format", file: file({ relayUrl: "ws://127.0.0.1:8787" }) },
+      ...refusedAddresses.map((pushUrl) => ({ name: `address ${pushUrl}`, code: "format", loopback: true, file: bad({ pushUrl }) })),
+      { name: "over-8-kb", code: "size", file: file() + " ".repeat(8192) },
+      { name: "not-json", code: "format", file: "<html></html>" },
+    ],
+  };
+}
+
 export const FILES = {
   "agetor-canonical-json.json": canonicalJsonVectors,
   "agetor-es256.json": es256Vectors,
@@ -177,6 +232,7 @@ export const FILES = {
   "agetor-relay-frames.json": relayFrameVectors,
   "agetor-envelope.json": envelopeVectors,
   "agetor-push-gateway.json": pushGatewayVectors,
+  "agetor-remote-config.json": remoteConfigVectors,
 } as const;
 
 if (import.meta.main) {

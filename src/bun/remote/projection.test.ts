@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { RunEvent } from "../../shared/types.ts";
+import { browserShotsStatus, type BrowserShots } from "../../shared/browser-tools.ts";
+import { gitNoticeStatus } from "../../shared/crew-git.ts";
+import { crewTaskStatus, projectNews } from "../../shared/crew-lead.ts";
+import { wrapHarnessStackContinuation } from "../../shared/harness-stack.ts";
+import { HARNESS_SWAP_STATUS_PREFIX, type RunEvent } from "../../shared/types.ts";
 import { projectEvent } from "./projection.ts";
 
 let id = 100;
@@ -10,7 +14,7 @@ const ev = (stream: RunEvent["stream"], data: string, over: Partial<RunEvent> = 
 describe("user messages", () => {
   test("a plain message has no tagged form, and its text is delivered clean", () => {
     const p = projectEvent(ev("user", "please continue"));
-    expect(p.parsed).toEqual({ kind: "user", text: "please continue", message: null });
+    expect(p.parsed).toEqual({ kind: "user", text: "please continue", message: null, lines: [{ label: "you›", text: "please continue", tone: "user" }], same: "please continue" });
     expect(p.raw.data).toBe("please continue");
   });
 
@@ -35,6 +39,33 @@ describe("user messages", () => {
     const p = projectEvent(ev("user", wrapped));
     expect((p.parsed as { text: string }).text).toBe("my follow-up");
     expect(p.raw.data).toBe(wrapped);
+  });
+});
+
+describe("what the panel shows once, in words, or not at all", () => {
+  const same = (data: string) => (projectEvent(ev("user", data)).parsed as { same: string }).same;
+
+  test("the message as it was sent and as the agent wrote it down are the same one", () => {
+    expect(same("/implement add a thing")).toBe(same("<command-message>implement</command-message>\n<command-name>/implement</command-name>\n<command-args>add a thing</command-args>"));
+    expect(same("line one\nline two ")).toBe(same('<pasted_content id="ab12">\nline one\rline two\n</pasted_content id="ab12">'));
+    expect(same("go on")).not.toBe(same("go on, please"));
+  });
+
+  test("a message Agetor sent itself is hidden, and news is its headlines", () => {
+    expect(projectEvent(ev("user", wrapHarnessStackContinuation("go on"))).parsed).toEqual({ kind: "hidden" });
+    expect(projectEvent(ev("user", projectNews("n1", ["Fix the login is done"], "a long report"))).parsed).toEqual({ kind: "news", headlines: ["Fix the login is done"] });
+  });
+
+  test("a status line that stands for something is a sentence, one for the app alone is hidden, another stays as it is", () => {
+    expect(projectEvent(ev("status", crewTaskStatus({ taskId: "t9", title: "Write the tests" }))).parsed).toEqual({ kind: "status", text: "Write the tests", taskId: "t9" });
+    expect(projectEvent(ev("status", gitNoticeStatus({ did: "opened pull request 4 of acme/shop", url: null, by: null }))).parsed).toEqual({ kind: "status", text: "Opened pull request 4 of acme/shop" });
+    expect(projectEvent(ev("status", browserShotsStatus({ label: "Home", url: "http://localhost", shots: [{ path: "/tmp/a.png", as: "", width: 1, height: 1 }] } as BrowserShots))).parsed).toEqual({ kind: "status", text: "Took a picture: Home" });
+    const swap = { from: "a", to: "b", fromLabel: "A", toLabel: "B", reason: "quota", position: 2, count: 3, at: 1, continuation: "restarted" };
+    expect(projectEvent(ev("status", HARNESS_SWAP_STATUS_PREFIX + JSON.stringify(swap))).parsed).toMatchObject({ kind: "status", text: expect.stringContaining("Switched to B") });
+    for (const hidden of ["permission-mode: auto", "fx-usage: {}", "[Image: source: /tmp/a.png]", `${HARNESS_SWAP_STATUS_PREFIX}{`]) {
+      expect(projectEvent(ev("status", hidden)).parsed, hidden).toEqual({ kind: "hidden" });
+    }
+    expect(projectEvent(ev("status", "turn complete")).parsed).toBeNull();
   });
 });
 

@@ -21,6 +21,7 @@ import { createIdempotency, type IdempotencyStore } from "./idempotency.ts";
 import { RateLimiter } from "./rate-limit.ts";
 import { createLiveLookups, createRouter, type RouteRequest, type RouterDeps } from "./router.ts";
 import type { ClassifyLookups } from "./route-classes.ts";
+import { LAUNCHES_FROZEN_REASON } from "../launch-freeze.ts";
 import type { ContentTarget, DevicePrincipal } from "./types.ts";
 
 // For the one suite that drives the real served handlers; set at the top level, before anything loads db.ts.
@@ -56,14 +57,14 @@ function rig(over: { mode?: string; agent?: string; lead?: boolean; lookups?: Ro
   const notes: Array<{ deviceId: string; title: string; body: string }> = [];
   let auditFails = false;
   let handlerThrows = false;
-  const handlerStatus: { value: number } = { value: 200 };
+  const handlerStatus: { value: number; body: unknown } = { value: 200, body: { ok: true } };
   const served: ServedRoutes = {};
   for (const r of allRemoteRoutes()) {
     const h = async (req: Request & { params: Record<string, string> }) => {
       if (handlerThrows) throw new Error("boom");
       log.push("handler");
       calls.push({ route: `${req.method} ${r.route}`, params: req.params, body: await req.json().catch(() => null), device: deviceOf(req), url: req.url });
-      return new Response(JSON.stringify({ ok: true }), { status: handlerStatus.value, headers: { "content-type": "application/json" } });
+      return new Response(JSON.stringify(handlerStatus.body), { status: handlerStatus.value, headers: { "content-type": "application/json" } });
     };
     const cur = served[r.route];
     served[r.route] = typeof cur === "object" ? { ...cur, [r.method]: h } : { [r.method]: h };
@@ -128,7 +129,7 @@ function rig(over: { mode?: string; agent?: string; lead?: boolean; lookups?: Ro
     const payload = { kind: "unlock" as const, sessionHash: toHex(sessionHash), expiresAt: t + 60_000 };
     decisions.verifyUnlock(p, payload, toHex(signEs256(approveSk, unlockBytes(payload))));
   };
-  return { router, call, calls, log, audit, events, notes, sign, openUnlock, setAuditFails: (v: boolean) => void (auditFails = v), setThrows: (v: boolean) => void (handlerThrows = v), handlerStatus, advance: (ms: number) => void (t += ms), setNow: (v: number) => void (t = v) };
+  return { router, lookups, call, calls, log, audit, events, notes, sign, openUnlock, setAuditFails: (v: boolean) => void (auditFails = v), setThrows: (v: boolean) => void (handlerThrows = v), handlerStatus, advance: (ms: number) => void (t += ms), setNow: (v: number) => void (t = v) };
 }
 
 const body = async (r: { body: Uint8Array }) => JSON.parse(new TextDecoder().decode(r.body)) as Record<string, unknown>;
@@ -223,11 +224,41 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
     expect(r.calls).toHaveLength(1);
     expect(r.audit.some((x) => x.action === "replayed")).toBe(true);
   });
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the call that answered a card is told so again when it is repeated, though the card is gone; any other call hears that it is gone", async () => {
+    let gone = false;
+    const r = rig({ lookups: { ...rig().lookups, tmuxPrompt: async () => (gone ? null : { taskId: "t1", paneText: "Allow?", choices: [{ key: "1", label: "Yes" }, { key: "3", label: "No" }] }) } });
+    const p = principal("respond");
+    const no = { method: "POST" as const, path: "/tmux-prompts/bash1/answer", body: { key: "3" } };
+    expect((await r.call(p, no)).status).toBe(200);
+    gone = true;
+    const again = await r.call(p, no);
+    expect([again.status, again.replayed]).toEqual([200, true]);
+    for (const other of [{ ...no, idem: toHex(new Uint8Array(16).fill(9)) }, { ...no, body: { key: "1" } }, { ...no, idem: null }]) {
+      expect(await body(await r.call(p, other))).toMatchObject({ code: "gone" });
+    }
+    expect(r.calls).toHaveLength(1);
+  });
   test.skipIf(AGETOR_WINDOWS_SKIP)("the same key with another body is 409", async () => {
     const r = rig();
     const p = principal("respond");
     await r.call(p, { method: "POST", path: "/tasks/t1/seen", body: {} });
     expect((await r.call(p, { method: "POST", path: "/tasks/t1/pipeline/cancel", body: {} })).status).toBe(409);
+  });
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a refusal because another core takes over is 503 and not kept: the same call runs there", async () => {
+    const r = rig();
+    const p = principal("operate");
+    const send = { method: "POST" as const, path: "/tasks/t1/seen", body: {} };
+    for (const [status, answer] of [[200, { delivered: false, reason: LAUNCHES_FROZEN_REASON }], [409, { error: LAUNCHES_FROZEN_REASON }]] as const) {
+      Object.assign(r.handlerStatus, { value: status, body: answer });
+      const refused = await r.call(p, send);
+      expect(refused.status).toBe(503);
+      expect(await body(refused)).toMatchObject({ code: "launches-frozen" });
+    }
+    Object.assign(r.handlerStatus, { value: 200, body: { delivered: true } });
+    const sent = await r.call(p, send);
+    expect([sent.status, sent.replayed === true]).toEqual([200, false]);
+    expect((await r.call(p, send)).replayed).toBe(true);
+    expect(r.calls).toHaveLength(3);
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws is 500 and the key is released, so the retry runs", async () => {
     const r = rig();
@@ -239,9 +270,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a status the handler chose passes through unchanged and is stored", async () => {
     const r = rig();
-    r.handlerStatus.value = 503;
-    const res = await r.call(principal("respond"), { method: "POST", path: "/runs/r1/cancel" });
-    expect(res.status).toBe(503);
+    r.handlerStatus.value = 409;
+    const send = { method: "POST" as const, path: "/runs/r1/cancel" };
+    expect((await r.call(principal("respond"), send)).status).toBe(409);
+    expect(await r.call(principal("respond"), send)).toMatchObject({ status: 409, replayed: true });
   });
 });
 

@@ -10,21 +10,29 @@
  *   - the TODO tracker from a `TodoWrite` snapshot (`todo-progress.ts`),
  *   - sent files, request and result (`sent-files.ts`),
  *   - handoff blocks in assistant text (`handoff-locator.ts`),
- *   - compaction summaries (`compaction.ts`).
- * Parsers that live only in `src/mainview` (event dedup, the ask-card and pipeline-attention views, path shortening, the markdown-image
+ *   - compaction summaries (`compaction.ts`),
+ *   - status lines that stand for something (an account swap, a task the orchestrator made, what an agent did on a Git host, pictures
+ *     of a page) as the sentence the panel shows, and the rows it hides as `hidden`.
+ * A user message comes twice, as it was sent and as the agent wrote it down; `same` is equal for the two, so the phone shows one.
+ * Parsers that live only in `src/mainview` (the ask-card and pipeline-attention views, path shortening, the markdown-image
  * classifier) are NOT copied here: they are raw-only for the phone and listed in the plan's completeness ledger. A parse that fails
  * yields `parsed: null`; the raw event always goes out.
  *
  * A tool result over 16 KB goes out cut (`trimToolResultData` with `PHONE_TOOL_RESULT_BYTES`) with `truncated: {eventId, fullBytes}`; the
  * phone fetches the whole text with `GET /tasks/:id/events/:eventId`.
  */
+import { canonicalizeAttachmentText, isImageSourceMetaBreadcrumb } from "../../shared/attachments.ts";
+import { browserShotsText, parseBrowserShots } from "../../shared/browser-tools.ts";
 import { compactionSummaryBytes, compactionSummaryLine } from "../../shared/compaction.ts";
+import { gitNoticeText, parseGitNotice } from "../../shared/crew-git.ts";
+import { newsHeadlines, parseCrewTaskNotice, projectNewsBody } from "../../shared/crew-lead.ts";
 import { findHandoffBlocks, mayContainHandoffOpenTag } from "../../shared/handoff-locator.ts";
+import { formatHarnessSwapNotice, isHarnessStackContinuation, parseHarnessSwapNotice } from "../../shared/harness-stack.ts";
 import { SENT_FILES_TOOL_NAME, parseSentFilesToolResult, parseSentFilesToolUse, sanitizeToolResultAttachments } from "../../shared/sent-files.ts";
 import { deriveTodoProgress } from "../../shared/todo-progress.ts";
 import { trimToolResultData, utf8Length } from "../../shared/tool-result-trim.ts";
-import { PHONE_TOOL_RESULT_BYTES, type RunEvent } from "../../shared/types.ts";
-import { normalizeDeliveredUserText, parseUserMessage, unwrapPastedContent } from "../../shared/user-message.ts";
+import { HARNESS_SWAP_STATUS_PREFIX, PHONE_TOOL_RESULT_BYTES, isInternalStatusSentinel, type RunEvent } from "../../shared/types.ts";
+import { canonicalizeUserText, normalizeDeliveredUserText, parseUserMessage, unwrapPastedContent, userMessageLines } from "../../shared/user-message.ts";
 
 export interface Truncated {
   eventId: number;
@@ -53,8 +61,28 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function projectUser(ev: RunEvent): Record<string, unknown> | null {
   const text = normalizeDeliveredUserText(unwrapPastedContent(ev.data));
+  // A message Agetor sent itself to go on with another account; the panel hides it too.
+  if (isHarnessStackContinuation(normalizeDeliveredUserText(ev.data))) return { kind: "hidden" };
+  const news = projectNewsBody(normalizeDeliveredUserText(ev.data));
+  if (news !== null) return { kind: "news", headlines: newsHeadlines(news) };
   const message = parseUserMessage(ev.data);
-  return { kind: "user", text, message };
+  const same = canonicalizeAttachmentText(canonicalizeUserText(ev.data.replace(/\r\n?/g, "\n"))).trim().slice(0, 200);
+  return { kind: "user", text, message, lines: userMessageLines(ev.data), same };
+}
+
+function projectStatus(ev: RunEvent): Record<string, unknown> | null {
+  if (isImageSourceMetaBreadcrumb(ev.data)) return { kind: "hidden" };
+  if (ev.data.startsWith(HARNESS_SWAP_STATUS_PREFIX)) {
+    const notice = parseHarnessSwapNotice(ev.data);
+    return notice ? { kind: "status", text: formatHarnessSwapNotice(notice) } : { kind: "hidden" };
+  }
+  const made = parseCrewTaskNotice(ev.data);
+  if (made) return { kind: "status", text: made.title, taskId: made.taskId };
+  const git = parseGitNotice(ev.data);
+  if (git) return { kind: "status", text: gitNoticeText(git) };
+  const shots = parseBrowserShots(ev.data);
+  if (shots) return { kind: "status", text: browserShotsText(shots) };
+  return isInternalStatusSentinel(ev.data) ? { kind: "hidden" } : null;
 }
 
 function projectAssistant(ev: RunEvent): Record<string, unknown> | null {
@@ -112,6 +140,9 @@ export function projectEvent(ev: RunEvent, now: number = Date.now()): ProjectedE
     switch (ev.stream) {
       case "user":
         parsed = projectUser(ev);
+        break;
+      case "status":
+        parsed = projectStatus(ev);
         break;
       case "assistant":
         parsed = projectAssistant(ev);

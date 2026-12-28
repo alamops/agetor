@@ -23,13 +23,14 @@ import { sha256Hex } from "@agetor/remote-protocol/derive";
 import { levelAtLeast } from "@agetor/remote-protocol/levels";
 import { planApprovalFlipsToAuto } from "../../shared/plan-approval.ts";
 import type { AppEvent } from "../../shared/types.ts";
+import { LAUNCHES_FROZEN_REASON } from "../launch-freeze.ts";
 import { everyRoute, markDeviceRequest, type HttpMethod, type RemotePolicy } from "../route-policy.ts";
 import { servedRoutes, type ServedHandler, type ServedRoutes } from "../route-table.ts";
 import type { Audit } from "./audit.ts";
 import { runsWithoutAsking } from "./autonomy.ts";
 import { DecisionError, type Decisions } from "./decisions.ts";
 import { resolveHarnessKind } from "./harness-kind.ts";
-import { requestHash, type Idempotency } from "./idempotency.ts";
+import { requestHash, type Idempotency, type StoredResult } from "./idempotency.ts";
 import type { RateLimiter } from "./rate-limit.ts";
 import { classifyRoute, type ClassifyLookups } from "./route-classes.ts";
 import type { Classified, DevicePrincipal } from "./types.ts";
@@ -222,6 +223,17 @@ export interface Router {
   isStopCall(method: string, path: string): boolean;
 }
 
+/** Handlers say it in different ways: a message that was not delivered is a 200 with a `reason`, a refused start a 503 or 409 with an `error`. */
+function refusedForHandover(body: Uint8Array): boolean {
+  if (body.length > 1024) return false;
+  try {
+    const answer = JSON.parse(new TextDecoder().decode(body)) as { reason?: unknown; error?: unknown } | null;
+    return answer?.reason === LAUNCHES_FROZEN_REASON || answer?.error === LAUNCHES_FROZEN_REASON;
+  } catch {
+    return false;
+  }
+}
+
 export function createRouter(deps: RouterDeps): Router {
   const now = deps.now ?? Date.now;
   let compiledCache: CompiledRoute[] | null = null;
@@ -274,8 +286,20 @@ export function createRouter(deps: RouterDeps): Router {
       const limited = rateRefusal();
       if (limited) return limited;
     }
+    const answerAgain = (result: StoredResult): RouteResult => {
+      void deps.audit.event("replayed", { deviceId: principal.deviceId, route: routeLabel, resultCode: String(result.status) }).catch(() => undefined);
+      return { status: result.status, contentType: result.contentType, body: result.body ?? new Uint8Array(0), replayed: true };
+    };
     if (cls.class === "never") {
-      if (cls.reason === "gone") return errorResult(404, "gone", "what you are answering no longer exists");
+      if (cls.reason === "gone") {
+        // An answered card is gone for the very call that answered it, too: a phone that lost its connection before the result sends it again.
+        if (req.method !== "GET" && req.idem !== null) {
+          const earlier = await deps.idempotency.claim(principal.deviceId, req.idem, requestHash(req.method, req.path, req.query, req.body)).catch(() => null);
+          if (earlier?.kind === "hit") return answerAgain(earlier.result);
+          if (earlier?.kind === "run") earlier.abort();
+        }
+        return errorResult(404, "gone", "what you are answering no longer exists");
+      }
       return refuse(403, "not-remote-v1", cls.reason ?? "answer this on your Mac");
     }
     if (!levelAtLeast(principal.level, cls.level)) {
@@ -292,10 +316,7 @@ export function createRouter(deps: RouterDeps): Router {
         return errorResult(400, "idem-required", "the idempotency key is not valid");
       }
       if (claim.kind === "mismatch") return refuse(409, "idem-mismatch", "that idempotency key was used for a different request");
-      if (claim.kind === "hit") {
-        void deps.audit.event("replayed", { deviceId: principal.deviceId, route: routeLabel, resultCode: String(claim.result.status) }).catch(() => undefined);
-        return { status: claim.result.status, contentType: claim.result.contentType, body: claim.result.body ?? new Uint8Array(0), replayed: true };
-      }
+      if (claim.kind === "hit") return answerAgain(claim.result);
     }
     const done = async (r: RouteResult, store: boolean): Promise<RouteResult> => {
       if (claim && claim.kind === "run") {
@@ -351,7 +372,8 @@ export function createRouter(deps: RouterDeps): Router {
 
     // 9. result  10. store, and tell the Mac
     if (attemptSeq !== null) await deps.audit.result(attemptSeq, String(result.status), { deviceId: principal.deviceId }).catch(() => undefined);
-    await done(result, true);
+    // "Not now, ask again" is no result: under the same key the call must run once the reason is gone.
+    await done(result, result.status !== 503);
     if (result.status >= 200 && result.status < 300) afterSuccess(principal, cls);
     return result;
   }
@@ -405,6 +427,8 @@ export function createRouter(deps: RouterDeps): Router {
     const res = await handler(request, NO_SERVER);
     if (!res) return errorResult(404, "not-found", "no such route");
     const body = new Uint8Array(await res.arrayBuffer());
+    // This core is about to end and another takes over. The phone sends the same call to that one.
+    if (req.method !== "GET" && refusedForHandover(body)) return errorResult(503, "launches-frozen", LAUNCHES_FROZEN_REASON);
     return { status: res.status, contentType: res.headers.get("content-type") ?? "application/octet-stream", body };
   }
 
