@@ -46,6 +46,8 @@ export interface ClassifyLookups {
    * (the approve route's own `flipToAuto` rule). An unknown task answers true, so it fails closed.
    */
   planApprovalFlipsToAuto(taskId: string): Promise<boolean>;
+  /** The task of something that waits for the user in a v2 project (`Crew.actions`); null when nothing with that id does any more. */
+  crewActionTask(crewId: string, actionId: string): Promise<string | null>;
   /** The task's harness KIND (`resolveHarnessKind`), or null for an unknown task. */
   taskKind(taskId: string): Promise<string | null>;
 }
@@ -101,6 +103,9 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
       return remove(policy, input.params.id);
     case "DELETE /tasks/:id/backlog/:itemId":
       return remove(policy, input.params.id);
+    // Stop all of a project acts on many tasks, so it names none.
+    case "POST /crews/:id/stop":
+      return remove(policy);
 
     // ── content ──────────────────────────────────────────────────────────────────────────────────────────────────
     case "POST /runs/:id/input": {
@@ -131,6 +136,11 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
       return base(policy, { class: "content", stepUp: "unlock", taskId });
     }
 
+    case "POST /crews/:id/messages":
+      // The orchestrator asks before it uses a tool, but the tasks it starts don't: its message always needs the window.
+      if (body.agent !== undefined || body.model !== undefined || body.effort !== undefined) return never(policy, "choose who leads the project on your Mac");
+      return base(policy, { class: "content", stepUp: "unlock", alsoUnlock: "always" });
+
     case "PATCH /tasks/:id/plans/:planId": {
       // D13/A-5: signed over the EDITED body; the unlock window as well when the task runs without asking.
       // `editedContent: null` drops the edit (back to the plan as written): a removal. A string is the new text.
@@ -153,6 +163,17 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     }
     case "POST /tasks/:id/fx-resume":
       return base(policy, { class: "consent", stepUp: "signed", taskId: input.params.id, target: { kind: "fx-resume", taskId: input.params.id! } });
+
+    case "POST /crews/:id/actions/:actionId": {
+      const { id: crewId, actionId } = input.params as { id: string; actionId: string };
+      const taskId = await lookups.crewActionTask(crewId, actionId);
+      if (taskId === null) return gone(policy);
+      if (body.allow === false) return remove(policy, taskId);
+      if (body.allow !== true) return never(policy, "allow must be true or false");
+      // Other words, or a yes from now on, are not what the phone showed and signed.
+      if (body.text !== undefined || body.always !== undefined) return never(policy, NEVER_REASON);
+      return base(policy, { class: "consent", stepUp: "signed", taskId, target: { kind: "crew-action", taskId, crewId, actionId } });
+    }
 
     case "POST /tasks/:id/pipeline/review": {
       // E4: all six fields. The signature covers the gate (its handoffs, step, seq, next steps, mode) through the content hash and the

@@ -206,6 +206,39 @@
             "taskId"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "crew-action"
+            },
+            "taskId": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "crewId": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "actionId": {
+              "type": "string",
+              "maxLength": 128,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            }
+          },
+          "required": [
+            "kind",
+            "taskId",
+            "crewId",
+            "actionId"
+          ],
+          "additionalProperties": false
         }
       ]
     }

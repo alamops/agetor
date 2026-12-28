@@ -1,0 +1,142 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "leadOff": {
+      "type": "boolean"
+    },
+    "pausedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "autonomy": {
+      "$ref": "#/definitions/CrewAutonomy"
+    },
+    "maxParallel": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "maxStarts": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "leadStarts": {
+      "type": "number"
+    },
+    "updatedAt": {
+      "type": "number"
+    },
+    "archivedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/definitions/CrewActionKind"
+          },
+          "title": {
+            "type": "string"
+          },
+          "held": {
+            "$ref": "#/definitions/CrewActionHold"
+          },
+          "createdAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "taskId",
+          "kind",
+          "title",
+          "held",
+          "createdAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "outside": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "folders",
+    "leadOff",
+    "pausedAt",
+    "autonomy",
+    "maxParallel",
+    "maxStarts",
+    "leadStarts",
+    "updatedAt",
+    "archivedAt",
+    "actions",
+    "outside"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "CrewAutonomy": {
+      "type": "string",
+      "enum": [
+        "run",
+        "propose"
+      ]
+    },
+    "CrewActionKind": {
+      "type": "string",
+      "enum": [
+        "message",
+        "retry",
+        "review",
+        "git",
+        "comment"
+      ]
+    },
+    "CrewActionHold": {
+      "type": "string",
+      "enum": [
+        "outside",
+        "starts",
+        "quota",
+        "user",
+        "retries",
+        "rounds",
+        "git",
+        "public"
+      ]
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/PhoneProject.json",
+  "title": "PhoneProject"
+}

@@ -23,6 +23,7 @@ export const ROUTE_TYPES: ReadonlyArray<{ type: string; file: string }> = [
   { type: "PipelineRunState", file: "src/shared/types.ts" },
   { type: "TaskGitStatus", file: "src/shared/types.ts" },
   { type: "Subagent", file: "src/shared/types.ts" },
+  { type: "PhoneProject", file: "src/shared/crew.ts" },
   { type: "InboxGate", file: "src/shared/interactions-inbox.ts" },
   { type: "AskQuestionsRequest", file: "src/bun/interactions.ts" },
   { type: "TmuxPromptRequest", file: "src/bun/interactions.ts" },

@@ -10,6 +10,7 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "allow-once" }], mode: "ask" }),
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
+    crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
     ...over,
   };
 }
@@ -22,6 +23,7 @@ const T: Record<string, ContentTarget> = {
   fx: { kind: "fx-permission", taskId: "t1", permissionId: "x1" },
   gate: { kind: "gate", taskId: "t1", stepId: "g", seq: 4 },
   resume: { kind: "fx-resume", taskId: "t1" },
+  crewAction: { kind: "crew-action", taskId: "t1", crewId: "c1", actionId: "a1" },
 };
 
 describe("content bytes and hashes", () => {
@@ -80,10 +82,19 @@ describe("content bytes and hashes", () => {
     expect(otherSeq!.hash).not.toBe(base!.hash);
   });
 
+  test("an action of a project covers its words, the project and the mode, and builds nothing for another task", async () => {
+    const base = await buildContent(T.crewAction!, sources());
+    const at = (project: string, text: string, mode: string) => sources({ crewAction: async () => ({ project, action: { taskId: "t1", text }, mode }) });
+    for (const s of [at("Shop", "Delete the tests", "auto"), at("Other", "Run the tests again", "auto"), at("Shop", "Run the tests again", "ask")]) {
+      expect((await buildContent(T.crewAction!, s))!.hash).not.toBe(base!.hash);
+    }
+    expect(await buildContent({ ...(T.crewAction as Extract<ContentTarget, { kind: "crew-action" }>), taskId: "t2" }, sources())).toBeNull();
+  });
+
   test("a target that no longer exists builds nothing", async () => {
     const gone: ContentSources = {
       plan: async () => null, claudePlan: async () => null, tmuxCard: async () => null, fxPermission: async () => null,
-      gate: async () => null, fxResume: async () => null,
+      gate: async () => null, fxResume: async () => null, crewAction: async () => null,
     };
     for (const [name, target] of Object.entries(T)) expect(await buildContent(target, gone), name).toBeNull();
   });

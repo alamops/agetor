@@ -40,6 +40,10 @@ function principal(level: RemoteLevel): DevicePrincipal {
 const V1_SET = [
   "DELETE /tasks/:id/backlog/:itemId → respond/none/normal",
   "DELETE /tasks/:id/seen → respond/none/normal",
+  "GET /crews → observe/none/normal",
+  "POST /crews/:id/actions/:actionId → respond/signed/normal",
+  "POST /crews/:id/messages → respond/unlock/normal",
+  "POST /crews/:id/stop → respond/none/stop",
   "GET /interactions/pending → observe/none/normal",
   "GET /tasks → observe/none/normal",
   "GET /tasks/:id → observe/none/normal",

@@ -183,6 +183,36 @@ export interface Crew {
   archivedAt: number | null;
 }
 
+/** A project as a phone gets it from `GET /crews` (docs/architecture/remote-gateway.md). Its tasks and its orchestrator are rows of
+ *  `GET /tasks`, by `crewId` and `crewLeadOf`. Written out, because its JSON Schema is generated and the generator can't read `Crew`. */
+export interface PhoneProject {
+  id: string;
+  name: string;
+  folders: string[];
+  leadOff: boolean;
+  pausedAt: number | null;
+  autonomy: CrewAutonomy;
+  maxParallel: number | null;
+  maxStarts: number | null;
+  leadStarts: number;
+  updatedAt: number;
+  archivedAt: number | null;
+  /** What waits for the user's OK. The phone gets the exact words with the challenge it signs. */
+  actions: { id: string; taskId: string; kind: CrewActionKind; title: string; held: CrewActionHold; createdAt: number }[];
+  /** How many texts from outside wait for the user's trust, which they give on their computer. */
+  outside: number;
+}
+
+export function phoneProject(crew: Crew): PhoneProject {
+  const { id, name, autonomy, leadOff, pausedAt, maxParallel, maxStarts, leadStarts, updatedAt, archivedAt } = crew;
+  return {
+    id, name, autonomy, leadOff, pausedAt, maxParallel, maxStarts, leadStarts, updatedAt, archivedAt,
+    folders: crew.folders.map((f) => f.path),
+    actions: crew.actions.map((a) => ({ id: a.id, taskId: a.taskId, kind: a.kind, title: a.title, held: a.held, createdAt: a.createdAt })),
+    outside: crew.outside.length,
+  };
+}
+
 /** Body of `POST /crews`. In a list entry `base` / `purpose` may be left out. */
 export interface CrewInput {
   name: string;

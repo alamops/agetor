@@ -35,6 +35,7 @@ const sources: ContentSources = {
   fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "a" }], mode: "auto" }),
   gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
+  crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
 };
 
 interface TaskFacts { agent: string; mode: string | null }
@@ -61,6 +62,7 @@ function rig() {
       runTask: async () => "t1",
       previewInScope: async () => true,
       planApprovalFlipsToAuto: async () => false,
+      crewActionTask: async () => "t1",
       taskKind: async () => "claude-code",
       task: async () => task,
     },

@@ -70,6 +70,7 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 - **A message continues the session** when the lead has a live run, or one session that saw the last turn and isn't full. Otherwise it starts one (`startSession`), with the brief and the chat until now in front ([A new session](#a-new-session)).
 - `POST /runs/:id/input` on one of its runs goes the same way.
 - An archived project takes no messages.
+- **From a paired phone** a message needs its unlock window every time, and it can't pick who leads.
 - **`@` paths** name a file as `@<folder>/<path>`, where `<folder>` is the name `crewFileScopes` gives each of the project's folders (the folder's own name, with a number when two are alike). `atPathResolver` in `orchestrator.ts` looks each one up in its folder, because the lead's own directory is empty.
 
 ## The chat
@@ -253,7 +254,7 @@ What the lead does with a task that exists. Each tool plans first what the call 
 
 - A message that joins a turn, and a decision at a review, begin no work of their own, so only `outside` holds them. One that waits for the turn to end does (`joinsTurn`: Codex, Cursor, Copilot, Rovo and OpenCode 1.x): it begins another turn, so it counts as a start and is held like one.
 - **One of a kind for each task:** a newer message takes the place of the one that waits.
-- **A yes does it now** (`POST /crews/:id/actions/:actionId` with `{allow}`, for the app only), whatever limits the lead, and counts for no limit. If it can't be done any more, the card says why and the lead is told. A no is told too. When the hold ends, because the user trusts the text, lifts a limit or sets the project to `run`, the lead's own way is tried again (`release`).
+- **A yes does it now** (`POST /crews/:id/actions/:actionId` with `{allow}`, in the app, or signed on a paired phone), whatever limits the lead, and counts for no limit. If it can't be done any more, the card says why and the lead is told. A no is told too. When the hold ends, because the user trusts the text, lifts a limit or sets the project to `run`, the lead's own way is tried again (`release`).
 - **What has no point any more goes away:** a retry of a task that works again, or a decision at a review that is over (`closeOutdated` in `news.ts`).
 - **The limit on tasks at once holds here too.** A task in line starts by itself, but a session that goes on has no place in that line. So a message that wakes a task, and going on with a pipeline, are refused while the project is full.
 - **Never as the user's words.** A message is not marked as typed, the task shows the line "The orchestrator of the project sent this message.", and one that begins with a slash is refused, because it would be a command of the harness. What the task writes after a message that was allowed while a text was open counts as text from outside, until the user trusts all of them.
@@ -381,7 +382,7 @@ The author check (`outsidersAmong`) asks the Git host about each account that wr
 
 - **The card** (`GitAction` in `LeadHolds.tsx`) shows who asks, the text word for word, each comment on a line, and why it waits. The user can edit the text first. "And don't ask again" sets that permission to `allowed` and does the others of its kind that waited for it; it is not offered while a text from outside is the reason.
 - With the orchestrator off, the cards of the tasks stand above the board (`TaskHolds`).
-- `POST /crews/:id/actions/:actionId` takes `{allow, text, always}`, for the app only. When the host doesn't do it, the card stays with the reason and the text as the user left it, and they can say yes again or no.
+- `POST /crews/:id/actions/:actionId` takes `{allow, text, always}`, in the app. A paired phone sends `{allow}` alone, and its yes is signed over the text on the card; editing it or always allowing stays in the app ([remote-gateway.md](remote-gateway.md#projects)). When the host doesn't do it, the card stays with the reason and the text as the user left it, and they can say yes again or no.
 - **A merge is of the commits the user saw.** With newer ones on the branch, or when it goes into another branch by now, it is refused, the card goes, and the lead is told to ask again. GitHub and GitLab are told the commit as well, so one that arrives in the same second isn't merged either.
 - The same call twice makes one card. What waited is done by itself when nothing holds it any more (`releaseGit`): the text was trusted, or the permission is `allowed` now. What the lead asked for waits longer while it rests.
 - **It is written into the chat** of who did it, and into the lead's, as the status line `crew-git: {did, url, by}` (`GitNoticeLine`), with a link.
