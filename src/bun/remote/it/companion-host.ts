@@ -41,7 +41,7 @@ const { startRemoteGateway } = await import("../gateway.ts");
 const { FakeKeyHelper, fakeKeyHelperControl } = await import("../key-helper-fake.ts");
 const { setKeyHelperForTests } = await import("../key-helper-api.ts");
 const { setServedRoutes } = await import("../../route-table.ts");
-const { preferences } = await import("../../db.ts");
+const { preferences } = await import("../../db-async.ts");
 const pairingRelay = startTestRelay();
 let qr = "";
 const helper = new FakeKeyHelper();
@@ -54,7 +54,7 @@ helper.pairBegin = async (args) => {
 };
 setServedRoutes({ "/tasks": { GET: () => Response.json({ tasks: [] }) } });
 setKeyHelperForTests(helper);
-preferences.set("remoteAccess", "on");
+await preferences.set("remoteAccess", "on");
 const gateway = await startRemoteGateway({
   mode: "app",
   notificationPolicy: { registerSink: () => () => undefined },
