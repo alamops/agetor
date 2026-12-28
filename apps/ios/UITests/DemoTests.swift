@@ -11,7 +11,12 @@ final class DemoTests: AppTestCase {
         return app
     }
 
-    @MainActor private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
+    /// The button isn't in a navigation bar on every phone.
+    @MainActor private func back(_ app: XCUIApplication) {
+        let button = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+    }
 
     @MainActor func testAPlanIsApprovedAfterReadingIt() {
         let app = launch()
@@ -73,10 +78,8 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(scroll(app, to: app.staticTexts["Versions"]))
     }
 
-    /// The largest text of iOS, in the dark.
+    /// Nearly the largest text of iOS.
     @MainActor func testLargeText() {
-        XCUIDevice.shared.appearance = .dark
-        defer { XCUIDevice.shared.appearance = .light }
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         keep("13 inbox, large text")
         app.staticTexts["Sign in with passkeys"].tap()

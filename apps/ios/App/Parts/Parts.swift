@@ -88,6 +88,7 @@ struct ConnectionBadge: View {
 /// The status in words and a sign. The color only repeats it.
 struct StatusLabel: View {
     let status: TaskStatus
+    @Environment(\.backgroundProminence) private var background
 
     private var look: (icon: String, color: Color) {
         switch status {
@@ -107,7 +108,8 @@ struct StatusLabel: View {
     var body: some View {
         Label(status.label, systemImage: look.icon)
             .font(.caption.weight(.medium))
-            .foregroundStyle(look.color)
+            // No color of its own can be read on the row that is selected.
+            .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(look.color))
     }
 }
 

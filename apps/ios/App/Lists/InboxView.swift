@@ -130,6 +130,7 @@ private struct NeedRow: View {
     let entry: Inbox.Entry
     let mac: MacModel
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.backgroundProminence) private var background
 
     private var icon: String {
         switch entry.need {
@@ -147,7 +148,9 @@ private struct NeedRow: View {
         let isLarge = size.isAccessibilitySize
         let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         layout {
-            Image(systemName: icon).foregroundStyle(.orange).accessibilityHidden(true)
+            Image(systemName: icon)
+                .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title.visible).font(.body.weight(.medium)).lineLimit(isLarge ? 4 : 2)
                 Text(entry.need.ask).font(.subheadline).foregroundStyle(.secondary).lineLimit(isLarge ? 4 : 2)
