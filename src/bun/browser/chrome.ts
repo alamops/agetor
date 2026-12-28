@@ -146,6 +146,9 @@ export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<C
   }
 }
 
+/** Windows ends what a program started together with it, so a window that is asked to close as Agetor quits would lose its newest cookies. */
+const outliving: { stdio: ["ignore", "ignore", "ignore"]; detached: boolean } = { stdio: ["ignore", "ignore", "ignore"], detached: process.platform === "win32" };
+
 export interface ChromeWindow {
   /** Resolves when its program has ended: whether it ended in good order. */
   ended: Promise<boolean>;
@@ -156,7 +159,7 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], { stdio: ["ignore", "ignore", "ignore"], cwd: profileDir });
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], { ...outliving, cwd: profileDir });
   kept.push(proc);
   let closing: ReturnType<typeof setTimeout> | null = null;
   return {
@@ -171,7 +174,7 @@ export function openChromeWindow(profileDir: string, url: string): ChromeWindow 
       if (process.platform !== "win32") return void proc.kill("SIGTERM");
       // A signal ends it at once there, before it wrote down its newest cookies. Each window is asked to close instead.
       const ask = `$p = Get-Process -Id ${proc.pid} -ErrorAction Stop; for ($i = 0; $i -lt 30 -and -not $p.HasExited; $i++) { $p.Refresh(); $null = $p.CloseMainWindow(); Start-Sleep -Milliseconds 300 }`;
-      coreSpawn([windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", ask], { stdio: ["ignore", "ignore", "ignore"], windowsHide: true });
+      coreSpawn([windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", ask], { ...outliving, windowsHide: true });
     },
   };
 }

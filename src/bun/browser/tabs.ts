@@ -389,7 +389,10 @@ async function toWindow({ profile, url, device }: Tab): Promise<void> {
   const over = openWindow(profile, url);
   for (const tab of allTabs()) if (tab.profile === profile && !tab.page) losePage(tab, { kind: "window" });
   try {
-    if (!(await over)) failed = "The Chrome window ended with an error.";
+    const how = await over;
+    // No page is opened while Agetor quits.
+    if (how === "stopped") return;
+    if (how === "failed") failed = "The Chrome window ended with an error.";
   } catch (e) {
     failed = `The Chrome window did not open: ${(e as Error).message}`;
   }
@@ -608,7 +611,7 @@ export class Panel {
         return done(find(m.tab)?.page?.trustCertificate());
       case "window": {
         const tab = find(m.tab);
-        return done(tab && (m.open ? toWindow(tab) : closeWindow(tab.profile)));
+        return done(tab && (m.open ? toWindow(tab) : isInWindow(tab.profile) ? closeWindow(tab.profile) : this.#again(tab)));
       }
       case "copy":
         return void (page?.selectedText(m.cut) ?? Promise.resolve("")).catch(() => "").then((text) => this.line.send({ t: "copied", text }));

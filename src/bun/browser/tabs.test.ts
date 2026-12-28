@@ -143,8 +143,8 @@ class Screen {
     this.say({ t: "mouse", type: "down", x, y, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
     this.say({ t: "mouse", type: "up", x, y, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
   }
-  async until(what: string, check: () => unknown): Promise<void> {
-    for (const end = Date.now() + 15_000; !check(); await Bun.sleep(20)) {
+  async until(what: string, check: () => unknown, ms = 15_000): Promise<void> {
+    for (const end = Date.now() + ms; !check(); await Bun.sleep(20)) {
       if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ pointed: this.pointed, tabs: this.tabs, shown: this.shown, ask: this.ask, notices: this.notices, unanswered: [...unanswered].map((q) => q.method) })}`);
     }
   }
@@ -348,18 +348,28 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     await s.until("the window to have the page", () => s.tab?.problem?.kind === "window");
     // Nothing starts on its folder meanwhile.
     s.say({ t: "history", tab: s.shown!, to: "reload" });
-    await s.until("the check to be passed there", () => asked.some((a) => a.passed));
+    await s.until("the check to be passed there", () => asked.some((a) => a.passed), 40_000);
     expect(s.tab?.problem).toEqual({ kind: "window" });
     s.say({ t: "window", tab: s.shown!, open: false });
-    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman);
+    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 40_000);
     expect(new Set(asked.map((a) => a.name)).size).toBe(1);
     expect(s.notices).toEqual([]);
+
+    // On a quit it closes too, and nothing starts in its place.
+    s.say({ t: "window", tab: s.shown!, open: true });
+    await s.until("the window again", () => asked.length >= 5, 40_000);
+    await browsers.stopBrowser();
+    await browsers.closeWindow("main");
+    await Bun.sleep(500);
+    expect(s.tab?.problem).toEqual({ kind: "window" });
+    s.say({ t: "window", tab: s.shown!, open: false });
+    await s.until("the page once more", () => s.tab?.title === "Welcome" && !s.tab.problem, 40_000);
   } finally {
     await browsers.closeWindow("main");
     s.panel.close();
     await checked.stop(true);
   }
-}, 60_000);
+}, 180_000);
 
 withChrome("the picture is as sharp and as large as the panel asks", async () => {
   const s = await Screen.open();

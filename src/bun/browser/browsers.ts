@@ -14,7 +14,7 @@ const running = new Map<string, Promise<Chrome>>();
 const taken = new Map<string, Promise<void>>();
 
 /** Profiles that are open in a window of their own. It is null until the Chrome before it is gone. */
-const windows = new Map<string, { window: ChromeWindow | null; unwanted: boolean; over: Promise<unknown> }>();
+const windows = new Map<string, { window: ChromeWindow | null; unwanted: boolean; stopped: boolean; over: Promise<unknown> }>();
 
 /** Its accounts can't be used here until the user is done in that window. */
 export class ProfileInWindow extends Error {
@@ -106,18 +106,17 @@ const runningChrome = (profile: string): Promise<Chrome | null> => running.get(p
 
 /**
  * Show a page of a profile in an ordinary Chrome window, with the profile's sign-ins. A folder has one Chrome at a time, so its
- * pages here end first. Resolves when the window is gone: whether it ended in good order. False too when it could not open.
+ * pages here end first. Resolves when the window is gone: `failed` when it ended with an error, `stopped` when Agetor quits.
  */
-export function openWindow(profile: string, url: string): Promise<boolean> {
-  if (profile === INCOGNITO || windows.has(profile)) return Promise.resolve(true);
+export function openWindow(profile: string, url: string): Promise<"done" | "failed" | "stopped"> {
   void end(profile).catch(() => {});
   const free = taken.get(profile);
-  const own = { window: null as ChromeWindow | null, unwanted: false, over: Promise.resolve() as Promise<unknown> };
+  const own = { window: null as ChromeWindow | null, unwanted: false, stopped: false, over: Promise.resolve() as Promise<unknown> };
   const work = (async () => {
     await free;
-    if (own.unwanted) return true;
-    own.window = openChromeWindow(folderOf(profile), url);
-    return own.window.ended;
+    if (!own.unwanted) own.window = openChromeWindow(folderOf(profile), url);
+    const well = (await own.window?.ended) ?? true;
+    return own.stopped ? "stopped" : well ? "done" : "failed";
   })().finally(() => windows.delete(profile));
   own.over = work.catch(() => {});
   windows.set(profile, own);
@@ -143,6 +142,7 @@ export function emptyProfile(profile: string): Promise<void> {
 /** They end with this process anyway. Asked first, they also write down what their pages kept. */
 export async function stopBrowser(): Promise<void> {
   for (const profile of running.keys()) void end(profile).catch(() => {});
+  for (const own of windows.values()) own.stopped = true;
   await Promise.race([Promise.all([...taken.values(), ...[...windows.keys()].map(closeWindow)]), Bun.sleep(2000)]);
 }
 
