@@ -17,7 +17,8 @@ enum Services {
             store: try Store(folder: folder, secrets: secrets), keyring: Keyring(secrets: secrets, maker: EnclaveKeys()),
             addresses: Addresses(source: source, storage: AddressFile(folder: folder)),
             biometrics: AppServices.Biometrics(
-                isReady: { Biometry.isReady }, enrollment: { Biometry.enrollment }, confirm: { try await Biometry.confirm(reason: $0) }), version: version)
+                isReady: { Biometry.isReady }, enrollment: { Biometry.enrollment }, confirm: { try await Biometry.confirm(reason: $0) }), version: version,
+            notifications: SystemNotifications())
     }
 
     /// The signed file that names the relay and the push gateway, and the keys that may sign it.

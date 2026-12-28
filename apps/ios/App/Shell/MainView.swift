@@ -35,11 +35,27 @@ struct MainView: View {
             }
         }
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
+        .onChange(of: app.destination, initial: true) { arrive() }
+    }
+
+    /// Goes where the tapped notification leads.
+    private func arrive() {
+        guard let destination = app.destination, destination.mac == place.mac.id else { return }
+        app.destination = nil
+        // A decision that is open stays: the user may have seen half of it.
+        guard place.sheet == nil else { return }
+        isPairing = false
+        showsSettings = destination.task == nil
+        if let task = destination.task {
+            place.tab = .inbox
+            place.task = task
+            place.steps = []
+        }
     }
 
     @ViewBuilder private var list: some View {
         switch place.tab {
-        case .inbox: InboxView(place: place)
+        case .inbox: InboxView(app: app, place: place)
         case .board: BoardView(place: place)
         case .projects: ProjectsView(place: place)
         }

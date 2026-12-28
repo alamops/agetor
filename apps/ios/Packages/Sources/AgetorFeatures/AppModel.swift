@@ -30,15 +30,23 @@ public struct AppServices: Sendable {
     public let biometrics: Biometrics
     /// Of the app, such as "1.0.3".
     public let version: String
+    /// nil where there are no notifications.
+    var notifications: (any NotificationSystem)?
+    var gateway: @Sendable (String) -> PushGateway = { PushGateway(address: $0) }
+    /// For a test that has the Mac at hand.
+    var client: (@Sendable (MacRecord) -> any MacClient)?
     var dialer: any RelayDialer = WebSocketDialer()
     var timing = Timing()
 
-    public init(store: Store, keyring: Keyring, addresses: Addresses, biometrics: Biometrics, version: String) {
+    public init(
+        store: Store, keyring: Keyring, addresses: Addresses, biometrics: Biometrics, version: String, notifications: (any NotificationSystem)? = nil
+    ) {
         self.store = store
         self.keyring = keyring
         self.addresses = addresses
         self.biometrics = biometrics
         self.version = version
+        self.notifications = notifications
     }
 }
 
@@ -53,18 +61,28 @@ public struct AppServices: Sendable {
     public private(set) var locksItself = false
     /// Something to tell once, such as that a Mac removed this phone.
     public var notice: String?
+    public private(set) var notifications: Notifications?
+    /// Where a tapped notification leads. The screen of its Mac goes there and sets it to nil.
+    public var destination: Destination?
+
+    public struct Destination: Equatable, Sendable {
+        public let mac: String
+        /// nil for the list of Macs.
+        public let task: String?
+    }
 
     @ObservationIgnored public let services: AppServices
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var leftAt: Date?
     @ObservationIgnored private var leaving: Task<Void, Never>?
-    /// Told when a Mac is forgotten, so that its notifications go too.
-    @ObservationIgnored public var onForget: (@MainActor (MacRecord) async -> Void)?
 
     private enum Setting { static let mac = "mac", lock = "lock" }
     static let lockAfter: TimeInterval = 60
 
-    public init(services: AppServices) { self.services = services }
+    public init(services: AppServices) {
+        self.services = services
+        notifications = services.notifications.map { Notifications(system: $0, services: services, gateway: services.gateway, app: self) }
+    }
 
     /// Reads what the phone kept. The lock comes before everything else.
     public func load() async {
@@ -88,6 +106,7 @@ public struct AppServices: Sendable {
         if locksItself, let leftAt, Date.now.timeIntervalSince(leftAt) > Self.lockAfter { isLocked = true }
         leftAt = nil
         Task { [addresses = services.addresses] in await addresses.refreshDaily() }
+        notifications?.settle()
         await connect()
     }
 
@@ -156,6 +175,24 @@ public struct AppServices: Sendable {
         await connect()
     }
 
+    // MARK: Notifications
+
+    /// Apple's address for this app, which it gives at every start.
+    public func received(_ token: PushToken) { notifications?.received(token) }
+
+    /// The user tapped a notification.
+    public func open(push sealed: String) async {
+        guard let push = notifications?.open(sealed) else { return }
+        await select(push.mac)
+        if mac?.id == push.mac { destination = Destination(mac: push.mac, task: push.task) }
+    }
+
+    /// Whether a notification that arrives now gets a banner. The inbox shows what the Mac on screen says.
+    public func shows(push sealed: String) -> Bool {
+        guard let mac, mac.isCurrent, mac.isConnected, !isLocked, let push = notifications?.open(sealed) else { return true }
+        return push.mac != mac.id || push.task == nil
+    }
+
     // MARK: Macs
 
     public func select(_ id: String) async {
@@ -187,10 +224,16 @@ public struct AppServices: Sendable {
                 if reach.isLost { await addresses.refreshSometimes() }
                 return await addresses.relays()
             }, dialer: services.dialer, timing: services.timing, lastSeen: record.lastSeen)
-        let model = MacModel(record: record, client: link, store: services.store) { reason in try keyring.approveKey(of: record.id, reason: reason) }
+        let model = MacModel(record: record, client: services.client?(record) ?? link, store: services.store) { reason in
+            try keyring.approveKey(of: record.id, reason: reason)
+        }
         model.onSession = { [weak self, weak model] in
             reach.reached()
             if let self, let model, let index = macs.firstIndex(where: { $0.id == model.id }) { macs[index] = model.record }
+            self?.notifications?.settle()
+        }
+        model.onLists = { [weak self, weak model] in
+            if let self, let model { Task { await self.notifications?.clean(for: model) } }
         }
         model.onRemoval = { [weak self] in
             Task {
@@ -220,9 +263,9 @@ public struct AppServices: Sendable {
             mac = nil
             await old?.client.stop(finishing: .zero)
         }
-        await onForget?(record)
+        await notifications?.forget(id)
         do {
-            try services.keyring.forget(id)
+            try services.keyring.forget(id, keepingRegistration: notifications != nil)
             try await services.store.forget(id)
         } catch {
             notice = "Not everything of \(record.name) could be deleted. Delete the app to be sure."

@@ -26,6 +26,8 @@ final class StubMac: MacClient {
         var content: JSONValue = [:]
         var signed: [(decision: Decision, comment: String?, shown: Bytes)] = []
         var unlocks = 0
+        var registered: [String] = []
+        var refusesRegistration = false
     }
 
     let updates: AsyncStream<LinkUpdate>
@@ -103,7 +105,12 @@ final class StubMac: MacClient {
     }
 
     func lock() { say(.unlocked(until: nil)) }
-    func registerPush(reference: String, sendKey: Bytes) {}
+    func registerPush(reference: String, sendKey: Bytes) throws {
+        try state.withLock {
+            if $0.refusesRegistration { throw LinkError.timedOut }
+            $0.registered.append(reference)
+        }
+    }
     func revokeSelf() {}
 }
 

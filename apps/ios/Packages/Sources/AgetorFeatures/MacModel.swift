@@ -45,6 +45,8 @@ import Observation
     }
     /// Called for each new session.
     @ObservationIgnored public var onSession: (@MainActor () -> Void)?
+    /// Called when lists were read and all of them are the Mac's.
+    @ObservationIgnored public var onLists: (@MainActor () -> Void)?
     /// Called once, when the Mac says that it removed this phone.
     @ObservationIgnored public var onRemoval: (@MainActor () -> Void)?
 
@@ -164,6 +166,7 @@ import Observation
                     failed.remove(next)
                     if stale.isEmpty, failed.isEmpty { isCurrent = true }
                     sort()
+                    if isCurrent, stale.isEmpty { onLists?() }
                 } catch {
                     // Without a connection the next one reads everything again.
                     guard error is APIError || error is ParseError, failures < 4 else {
@@ -191,6 +194,13 @@ import Observation
     }
 
     public func gates(of task: String) -> [PipelineGate] { pending.gates.filter { $0.taskId == task } }
+
+    /// Whether a task still wants what a notification of this kind said: an answer, or that the user sees how it ended.
+    func waits(_ id: String, after kind: String) -> Bool {
+        if !cards(of: id).isEmpty || inbox.needsYou.contains(where: { $0.taskId == id }) { return true }
+        guard kind != "waiting", kind != "blocked", let task = tasks[id] else { return false }
+        return task.unread == true
+    }
 
     public func project(of task: BoardTask) -> Project? { task.crewId.flatMap { id in projects.first { $0.id == id } } }
 

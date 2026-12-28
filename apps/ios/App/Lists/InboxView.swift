@@ -2,15 +2,18 @@ import AgetorFeatures
 import AgetorModels
 import AgetorSession
 import SwiftUI
+import UIKit
 
 /// The home screen: what needs the user, what runs, and what is ready for a look.
 struct InboxView: View {
+    let app: AppModel
     @Bindable var place: Place
 
     var body: some View {
         let mac = place.mac
         let inbox = mac.inbox
         List(selection: $place.task) {
+            if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications) }
             if mac.historyChanged {
                 Section {
                     Label("The activity log on your Mac isn't the one this phone knew. If you didn't reset Agetor there, check which phones it lists.", systemImage: "exclamationmark.shield")
@@ -41,6 +44,9 @@ struct InboxView: View {
                 }
                 .font(.footnote)
             }
+            if let notifications = app.notifications, notifications.areOff, !app.isDemo {
+                Section { NotificationSwitch(notifications: notifications) } footer: { Text("You hear from your Mac only while this app is open.") }
+            }
         }
         .listStyle(.sidebar)
         .overlay {
@@ -64,6 +70,50 @@ struct InboxView: View {
             } else {
                 ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your Mac, and leave it awake."))
             }
+        }
+    }
+}
+
+/// Says what notifications are for before iOS asks, because it asks only once.
+private struct NotificationOffer: View {
+    let notifications: Notifications
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("Know when an agent needs you", systemImage: "bell.badge").font(.headline)
+                Text("Agetor can tell you when a task asks a question, waits for your approval or stops. Your Mac encrypts what it says, so only this phone can read it.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack { buttons }
+                    VStack(alignment: .leading) { buttons }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        AsyncButton { await notifications.allow() } label: { Text("Turn on notifications") }.buttonStyle(.borderedProminent)
+        AsyncButton { await notifications.notNow() } label: { Text("Not now") }.buttonStyle(.bordered)
+    }
+}
+
+/// Turns them on: iOS asks if it never did, and otherwise only its Settings can.
+struct NotificationSwitch: View {
+    let notifications: Notifications
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        AsyncButton {
+            if notifications.permission == .notAsked {
+                await notifications.allow()
+            } else if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                openURL(url)
+            }
+        } label: {
+            Label("Notifications are off. Turn them on", systemImage: "bell.slash")
         }
     }
 }

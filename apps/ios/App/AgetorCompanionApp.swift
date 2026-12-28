@@ -5,11 +5,11 @@ import UIKit
 @main
 struct AgetorCompanionApp: App {
     @Environment(\.scenePhase) private var phase
-    @State private var start = Start()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
-        WindowGroup { RootView(start: start) }
-            .onChange(of: phase, initial: true) { start.phase = phase }
+        WindowGroup { RootView(start: delegate.start) }
+            .onChange(of: phase, initial: true) { delegate.start.phase = phase }
     }
 }
 
@@ -19,6 +19,8 @@ struct AgetorCompanionApp: App {
     private(set) var hasFailed = false
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private let cover = Cover()
+    /// The sealed part of a notification that was tapped before the app could open it.
+    @ObservationIgnored private var tap: String?
 
     @ObservationIgnored var phase = ScenePhase.inactive {
         didSet {
@@ -46,6 +48,22 @@ struct AgetorCompanionApp: App {
         await app?.load()
         await app?.becameActive()
         await Services.finishStart(app)
+        await openTapped()
+    }
+
+    func tapped(_ sealed: String) {
+        tap = sealed
+        let before = following
+        following = Task {
+            await before?.value
+            await openTapped()
+        }
+    }
+
+    private func openTapped() async {
+        guard let app, !app.isLoading, let sealed = tap else { return }
+        tap = nil
+        await app.open(push: sealed)
     }
 
     private func enteredBackground() async {

@@ -69,13 +69,24 @@ It is under construction: notifications are still missing.
 - **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
 - **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>` and `-pairing-code <text>`. Their keys are in memory.
 
+## Notifications
+
+The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
+
+- **The permission.** `Notifications` knows it. The inbox first says what notifications are for, because iOS asks only once; after a no it says that they are off. Without a gateway address the app asks for nothing.
+- **One registration for each Mac**, made while that Mac is connected. The Mac gets it first and the keychain after, so a registration that the phone holds is one that the Mac knows. `settle()` brings everything up to date and runs at every start, new token and new session: whatever failed is tried again there. A registration is renewed every week, which is also how the phone finds out that the gateway deleted it.
+- **Forgetting a Mac** removes its notifications from the list of iOS, then its registration. When the gateway can't be reached, the registration alone stays in the keychain until it can.
+- **The extension** has the push keys and nothing else. `ReceivedPush` tries each of them. If none opens the push, the general text stays.
+- **The app opens the sealed part again** when a notification is tapped or arrives, and never takes the extension's word for which Mac or task it is about. The Mac on screen gets no banners; when its lists are read, the notifications of tasks that don't wait any more go.
+- There is no App Group: the keychain group with the push keys is all that the app and the extension share.
+
 ## What the phone keeps
 
 - **Keys** (`Keyring`). Each paired Mac has three of its own, made at the pairing and saved only when it is complete. The two signing keys are made in the Secure Enclave (`EnclaveKeys`); the keychain holds what the Enclave wrapped, which works on this phone only. The approve key needs the faces or fingers that were set up at the pairing and has no passcode fallback; when they change it stops signing, which `MacRecord.canApprove` tells from what iOS says about them. `SoftwareKeys` is for tests, the demo and debug builds.
 - **Keychain** (`Keychain`). Every item names its access group: without one a new item goes into the first group of the entitlements. Items are this-device-only and open while the phone is unlocked; the push key alone opens from the first unlock on, because a notification has to be read on a locked phone.
 - **The database** (`Store`) has complete file protection, is in no backup, and overwrites what it deletes. It holds the paired Macs, the last inbox and board, unsent text, and what was read of the 20 tasks that were opened last, 50 MB at most.
 - **Starting clean.** iOS keeps keychain items when an app is deleted. When the database isn't there, everything in the keychain goes before anything else happens. The same when the database is damaged: without it nobody knows which Mac a key is for.
-- **Forgetting a Mac** is `Store.forget` and `Keyring.forget`; both must be called.
+- **Forgetting a Mac** is `Notifications.forget`, `Keyring.forget` and `Store.forget`, in this order; `AppModel` calls them.
 
 ## Checks
 

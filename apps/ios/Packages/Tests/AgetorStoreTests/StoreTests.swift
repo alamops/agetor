@@ -33,8 +33,6 @@ import Testing
             mac.name = "Büro"
             mac.level = .operate
             mac.auditHead = AuditHead(seq: 4, hash: Bytes(repeating: 9, count: 32))
-            mac.pushToken = [5]
-            mac.pushTokenAt = Date(timeIntervalSince1970: 1_800_000_100)
             try await store?.save(mac)
             store = nil
             let again = try Store(folder: folder, secrets: MemorySecrets())

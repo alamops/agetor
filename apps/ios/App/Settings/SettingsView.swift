@@ -50,6 +50,15 @@ struct SettingsView: View {
             } footer: {
                 Text("Asks for Face ID or Touch ID when you open Agetor, and after more than a minute away. A passcode doesn't open it.")
             }
+            if let notifications = app.notifications, notifications.permission != nil {
+                Section {
+                    if notifications.permission == .allowed {
+                        LabeledContent("Notifications", value: "On")
+                    } else {
+                        NotificationSwitch(notifications: notifications)
+                    }
+                }
+            }
             Section("Versions") {
                 LabeledContent("App", value: app.services.version)
                 LabeledContent("Protocol", value: "\(ProtocolConstants.version)")

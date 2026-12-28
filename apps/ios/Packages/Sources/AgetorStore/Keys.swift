@@ -101,6 +101,13 @@ public struct Keyring: Sendable {
 
     public func linkSecret(of mac: String) throws -> Bytes? { try secrets.read(.link, of: mac) }
 
+    /// The keys that open what these Macs push. One that can't be read is left out.
+    public func pushKeys(of macs: [String]) -> [String: Bytes] {
+        var keys: [String: Bytes] = [:]
+        for mac in macs { keys[mac] = (try? secrets.read(.push, of: mac)) ?? nil }
+        return keys
+    }
+
     // MARK: The push gateway
 
     public struct Registration: Sendable, Equatable {
@@ -128,10 +135,11 @@ public struct Keyring: Sendable {
         try secrets.write(Bytes(registration.reference.utf8), as: .gatewayReference, of: mac)
     }
 
-    /// Goes on when one of them can't be deleted, and says so at the end.
-    public func forget(_ mac: String) throws {
+    /// Goes on when one of them can't be deleted, and says so at the end. The registration can stay until the gateway has deleted it too,
+    /// which only its key can ask for.
+    public func forget(_ mac: String, keepingRegistration: Bool = false) throws {
         var failure: (any Error)?
-        for secret in Secret.allCases {
+        for secret in Secret.allCases where !keepingRegistration || secret != .gatewayKey && secret != .gatewayReference {
             do { try secrets.delete(secret, of: mac) } catch { failure = error }
         }
         if let failure { throw failure }
