@@ -249,6 +249,19 @@ interface PendingAsk {
   settle(result: PermissionResult | ElicitationResult): void;
 }
 
+/** The tools that only read files. For them Claude offers to remember no more than the folder of the one request. */
+const FILE_READ_TOOLS: ReadonlySet<string> = new Set(["Read", "Grep", "Glob"]);
+
+/**
+ * What "don't ask again for <tool>" tells Claude: its own offer, and for a tool that reads files the whole tool as well,
+ * because the offer (`Read(<that folder>/**)`, for the session) asks again in the next folder. It is saved where Claude
+ * keeps its other "don't ask again" answers. A `deny` rule of the user's still wins, and an `ask` rule on the path that is named.
+ */
+function rememberedPermissions(ask: PendingAsk): PermissionUpdate[] {
+  if (!FILE_READ_TOOLS.has(ask.toolName)) return ask.suggestions;
+  return [...ask.suggestions, { type: "addRules", rules: [{ toolName: ask.toolName }], behavior: "allow", destination: "localSettings" }];
+}
+
 const AUTH_ERRORS = new Set(["authentication_failed", "oauth_org_not_allowed", "account_on_hold", "verification_required", "cloud_credential_error"]);
 const AUTH_TEXT = /not logged in|please run \/login|invalid api key|authentication[_ ]failed|oauth token has (?:expired|been revoked)/i;
 
@@ -773,6 +786,20 @@ class ClaudeSdkSession {
     this.asks.delete(req);
     ask.settle(resolved.result);
     this.ctx.log.append({ k: "answered", req, outcome: resolved.outcome });
+    if (resolved.outcome === "allow-always" && FILE_READ_TOOLS.has(ask.toolName)) this.allowWaiting(ask.toolName);
+  }
+
+  /**
+   * Requests made at the same time each wait on a card, and Claude doesn't look at them again when a rule is added. One with
+   * no suggestions was raised by an `ask` rule or a hook of the user's: that one is still theirs to answer.
+   */
+  private allowWaiting(toolName: string): void {
+    for (const ask of [...this.asks.values()]) {
+      if (ask.kind !== "permission" || ask.toolName !== toolName || ask.suggestions.length === 0) continue;
+      this.asks.delete(ask.req);
+      ask.settle({ behavior: "allow", updatedInput: ask.input });
+      this.ctx.log.append({ k: "answered", req: ask.req, outcome: "allow" });
+    }
   }
 
   private resolveAnswer(ask: PendingAsk, v: Rec): { result: PermissionResult | ElicitationResult; outcome: string } | null {
@@ -787,7 +814,7 @@ class ClaudeSdkSession {
         if (decision === "deny") return deny();
         if (decision !== "allow") return null;
         return v.always === true && ask.suggestions.length > 0
-          ? { result: { behavior: "allow", updatedInput: ask.input, updatedPermissions: ask.suggestions }, outcome: "allow-always" }
+          ? { result: { behavior: "allow", updatedInput: ask.input, updatedPermissions: rememberedPermissions(ask) }, outcome: "allow-always" }
           : { result: { behavior: "allow", updatedInput: ask.input }, outcome: "allow" };
       case "question": {
         if (decision === "deny") return deny();

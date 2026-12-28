@@ -352,7 +352,7 @@ export interface ClaudePromptCommand extends HostCommand {
 /** `cmd answer`: `req` is the `ask` record's `req`; `value` depends on the ask's kind. An answer for a request
  *  that is gone is acknowledged and ignored. */
 export type ClaudeAnswer =
-  /** `permission`. `always` applies the request's own suggestions (`updatedPermissions`). */
+  /** `permission`. `always` applies the request's own suggestions (`updatedPermissions`), and for Read, Grep and Glob a rule for the whole tool. */
   | { decision: "allow"; always?: boolean }
   /** `permission`, `plan` (feedback or refusal) and `question` (declined). `interrupt` defaults to true for a
    *  permission and a plan, as Claude Code's own refusal ends the turn. */
