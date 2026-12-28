@@ -72,6 +72,17 @@ jobs:
         run: |
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/ui.xcresult"
+      # What the screens look like, for whoever reviews a change to them.
+      - name: Take the pictures out
+        if: always()
+        run: xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ui.xcresult" --output-path "$RUNNER_TEMP/pictures"
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: ${{ runner.temp }}/pictures
+          retention-days: 14
       - name: Keep the result
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

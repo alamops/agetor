@@ -1,0 +1,145 @@
+import AgetorFeatures
+import AgetorModels
+import AgetorSession
+import SwiftUI
+
+/// The home screen: what needs the user, what runs, and what is ready for a look.
+struct InboxView: View {
+    @Bindable var place: Place
+
+    var body: some View {
+        let mac = place.mac
+        let inbox = mac.inbox
+        List(selection: $place.task) {
+            if mac.historyChanged {
+                Section {
+                    Label("The activity log on your Mac isn't the one this phone knew. If you didn't reset Agetor there, check which phones it lists.", systemImage: "exclamationmark.shield")
+                        .font(.footnote)
+                }
+            }
+            if !inbox.needsYou.isEmpty {
+                Section("Needs you") {
+                    ForEach(inbox.needsYou) { entry in
+                        if case .action(let action, let project) = entry.need {
+                            ActionRow(entry: entry, action: action, project: project, place: place)
+                        } else {
+                            NeedRow(entry: entry, mac: place.mac).tag(entry.taskId)
+                        }
+                    }
+                }
+            }
+            if !inbox.running.isEmpty { section("Running", inbox.running) }
+            if !inbox.review.isEmpty { section("Ready for review", inbox.review) }
+            if inbox.unreadable > 0 || inbox.outside > 0 {
+                Section {
+                    if inbox.unreadable > 0 {
+                        Label("^[\(inbox.unreadable) more request](inflect: true) on your Mac that this version of the app can't show.", systemImage: "desktopcomputer")
+                    }
+                    if inbox.outside > 0 {
+                        Label("^[\(inbox.outside) message](inflect: true) from outside to look at on your Mac.", systemImage: "desktopcomputer")
+                    }
+                }
+                .font(.footnote)
+            }
+        }
+        .listStyle(.sidebar)
+        .overlay {
+            if inbox.needsYou.isEmpty, inbox.running.isEmpty, inbox.review.isEmpty { Empty(mac: mac) }
+        }
+        .refreshable { await mac.refresh() }
+    }
+
+    private func section(_ title: String, _ tasks: [BoardTask]) -> some View {
+        Section(title) { ForEach(tasks) { TaskRow(task: $0, mac: place.mac).tag($0.id) } }
+    }
+
+    private struct Empty: View {
+        let mac: MacModel
+
+        var body: some View {
+            if mac.isCurrent {
+                ContentUnavailableView("Nothing needs you", systemImage: "checkmark.circle", description: Text("Your agents will show here when they do."))
+            } else if mac.status == .connecting {
+                ProgressView("Connecting to your Mac")
+            } else {
+                ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your Mac, and leave it awake."))
+            }
+        }
+    }
+}
+
+private struct NeedRow: View {
+    let entry: Inbox.Entry
+    let mac: MacModel
+
+    private var icon: String {
+        switch entry.need {
+        case .question: "questionmark.bubble"
+        case .planPrompt, .plan: "list.bullet.clipboard"
+        case .prompt, .permission, .action: "hand.raised"
+        case .gate: "person.crop.circle.badge.checkmark"
+        case .blocked: "exclamationmark.octagon"
+        case .paused: "pause.circle"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: icon).foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title.visible).font(.body.weight(.medium)).lineLimit(2)
+                Text(entry.need.ask).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            }
+            Spacer(minLength: 8)
+            Ago(date: entry.since, mac: mac).font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+}
+
+/// Something that a project's orchestrator wants to do. It has no task of its own to open.
+private struct ActionRow: View {
+    let entry: Inbox.Entry
+    let action: ProjectAction
+    let project: Project
+    let place: Place
+
+    var body: some View {
+        Button { place.decide(.approval(Approval(.action(action, project: project.id), of: action.taskId))) } label: { NeedRow(entry: entry, mac: place.mac) }
+            .tint(.primary)
+            .swipeActions {
+                AsyncButton(role: .destructive) { try? await place.mac.dismiss(action, of: project) } label: { Text("Don't") }
+            }
+    }
+}
+
+struct TaskRow: View {
+    let task: BoardTask
+    let mac: MacModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(task.title.visible).font(.body.weight(task.unread == true ? .semibold : .regular)).lineLimit(2)
+                Spacer(minLength: 8)
+                if task.unread == true {
+                    Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(.tint).accessibilityLabel("Unread")
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { details }
+                VStack(alignment: .leading, spacing: 2) { details }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    @ViewBuilder private var details: some View {
+        StatusLabel(status: TaskStatus(task))
+        Text(mac.project(of: task)?.name ?? task.folderName).lineLimit(1).font(.caption).foregroundStyle(.secondary)
+        if let progress = task.todoProgress, progress.total > 0 {
+            Label("\(progress.completed) of \(progress.total)", systemImage: "checklist").font(.caption).foregroundStyle(.secondary)
+        }
+        Ago(date: Date(timeIntervalSince1970: Double(task.updatedAt) / 1000), mac: mac).font(.caption).foregroundStyle(.secondary)
+    }
+}

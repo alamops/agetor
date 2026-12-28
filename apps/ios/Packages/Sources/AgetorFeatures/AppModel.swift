@@ -133,6 +133,29 @@ public struct AppServices: Sendable {
         }
     }
 
+    // MARK: The demo
+
+    /// Whether the Mac on screen is the one that isn't there.
+    public var isDemo: Bool { mac?.client is DemoMac }
+
+    public func showDemo() async {
+        guard !isDemo else { return }
+        await mac?.close(finishing: .zero)
+        let folder = URL.temporaryDirectory.appending(path: "demo-\(UUID().uuidString)")
+        guard let store = try? Store(folder: folder, secrets: NoSecrets()), (try? await store.save(DemoMac.record)) != nil else { return }
+        // Nothing is signed for real, so nothing asks for Face ID.
+        mac = MacModel(record: DemoMac.record, client: DemoMac(), store: store) { _ in MemoryKey() }
+        await connect()
+    }
+
+    public func leaveDemo() async {
+        guard isDemo else { return }
+        await mac?.close(finishing: .zero)
+        mac = nil
+        if let record = macs.first { await show(record) }
+        await connect()
+    }
+
     // MARK: Macs
 
     public func select(_ id: String) async {

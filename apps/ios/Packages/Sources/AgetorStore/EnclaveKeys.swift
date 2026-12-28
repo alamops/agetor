@@ -4,6 +4,7 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
+import Synchronization
 
 /// Signing keys that are made in the Secure Enclave and never leave it.
 public struct EnclaveKeys: KeyMaker {
@@ -84,6 +85,11 @@ extension ApprovalError {
 }
 
 public enum Biometry {
+    private static let prompts = Mutex(0)
+
+    /// Whether a prompt is on screen now. The app isn't in front then, though the user is looking at it.
+    public static var isAsking: Bool { prompts.withLock { $0 > 0 } }
+
     public enum Kind: Sendable { case faceID, touchID, none }
 
     /// What this device has, set up or not.
@@ -110,6 +116,8 @@ public enum Biometry {
     public static func confirm(reason: String) async throws(ApprovalError) {
         let context = LAContext()
         context.localizedFallbackTitle = ""
+        prompts.withLock { $0 += 1 }
+        defer { prompts.withLock { $0 -= 1 } }
         do {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
                 context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { yes, error in
@@ -124,6 +132,8 @@ public enum Biometry {
     fileprivate static func confirm(with context: LAContext, control: SecAccessControl, reason: String) async throws {
         // The system calls back on a thread of its own, and a context may be ended from any.
         nonisolated(unsafe) let (context, control) = (context, control)
+        prompts.withLock { $0 += 1 }
+        defer { prompts.withLock { $0 -= 1 } }
         // Closes the prompt when what it was for is over, such as a pairing whose time is up.
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in

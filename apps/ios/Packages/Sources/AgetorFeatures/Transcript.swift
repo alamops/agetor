@@ -10,6 +10,11 @@ public struct Transcript: Sendable, Equatable {
             public let event: Int64
             /// An agent's message with a handoff in it is more than one row.
             public let part: Int
+
+            public init(event: Int64, part: Int) {
+                self.event = event
+                self.part = part
+            }
         }
 
         public let id: ID

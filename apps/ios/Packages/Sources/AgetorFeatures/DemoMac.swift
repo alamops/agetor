@@ -1,0 +1,416 @@
+import AgetorCrypto
+import AgetorModels
+import AgetorSession
+import AgetorStore
+import Foundation
+import Synchronization
+
+/// A Mac that isn't there, for whoever wants to see the app before pairing one. It runs on the phone, answers with what is written
+/// here, and nothing done in it reaches anybody.
+final class DemoMac: MacClient {
+    private struct State {
+        var cards: [JSONObject]
+        var gates: [JSONValue]
+        var tasks: [String: JSONObject]
+        var events: [String: [RunEvent]]
+        var streams: [String: AsyncStream<TaskUpdate>.Continuation] = [:]
+        var lastEvent: Int64 = 1000
+        var drafts = 0
+    }
+
+    let updates: AsyncStream<LinkUpdate>
+    private let output: AsyncStream<LinkUpdate>.Continuation
+    private let state: Mutex<State>
+    private static let project = "demo"
+
+    static let record = MacRecord(
+        deviceId: Bytes(repeating: 0, count: 16), name: "Demo Mac", corePublicKey: Bytes(repeating: 0, count: 32), level: .operate, enrollment: nil)
+
+    init(now: Date = .now) {
+        (updates, output) = AsyncStream.makeStream(of: LinkUpdate.self)
+        state = Mutex(Self.start(now: Int64(now.timeIntervalSince1970 * 1000)))
+    }
+
+    // MARK: The connection
+
+    func start() {
+        output.yield(.status(.connected))
+        output.yield(.latency(.milliseconds(38)))
+        output.yield(
+            .hello(
+                HelloMessage(
+                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 0, count: 16), level: .operate, routes: [], auditHead: nil,
+                    clock: Int64(Date.now.timeIntervalSince1970 * 1000), macName: Self.record.name)))
+    }
+
+    func stop(finishing limit: Duration) { output.yield(.status(.stopped)) }
+
+    func unlock(with key: any SigningKey) { output.yield(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + 600) * 1000))) }
+    func lock() { output.yield(.unlocked(until: nil)) }
+    func registerPush(reference: String, sendKey: Bytes) {}
+    func revokeSelf() {}
+
+    // MARK: Calls
+
+    func call(_ request: Request) throws -> Response {
+        let parts = request.path.split(separator: "/").map(String.init)
+        let body: JSONValue
+        switch (request.method, parts.first ?? "", parts.count) {
+        case (.get, _, _): body = try read(parts)
+        case (_, "ask-questions", _): body = answer(parts[1], says: Self.words(request.body))
+        case (_, "tmux-prompts", _), (_, "fx-permissions", _): body = answer(parts[1], says: nil)
+        case (_, "runs", 3) where parts[2] == "input":
+            write(task: parts[1], request.body?["line"]?.stringValue ?? "")
+            body = ["delivered": true]
+        case (_, "runs", _):
+            change(task: parts[1]) { $0["column"] = "ready" }
+            body = ["ok": true]
+        case (_, "tasks", 4) where parts[3] == "review": body = review(parts[1])
+        case (_, "tasks", _) where parts.contains("backlog"): body = draft(parts[1], request)
+        case (_, "tasks", 3):
+            change(task: parts[1]) { $0["unread"] = false }
+            body = ["ok": true]
+        default: body = ["ok": true]
+        }
+        return Response(status: 200, contentType: "application/json", body: try body.canonicalBytes())
+    }
+
+    private func read(_ parts: [String]) throws -> JSONValue {
+        try state.withLock { state in
+            switch parts {
+            case ["tasks"]:
+                return ["cursor": "demo", "snapshot": true, "tasks": .array(state.tasks.values.map { .object($0) }), "removedIds": [], "decorations": [:]]
+            case ["interactions", "pending"]: return ["cards": .array(state.cards.map { .object($0) }), "gates": .array(state.gates)]
+            case ["crews"]:
+                return [[
+                    "id": .string(Self.project), "name": "Shop", "folders": ["/Users/demo/shop"], "leadOff": true, "pausedAt": nil, "autonomy": "propose",
+                    "updatedAt": 1, "archivedAt": nil, "actions": [], "outside": 0,
+                ]]
+            default: break
+            }
+            guard parts.count > 1, parts[0] == "tasks", let task = state.tasks[parts[1]] else { throw APIError(status: 404, code: "", message: "not found") }
+            switch parts.dropFirst(2).first {
+            case nil: return .object(task)
+            case "runs":
+                let isRunning = task["column"] == "running"
+                return [["id": .string(parts[1]), "status": isRunning ? "running" : "succeeded", "startedAt": task["updatedAt"] ?? 1, "endedAt": nil]]
+            case "git-status": return ["hasChanges": true, "ahead": 2, "hasUpstream": false, "branch": task["branch"] ?? .null]
+            case "events": return ["events": [], "hasMore": false]
+            case "pipeline":
+                return ["task": .object(task), "steps": .array(state.tasks.values.filter { $0["pipelineParentId"] == .string(parts[1]) }.map { .object($0) })]
+            default: return []
+            }
+        }
+    }
+
+    func follow(task: String, after event: Int64?, maxBytes: Int64) -> AsyncStream<TaskUpdate> {
+        let (stream, output) = AsyncStream.makeStream(of: TaskUpdate.self)
+        let events = state.withLock { state in
+            state.streams[task] = output
+            return (state.events[task] ?? []).filter { ($0.id ?? 0) > event ?? 0 }
+        }
+        output.yield(.meta(ReplayMeta(earliestId: events.first?.id, hasMore: false, resumedAfter: event)))
+        for event in events { output.yield(Self.update(event)) }
+        return stream
+    }
+
+    // MARK: Decisions
+
+    func challenge(_ target: DecisionTarget) throws -> Challenge {
+        let content: JSONValue = try state.withLock { state in
+            switch target {
+            case .claudePlan(let task, _, let row):
+                return ["kind": "claude-plan", "taskId": .string(task), "row": .string(row.rawValue), "mode": "Plan only", "plan": .string(Self.plan)]
+            case .tmuxCard(let task, let id):
+                guard let card = state.cards.first(where: { $0["id"] == .string(id) }) else { throw APIError(status: 404, code: "gone", message: "") }
+                return ["kind": "tmux-card", "taskId": .string(task), "mode": "Ask", "question": card["paneText"] ?? "", "choices": card["choices"] ?? []]
+            case .gate(let task, _, _):
+                guard let gate = state.gates.first else { throw APIError(status: 404, code: "gone", message: "") }
+                return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Release"]]
+            default: throw APIError(status: 404, code: "gone", message: "")
+            }
+        }
+        return Challenge(target: target, content: try content.canonicalBytes())
+    }
+
+    func decide(
+        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+    ) throws -> Request { request }
+
+    // MARK: What the user's doing changes
+
+    private func answer(_ card: String, says words: String?) -> JSONValue {
+        let task = state.withLock { state -> String? in
+            guard let index = state.cards.firstIndex(where: { $0["id"] == .string(card) }) else { return nil }
+            return state.cards.remove(at: index)["taskId"]?.stringValue
+        }
+        guard let task else { return ["ok": false] }
+        change(task: task) {
+            $0["pendingInteractionCount"] = 0
+            $0["column"] = "running"
+        }
+        if let words { say(task, "user", words) }
+        say(task, "assistant", "Thanks. I'm going on with that.")
+        return ["ok": true]
+    }
+
+    private func review(_ task: String) -> JSONValue {
+        state.withLock { $0.gates = [] }
+        change(task: task) { $0["column"] = "running" }
+        return ["ok": true]
+    }
+
+    private func write(task: String, _ line: String) {
+        say(task, "user", line)
+        change(task: task) { $0["column"] = "running" }
+        say(task, "assistant", "This is a demo, so no agent reads it. On your own Mac this message would reach the agent now.")
+    }
+
+    private func draft(_ task: String, _ request: Request) -> JSONValue {
+        let id = state.withLock { state in
+            state.drafts += 1
+            return "draft-\(state.drafts)"
+        }
+        change(task: task) { row in
+            var drafts = row["backlog"]?.arrayValue ?? []
+            if request.method == .delete {
+                drafts.removeAll { request.path.hasSuffix("/\($0["id"]?.stringValue ?? "?")") }
+            } else {
+                drafts.append(["id": .string(id), "text": request.body?["text"] ?? "", "createdAt": 1])
+            }
+            row["backlog"] = .array(drafts)
+        }
+        return ["ok": true]
+    }
+
+    private func change(task: String, _ change: (inout JSONObject) -> Void) {
+        state.withLock { state in
+            guard var row = state.tasks[task] else { return }
+            change(&row)
+            row["updatedAt"] = JSONValue(Int64(Date.now.timeIntervalSince1970 * 1000))
+            state.tasks[task] = row
+        }
+        output.yield(.changesMissed)
+    }
+
+    private func say(_ task: String, _ stream: String, _ text: String) {
+        state.withLock { state in
+            state.lastEvent += 1
+            let event = RunEvent(
+                id: state.lastEvent, runId: task, taskId: task, stream: stream, data: text, ts: Int64(Date.now.timeIntervalSince1970 * 1000))
+            state.events[task, default: []].append(event)
+            state.streams[task]?.yield(Self.update(event))
+        }
+    }
+
+    private static func words(_ answer: JSONValue?) -> String? {
+        guard let answers = answer?["answers"]?.arrayValue else { return nil }
+        return answers.flatMap { ($0["selected"]?.arrayValue ?? []) + [$0["custom"]].compactMap(\.self) }.compactMap(\.stringValue).joined(separator: ", ")
+    }
+
+    // MARK: What is there at the start
+
+    private static func update(_ event: RunEvent) -> TaskUpdate {
+        .event(TaskEventMessage(sub: "demo", event: event, parsed: event.stream == "assistant" ? handoff(event.data) : nil))
+    }
+
+    private static func handoff(_ text: String) -> JSONValue? {
+        text == reviewed ? ["kind": "handoff", "parts": [["text": "The new checkout is ready to look at."], ["handoff": work]]] : nil
+    }
+
+    private static let reviewed = "handoff"
+    private static let work: JSONValue = [
+        "purpose": "Check the new checkout before it is released",
+        "summary": "The checkout has one page instead of three. All 214 tests pass, and an order with a test card went through on a phone and on a computer.",
+        "reason": "The change touches how people pay, so a person should look at it.", "next": "Release it to everyone.",
+        "artifacts": ["docs/checkout.md", "screenshots/checkout.png"], "openQuestions": ["Should guests see the newsletter box?"], "status": "done",
+    ]
+
+    private static let plan = """
+        # Move the login to passkeys
+
+        People can sign in with Face ID or Touch ID. Passwords keep working for those who have no passkey.
+
+        ## Steps
+
+        1. Add the table `passkeys` and its migration
+        2. Add two routes to `src/server/auth.ts`:
+           - `POST /passkeys` to save a new one
+           - `POST /passkeys/sign-in` to use it
+        3. Show **Sign in with a passkey** above the password form
+        4. Test it in Safari, Chrome and Firefox
+
+        ## What changes
+
+        | File | Change |
+        | --- | --- |
+        | `src/server/auth.ts` | two routes |
+        | `src/pages/login.tsx` | one button |
+        | `migrations/014_passkeys.sql` | new |
+
+        ## What stays
+
+        Nothing about existing accounts changes, and no password is deleted.
+        """
+
+    private static func start(now: Int64) -> State {
+        let minute: Int64 = 60_000
+        func task(
+            _ id: String, _ title: String, _ column: String, harness: String, kind: String, model: String, mode: String, asks: Bool = true, minutes: Int64,
+            _ more: JSONObject = [:]
+        ) -> (String, JSONObject) {
+            var row: JSONObject = [
+                "id": .string(id), "title": .string(title), "prompt": .string(title), "column": .string(column), "agent": .string(kind),
+                "workdir": "/Users/demo/shop", "taskType": "task", "branch": .string("agetor/\(id)"), "crewId": .string(project), "backlog": [], "plans": [],
+                "runId": .string(id), "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": JSONValue(now - 90 * minute),
+                "updatedAt": JSONValue(now - minutes * minute),
+                "phone": [
+                    "kind": .string(kind), "harness": .string(harness), "mode": .string(mode), "model": .string(model), "runsWithoutAsking": .bool(!asks),
+                    "runsCommandLines": .bool(kind == "claude-code"),
+                ],
+            ]
+            for entry in more.entries { row[entry.key] = entry.value }
+            return (id, row)
+        }
+        func card(_ id: String, _ kind: String, of task: String, minutes: Int64, _ more: JSONObject) -> JSONObject {
+            var card: JSONObject = [
+                "id": .string(id), "kind": .string(kind), "taskId": .string(task), "parentTaskId": .string(task), "runId": .string(task),
+                "createdAt": JSONValue(now - minutes * minute),
+            ]
+            for entry in more.entries { card[entry.key] = entry.value }
+            return card
+        }
+        var id: Int64 = 0
+        func events(_ task: String, minutes: Int64, _ lines: [(String, JSONValue)]) -> (String, [RunEvent]) {
+            (
+                task,
+                lines.enumerated().map { index, line in
+                    id += 1
+                    let data = line.1.stringValue ?? (try? line.1.canonicalBytes()).map { String(decoding: $0, as: UTF8.self) } ?? ""
+                    return RunEvent(id: id, runId: task, taskId: task, stream: line.0, data: data, ts: now - minutes * minute + Int64(index) * 5000)
+                }
+            )
+        }
+        func tool(_ id: String, _ name: String, _ input: JSONValue) -> (String, JSONValue) { ("tool_use", ["id": .string(id), "name": .string(name), "input": input]) }
+        func result(_ id: String, _ text: String) -> (String, JSONValue) { ("tool_result", ["toolUseId": .string(id), "content": .string(text), "isError": false]) }
+
+        return State(
+            cards: [
+                card(
+                    "question", "ask_questions", of: "delivery", minutes: 3,
+                    [
+                        "questions": [[
+                            "question": "Which date format should the delivery page use?", "header": "Format",
+                            "options": [
+                                ["label": "Relative", "description": "“Tomorrow” or “in 3 days”"], ["label": "Full date", "description": "“Tuesday, 12 January”"],
+                            ],
+                        ]]
+                    ]),
+                card(
+                    "plan", "tmux_prompt", of: "passkeys", minutes: 12,
+                    [
+                        "paneText": .string(plan),
+                        "choices": [
+                            ["key": "1", "label": "Yes, and run without asking", "phoneAnswer": "plan-auto"],
+                            ["key": "2", "label": "Yes, and ask before edits", "phoneAnswer": "plan-manual"],
+                            ["key": "3", "label": "No, keep planning", "phoneAnswer": "plan-revise"],
+                        ],
+                    ]),
+                card(
+                    "permission", "tmux_prompt", of: "images", minutes: 6,
+                    [
+                        "paneText": "Claude wants to run a command:\n\n  bun run compress --quality 80 public/products\n\nIt changes 312 files in public/products.",
+                        "choices": [["key": "1", "label": "Yes", "phoneAnswer": "once"], ["key": "2", "label": "Yes, and don't ask again"], ["key": "3", "label": "No", "phoneAnswer": "reject"]],
+                    ]),
+            ],
+            gates: [[
+                "taskId": "checkout", "taskTitle": "One page checkout", "stepId": "review", "seq": 3, "startedAt": JSONValue(now - 20 * minute),
+                "arrivals": [["fromStepId": "Test", "seq": 2, "handoff": work, "comment": nil]],
+            ]],
+            tasks: Dictionary(uniqueKeysWithValues: [
+                task(
+                    "delivery", "Show when an order arrives", "running", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 3,
+                    ["pendingInteractionCount": 1]),
+                task(
+                    "passkeys", "Sign in with passkeys", "running", harness: "Claude Code", kind: "claude-code", model: "Fable 5.2", mode: "Plan only", minutes: 12,
+                    ["pendingInteractionCount": 1]),
+                task(
+                    "images", "Make the product pictures smaller", "running", harness: "Claude Code", kind: "claude-code", model: "Sonnet 5.6", mode: "Ask",
+                    minutes: 6, ["pendingInteractionCount": 1]),
+                task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 1),
+                task(
+                    "checkout", "One page checkout", "review", harness: "Pipeline", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 20,
+                    ["pipelineId": "ship", "pipelineRun": pipeline(now - 60 * minute)]),
+                task(
+                    "typo", "Fix the typo on the start page", "review", harness: "Cursor", kind: "cursor", model: "Auto", mode: "Auto", asks: false, minutes: 25,
+                    ["unread": true, "prs": [["url": "https://github.com/demo/shop/pull/57", "number": 57]]]),
+                task(
+                    "build", "One page checkout: Build", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false,
+                    minutes: 40, ["pipelineParentId": "checkout", "pipelineStepId": "Build"]),
+                task(
+                    "test", "One page checkout: Test", "done", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 20,
+                    ["pipelineParentId": "checkout", "pipelineStepId": "Test"]),
+                task("cart", "Keep the cart for a week", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false, minutes: 80),
+                task("reviews", "Let people review products", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 85, ["runId": nil, "hasOpenableRun": false]),
+            ]),
+            events: Dictionary(uniqueKeysWithValues: [
+                events("delivery", minutes: 10, [
+                    ("user", "Show on the order page when the parcel arrives."), ("thinking", "The carrier's answer has a field for the day. Let me see how the page reads it."),
+                    tool("1", "Read", ["file_path": "src/pages/order.tsx"]), result("1", "export function Order({ id }: { id: string }) {\n  const order = useOrder(id)\n  …\n}"),
+                    tool("2", "Bash", ["command": "bun test order"]), result("2", "12 pass\n0 fail"),
+                    ("assistant", "The carrier sends the day of delivery, so the page can show it without a new request.\n\nThere are **two ways** to write it, so I have a question for you."),
+                ]),
+                events("passkeys", minutes: 20, [
+                    ("user", "Plan how people can sign in with passkeys."), tool("1", "Grep", ["pattern": "signIn"]), result("1", "src/server/auth.ts:41\nsrc/pages/login.tsx:18"),
+                    ("assistant", "I have a plan. Have a look at it before I change anything."),
+                ]),
+                events("images", minutes: 9, [
+                    ("user", "The product pictures are too big. Make them smaller."), ("assistant", "There are 312 pictures of 2.4 MB on average. I'd like to compress them in place."),
+                ]),
+                events("search", minutes: 7, [
+                    ("user", "Let people filter products by color."), tool("1", "Edit", ["file_path": "src/search/filters.ts"]), result("1", "Edited"),
+                    ("assistant", "The filter works. I'm writing its tests now:\n\n```ts\ntest(\"finds red shoes\", async () => {\n  expect(await find({ color: \"red\" })).toHaveLength(4)\n})\n```"),
+                ]),
+                events("build", minutes: 60, [
+                    ("user", "Put the checkout on one page."), tool("1", "Edit", ["file_path": "src/pages/checkout.tsx"]), result("1", "Edited"),
+                    ("assistant", "The three pages are one now."),
+                ]),
+                events("test", minutes: 40, [
+                    ("user", "Test the new checkout."), tool("1", "Bash", ["command": "bun test"]), result("1", "214 pass\n0 fail"), ("assistant", .string(reviewed)),
+                ]),
+                events("typo", minutes: 30, [
+                    ("user", "“Recieve” on the start page is wrong."), ("assistant", "Fixed: it says “Receive” now. I opened pull request 57."),
+                ]),
+                events("cart", minutes: 90, [("user", "Keep the cart for a week."), ("assistant", "Done. The cart stays for seven days on the same device.")]),
+            ]))
+    }
+
+    private static func pipeline(_ start: Int64) -> JSONValue {
+        func step(_ id: String, _ profile: JSONValue, _ type: JSONValue = "agent") -> JSONValue {
+            ["id": .string(id), "name": .string(id), "type": type, "agentProfileId": profile]
+        }
+        return [
+            "pipelineName": "Build, test, release", "status": "review", "active": [], "blocked": [], "startedAt": JSONValue(start),
+            "snapshot": [
+                "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a")]],
+                "profiles": [
+                    "a": ["name": "Builder", "harnessKind": "claude-code", "harnessLabel": "Claude Code", "model": "Opus 5.6"],
+                    "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "gpt-6"],
+                ],
+            ],
+            "history": [
+                ["seq": 1, "stepId": "Build", "taskId": "build", "startedAt": JSONValue(start), "endedAt": JSONValue(start + 1_200_000), "outcome": "succeeded"],
+                ["seq": 2, "stepId": "Test", "taskId": "test", "startedAt": JSONValue(start + 1_200_000), "endedAt": JSONValue(start + 2_400_000), "outcome": "succeeded"],
+            ],
+            "humanSteps": [["stepId": "Review", "seq": 3, "startedAt": JSONValue(start + 2_400_000), "arrivals": []]],
+        ]
+    }
+}
+
+/// The demo has no secrets, and none of the phone's.
+struct NoSecrets: SecretStore {
+    func read(_ secret: Secret, of mac: String) -> Bytes? { nil }
+    func write(_ value: Bytes, as secret: Secret, of mac: String) {}
+    func delete(_ secret: Secret, of mac: String) {}
+    func deleteEverything() {}
+}

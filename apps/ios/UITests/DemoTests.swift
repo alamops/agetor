@@ -1,0 +1,99 @@
+import XCTest
+
+/// Goes through the app in its demo, and keeps a picture of every screen.
+final class DemoTests: XCTestCase {
+    @MainActor private func launch(_ more: String...) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"] + more
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
+        return app
+    }
+
+    @MainActor private func keep(_ name: String) {
+        let picture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        picture.name = name
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+
+    @MainActor private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
+
+    @MainActor func testAPlanIsApprovedAfterReadingIt() {
+        let app = launch()
+        keep("1 inbox")
+        app.staticTexts["Sign in with passkeys"].tap()
+        let approve = app.buttons["Approve…"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 20))
+        keep("2 task with a plan")
+        approve.tap()
+        let yes = app.buttons["Approve"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 20))
+        keep("3 plan")
+        XCTAssertFalse(yes.isEnabled, "its end was not on screen yet")
+        for _ in 0..<6 where !yes.isEnabled { app.swipeUp() }
+        keep("4 end of the plan")
+        XCTAssertTrue(yes.isEnabled)
+        yes.tap()
+        XCTAssertTrue(app.staticTexts["Thanks. I'm going on with that."].waitForExistence(timeout: 20))
+        keep("5 approved")
+    }
+
+    @MainActor func testAQuestionIsAnsweredAndAMessageSent() {
+        let app = launch()
+        app.staticTexts["Show when an order arrives"].tap()
+        let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        option.tap()
+        keep("6 question")
+        app.buttons["Send the answer"].tap()
+        XCTAssertTrue(app.staticTexts["Thanks. I'm going on with that."].waitForExistence(timeout: 20))
+        let field = app.textFields["Write to the agent"].exists ? app.textFields["Write to the agent"] : app.textViews["Write to the agent"]
+        field.tap()
+        field.typeText("Use the short month")
+        app.buttons["Send"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent reads it'")).firstMatch.waitForExistence(timeout: 20))
+        keep("7 follow-up")
+    }
+
+    @MainActor func testTheOtherScreens() {
+        let app = launch()
+        app.staticTexts["One page checkout"].tap()
+        XCTAssertTrue(app.buttons["Review the work…"].waitForExistence(timeout: 20))
+        keep("8 pipeline")
+        app.buttons["Review the work…"].tap()
+        XCTAssertTrue(app.buttons["Accept"].waitForExistence(timeout: 20))
+        keep("9 review")
+        app.buttons["Close"].tap()
+        if !app.segmentedControls.firstMatch.isHittable { back(app) }
+        app.segmentedControls.buttons["Board"].tap()
+        XCTAssertTrue(app.staticTexts["Keep the cart for a week"].waitForExistence(timeout: 20))
+        keep("10 board")
+        app.segmentedControls.buttons["Projects"].tap()
+        XCTAssertTrue(app.staticTexts["Tasks"].waitForExistence(timeout: 20))
+        keep("11 projects")
+        app.buttons["Settings"].tap()
+        XCTAssertTrue(app.staticTexts["Versions"].waitForExistence(timeout: 20))
+        keep("12 settings")
+    }
+
+    /// The largest text of iOS, in the dark.
+    @MainActor func testLargeText() {
+        let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL", "-UIUserInterfaceStyle", "Dark")
+        keep("13 inbox, large text")
+        app.staticTexts["Sign in with passkeys"].tap()
+        XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
+        keep("14 task, large text")
+    }
+
+    @MainActor func testTurningThePhoneKeepsThePlace() {
+        let app = launch()
+        app.staticTexts["Sign in with passkeys"].tap()
+        XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
+        keep("15 on its side")
+        XCUIDevice.shared.orientation = .portrait
+    }
+}

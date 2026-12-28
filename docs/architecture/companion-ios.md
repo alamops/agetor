@@ -2,7 +2,7 @@
 
 The native app in `apps/ios/` that shows what the agents on a Mac need and answers them. It speaks the protocol of `packages/remote-protocol/` to the remote gateway ([remote-gateway.md](remote-gateway.md)), through a relay that sees only ciphertext. The wire contract is `docs/specs/remote-relay-contract.md`; the keys and what may be trusted are in [security.md](security.md#the-companion-keys-trust-and-the-fourteen-invariants).
 
-It is under construction: so far it has the libraries below and an app that shows its first screen.
+It is under construction: notifications are still missing.
 
 ## The project
 
@@ -59,6 +59,15 @@ It is under construction: so far it has the libraries below and an app that show
 - **The Mac decides, the app shows.** What a phone may do arrives with the data: `phone` on a task (its mode in words, whether it runs without asking), `phoneAnswer` on a card's choices. The app has no copy of those rules.
 - **A decision shows `DecisionContent` and nothing else** as the thing to approve: it is built from the bytes that are signed. What an agent wrote is set apart from what Agetor knows, and characters that hide or reorder text are made visible (`ReadableText`).
 - **Every refusal has words** in `Problem`. After a refused decision the content is loaded again, because its challenge is used up.
+
+## The screens
+
+- **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
+- **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
+- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
+- **`Cover`** hides every window while the app is not in front, except behind the prompt of Face ID.
+- **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
+- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>` and `-pairing-code <text>`. Their keys are in memory.
 
 ## What the phone keeps
 

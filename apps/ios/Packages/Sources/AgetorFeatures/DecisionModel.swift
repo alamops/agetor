@@ -32,7 +32,7 @@ import Observation
     /// Set by the sheet once the end of the content has been on screen, which is at once when all of it fits.
     public var hasSeenEnd = false
 
-    @ObservationIgnored private let mac: MacModel
+    @ObservationIgnored public let mac: MacModel
     @ObservationIgnored private var challenge: Challenge?
     /// The Mac asked for the unlock window where the app knew of no need for it.
     @ObservationIgnored private var needsUnlock = false
@@ -42,7 +42,8 @@ import Observation
         self.mac = mac
     }
 
-    private var task: BoardTask? { mac.tasks[subject.target.taskId] }
+    /// The task that acts, when it is on the board.
+    public var task: BoardTask? { mac.tasks[subject.target.taskId] }
 
     public func load() async {
         phase = .loading
