@@ -23,7 +23,9 @@ struct BoardView: View {
         .overlay {
             if columns.isEmpty {
                 if filter.isEmpty {
-                    ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text("Create one in Agetor on your Mac."))
+                    NothingToShow(mac: place.mac) {
+                        ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text("Create one in Agetor on your Mac."))
+                    }
                 } else {
                     ContentUnavailableView.search(text: filter)
                 }

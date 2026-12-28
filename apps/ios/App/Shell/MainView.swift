@@ -92,6 +92,8 @@ struct MainView: View {
                     ConnectionBadge(mac: place.mac)
                 }
                 .foregroundStyle(Color.primary)
+                // The bar doesn't shorten a long name by itself.
+                .frame(maxWidth: 200)
             }
             .accessibilityLabel("\(place.mac.record.name), \(place.mac.badge)")
             .accessibilityHint("Switches to another Mac")
@@ -106,14 +108,27 @@ private struct DemoBanner: View {
     let app: AppModel
 
     var body: some View {
-        HStack {
-            Label("Demo", systemImage: "theatermasks").font(.subheadline.weight(.semibold))
-            Text("Nothing here is real.").font(.subheadline).foregroundStyle(.secondary)
-            Spacer()
-            AsyncButton { await app.leaveDemo() } label: { Text("Leave") }.font(.subheadline)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                words
+                Spacer()
+                leave
+            }
+            VStack(alignment: .leading) {
+                words
+                leave
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
         .background(.yellow.opacity(0.2))
     }
+
+    @ViewBuilder private var words: some View {
+        Label("Demo", systemImage: "theatermasks").font(.subheadline.weight(.semibold))
+        Text("Nothing here is real.").font(.subheadline).foregroundStyle(.secondary)
+    }
+
+    private var leave: some View { AsyncButton { await app.leaveDemo() } label: { Text("Leave") }.font(.subheadline) }
 }

@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 fail() { echo "::error::$1"; exit 1; }
 
 xcodebuild archive -project AgetorCompanion.xcodeproj -scheme AgetorCompanion -configuration "$configuration" \
-  -destination 'generic/platform=iOS' -derivedDataPath "$folder/derived" -archivePath "$folder/AgetorCompanion.xcarchive" \
+  -destination 'generic/platform=iOS' -onlyUsePackageVersionsFromResolvedFile -derivedDataPath "$folder/derived" -archivePath "$folder/AgetorCompanion.xcarchive" \
   CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES PROVISIONING_PROFILE_REQUIRED=NO \
   DEVELOPMENT_TEAM="$team" MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" -quiet
 

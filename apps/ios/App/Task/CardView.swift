@@ -151,7 +151,8 @@ private struct PromptView: View {
     var body: some View {
         let mac = place.mac
         let canAct = mac.isConnected && mac.may(.respond)
-        let approvals = card.choices.compactMap(approval)
+        let approvals = card.choices.filter { $0.phoneAnswer != .planAuto }.compactMap(approval)
+        let withoutAsking = card.choices.filter { $0.phoneAnswer == .planAuto }.compactMap(approval)
         let forTheMac = card.choices.filter { $0.phoneAnswer == nil }
         CardFrame(title: card.isPlan ? "Has a plan for you" : "Asks for permission", icon: card.isPlan ? "list.bullet.clipboard" : "hand.raised") {
             if !card.isPlan {
@@ -161,6 +162,12 @@ private struct PromptView: View {
             ForEach(approvals) { approval in
                 Button { place.decide(.approval(approval)) } label: { Text("\(approval.verb)…").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
+                    .disabled(!canAct)
+            }
+            // The one that gives the agent more stands behind.
+            ForEach(withoutAsking) { approval in
+                Button { place.decide(.approval(approval)) } label: { Text("\(approval.verb)…").frame(maxWidth: .infinity) }
+                    .buttonStyle(.bordered)
                     .disabled(!canAct)
             }
             ForEach(card.choices.filter { $0.phoneAnswer == .planRevise }, id: \.key) { choice in

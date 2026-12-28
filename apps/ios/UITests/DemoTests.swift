@@ -75,7 +75,9 @@ final class DemoTests: AppTestCase {
 
     /// The largest text of iOS, in the dark.
     @MainActor func testLargeText() {
-        let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL", "-UIUserInterfaceStyle", "Dark")
+        XCUIDevice.shared.appearance = .dark
+        defer { XCUIDevice.shared.appearance = .light }
+        let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         keep("13 inbox, large text")
         app.staticTexts["Sign in with passkeys"].tap()
         XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))

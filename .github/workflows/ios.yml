@@ -49,9 +49,6 @@ jobs:
       # As a release does, for a team that doesn't exist.
       - name: Archive and check
         run: apps/ios/scripts/archive.sh Release AAAAAAAAAA 1.2.3 1 "$RUNNER_TEMP"
-      - name: Versions of the packages
-        if: ${{ !cancelled() }}
-        run: cat apps/ios/AgetorCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
 
   ui-tests:
     name: UI tests
@@ -87,11 +84,19 @@ jobs:
             xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
             -only-testing:UITests/CoreTests
+      - name: On an iPad
+        if: ${{ !cancelled() }}
+        run: |
+          id=$(xcrun simctl list devices available | grep -E '^ +iPad' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl boot "$id" && xcrun simctl bootstatus "$id"
+          xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$id" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/ipad.xcresult" \
+            -only-testing:UITests/DemoTests || true
       # What the screens look like, for whoever reviews a change to them.
       - name: Take the pictures out
         if: always()
         run: |
-          for result in ui core; do
+          for result in ui core ipad; do
             [ -d "$RUNNER_TEMP/$result.xcresult" ] || continue
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$result.xcresult" --output-path "$RUNNER_TEMP/pictures/$result"
           done

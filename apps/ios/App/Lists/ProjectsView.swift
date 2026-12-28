@@ -23,7 +23,9 @@ struct ProjectsView: View {
         .listStyle(.insetGrouped)
         .overlay {
             if projects.isEmpty {
-                ContentUnavailableView("No projects yet", systemImage: "folder", description: Text("Create one in Agetor on your Mac."))
+                NothingToShow(mac: place.mac) {
+                    ContentUnavailableView("No projects yet", systemImage: "folder", description: Text("Create one in Agetor on your Mac."))
+                }
             }
         }
         .refreshable { await place.mac.refresh() }
