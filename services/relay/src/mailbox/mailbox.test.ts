@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { RelayFrame, RelayRole } from "../../../../packages/remote-protocol/src/relay-frames.ts";
 import { DEFAULT_LIMITS, parseLimits, type RelayLimits } from "./limits.ts";
 import { Mailbox, type HeldFrame, type MailboxStore, type Member } from "./mailbox.ts";
-import { RateWindow } from "./rate.ts";
 
 const ID = new Uint8Array(16).fill(7);
 const TAG = new Uint8Array(8).fill(1);
@@ -146,11 +145,13 @@ test("a replaced connection can't send, acknowledge or take the new one's place 
   s.box.join("core", MAC);
   s.box.join("core", newer);
   expect(s.replaced).toEqual(["mac"]);
-  expect(s.box.send("core", MAC, TAG, bytes(2))).toBe("not-joined");
+  expect(s.box.send("core", MAC, TAG, bytes(2))).toBe("replaced");
   s.box.ack("core", MAC, 2n ** 63n);
   expect(s.store.frames.core.size).toBe(1);
   s.box.leave("core", MAC);
   expect(s.box.member("core")).toEqual(newer);
+  s.box.leave("core", newer);
+  expect(s.box.send("core", MAC, TAG, bytes(2))).toBe("not-joined"); // nobody took its place: it may join again
 });
 
 test("a mailbox passes on its daily volume and no more, and remembers it", () => {
@@ -162,19 +163,6 @@ test("a mailbox passes on its daily volume and no more, and remembers it", () =>
   const later = s.open();
   expect(later.send("device", PHONE, TAG, bytes(1, 61 * MB))).toBe("full");
   expect(later.send("device", PHONE, TAG, bytes(1, 60 * MB))).toBe("ok");
-});
-
-test("the rate limit allows 50 frames a second and 2 MB in ten seconds, and a flood never gets more through", () => {
-  const frames = new RateWindow(DEFAULT_LIMITS);
-  const passed = Array.from({ length: 60 }, () => frames.allow(10, 1000)).filter(Boolean);
-  expect(passed).toHaveLength(50);
-  expect(frames.allow(10, 1900)).toBe(false);
-  expect(frames.allow(10, 3000)).toBe(true);
-
-  const size = new RateWindow(DEFAULT_LIMITS);
-  expect(size.allow(2 * 1024 * 1024, 0)).toBe(true);
-  expect(size.allow(1, 10_000)).toBe(false);
-  expect(size.allow(1, 20_001)).toBe(true);
 });
 
 test("a deployment overrides the limits it names, and a mistake in them fails", () => {

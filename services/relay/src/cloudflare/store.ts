@@ -14,7 +14,7 @@ const framePrefix = (role: RelayRole) => `frame:${role}:`;
 /** Sixteen hex digits, so the order of the keys is the order of the numbers. */
 const frameKey = (role: RelayRole, seq: bigint) => framePrefix(role) + seq.toString(16).padStart(16, "0");
 
-export function mailboxStore(kv: SyncKvStorage, isConnected: (conn: string) => boolean): MailboxStore {
+export function mailboxStore(kv: SyncKvStorage): MailboxStore {
   return {
     loadFrames(role) {
       const prefix = framePrefix(role);
@@ -22,11 +22,7 @@ export function mailboxStore(kv: SyncKvStorage, isConnected: (conn: string) => b
     },
     putFrame: (role, { seq, tag, payload, at }) => kv.put<StoredFrame>(frameKey(role, seq), { tag, payload, at }),
     deleteFrame: (role, seq) => void kv.delete(frameKey(role, seq)),
-    loadMember(role) {
-      const member = kv.get<Member>(`member:${role}`);
-      // A connection of this object that did not survive a restart left its row behind.
-      return !member || (member.home === null && !isConnected(member.conn)) ? null : member;
-    },
+    loadMember: (role) => kv.get<Member>(`member:${role}`) ?? null,
     saveMember(role, member) {
       if (member) kv.put<Member>(`member:${role}`, member);
       else kv.delete(`member:${role}`);

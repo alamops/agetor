@@ -11,6 +11,6 @@ const testFiles = ["src/**/*.test.ts", "test/**/*.ts", "scripts/**/*.ts"];
 export default [
   ignores,
   { ...source, files: ["src/**/*.ts"], ignores: testFiles, languageOptions: parsedWith("./tsconfig.json") },
-  { ...source, files: testFiles, languageOptions: parsedWith("./tsconfig.test.json") },
+  { ...source, files: testFiles, languageOptions: parsedWith(["./tsconfig.test.json", "./tsconfig.json"]) },
   { ...tests, files: testFiles },
 ];

@@ -6,9 +6,9 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
-export async function buildRelay(): Promise<string> {
+export async function buildRelay(entry = join(root, "src/cloudflare/worker.ts")): Promise<string> {
   const { outputs } = await Bun.build({
-    entrypoints: [join(root, "src/cloudflare/worker.ts")],
+    entrypoints: [entry],
     target: "browser",
     format: "esm",
     external: ["cloudflare:*"],

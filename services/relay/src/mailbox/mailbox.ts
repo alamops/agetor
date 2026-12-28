@@ -4,8 +4,8 @@
  *
  * A frame for a side that is away is stored at once. A frame for a side that is there is sent at once and kept in memory until it is
  * acknowledged; it is stored when that takes longer than `storeAfterMs` or when the side leaves. Storing every frame of a live
- * transcript would only cost writes: when the relay stops within those two seconds both connections drop as well, and the Mac and the
- * phone start a new session.
+ * transcript would only cost writes: a frame lost because the relay stopped within those two seconds costs the Mac and the phone their
+ * session, and they start a new one.
  */
 import type { RelayFrame, RelayRole } from "../../../../packages/remote-protocol/src/relay-frames.ts";
 import type { RelayLimits } from "./limits.ts";
@@ -50,6 +50,8 @@ export interface Joined {
   /** What to send it after its `welcome`: whether the other side is there, then the waiting frames in order. */
   frames: RelayFrame[];
 }
+
+export type SendResult = "ok" | "full" | "replaced" | "not-joined";
 
 interface Queued extends HeldFrame {
   stored: boolean;
@@ -102,9 +104,12 @@ export class Mailbox {
     if (peer) this.deps.post(peer, [{ type: "peer", mailbox: this.id, present: false }]);
   }
 
-  /** Take a frame for the other side. `full`: it was dropped, and nothing older was. `not-joined`: another connection has this place. */
-  send(role: RelayRole, member: Member, tag: Uint8Array, payload: Uint8Array): "ok" | "full" | "not-joined" {
-    if (!same(this.members[role], member)) return "not-joined";
+  /**
+   * Take a frame for the other side. `full`: it was dropped, and nothing older was. `replaced`: another connection has this place.
+   * `not-joined`: nobody has it, so this one was taken out and may join again.
+   */
+  send(role: RelayRole, member: Member, tag: Uint8Array, payload: Uint8Array): SendResult {
+    if (!same(this.members[role], member)) return this.members[role] ? "replaced" : "not-joined";
     this.expire();
     const { limits } = this.deps;
     const to = other(role);
@@ -152,6 +157,11 @@ export class Mailbox {
 
   member(role: RelayRole): Member | null {
     return this.members[role];
+  }
+
+  /** False once it left or was replaced. */
+  has(member: Member): boolean {
+    return ROLES.some((role) => same(this.members[role], member));
   }
 
   /** Nobody is there and nothing waits, so nothing about this mailbox needs to be kept. */

@@ -70,27 +70,27 @@ describe("test relay", () => {
     device.close();
   });
 
-  test("throughput: more than 50 frames in a second are counted as dropped", async () => {
+  test("throughput: a burst passes three seconds of frames, and the rest is counted as dropped", async () => {
     let t = 5_000_000;
     relay = startTestRelay({ now: () => t, limits: { queueFrames: 10_000 } });
     const device = await join(relay.url, "device");
-    for (let i = 0; i < 60; i++) device.send({ type: "send", mailbox: ID, tag: tag(1), payload: new Uint8Array([1]) });
+    for (let i = 0; i < 160; i++) device.send({ type: "send", mailbox: ID, tag: tag(1), payload: new Uint8Array([1]) });
     await sleep(150);
     const s = relay.stats();
-    expect(s.droppedRate).toBeGreaterThan(0);
+    expect(s.droppedRate).toBe(11); // the hello was the first of the 150
     expect(s.maxFramesInOneSecond).toBeGreaterThan(50);
-    expect(relay.mailboxes()[0]!.queuedForCore).toBeLessThan(60);
+    expect(relay.mailboxes()[0]!.queuedForCore).toBe(149);
     device.close();
   });
 
-  test("throughput: more than 2 MB in ten seconds is dropped, and a quiet second later is accepted", async () => {
+  test("throughput: more than 2 MB in ten seconds is dropped, and after a quiet time more is accepted", async () => {
     let t = 7_000_000;
     relay = startTestRelay({ now: () => t, limits: { queueBytes: 100_000_000, queueFrames: 10_000 } });
     const device = await join(relay.url, "device");
     const chunk = new Uint8Array(60 * 1024);
     for (let i = 0; i < 40; i++) {
       device.send({ type: "send", mailbox: ID, tag: tag(1), payload: chunk });
-      t += 100;
+      t += 10;
       await sleep(5);
     }
     await sleep(100);

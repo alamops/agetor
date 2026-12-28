@@ -47,6 +47,8 @@ export const RELAY_QUEUE_FRAMES = 64;
 export const RELAY_RETENTION_MS = 10 * 60 * 1000;
 export const RELAY_FRAMES_PER_SECOND = 50;
 export const RELAY_BYTES_PER_10S = 2 * 1024 * 1024;
+/** Unused frames add up to this many seconds of them, so a burst after a stalled network passes. */
+export const RELAY_BURST_SECONDS = 3;
 export const RELAY_IDLE_CLOSE_MS = 5 * 60 * 1000;
 export const RELAY_PING_MS = 30 * 1000;
 

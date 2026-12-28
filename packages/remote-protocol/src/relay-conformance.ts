@@ -7,7 +7,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "./bytes.ts";
-import { MAX_RELAY_FRAME_BYTES, RELAY_FRAMES_PER_SECOND, RELAY_QUEUE_FRAMES } from "./constants.ts";
+import { MAX_RELAY_FRAME_BYTES, RELAY_BURST_SECONDS, RELAY_FRAMES_PER_SECOND, RELAY_QUEUE_FRAMES } from "./constants.ts";
 import { mailboxId } from "./derive.ts";
 import { decodeFrame, encodeFrame, type RelayFrame, type RelayRole } from "./relay-frames.ts";
 import { relaySocketUrl } from "./relay-url.ts";
@@ -217,21 +217,18 @@ export function relayConformance(name: string, start: () => Promise<{ url: strin
       device.close();
     });
 
-    test("frames over 50 a second are dropped, and the connection stays", async () => {
-      const m = box();
-      const core = await m.join("core");
-      const device = await m.join("device");
-      const sent = RELAY_FRAMES_PER_SECOND * 2;
-      for (let i = 0; i < sent; i++) device.send(m.frame(i));
+    test("a burst of three seconds of frames passes, what is over it is dropped, and the connection stays", async () => {
+      const c = await box().join("core");
+      const burst = RELAY_FRAMES_PER_SECOND * RELAY_BURST_SECONDS;
+      for (let i = 0; i < burst * 3; i++) c.send({ type: "ping" });
       await sleep(1500);
-      const got = core.of("deliver").length;
-      expect(got).toBeGreaterThan(0);
-      expect(got).toBeLessThan(sent);
-      device.send(m.frame(200));
-      await core.until(() => firstBytes(core).includes(200));
-      expect(device.closed).toBeNull();
-      core.close();
-      device.close();
+      const pongs = c.of("pong").length;
+      expect(pongs).toBeGreaterThanOrEqual(burst - 1); // its hello counts too
+      expect(pongs).toBeLessThan(burst * 2);
+      c.send({ type: "ping" });
+      await c.until(() => c.of("pong").length > pongs);
+      expect(c.closed).toBeNull();
+      c.close();
     }, 20_000);
 
     test("a ping is answered with a pong", async () => {

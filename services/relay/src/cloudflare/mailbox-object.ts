@@ -13,8 +13,8 @@ import { fromHex, toHex } from "../../../../packages/remote-protocol/src/bytes.t
 import { mailboxId } from "../../../../packages/remote-protocol/src/derive.ts";
 import { decodeFrame, encodeFrame, type RelayFrame, type RelayRole } from "../../../../packages/remote-protocol/src/relay-frames.ts";
 import { parseLimits, type RelayLimits } from "../mailbox/limits.ts";
-import { Mailbox, type Joined, type Member } from "../mailbox/mailbox.ts";
-import { RateWindow } from "../mailbox/rate.ts";
+import { Mailbox, type Joined, type Member, type SendResult } from "../mailbox/mailbox.ts";
+import { RelayRate } from "../../../../packages/remote-protocol/src/relay-rate.ts";
 import type { Env } from "./env.ts";
 import { mailboxStore } from "./store.ts";
 
@@ -30,16 +30,32 @@ interface Connection {
   closed: boolean;
 }
 
+const ROLES = ["core", "device"] as const;
+
 const CLOSE = { normal: 1000, idle: 1001, tooLarge: 1009, failed: 1011, malformed: 4400, helloFirst: 4401, wrongWay: 4402, notJoined: 4403 } as const;
 
 /** How often a mailbox asks whether a connection in another object is still there. */
 const CHECK_REMOTE_MS = 60 * 60 * 1000;
 
+/** A call to another object can fail while that object restarts: when to try again. */
+const RETRY_MS = [50, 250, 1000];
+
+async function retrying<T>(task: () => Promise<T>): Promise<T> {
+  for (const ms of RETRY_MS) {
+    try {
+      return await task();
+    } catch {
+      await scheduler.wait(ms);
+    }
+  }
+  return task();
+}
+
 export class MailboxObject extends DurableObject<Env> {
   private readonly name: string;
   private readonly limits: RelayLimits;
   private loadedBox: Mailbox | null = null;
-  private readonly rates = new Map<string, RateWindow>();
+  private readonly rates = new Map<string, RelayRate>();
   /** The work of each connection that has not finished: its next frame waits for it. */
   private readonly work = new Map<string, Promise<void>>();
   /** Connections whose `hello` is being answered. Frames for them wait, so `welcome` is first. */
@@ -110,7 +126,7 @@ export class MailboxObject extends DurableObject<Env> {
     const now = Date.now();
     this.save(ws, { ...c, lastFrameAt: now });
     let rate = this.rates.get(c.conn);
-    if (!rate) this.rates.set(c.conn, (rate = new RateWindow(this.limits)));
+    if (!rate) this.rates.set(c.conn, (rate = new RelayRate(this.limits)));
     if (!rate.allow(message.byteLength, now)) return;
 
     switch (frame.type) {
@@ -128,8 +144,16 @@ export class MailboxObject extends DurableObject<Env> {
         const box = id === this.name ? this : this.env.MAILBOX.getByName(id);
         const member = { home: id === this.name ? null : this.name, conn: c.conn };
         if (frame.type === "ack") return void (await box.ack(c.role, member, frame.seq));
-        if ((await box.send(c.role, member, frame.tag, frame.payload)) === "full") this.put(ws, [{ type: "full", mailbox: frame.mailbox }]);
-        return;
+        switch (await box.send(c.role, member, frame.tag, frame.payload)) {
+          case "ok":
+            return;
+          case "full":
+            return this.put(ws, [{ type: "full", mailbox: frame.mailbox }]);
+          case "replaced": // the call that says so is still on its way, or failed
+            return this.replaced(ws, id);
+          case "not-joined":
+            return this.close(ws, CLOSE.notJoined, "not joined");
+        }
       }
       default:
         return this.close(ws, c.role ? CLOSE.wrongWay : CLOSE.helloFirst, c.role ? "unexpected frame" : "hello first");
@@ -174,9 +198,10 @@ export class MailboxObject extends DurableObject<Env> {
       /* already closed */
     }
     if (role) {
-      await Promise.all(joined.map((id) => id === this.name
+      // One that fails is noticed there: a frame for this connection finds it gone, and so does the hourly check.
+      await Promise.allSettled(joined.map((id) => id === this.name
         ? this.leave(role, { home: null, conn })
-        : this.env.MAILBOX.getByName(id).leave(role, { home: this.name, conn })));
+        : retrying(() => this.env.MAILBOX.getByName(id).leave(role, { home: this.name, conn }))));
     }
     await this.arm();
   }
@@ -215,7 +240,17 @@ export class MailboxObject extends DurableObject<Env> {
   async evict(conn: string, mailbox: string): Promise<void> {
     await this.greeting.get(conn);
     const ws = this.socket(conn);
-    if (!ws) return;
+    if (ws) await this.replaced(ws, mailbox);
+  }
+
+  /** A mailbox could not reach it and took it out: close it, so it connects again and gets what waits. */
+  async drop(conn: string): Promise<void> {
+    await this.greeting.get(conn);
+    const ws = this.socket(conn);
+    if (ws) await this.close(ws, CLOSE.failed, "relay error");
+  }
+
+  private async replaced(ws: WebSocket, mailbox: string): Promise<void> {
     this.put(ws, [{ type: "replaced", mailbox: fromHex(mailbox) }]);
     await this.close(ws, CLOSE.normal, "replaced");
   }
@@ -233,7 +268,7 @@ export class MailboxObject extends DurableObject<Env> {
     return joined;
   }
 
-  async send(role: RelayRole, member: Member, tag: Uint8Array, payload: Uint8Array): Promise<"ok" | "full" | "not-joined"> {
+  async send(role: RelayRole, member: Member, tag: Uint8Array, payload: Uint8Array): Promise<SendResult> {
     const result = this.box.send(role, member, tag, payload);
     if (this.box.hasUnstored()) this.watchUnstored();
     else if (result === "ok") await this.arm();
@@ -250,8 +285,9 @@ export class MailboxObject extends DurableObject<Env> {
   }
 
   private get box(): Mailbox {
-    return (this.loadedBox ??= new Mailbox(fromHex(this.name), {
-      store: mailboxStore(this.ctx.storage.kv, (conn) => this.socket(conn) !== null),
+    if (this.loadedBox) return this.loadedBox;
+    const box = this.loadedBox = new Mailbox(fromHex(this.name), {
+      store: mailboxStore(this.ctx.storage.kv),
       limits: this.limits,
       now: Date.now,
       post: (member, frames) => {
@@ -259,15 +295,39 @@ export class MailboxObject extends DurableObject<Env> {
         if (home === null) {
           const ws = this.socket(conn);
           if (ws) this.put(ws, frames);
-        } else this.call(conn, async () => {
-          if (!(await this.env.MAILBOX.getByName(home).deliver(conn, frames))) await this.forget(member);
-        });
+        } else this.call(conn, () => this.deliverTo(member, home, frames));
       },
       replace: ({ home, conn }) => {
-        if (home !== null) this.call(conn, () => this.env.MAILBOX.getByName(home).evict(conn, this.name));
+        if (home !== null) this.call(conn, () => retrying(() => this.env.MAILBOX.getByName(home).evict(conn, this.name)));
         else this.ctx.waitUntil(this.evict(conn, this.name));
       },
-    }));
+    });
+    // A connection of this object that ended while the mailbox was not in memory is still written down as there: tell the other side.
+    for (const role of ROLES) {
+      const member = box.member(role);
+      if (member?.home === null && !this.socket(member.conn)) box.leave(role, member);
+    }
+    return box;
+  }
+
+  /** A frame that can't be delivered must not be skipped: the acknowledgement of the next one would count for it too. */
+  private async deliverTo(member: Member, home: string, frames: RelayFrame[]): Promise<void> {
+    if (!this.box.has(member)) return; // taken out, or replaced: what waits comes with the next `welcome`
+    const { conn } = member;
+    let reached = false;
+    let there = false;
+    try {
+      // Tried again, a frame may arrive twice, with the same number.
+      there = await retrying(() => this.env.MAILBOX.getByName(home).deliver(conn, frames));
+      reached = true;
+    } catch {
+      /* below */
+    }
+    // Replaced while it was tried: closing it here, without `replaced`, would make it connect again and push the newer one out.
+    if (there || !this.box.has(member)) return;
+    for (const role of ROLES) this.box.leave(role, member);
+    await this.arm();
+    if (!reached) await retrying(() => this.env.MAILBOX.getByName(home).drop(conn));
   }
 
   /** Calls to one connection's home go out one after another, and nobody waits for them. */
@@ -278,18 +338,13 @@ export class MailboxObject extends DurableObject<Env> {
       try {
         await task();
       } catch {
-        /* its home is restarting: the connection is gone, and `has` or the next frame shows it */
+        /* its home can't be reached; if the connection is still open, the next `send` on it is refused and closes it */
       }
     })();
     this.outbox.set(conn, run);
     this.ctx.waitUntil(run.then(() => {
       if (this.outbox.get(conn) === run) this.outbox.delete(conn);
     }));
-  }
-
-  private async forget(member: Member): Promise<void> {
-    for (const role of ["core", "device"] as const) this.box.leave(role, member);
-    await this.arm();
   }
 
   /** Store what is not acknowledged in time. The timer also keeps the object in memory until every frame is stored or acknowledged. */
@@ -314,9 +369,13 @@ export class MailboxObject extends DurableObject<Env> {
     }
     if (this.isMailbox) {
       this.box.expire();
-      for (const role of ["core", "device"] as const) {
+      for (const role of ROLES) {
         const member = this.box.member(role);
-        if (member?.home && !(await this.env.MAILBOX.getByName(member.home).has(member.conn))) this.box.leave(role, member);
+        if (!member?.home) continue;
+        const { home, conn } = member;
+        // Not knowing is not gone: it is asked again in an hour.
+        const there = await retrying(async () => await this.env.MAILBOX.getByName(home).has(conn)).catch(() => true);
+        if (!there) this.box.leave(role, member);
       }
     }
     await this.arm();
