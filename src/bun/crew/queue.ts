@@ -36,7 +36,7 @@ let stopEvents: (() => void) | null = null;
 
 /** One look or start at a time for each crew, so two of them can't both take
  *  the last place. */
-const withCrewLock = keyedLock();
+export const withCrewLock = keyedLock();
 
 /** Start a task that has a place. `startTask` claims the task before its first
  *  await, so the place is taken when this returns. */
@@ -103,7 +103,9 @@ export async function startOrQueue(taskId: string): Promise<StartResult | Queued
   const task = await tasks.get(taskId);
   const crewId = task?.pipelineParentId ? null : task?.crewId;
   if (!crewId || (await isTaskRunLive(taskId))) return startTask(taskId);
-  const answer = await withCrewLock(crewId, async (): Promise<{ start: Promise<StartResult> } | QueuedStart> => {
+  const answer = await withCrewLock(crewId, async (): Promise<{ start: Promise<StartResult> } | QueuedStart | null> => {
+    // It was moved to another project while this waited: that one's line counts.
+    if ((await tasks.get(taskId))?.crewId !== crewId) return null;
     const state = await op("crew.queueState", [crewId, [...new Set([...startingTasks(), ...launching])]]);
     const free = state.maxParallel === null || state.busy.length < state.maxParallel;
     // With a free place and nobody in line there is no reason to get in it.
@@ -116,6 +118,7 @@ export async function startOrQueue(taskId: string): Promise<StartResult | Queued
     if (start) return { start };
     return { queued: true, position: waiting.indexOf(taskId) + 1 };
   });
+  if (!answer) return startOrQueue(taskId);
   return "start" in answer ? answer.start : answer;
 }
 

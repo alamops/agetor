@@ -12,8 +12,9 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `src/bun/db-core/ops/crew-ops.ts` | `crew.create`, `crew.update`, `crew.delete`, and the line: `crew.enqueue`, `crew.dequeue`, `crew.queueState` |
 | `src/bun/crew/task-folders.ts` | `resolveCrewFolders`: what a new task works on |
 | `src/bun/crew/queue.ts` | the queue: `startOrQueue`, `leaveQueue`, `lookAtQueueSoon`, `initCrewQueue` |
+| `src/bun/crew/move.ts` | `moveTaskToCrew`: a task goes to another project |
 | `src/bun/migrations/` | `108_crews.sql` (the project and its lists), `110_crew_tasks.sql` (the task columns and the limit), `115_crew_lead_off.sql` (the orchestrator's switch), `116_crew_run.sql` (its limits) |
-| `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue` |
+| `src/bun/server.ts` | `/crews`, `/crews/:id`, `/tasks/:id/unqueue`, `/tasks/:id/project` |
 | `src/cli/commands/projects.ts`, `folders.ts`, `src/cli/crew-placement.ts` | the command line |
 | `src/cli/tui/useCrews.ts`, `Dashboard.tsx` | [the terminal app](#the-terminal-app) |
 | `src/mainview/lib/crews.ts`, `src/mainview/components/projects/` | the screen |
@@ -56,7 +57,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 
 ## Tasks
 
-`POST /tasks` takes a `crewId`, and only then: it is not in `ALLOWED_PATCH_FIELDS`. An unknown or archived project is refused. Without one the task goes to [Earlier tasks](#earlier-tasks). So every task is in a project, except for orchestrators and the hidden steps and helpers of a pipeline, which have none of their own.
+`POST /tasks` takes a `crewId`. It is not in `ALLOWED_PATCH_FIELDS`: a task that exists gets another project only by [moving it](#moving-a-task). An unknown or archived project is refused. Without one the task goes to [Earlier tasks](#earlier-tasks). So every task is in a project, except for orchestrators and the hidden steps and helpers of a pipeline, which have none of their own.
 
 A task works on folders of its project. It names them as any task does (`repositories`, or `workdir`), and each one must be in the project as it is written there. Naming none, or another one, is refused, and the answer lists the project's folders.
 
@@ -64,6 +65,19 @@ A task works on folders of its project. It names them as any task does (`reposit
 - **A folder without Git is a reference** beside the repositories. When none of the named folders is a repository, the first is the working directory.
 
 Three task columns are server-managed, and no write to them goes through the generic update: `crew_id`, `crew_queued_at` (when it got in line) and `crew_start_error` (why its queued start failed).
+
+## Moving a task
+
+**Move to project**, in the menu of a task's card ([task-context-menu.md](task-context-menu.md)), lists the other projects that are not archived. `PUT /tasks/:id/project` takes `{crewId}` and answers `{task, addedFolders}`. It is one op (`crew.moveTask`), under the lock of the line the task may stand in.
+
+- **Any task can move**, also one at work, one that waits and one in the archive. A pipeline's task takes its steps along. A step alone, and an orchestrator, can't.
+- **All that is the task's own stays**: status, runs, session, branch, worktree, and `updated_at` too. An agent at work goes on, and its [project tools](crew-lead.md#acting-in-git) follow the settings of the new project from the next call.
+- **Its folders come along.** Those the new project doesn't have are selected in it, as for an imported session, and the toast names them. A project without room for them (`CREW_LIMITS.folders`) refuses the task. The old project keeps its folders.
+- **A task that waits goes on waiting** in the new project's line, at the place its `crew_queued_at` gives it. Where there is no limit it starts at once. One at work takes its place along, over the limit if need be.
+- **What only the old project knew it by goes**, as when that is deleted: the key of its start, what held it back, the count of its retries, and what the orchestrator there wanted to do with it. What the task itself wants to do in Git, and comments by strangers that wait for the user, go to the new project's cards.
+- **A mark for text from outside stays** (`crew_outside`). It no longer depends on what the old orchestrator read, so the user is asked about this task by itself.
+- **The new orchestrator** isn't told what happened to the task before (`taskCame` in `news.ts`), except of a review it has to decide now. It finds the task with its tools.
+- **Only the app moves a task.** An agent can run `agetor`, and would pick the project that allows it more.
 
 ## Earlier tasks
 
@@ -159,7 +173,7 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId` and `PUT /tasks/:id/follow` never for the command line.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId`, `PUT /tasks/:id/follow` and `PUT /tasks/:id/project` never for the command line.
 
 A paired phone may call four: `GET /crews`, which gives it a shorter row (`phoneProject`), `POST /crews/:id/messages`, `POST /crews/:id/stop`, and `POST /crews/:id/actions/:actionId` with a signed yes ([remote-gateway.md](remote-gateway.md#projects)).
 
@@ -167,9 +181,10 @@ A paired phone may call four: `GET /crews`, which gives it a shorter row (`phone
 |---|---|
 | 400 | A body of the wrong shape, or `unknown-item`: a folder that isn't saved, a pipeline or an Agent that doesn't exist |
 | 403 `desktop-only` | The command line sent a limit, changed `propose` to `run`, or started a [held task](crew-lead.md#what-holds-a-task) |
-| 404 `not-found` | No such project |
+| 404 `not-found` | No such project, or no such task to move |
 | 409 `name-taken` | Another project has the name, or it is Earlier tasks, which keeps its own |
 | 409 `busy` | Archiving a project with a running, starting or waiting task, or deleting Earlier tasks |
+| 409 `archived`, `full`, `not-movable` | [Moving a task](#moving-a-task) to an archived project or one without room for its folders, or moving a step |
 | 409 `lead-off` | A message to an orchestrator that is off |
 
 ## Tests
@@ -178,14 +193,14 @@ A paired phone may call four: `GET /crews`, which gives it a shorter row (`phone
 |---|---|
 | `src/shared/crew.test.ts` | the shape of a body |
 | `src/bun/crews-endpoint.test.ts` | the routes |
-| `src/bun/crew-tasks.test.ts` | a task's folders, Earlier tasks, and the queue |
+| `src/bun/crew-tasks.test.ts` | a task's folders, Earlier tasks, the queue, and moving a task |
 | `src/bun/upgrade-from-1x.test.ts` | the upgrade: the copy of the 1.x database, and its tasks in Earlier tasks |
 | `src/bun/host/kill-crew-queue.it.test.ts` | the core is killed with one task running and two waiting, and the order holds |
 | `src/cli/crew-placement.test.ts`, `src/cli/crew-daemon.test.ts` | the command line |
 | `src/cli/tui/Dashboard.projects.test.tsx` | the terminal app |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/upgrade.spec.ts` | the first start of 2.0 on the data of a 1.x |
-| `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, Earlier tasks and the way back |
+| `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, moving a task, Earlier tasks and the way back |
 | `e2e/project-chat.spec.ts`, `e2e/project-run.spec.ts` | the chat with the orchestrator, and what it does by itself |
 | `e2e/board-keyboard.spec.ts`, `e2e/board-scroll-position.spec.ts` | the board: moving a card with the keyboard, and its scroll position |
 | `e2e/tasks-scroll-position.spec.ts`, `e2e/task-search-shortcut.spec.ts` | the Tasks panel's scroll position and its search |

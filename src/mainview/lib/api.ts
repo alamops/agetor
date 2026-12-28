@@ -2242,6 +2242,9 @@ export const api = {
   /** The pull requests and issue a task of a project follows. */
   getTaskFollow: (id: string) => j<TaskFollow>(`/tasks/${encodeURIComponent(id)}/follow`),
   setTaskFollow: (id: string, on: boolean) => j<TaskFollow>(`/tasks/${encodeURIComponent(id)}/follow`, { method: "PUT", body: JSON.stringify({ on }) }),
+  /** Moves a task to another project. `addedFolders`: what that project got with it. */
+  moveTaskToProject: (id: string, crewId: string) =>
+    j<{ task: Task; addedFolders: string[] }>(`/tasks/${encodeURIComponent(id)}/project`, { method: "PUT", body: JSON.stringify({ crewId }) }),
   /** Takes a waiting task out of its project's line. */
   unqueueTask: (id: string) => j<{ removed: boolean }>(`/tasks/${encodeURIComponent(id)}/unqueue`, { method: "POST" }),
   /** `force: true` bypasses the done-column gate (still rejects an active

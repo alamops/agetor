@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildTaskContextMenu, type TaskMenuAction, type TaskMenuGroup } from "./task-context-menu.ts";
+import type { Crew } from "../../shared/crew.ts";
 import type { PipelineRunState, Task, TaskFxRecovery } from "../../shared/types.ts";
 
 /** Minimal hand-built Task fixture, mirroring `task-unread.test.ts`'s
@@ -56,6 +57,7 @@ const ACTION_GROUP: Record<TaskMenuAction, TaskMenuGroup> = {
   "mark-done": "primary",
   archive: "primary",
   unarchive: "primary",
+  "move-to-project": "primary",
   diff: "inspect",
   "open-in-finder": "inspect",
   "view-pr": "inspect",
@@ -795,5 +797,21 @@ describe("per-PR entries", () => {
     expect(group).toHaveLength(1);
     expect(group[0]!.children).toHaveLength(4);
     expect(group[0]!.children?.map((c) => c.repoName)).toEqual(["frontend", "frontend", "backend", "backend"]);
+  });
+
+  test("Move to project offers the other projects that are not archived, and not for a step", () => {
+    const crew = (id: string, archivedAt: number | null = null) => ({ id, name: id.toUpperCase(), archivedAt }) as Crew;
+    const crews = [crew("shop"), crew("api"), crew("old", 1), crew("earlier-tasks")];
+    const move = (task: Partial<Task>, all = crews) =>
+      buildTaskContextMenu(makeTask({ crewId: "shop", ...task }), { isOpen: false, crews: all }).find((e) => e.action === "move-to-project");
+    expect(move({})?.children?.map((c) => [c.id, c.label, c.crewId])).toEqual([
+      ["move-to-project-api", "API", "api"],
+      ["move-to-project-earlier-tasks", "EARLIER-TASKS", "earlier-tasks"],
+    ]);
+    // At work, or in the archive, it can move all the same.
+    expect(move({ column: "running", runId: "r1" })).toBeDefined();
+    expect(move({ archivedAt: 1 })).toBeDefined();
+    expect(move({ pipelineParentId: "p1" })).toBeUndefined();
+    expect(move({}, [crew("shop"), crew("old", 1)])).toBeUndefined();
   });
 });

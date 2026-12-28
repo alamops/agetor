@@ -1421,3 +1421,60 @@ test("a harness that never connected to its tools is told so once in a session",
   await until("it is told", () => told(other).length === 1);
   expect(told(other)[0]).toContain("The tools did not load.");
 });
+
+const moveTo = (id: string, to: Crew) => ok(call("PUT", `/tasks/${id}/project`, { crewId: to.id }));
+
+test("a task that moves to another project leaves behind what its orchestrator there knew it by", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const to = await makeCrew({ name: "Backend", autonomy: "run" });
+  // Held, because the orchestrator had read something: it was the user who moved it, and they start it.
+  await reads(crew);
+  await use(crew, "start_task", START);
+  const held = prepared("k1")!;
+  expect(mod.tasks.get(held)?.crewHeld).toBe("outside");
+  await moveTo(held, to);
+  expect(mod.tasks.get(held)).toMatchObject({ crewId: to.id, crewHeld: null, crewReason: START.reason, crewOutside: true });
+  expect(await use(crew, "read_task", { taskId: held })).toContain("no task with that id");
+  // The key is free again.
+  await use(crew, "start_task", START);
+  expect(prepared("k1")).not.toBe(held);
+  // What the old one trusts now says nothing about the task that left, and neither does the new one's trust.
+  await trust(crew);
+  expect(mod.tasks.get(held)).toMatchObject({ column: "backlog", crewOutside: true });
+  await reads(to);
+  await trust(to);
+  expect(mod.tasks.get(held)).toMatchObject({ column: "backlog", crewOutside: true });
+});
+
+test("what the orchestrator wanted to do with a task ends when it moves, and what happened before is no news to the next one", async () => {
+  const crew = await makeCrew();
+  const to = await makeCrew({ name: "Backend" });
+  await answer(await say(to, "hello"));
+  const own = await ownTask(crew, "Mine");
+  await run(own);
+  await use(crew, "message_task", { taskId: own.id, message: "Go on" });
+  expect(actions(crew)).toMatchObject([{ kind: "message" }]);
+  await moveTo(own.id, to);
+  expect([...actions(crew), ...actions(to)]).toEqual([]);
+  await quiet();
+  expect(told(to)).toEqual([]);
+  // What happens from now on is.
+  await run(own);
+  await until("it is told", () => told(to).length === 1);
+  expect(told(to)[0]).toContain('Task "Mine" has finished.');
+});
+
+test("a review that waits is told to the orchestrator that decides it now", async () => {
+  const pipelineId = reviewed(profile());
+  const body = { autonomy: "run", pipelines: [{ pipelineId, leadReviews: true }] };
+  const crew = await makeCrew(body);
+  const to = await makeCrew({ ...body, name: "Backend" });
+  await answer(await say(crew, "hello"));
+  await answer(await say(to, "hello"));
+  await use(crew, "start_task", { ...START, brief: HANDOFF, pipelineId });
+  const { id } = taskOf("k1");
+  await until("the first one is told", () => told(crew).some((t) => t.includes("waits for a review by the orchestrator")));
+  await moveTo(id, to);
+  await until("the other one is told", () => told(to).some((t) => t.includes("waits for a review by the orchestrator")));
+  expect(await use(to, "decide_review", { taskId: id, decision: "accept" })).toContain("The review is accepted");
+});

@@ -7,8 +7,11 @@ import { randomUUID } from "node:crypto";
 import { CREW_LIMITS, crewNameKey, EARLIER_TASKS_ID, EARLIER_TASKS_NAME, type Crew, type CrewLeadPick, type CrewNote, type ParsedCrewPatch } from "../../../shared/crew.ts";
 import type { DefaultDevices, DefaultDevicesPatch } from "../../../shared/device.ts";
 import { BOT_ROUNDS } from "../../../shared/crew-follow.ts";
+import { worksOnOutside } from "../../../shared/crew-lead.ts";
 import type { ColumnId } from "../../../shared/types.ts";
-import { moveToEarlierTasks, openEarlierTasks, selectFolders } from "../earlier-tasks.ts";
+import { foldersOf, moveToEarlierTasks, openEarlierTasks, selectFolders } from "../earlier-tasks.ts";
+import { folderHolds } from "../folder-holds.ts";
+import { OUTSIDE } from "../task-parsers.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 type CrewRefusal = "name-taken" | "busy" | "not-found" | "unknown-item";
@@ -87,6 +90,11 @@ export function insertCrew(ctx: OpCtx, input: ParsedCrewPatch & { name: string }
 }
 
 export type CrewNoteResult = { ok: true; note: CrewNote } | { ok: false; code: "not-found" | "full"; error: string };
+
+/** `from` is the project it was in, and `addedFolders` what its new one did not have. */
+export type CrewMoveResult =
+  | { ok: true; from: string | null; addedFolders: string[] }
+  | { ok: false; code: "not-found" | "not-movable" | "archived" | "full"; error: string };
 
 /** What a crew's queue looks like at one moment. */
 export interface CrewQueueState {
@@ -192,6 +200,48 @@ export const crewOps = {
       if (crew.folders.some((f) => f.path === folder)) return { changed: false };
       if (selectFolders(conn, crewId, [folder]) === 0) return { error: `project "${crew.name}" has ${CREW_LIMITS.folders} folders already` };
       return { changed: true };
+    },
+  }),
+
+  /**
+   * Move a task to another project, with everything that is its own: its runs, its worktree, its place among those who
+   * wait (by when it got in line). The project gets the folders it works on, as with an imported session.
+   *
+   * What only the old project knew it by stays behind, as in `moveToEarlierTasks`: the key of its start, what held it
+   * back, and what the orchestrator there wanted to do with it. What the task itself wants to do in Git, and what was
+   * written to it, still waits for the user, in the new one.
+   */
+  "crew.moveTask": defineOp({
+    tx: true,
+    run: ({ conn, modules }, taskId: string, to: string): CrewMoveResult => {
+      const task = modules.tasks.get(taskId);
+      const crew = modules.crews.get(to);
+      if (!task) return { ok: false, code: "not-found", error: "not found" };
+      if (task.crewLeadOf || task.pipelineParentId) return { ok: false, code: "not-movable", error: "only a task of a project can be moved" };
+      if (!crew) return { ok: false, code: "not-found", error: "unknown project" };
+      const from = task.crewId ?? null;
+      if (from === to) return { ok: true, from, addedFolders: [] };
+      if (crew.archivedAt !== null) return { ok: false, code: "archived", error: `project "${crew.name}" is archived` };
+      const missing = [...new Set(foldersOf(conn, `id = ?`, [taskId]))].filter((dir) => !crew.folders.some((f) => folderHolds(f.path, dir)));
+      // Earlier tasks takes every task, and as many folders as it has room for.
+      if (to !== EARLIER_TASKS_ID && crew.folders.length + missing.length > CREW_LIMITS.folders) {
+        return { ok: false, code: "full", error: `project "${crew.name}" has no room for the folders of this task: it can have ${CREW_LIMITS.folders}` };
+      }
+      const added = selectFolders(conn, to, missing);
+      // What the task writes counted as text from outside until the user trusts what the orchestrator there had read.
+      // Trusting something here says nothing about that, so from now on it is asked about by itself.
+      conn.run(
+        `UPDATE tasks SET crew_id = ?, crew_start_key = NULL, crew_held = NULL, crew_retries = 0,
+                crew_outside = CASE WHEN crew_outside = ? THEN ? ELSE crew_outside END WHERE id = ?`,
+        [to, OUTSIDE.lead, OUTSIDE.itself, taskId],
+      );
+      // It may have been here before, and read more since the user trusted it then.
+      if (worksOnOutside(task)) conn.run(`DELETE FROM crew_outside WHERE crew_id = ? AND task_id = ? AND trusted_at IS NOT NULL`, [to, taskId]);
+      conn.run(`UPDATE crew_actions SET crew_id = ? WHERE task_id = ? AND closed_at IS NULL AND kind IN ('git', 'comment')`, [to, taskId]);
+      conn.run(`UPDATE crew_actions SET closed_at = ? WHERE task_id = ? AND closed_at IS NULL AND kind NOT IN ('git', 'comment')`, [Date.now(), taskId]);
+      // A review that waits is told once. The orchestrator here may have to decide it, so it has to hear of it too.
+      conn.run(`DELETE FROM crew_events WHERE task_id = ? AND kind = 'review'`, [taskId]);
+      return { ok: true, from, addedFolders: missing.slice(0, added) };
     },
   }),
 

@@ -6,7 +6,7 @@ import { gotoApp, putPreference } from "./helpers";
 import { fillNewTask, newTaskPanel, runTaskButton } from "./launch-helpers";
 import type { Crew } from "../src/shared/crew.ts";
 import { newStep } from "../src/shared/pipeline.ts";
-import type { PipelineStep } from "../src/shared/types.ts";
+import type { PipelineStep, Task } from "../src/shared/types.ts";
 
 /**
  * The project screen (docs/architecture/crews.md#the-screen): a project is
@@ -249,6 +249,34 @@ test.describe("The project screen", () => {
     await expect(projectRow(page, "Storefront")).toHaveAttribute("aria-current", "page");
     await call(freshBackend, "PATCH", `/crews/${crew.id}`, { archived: true });
     await expect(page.getByRole("heading", { name: "Storefront" })).toContainText("Archived");
+  });
+
+  test("a task moves to another project from its menu, with its folder, and Open project shows it there", async ({ page, freshBackend }) => {
+    const shop = await folder(freshBackend, "storefront");
+    const api = await folder(freshBackend, "backend");
+    const from = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [{ path: shop }] });
+    const to = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Backend", folders: [{ path: api }] });
+    for (const name of ["Mobile app", "Design system"]) await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name, folders: [{ path: api }] });
+    const old = await call<Crew>(freshBackend, "POST", "/crews", { name: "Old shop", folders: [{ path: shop }] });
+    await call(freshBackend, "PATCH", `/crews/${old.id}`, { archived: true });
+    const task = await call<Task>(freshBackend, "POST", "/tasks", { title: "Fix guest checkout", prompt: "x", workdir: shop, crewId: from.id });
+    await gotoApp(page, freshBackend.bootBase);
+    await projectRow(page, "Storefront").click();
+
+    await card(page, "Fix guest checkout").getByTestId("task-card-more").click();
+    await page.getByTestId("task-context-menu-move-to-project").click();
+    const targets = page.getByTestId("task-context-menu-move-to-project-submenu");
+    await expect(targets.getByRole("menuitem")).toHaveText(["Backend", "Design system", "Mobile app"]);
+    await targets.getByRole("menuitem", { name: "Backend" }).click();
+
+    await expect(card(page, "Fix guest checkout")).toHaveCount(0);
+    const toast = page.locator("[data-sonner-toast]").filter({ hasText: "Moved to “Backend”" });
+    await expect(toast).toContainText("Its folders now include storefront.");
+    await toast.getByRole("button", { name: "Open project" }).click();
+    await expect(projectRow(page, "Backend")).toHaveAttribute("aria-current", "page");
+    await expect(card(page, "Fix guest checkout")).toBeVisible();
+    expect((await call<Task>(freshBackend, "GET", `/tasks/${task.id}`)).crewId).toBe(to.id);
+    expect((await call<Crew>(freshBackend, "GET", `/crews/${to.id}`)).folders.map((f) => f.path)).toEqual([api, shop]);
   });
 
   test("Duplicate opens the New project dialog filled in, and makes a project with the same settings", async ({ page, freshBackend }) => {

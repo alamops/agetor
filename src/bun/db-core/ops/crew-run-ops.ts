@@ -57,7 +57,8 @@ export const crewRunOps = {
     run: (ctx, crewId: string, taskId: string, { quotaLow, agents, own }: { quotaLow: boolean; agents: number; own: boolean }): StartVerdict => {
       const { conn, modules } = ctx;
       const crew = modules.crews.get(crewId);
-      if (!crew || crew.pausedAt !== null || leadRests(crew)) return "paused";
+      // One the user moved to another project meanwhile is not this orchestrator's to start.
+      if (!crew || crew.pausedAt !== null || leadRests(crew) || modules.tasks.get(taskId)?.crewId !== crewId) return "paused";
       const held: CrewHold | null =
         crew.outside.length > 0 ? "outside"
         : crew.autonomy === "propose" ? null

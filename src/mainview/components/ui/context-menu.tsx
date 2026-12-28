@@ -518,7 +518,7 @@ export function ContextMenu({ open, x, y, items, onClose, label = "Context menu"
         onClick={(e) => e.stopPropagation()}
         onContextMenu={(e) => e.preventDefault()}
         style={subPos ? { top: subPos.top, left: subPos.left } : { top: 0, left: 0, visibility: "hidden" }}
-        className="fixed z-50 max-h-[calc(100vh-16px)] min-w-44 overflow-y-auto rounded-md border border-border bg-card p-1 text-sm text-card-foreground shadow-xl"
+        className="fixed z-50 max-h-[calc(100vh-16px)] min-w-44 max-w-96 overflow-y-auto rounded-md border border-border bg-card p-1 text-sm text-card-foreground shadow-xl"
       >
         {openSub.items.map((child, index) => {
           const ChildIcon = child.icon;

@@ -127,6 +127,17 @@ export async function forgetTheOld(crewId: string): Promise<void> {
   if (news.length > 0) await op("crew.saveNews", [news, true]);
 }
 
+/** A task came from another project. What happened to it there is no news to the orchestrator here, but a review that this
+ *  one decides is: nobody else is asked about it. */
+export async function taskCame(taskId: string): Promise<void> {
+  const task = await tasks.get(taskId);
+  const crew = task?.crewId ? await crews.get(task.crewId) : null;
+  if (!task || !crew) return;
+  const known = (await newsOf(task)).filter((n) => n.kind !== "review" || !decidesReviews(crew, task));
+  if (known.length > 0) await op("crew.saveNews", [known, true]);
+  await look(taskId);
+}
+
 const runEnded = (task: Task, runId: string): CrewNewsInput => ({ crewId: task.crewId!, taskId: task.id, key: `run:${runId}`, kind: "run-ended", payload: { runId } });
 
 /** What there is to tell about a task was just said in the answer of a tool. `stopped`: a run it ended, which may take a

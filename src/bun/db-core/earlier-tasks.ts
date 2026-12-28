@@ -35,7 +35,7 @@ export function selectFolders(conn: Database, crewId: string, folders: readonly 
 }
 
 /** The folders these tasks work on, the newest task first. */
-function foldersOf(conn: Database, where: string, args: string[]): string[] {
+export function foldersOf(conn: Database, where: string, args: string[]): string[] {
   return conn
     .query<{ workdir: string; repositories: string }, string[]>(`SELECT workdir, repositories FROM tasks WHERE ${where} ORDER BY created_at DESC`)
     .all(...args)
