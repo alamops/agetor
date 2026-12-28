@@ -1,0 +1,17 @@
+{
+  "name": "@agetor/relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "The Agetor Companion relay: passes sealed frames between a Mac and its phones, on Cloudflare Workers.",
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "lint:async": "node ../../node_modules/eslint/bin/eslint.js -c eslint.config.js src test scripts",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261217.1",
+    "miniflare": "5.20261217.1"
+  }
+}
