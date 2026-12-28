@@ -15,6 +15,7 @@
 import { MAILBOX_ID_BYTES, RELAY_PING_MS } from "@agetor/remote-protocol/constants";
 import { mailboxId } from "@agetor/remote-protocol/derive";
 import { FrameError, decodeFrame, encodeFrame, type RelayFrame } from "@agetor/remote-protocol/relay-frames";
+import { relaySocketUrl } from "@agetor/remote-protocol/relay-url";
 import { RelayPacer, type PacerDeps } from "./relay-pacer.ts";
 
 export type LinkState = "connecting" | "up" | "down";
@@ -191,7 +192,7 @@ export class RelayLink {
     this.setState(g, "connecting");
     let ws: WebSocket;
     try {
-      ws = new this.WS(this.opts.url);
+      ws = new this.WS(relaySocketUrl(this.opts.url, g.ids[0]!));
     } catch {
       this.scheduleReconnect(g);
       return;

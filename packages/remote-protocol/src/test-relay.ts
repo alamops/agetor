@@ -19,6 +19,7 @@ import {
   RELAY_RETENTION_MS,
 } from "./constants.ts";
 import { mailboxId } from "./derive.ts";
+import { RelayRate } from "./relay-rate.ts";
 import { FrameError, decodeFrame, encodeFrame, type RelayRole } from "./relay-frames.ts";
 
 export interface RelayLimits {
@@ -95,6 +96,8 @@ interface ConnData {
   hello: boolean;
   joined: Map<string, RelayRole>;
   lastFrameAt: number;
+  rate: RelayRate;
+  /** For the stats only. */
   recent: Array<{ t: number; bytes: number }>;
 }
 
@@ -164,7 +167,7 @@ export function startTestRelay(
     const inTen = r.reduce((n, x) => n + x.bytes, 0);
     stats.maxFramesInOneSecond = Math.max(stats.maxFramesInOneSecond, inSecond);
     stats.maxBytesInTenSeconds = Math.max(stats.maxBytesInTenSeconds, inTen);
-    return inSecond <= limits.framesPerSecond && inTen <= limits.bytesPer10s;
+    return ws.data.rate.allow(bytes, t);
   };
 
   const handle = (ws: ServerWebSocket<ConnData>, raw: Uint8Array): void => {
@@ -277,7 +280,7 @@ export function startTestRelay(
     port: opts.port ?? 0,
     hostname: "127.0.0.1",
     fetch(req, srv) {
-      if (srv.upgrade(req, { data: { hello: false, joined: new Map(), lastFrameAt: now(), recent: [] } })) return undefined;
+      if (srv.upgrade(req, { data: { hello: false, joined: new Map(), lastFrameAt: now(), rate: new RelayRate(limits), recent: [] } })) return undefined;
       return new Response("agetor test relay", { status: 426 });
     },
     websocket: {

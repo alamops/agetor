@@ -1,0 +1,10 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ESNext"],
+    "types": ["@cloudflare/workers-types"],
+    "paths": {}
+  },
+  "include": ["src", "test/failing-relay.ts"],
+  "exclude": ["src/**/*.test.ts"]
+}

@@ -32,7 +32,7 @@ key helper (Swift app) ── core key + Secure Enclave registry key + the nativ
 | `subscriptions.ts`, `projection.ts` | task and board streams to a phone, projected forms, 4 MB backpressure | |
 | `push.ts` | sealed pushes through the notification policy | |
 | `pairing.ts` | the pairing window's core half | 2 |
-| `relay-link.ts`, `relay-pacer.ts`, `relay-config.ts` | one WebSocket per mailbox group, pacing, the (null) addresses | |
+| `relay-link.ts`, `relay-pacer.ts`, `relay-config.ts` | one WebSocket per mailbox group, opened at `<relay>/v1/<mailbox id>` (`relaySocketUrl`; the relay itself is [relay.md](relay.md)), pacing, the (null) addresses | |
 | `key-helper-api.ts`, `key-helper.ts`, `key-helper-fake.ts` | the helper client, the fake under a seam | 10 |
 | `remote-status.ts` | what the HTTP control routes answer | |
 
@@ -141,6 +141,7 @@ The key helper (`native/keyhelper/`, built by `scripts/build-keyhelper.ts`) need
 - Protocol package: `cd packages/remote-protocol && bun test` (vectors, schemas, the self-test of the headless phone against a minimal responder). Regenerate vectors with `UPDATE_VECTORS=1 bun test` and the JSON schemas with `bun scripts/gen-schemas.ts`.
 - The gateway's modules: `bun test src/bun/remote` (a unit test per module, the router's precedence proof, the session manager over the real relay link).
 - Integration against a REAL headless core as a child process: `bun test src/bun/remote/it` (the harness is `it/harness.ts`; in-process suites share `it/inproc.ts`). They cover the invariants by name: `inv1` … `inv14`, in `link-gating`, `revoke`, `logs-no-secrets`, `frames`, `router-levels`, `consent`, `audit`, `pairing`, `handoff`, `idempotency`, `previews`, `data`, `push`, `notifications-core` and `ship-dark`. `device-notifications` proves a headless core posts a revoke's notice through the notifier helper under the device's own id.
+- The same core and phone over the relay as it runs on Cloudflare: `services/relay/test/core.test.ts` ([relay.md](relay.md)).
 - The helper's Swift side is checked against the TypeScript vectors by `bun scripts/build-keyhelper.ts --adhoc` then `keyhelper selftest-vectors packages/remote-protocol/vectors` (CI runs it).
 - Pairing with the REAL helper needs a Mac with Touch ID and the signed helper: `bun scripts/qa/companion-pairing.ts` pairs the headless phone through the helper's window, reads the board and revokes it, on a temporary data folder ([remote-readiness-k1.md](../plans/remote-readiness-k1.md)). Its own test (`bun run test:scripts`) uses the fake helper.
 - `bun run check` runs typecheck, `lint:async`, `bun test`, the script tests and the package tests; the owner marks the `check` job required in branch protection.
