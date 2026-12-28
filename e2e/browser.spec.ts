@@ -33,6 +33,8 @@ const PAGES: Record<string, string> = {
     </script>`,
   // It asks by itself, some time after it was opened.
   "/asks": `<title>Asks</title><h1>Asks</h1><script>onmousedown = () => setTimeout(() => { document.title = confirm("Still there?") ? "Yes" : "No" }, 1500)</script>`,
+  // Marked as Cloudflare marks its own.
+  "/check": "<title>Just a moment</title><h1>Verify you are human</h1>",
   "/receipt": "<title>Receipt</title><h1>Receipt</h1>",
   // `?as=` signs in.
   "/account": `<script>
@@ -47,8 +49,9 @@ let server: Server;
 let site: string;
 test.beforeAll(async () => {
   server = createServer((req, res) => {
-    const body = PAGES[(req.url ?? "/").split("?")[0]!];
-    res.writeHead(body ? 200 : 404, { "content-type": "text/html" }).end(body ?? "nothing");
+    const at = (req.url ?? "/").split("?")[0]!;
+    const body = PAGES[at];
+    res.writeHead(body ? 200 : 404, { "content-type": "text/html", ...(at === "/check" ? { "cf-mitigated": "challenge" } : {}) }).end(body ?? "nothing");
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   site = `localhost:${(server.address() as AddressInfo).port}`;
@@ -235,6 +238,29 @@ test.describe("The browser in the app", () => {
     await page.getByRole("button", { name: "Delete profile" }).click();
     await expect(tabs(page)).toHaveText(["Hi Ann", "Hi Ann"]);
     await expect(profile).toHaveAccessibleName("Profile: Main");
+  });
+
+  test("a check that somebody is human can be passed in a Chrome window, except in incognito", async ({ page, freshBackend }) => {
+    await openTask(page, freshBackend);
+    await page.keyboard.type(`${site}/check`);
+    await page.keyboard.press("Enter");
+    const bar = page.getByTestId("browser-check");
+    const button = bar.getByRole("button", { name: "Open in a window" });
+    await expect(button).toBeVisible();
+    const menu = async () => {
+      await page.getByTestId("browser-profile").click();
+      return page.getByTestId("browser-profile-menu");
+    };
+    await expect((await menu()).getByText("Open in a Chrome window")).toBeVisible();
+    await page.getByTestId("browser-profile-menu").getByText("Incognito").click();
+    await expect(bar).toContainText("instead of Incognito");
+    await expect(button).toBeHidden();
+    await expect((await menu()).getByText("Open in a Chrome window")).toBeHidden();
+    await page.getByTestId("browser-profile-menu").getByText("Main").click();
+    await address(page).fill(`${site}/receipt`);
+    await address(page).press("Enter");
+    await expect(tabs(page)).toHaveText(["Receipt"]);
+    await expect(bar).toBeHidden();
   });
 
   test("what is selected is copied, and cut", async ({ page, context, freshBackend }) => {

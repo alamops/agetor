@@ -132,7 +132,7 @@ export function buildKeepAwakeCommand(
 }
 
 /** The in-box Windows PowerShell path (`%SystemRoot%`), independent of PATH. */
-function windowsPowerShellPath(): string {
+export function windowsPowerShellPath(): string {
   const root = process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
   return win32Path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
 }

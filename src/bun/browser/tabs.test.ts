@@ -293,6 +293,74 @@ withChrome("a site whose certificate isn't trusted is one more page to the user,
   }
 }, 60_000);
 
+withChrome("every frame and worker of a page hears the same name for the browser, and none that says it has no window", async () => {
+  const heard = new Map<string, string>();
+  const tell = (who: string) => `fetch("/heard?${who}", { method: "POST", body: JSON.stringify([navigator.userAgent, navigator.userAgentData?.brands ?? null]) });`;
+  const names: ReturnType<typeof Bun.serve> = Bun.serve({
+    port: 0,
+    fetch: async (req) => {
+      const { pathname, search } = new URL(req.url);
+      if (pathname === "/heard") heard.set(search.slice(1), await req.text());
+      else if (pathname !== "/favicon.ico") heard.set(`request for ${pathname}`, req.headers.get("user-agent") ?? "");
+      const js = (code: string) => new Response(code, { headers: { "content-type": "text/javascript" } });
+      if (pathname === "/worker.js") return js(tell("worker"));
+      if (pathname === "/service.js") return js(tell("service"));
+      const html = pathname === "/frame"
+        ? `<script>${tell("frame")} new Worker("/worker.js")</script>`
+        : `<title>Names</title><script>${tell("page")} navigator.serviceWorker.register("/service.js"); if (screen.width < innerWidth || screen.height < innerHeight) document.title = "a screen smaller than the page"</script><iframe src="http://127.0.0.1:${names.port}/frame"></iframe>`;
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+  });
+  try {
+    const s = await Screen.open();
+    await s.visit(`http://localhost:${names.port}/`, "Names");
+    await s.until("all of them", () => ["page", "frame", "worker", "service"].every((who) => heard.has(who)));
+    const [name] = JSON.parse(heard.get("page")!) as [string];
+    expect(name).toContain("Chrome/");
+    for (const [who, said] of heard) {
+      expect(`${who}: ${said}`).not.toContain("Headless");
+      expect(`${who}: ${said}`).toBe(`${who}: ${who.startsWith("request") ? name : heard.get("page")}`);
+    }
+    s.panel.close();
+  } finally {
+    await names.stop(true);
+  }
+}, 40_000);
+
+// Chrome opens no window on a Linux without a screen.
+test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
+  const asked: { name: string; passed: boolean }[] = [];
+  const checked = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      if (new URL(req.url).pathname !== "/") return new Response("nothing", { status: 404 });
+      const passed = /passed=yes/.test(req.headers.get("cookie") ?? "");
+      asked.push({ name: req.headers.get("user-agent") ?? "", passed });
+      const [status, body] = passed ? [200, "<title>Welcome</title><p>Welcome"] : [403, `<title>Check</title><p>Are you human?</p><script>if (!navigator.webdriver) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
+      return new Response(body as string, { status: status as number, headers: { "content-type": "text/html", ...(passed ? {} : { "cf-mitigated": "challenge" }) } });
+    },
+  });
+  const s = await Screen.open();
+  try {
+    await s.visit(`http://localhost:${checked.port}/`, "Check");
+    await s.until("word of the check", () => s.tab?.checksHuman === true);
+    s.say({ t: "window", tab: s.shown!, open: true });
+    await s.until("the window to have the page", () => s.tab?.problem?.kind === "window");
+    // Nothing starts on its folder meanwhile.
+    s.say({ t: "history", tab: s.shown!, to: "reload" });
+    await s.until("the check to be passed there", () => asked.some((a) => a.passed));
+    expect(s.tab?.problem).toEqual({ kind: "window" });
+    s.say({ t: "window", tab: s.shown!, open: false });
+    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman);
+    expect(new Set(asked.map((a) => a.name)).size).toBe(1);
+    expect(s.notices).toEqual([]);
+  } finally {
+    await browsers.closeWindow("main");
+    s.panel.close();
+    await checked.stop(true);
+  }
+}, 60_000);
+
 withChrome("the picture is as sharp and as large as the panel asks", async () => {
   const s = await Screen.open();
   await s.visit(at("/"), "Shop");

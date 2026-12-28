@@ -6,12 +6,24 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 import { INCOGNITO } from "../../shared/browser.ts";
 import { dataDir } from "../db-path.ts";
-import { BrowserStartError, type Chrome, chromeRuns, startChrome } from "./chrome.ts";
+import { BrowserStartError, type Chrome, type ChromeWindow, chromeRuns, openChromeWindow, startBrowsing } from "./chrome.ts";
 import { clearOldDownloads } from "./download.ts";
 
 const running = new Map<string, Promise<Chrome>>();
 /** Folders a Chrome that ends still has, or that are being emptied: nobody starts on them meanwhile. */
 const taken = new Map<string, Promise<void>>();
+
+/** Profiles that are open in a window of their own. It is null until the Chrome before it is gone. */
+const windows = new Map<string, { window: ChromeWindow | null; unwanted: boolean; over: Promise<unknown> }>();
+
+/** Its accounts can't be used here until the user is done in that window. */
+export class ProfileInWindow extends Error {
+  constructor() {
+    super("The user has this profile open in a Chrome window. It can be used here again when they are done there.");
+  }
+}
+
+export const isInWindow = (profile: string): boolean => windows.has(profile);
 
 /** Something else can have the folder: another Agetor, or what is left of a Chrome that crashed. */
 const START_TRIES = 4;
@@ -47,8 +59,9 @@ function end(profile: string): Promise<void> {
   return work;
 }
 
-export interface ChromeHooks extends Omit<Parameters<typeof startChrome>[1], "onPage"> {
-  onPage: (profile: string, ...args: Parameters<Parameters<typeof startChrome>[1]["onPage"]>) => Promise<void>;
+type Hooks = Parameters<typeof startBrowsing>[1];
+export interface ChromeHooks extends Omit<Hooks, "onPage"> {
+  onPage: (profile: string, ...args: Parameters<Hooks["onPage"]>) => Promise<void>;
   onEnd: (profile: string) => void;
 }
 
@@ -59,7 +72,7 @@ async function start(profile: string, hooks: ChromeHooks, self: Promise<Chrome>)
   if (profile === INCOGNITO) await removeFolder(profile);
   for (let n = 1; ; n++) {
     try {
-      const chrome = await startChrome(folderOf(profile), { ...hooks, onPage: (sender, page) => hooks.onPage(profile, sender, page) });
+      const chrome = await startBrowsing(folderOf(profile), { ...hooks, onPage: (sender, page) => hooks.onPage(profile, sender, page) });
       void chrome.gone.then(() => {
         // Not when it was asked to: then somebody else may have the profile by now, or waits for it.
         if (running.get(profile) === self) leave(profile, over(profile, chrome));
@@ -75,6 +88,7 @@ async function start(profile: string, hooks: ChromeHooks, self: Promise<Chrome>)
 
 /** The Chrome of a profile, started now when it doesn't run. */
 export function chromeOf(profile: string, hooks: ChromeHooks): Promise<Chrome> {
+  if (windows.has(profile)) return Promise.reject(new ProfileInWindow());
   let got = running.get(profile);
   if (!got) {
     const made = Promise.withResolvers<Chrome>();
@@ -90,9 +104,38 @@ export function chromeOf(profile: string, hooks: ChromeHooks): Promise<Chrome> {
 
 const runningChrome = (profile: string): Promise<Chrome | null> => running.get(profile)?.catch(() => null) ?? Promise.resolve(null);
 
+/**
+ * Show a page of a profile in an ordinary Chrome window, with the profile's sign-ins. A folder has one Chrome at a time, so its
+ * pages here end first. Resolves when the window is gone: whether it ended in good order. False too when it could not open.
+ */
+export function openWindow(profile: string, url: string): Promise<boolean> {
+  if (profile === INCOGNITO || windows.has(profile)) return Promise.resolve(true);
+  void end(profile).catch(() => {});
+  const free = taken.get(profile);
+  const own = { window: null as ChromeWindow | null, unwanted: false, over: Promise.resolve() as Promise<unknown> };
+  const work = (async () => {
+    await free;
+    if (own.unwanted) return true;
+    own.window = openChromeWindow(folderOf(profile), url);
+    return own.window.ended;
+  })().finally(() => windows.delete(profile));
+  own.over = work.catch(() => {});
+  windows.set(profile, own);
+  return work;
+}
+
+/** The user is done there, or the profile goes. */
+export async function closeWindow(profile: string): Promise<void> {
+  const own = windows.get(profile);
+  if (!own) return;
+  own.unwanted = true;
+  own.window?.close();
+  await own.over;
+}
+
 /** Sign out everywhere: end its Chrome and throw away all it kept. */
 export function emptyProfile(profile: string): Promise<void> {
-  const work = end(profile).then(() => removeFolder(profile));
+  const work = Promise.all([closeWindow(profile), end(profile)]).then(() => removeFolder(profile));
   leave(profile, work);
   return work;
 }
@@ -100,7 +143,7 @@ export function emptyProfile(profile: string): Promise<void> {
 /** They end with this process anyway. Asked first, they also write down what their pages kept. */
 export async function stopBrowser(): Promise<void> {
   for (const profile of running.keys()) void end(profile).catch(() => {});
-  await Promise.race([Promise.all(taken.values()), Bun.sleep(2000)]);
+  await Promise.race([Promise.all([...taken.values(), ...[...windows.keys()].map(closeWindow)]), Bun.sleep(2000)]);
 }
 
 /** Close the ones nobody uses. */

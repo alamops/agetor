@@ -88,6 +88,8 @@ export type BrowserProblem =
   /** The site's certificate isn't trusted. The user can go on. */
   | { kind: "certificate"; code: string }
   | { kind: "crashed" }
+  /** Its profile is open in a Chrome window, where the user goes on until they close it. */
+  | { kind: "window" }
   /** The browser itself did not start. */
   | { kind: "no-browser"; text: string }
   /** The phone or tablet did not start, or ended. */
@@ -112,6 +114,8 @@ export interface BrowserTab {
   canGoBack: boolean;
   canGoForward: boolean;
   problem: BrowserProblem | null;
+  /** The site shows a check that somebody is a person in place of the page. */
+  checksHuman: boolean;
   /** What it has in place of a page. */
   device: DeviceState | null;
 }
@@ -202,6 +206,8 @@ export type BrowserClientMessage =
   | { t: "fit"; tab: string }
   /** Open the page although its certificate isn't trusted. */
   | { t: "trust"; tab: string }
+  /** Go on in a Chrome window with the same accounts, or here again. */
+  | { t: "window"; tab: string; open: boolean }
   | { t: "mouse"; type: "down" | "up" | "move"; x: number; y: number; button: BrowserMouseButton; buttons: number; clicks: number; modifiers: number }
   | { t: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { t: "key"; down: boolean; key: string; code: string; keyCode: number; text: string; modifiers: number; location: number; repeat: boolean }

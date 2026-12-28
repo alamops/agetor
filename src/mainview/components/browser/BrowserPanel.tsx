@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, Smartphone, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -243,6 +243,9 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   /** A test has the page: the user only watches. */
   const tested = tab?.profile === TEST_PROFILE;
   const fit = tab?.size && size ? (device ? fitDevice : fitPage)(tab.size, size) : null;
+  // Incognito keeps nothing that a window could go on with.
+  const canGoToWindow = tab !== null && !device && !tested && tab.url !== "" && tab.profile !== INCOGNITO && tab.problem?.kind !== "window";
+  const toWindow = () => tab && send({ t: "window", tab: tab.id, open: true });
   const uncommentable = tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size && !device ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : device && device.power !== "on" ? "It is still starting" : ask ? "Answer the page first" : null);
   const comments = commenting && uncommentable === null && size !== null;
   const stopCommenting = () => {
@@ -365,6 +368,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
                 named={size !== null && size.width >= NAMED_FROM}
                 onPick={pickProfile}
                 onStandard={crewId === null ? null : (id) => void updateCrew(crewId, { browserProfile: id === MAIN_PROFILE ? null : id }).catch(failed)}
+                onWindow={canGoToWindow ? toWindow : null}
                 onNew={() => setDialog("new")}
                 onManage={() => setDialog("list")}
               />
@@ -384,6 +388,15 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
         <div data-testid="browser-tested" className="flex h-7 shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-2.5 text-2xs text-muted-foreground">
           <FlaskConical className="size-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 truncate">A test runs here{tab.size && `, at ${tab.size.width} × ${tab.size.height}`}. You can watch it.</span>
+        </div>
+      )}
+      {tab?.checksHuman && !problem && (
+        <div data-testid="browser-check" className="flex shrink-0 items-center gap-3 border-b border-border/60 bg-warning/10 px-3 py-1.5 text-xs">
+          <ShieldCheck className="size-3.5 shrink-0 text-warning" aria-hidden />
+          <p className="min-w-0 flex-1">
+            {canGoToWindow ? "This site wants to know that you are human. If it keeps asking here, pass the check in a Chrome window and come back." : "This site wants to know that you are human. If it keeps asking, choose a profile instead of Incognito: its pages can also open in a Chrome window."}
+          </p>
+          {canGoToWindow && <Button size="sm" variant="outline" className="h-6 px-2 text-xs" onClick={toWindow}>Open in a window</Button>}
         </div>
       )}
       {tab?.size && !tested && !device && !problem && (
@@ -448,7 +461,11 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
             <p className="text-sm font-medium">{problem.title}</p>
             <p className="max-w-sm break-words text-xs text-muted-foreground">{problem.text}</p>
             <div className="mt-2 flex gap-2">
-              <Button size="sm" variant="outline" onClick={() => move("reload")}>Try again</Button>
+              {tab.problem?.kind === "window" ? (
+                <Button size="sm" onClick={() => send({ t: "window", tab: tab.id, open: false })}>Continue here</Button>
+              ) : (
+                <Button size="sm" variant="outline" onClick={() => move("reload")}>Try again</Button>
+              )}
               {tab.problem?.kind === "certificate" && <Button size="sm" variant="outline" onClick={() => send({ t: "trust", tab: tab.id })}>Open it anyway</Button>}
             </div>
             {problem.code && <p className="mt-1 font-mono text-3xs text-muted-foreground">{problem.code}</p>}

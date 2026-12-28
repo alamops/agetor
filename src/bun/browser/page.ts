@@ -31,6 +31,8 @@ export interface PageState {
   canGoBack: boolean;
   canGoForward: boolean;
   problem: BrowserProblem | null;
+  /** The site shows a check that somebody is a person in place of the page. */
+  checksHuman: boolean;
 }
 
 /** Something that went wrong while a page was open. */
@@ -81,30 +83,10 @@ const isEmpty = (url: string): boolean => /^about:blank(#|$)/.test(url);
 
 export const START_VIEW: PageView = { width: 1280, height: 800, scale: 1 };
 
-/** Sites turn a browser away that says it runs without a window. This one has a person in front of it. */
-function identity(version: string): Record<string, unknown> {
-  const major = version.split(".")[0] ?? "";
-  const [system, platform] =
-    process.platform === "darwin" ? ["Macintosh; Intel Mac OS X 10_15_7", "macOS"] : process.platform === "win32" ? ["Windows NT 10.0; Win64; x64", "Windows"] : ["X11; Linux x86_64", "Linux"];
-  return {
-    userAgent: `Mozilla/5.0 (${system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`,
-    userAgentMetadata: {
-      brands: [{ brand: "Chromium", version: major }, { brand: "Not_A Brand", version: "24" }],
-      fullVersion: version,
-      platform,
-      platformVersion: "",
-      architecture: process.arch === "arm64" ? "arm" : "x86",
-      model: "",
-      mobile: false,
-    },
-  };
-}
-
 /** Sent all at once, so that it is in place before the page loads anything. */
-export async function setUpPage({ send, version }: Sender, { sessionId }: ChromePage): Promise<void> {
+export async function setUpPage({ send }: Sender, { sessionId }: ChromePage): Promise<void> {
   const ask = (method: string, params?: Record<string, unknown>) => send(method, params, sessionId);
   await Promise.all([
-    ask("Emulation.setUserAgentOverride", identity(version)),
     ask("Emulation.setFocusEmulationEnabled", { enabled: true }),
     ask("Page.enable"),
     ask("Runtime.enable"),
@@ -119,7 +101,8 @@ export async function setUpPage({ send, version }: Sender, { sessionId }: Chrome
 /** One a test works on is only watched: nothing it could notice is set. */
 export const setUpWatched = ({ send }: Sender, { sessionId }: ChromePage): Promise<unknown> => send("Page.enable", {}, sessionId);
 
-const metrics = (v: PageView) => ({ width: v.width, height: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
+/** Its screen is as large as the page: the one of a Chrome without a window is smaller than most pages, and sites measure it. */
+const metrics = (v: PageView) => ({ width: v.width, height: v.height, screenWidth: v.width, screenHeight: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
 const sameView = (a: PageView, b: PageView) => a.width === b.width && a.height === b.height && a.scale === b.scale && a.mobile === b.mobile;
 
 /** The longer side of the picture of a page whose size is a test's. */
@@ -128,7 +111,7 @@ const LONGEST_WATCHED = 1440;
 const WHOLE_HEIGHT = 8000;
 
 export class LivePage {
-  readonly state: PageState = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false, problem: null };
+  readonly state: PageState = { url: "", title: "", loading: false, canGoBack: false, canGoForward: false, problem: null, checksHuman: false };
   ask: BrowserAsk | null = null;
   view = START_VIEW;
   readonly targetId: string;
@@ -139,6 +122,8 @@ export class LivePage {
   readonly #watched: boolean;
   #mainFrame: string | null = null;
   #failed = new Map<string, string>();
+  /** The load Cloudflare answered with a check. */
+  #check: string | null = null;
   /** The panel's size, while it shows this page. */
   #seen: PageView | null = null;
   #filming = false;
@@ -237,6 +222,7 @@ export class LivePage {
         this.#knowsWhy = this.#failed.has(frame.loaderId);
         this.state.problem = this.#failure = lost ? problemOf(this.#failed.get(frame.loaderId) ?? "ERR_FAILED") : null;
         this.#failed.clear();
+        this.state.checksHuman = this.#check === frame.loaderId;
         this.#took(lost ?? fullUrl(frame));
         this.#setAsk(null);
         void this.#history();
@@ -283,7 +269,9 @@ export class LivePage {
         return;
       }
       case "Network.responseReceived": {
-        const { requestId, response } = params as { requestId: string; response: { status: number; url: string } };
+        const { requestId, type, response } = params as { requestId: string; type?: string; response: { status: number; url: string; headers?: Record<string, string> } };
+        // How Cloudflare marks the page that stands for the one asked for. The request of a document has the id of what it loads.
+        if (type === "Document" && Object.entries(response.headers ?? {}).some(([name, value]) => name.toLowerCase() === "cf-mitigated" && value === "challenge")) this.#check = requestId;
         // Browsers ask every site for its icon.
         if (response.status >= 400 && !/\/favicon\.ico$/.test(response.url)) this.#trouble("request", `${this.#requests.get(requestId) ?? "a request"} answered ${response.status}`);
         return;

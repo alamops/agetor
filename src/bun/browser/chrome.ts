@@ -4,8 +4,9 @@
 import { mkdirSync } from "node:fs";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import { coreSpawn } from "../core-spawn.ts";
+import { windowsPowerShellPath } from "../keep-awake.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
-import { findBrowser, keepsDownloadsOut } from "./find.ts";
+import { findBrowser, type FoundBrowser, keepsDownloadsOut } from "./find.ts";
 
 export class BrowserStartError extends Error {
   /** It ended at once, as it does while another one still has its folder. */
@@ -24,6 +25,8 @@ export interface ChromePage {
 export interface Chrome {
   /** Chrome's own version, like `159.0.8154.112`. */
   version: string;
+  /** What it tells sites it is. */
+  userAgent: string;
   send: CdpConnection["send"];
   /** Make a page. It is attached and set up by `onPage` before it loads anything. */
   open(context?: string): Promise<ChromePage>;
@@ -51,24 +54,29 @@ interface Hooks {
   onEvent: (e: CdpEvent) => void;
 }
 
-const FLAGS = [
-  "--headless=new",
-  "--remote-debugging-pipe",
-  "--no-startup-window",
+/** For everyone that works on a profile: with other keys for its cookies, one could not read what the other kept. */
+const PROFILE_FLAGS = [
   "--no-first-run",
   "--no-default-browser-check",
-  // Pictures can be as sharp as the sharpest screen. Each page sets its own scale.
-  "--force-device-scale-factor=2",
-  "--mute-audio",
   "--disable-sync",
-  "--metrics-recording-only",
-  "--no-pings",
-  "--disable-background-networking",
-  "--disable-component-update",
   // Its own key for the cookies it keeps, not one of the Mac's or the desktop's key store: that one can ask for a password, in a
   // window nobody expects, and every page waits for the answer.
   "--use-mock-keychain",
   "--password-store=basic",
+];
+
+const FLAGS = [
+  ...PROFILE_FLAGS,
+  "--headless=new",
+  "--remote-debugging-pipe",
+  "--no-startup-window",
+  // Pictures can be as sharp as the sharpest screen. Each page sets its own scale.
+  "--force-device-scale-factor=2",
+  "--mute-audio",
+  "--metrics-recording-only",
+  "--no-pings",
+  "--disable-background-networking",
+  "--disable-component-update",
   // A page an agent tests is seldom the one on the screen.
   "--disable-background-timer-throttling",
   "--disable-backgrounding-occluded-windows",
@@ -78,6 +86,7 @@ const FLAGS = [
 
 /** Chrome refuses its sandbox to root, which only a container runs as. */
 const asRoot = () => process.platform === "linux" && process.getuid?.() === 0;
+const rootFlags = () => (asRoot() ? ["--no-sandbox", "--disable-dev-shm-usage"] : []);
 
 /** The address of an empty page made here, which tells it from one a page opened. */
 const OURS = "about:blank#ours";
@@ -108,14 +117,73 @@ function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
   }) as [Socket, Socket];
 }
 
-export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chrome> {
+function foundBrowser(): FoundBrowser {
   const found = findBrowser();
   if (!found) throw new BrowserStartError(`No Chrome or Edge was found on this computer.${keepsDownloadsOut() ? " Install one from its maker's site: this Linux lets no other one start, and the one of the Snap store can't be used." : ""}`);
+  return found;
+}
+
+/** What each program calls itself with a window, once it was asked. */
+const names = new Map<string, { major: string; userAgent: string }>();
+const majorOf = (version: string): string => version.split(".")[0]!;
+
+/**
+ * One the user browses in. It gives every site, frame and worker the name it has with a window. Said to a page alone, a frame of
+ * another site and a service worker would still hear "HeadlessChrome", and a site that hears two names takes the user for a program.
+ * Chrome takes the name only as it starts, so the first start of each version is only to ask for it.
+ */
+export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<Chrome> {
+  const { bin } = foundBrowser();
+  for (;;) {
+    const name = names.get(bin);
+    const chrome = await startChrome(profileDir, hooks, name?.userAgent);
+    if (name?.major === majorOf(chrome.version)) return chrome;
+    // It was asked just now, or it was updated since: then it is asked again, without the old name.
+    if (name) names.delete(bin);
+    else names.set(bin, { major: majorOf(chrome.version), userAgent: chrome.userAgent.replaceAll("Headless", "") });
+    chrome.close();
+    await chrome.ended;
+  }
+}
+
+export interface ChromeWindow {
+  /** Resolves when its program has ended: whether it ended in good order. */
+  ended: Promise<boolean>;
+  close(): void;
+}
+
+/** The same browser as an ordinary window on a profile's folder, which nothing but the user drives. No other may run on that folder. */
+export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
+  const { bin } = foundBrowser();
+  mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], { stdio: ["ignore", "ignore", "ignore"], cwd: profileDir });
+  kept.push(proc);
+  let closing: ReturnType<typeof setTimeout> | null = null;
+  return {
+    ended: proc.exited.then((code) => {
+      if (closing) clearTimeout(closing);
+      return closing !== null || code === 0;
+    }),
+    close() {
+      if (closing) return;
+      closing = setTimeout(() => proc.kill(9), END_MS);
+      closing.unref();
+      if (process.platform !== "win32") return void proc.kill("SIGTERM");
+      // A signal ends it at once there, before it wrote down its newest cookies. Each window is asked to close instead.
+      const ask = `$p = Get-Process -Id ${proc.pid} -ErrorAction Stop; for ($i = 0; $i -lt 30 -and -not $p.HasExited; $i++) { $p.Refresh(); $null = $p.CloseMainWindow(); Start-Sleep -Milliseconds 300 }`;
+      coreSpawn([windowsPowerShellPath(), "-NoProfile", "-NonInteractive", "-Command", ask], { stdio: ["ignore", "ignore", "ignore"], windowsHide: true });
+    },
+  };
+}
+
+/** With `userAgent`, it tells every site that this is what it is. */
+export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: string): Promise<Chrome> {
+  const found = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   let proc: Bun.Subprocess;
   try {
     proc = coreSpawn(
-      [found.bin, ...FLAGS, ...(asRoot() ? ["--no-sandbox", "--disable-dev-shm-usage"] : []), `--user-data-dir=${profileDir}`],
+      [found.bin, ...FLAGS, ...rootFlags(), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
       { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], cwd: profileDir },
     );
   } catch (e) {
@@ -147,6 +215,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   /** Those take the events of their own sessions. */
   const shared = new Set<(e: CdpEvent) => boolean>();
   let version = "";
+  let agent = "";
   let closing = false;
   const send: Chrome["send"] = (method, params, sessionId) => conn.send(method, params, sessionId);
 
@@ -187,14 +256,15 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
   void ended.then(() => clearTimeout(lastWait ?? undefined));
 
   const failed = ended.then(() => {
-    throw Object.assign(new BrowserStartError(`${found.name} ended as it started${proc.exitCode ? ` (code ${proc.exitCode})` : ""}.`), { busy: true });
+    throw Object.assign(new BrowserStartError(`${found.name} ended as it started${proc.exitCode ? ` (code ${proc.exitCode})` : ""}. If a Chrome window that was opened from here is still there, close it and try again.`), { busy: true });
   });
   failed.catch(() => {});
   const late = Promise.withResolvers<never>();
   const timer = setTimeout(() => late.reject(new BrowserStartError(`${found.name} did not answer.`)), START_MS);
   try {
-    const got = await Promise.race([send<{ product: string }>("Browser.getVersion"), failed, late.promise]);
+    const got = await Promise.race([send<{ product: string; userAgent: string }>("Browser.getVersion"), failed, late.promise]);
     version = got.product.split("/")[1] ?? "";
+    agent = got.userAgent;
     await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     await send("Browser.setDownloadBehavior", NO_DOWNLOADS);
   } catch (e) {
@@ -206,6 +276,7 @@ export async function startChrome(profileDir: string, hooks: Hooks): Promise<Chr
 
   return {
     version,
+    userAgent: agent,
     send,
     gone,
     ended,
