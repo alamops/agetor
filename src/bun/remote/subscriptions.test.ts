@@ -247,9 +247,9 @@ describe("peer presence", () => {
 });
 
 describe("the global event allowlist", () => {
-  test("forwards exactly: column, interaction, pipeline, run-status, tasks-changed, files-sent, send-failed, harness-swap, fx-auto-resume", () => {
+  test("forwards exactly: column, crew, interaction, pipeline, run-status, tasks-changed, files-sent, send-failed, harness-swap, fx-auto-resume", () => {
     const forwarded = Object.entries(GLOBAL_EVENT_FORWARD).filter(([, v]) => v).map(([k]) => k).sort();
-    expect(forwarded).toEqual(["column", "files-sent", "fx-auto-resume", "harness-swap", "interaction", "pipeline", "run-status", "send-failed", "tasks-changed"]);
+    expect(forwarded).toEqual(["column", "crew", "files-sent", "fx-auto-resume", "harness-swap", "interaction", "pipeline", "run-status", "send-failed", "tasks-changed"]);
     expect(GLOBAL_EVENT_FORWARD.update).toBe(false);
   });
 

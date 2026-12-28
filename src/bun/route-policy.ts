@@ -445,7 +445,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   // v2 projects. A folder is only compared with the saved ones, never opened.
   "/crews": {
-    GET: CLI,
+    // A phone gets a shorter row (`phoneProject`).
+    GET: remote("observe"),
     POST: cli({ pathParamsExempt: EXEMPT_CREW }),
   },
   "/crews/:id": {
@@ -455,11 +456,12 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/crews/:id/notes/:noteId": { PUT: CLI, DELETE: CLI },
   "/crews/:id/lead": { POST: CLI },
-  "/crews/:id/stop": { POST: CLI },
+  "/crews/:id/stop": { POST: remote("respond", "none", "stop") },
   // An OK for text from outside is given in the app alone: an agent can run the command line.
   "/crews/:id/trust": { POST: APP },
-  "/crews/:id/actions/:actionId": { POST: APP },
-  "/crews/:id/messages": { POST: CLI },
+  // The same for what waits for the user, except that a phone's OK is signed. The handler refuses the command line.
+  "/crews/:id/actions/:actionId": { POST: remote("respond", "signed") },
+  "/crews/:id/messages": { POST: remote("respond", "unlock") },
   "/bundle/export": { POST: CLI },
   "/bundle/export/save": { POST: APP },
   "/bundle/pick-file": { POST: app({ headless501: true }) },

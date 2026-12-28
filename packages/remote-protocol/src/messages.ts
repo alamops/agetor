@@ -67,6 +67,7 @@ const TARGET: Spec = {
     "fx-permission": obj({ kind: { t: "lit", value: "fx-permission" }, taskId: id(), permissionId: id() }),
     gate: obj({ kind: { t: "lit", value: "gate" }, taskId: id(), stepId: id(), seq: int(0, 2 ** 31) }),
     "fx-resume": obj({ kind: { t: "lit", value: "fx-resume" }, taskId: id() }),
+    "crew-action": obj({ kind: { t: "lit", value: "crew-action" }, taskId: id(), crewId: id(), actionId: id() }),
   },
 };
 

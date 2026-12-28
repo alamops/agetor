@@ -366,7 +366,7 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
-import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests, phoneProject } from "../shared/crew.ts";
 import { AGENT_BROWSER_PREF } from "../shared/browser-tools.ts";
 import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
@@ -6388,7 +6388,10 @@ export function startApiServer(
       // docs/architecture/crews.md. `shared/crew.ts` checks the shape of a
       // body, the op checks that what it names exists and writes it.
       "/crews": {
-        GET: authed(async (req) => json(await crews.list(), { headers: corsHeaders(req) })),
+        GET: authed(async (req) => {
+          const list = await crews.list();
+          return json(callerOf(req) === "device" ? list.map(phoneProject) : list, { headers: corsHeaders(req) });
+        }),
         POST: authed(async (req) => {
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
@@ -6495,9 +6498,11 @@ export function startApiServer(
         }),
       },
 
-      // The user's answer to something its orchestrator wants to do with a task (docs/architecture/crew-lead.md). Only in the app.
+      // The user's answer to something its orchestrator wants to do with a task (docs/architecture/crew-lead.md). Only in the app,
+      // or signed on a phone: any agent can run the command line.
       "/crews/:id/actions/:actionId": {
         POST: authed(async (req) => {
+          if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const { allow, text, always } = ((await req.json().catch(() => null)) ?? {}) as { allow?: unknown; text?: unknown; always?: unknown };
           if (typeof allow !== "boolean") return json({ error: "allow must be true or false" }, { status: 400, headers: corsHeaders(req) });
           server.timeout(req, 0);

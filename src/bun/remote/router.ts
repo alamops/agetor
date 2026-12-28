@@ -61,7 +61,7 @@ export interface RouterDeps {
   idempotency: Idempotency;
   decisions: Pick<Decisions, "verifyDecision" | "isUnlocked">;
   audit: Pick<Audit, "attempt" | "result" | "event" | "refusal">;
-  lookups: ClassifyLookups & { task(taskId: string): Promise<{ agent: string; mode: string | null; title?: string | null } | null> };
+  lookups: ClassifyLookups & { task(taskId: string): Promise<{ agent: string; mode: string | null; title?: string | null; lead?: boolean } | null> };
   /** Defaults to the real served routes. */
   routes?: () => ServedRoutes;
   /** Defaults to every route and method in ROUTE_POLICY (`everyRoute`). */
@@ -183,6 +183,7 @@ function actionFor(c: Classified): Extract<AppEvent, { type: "remote_action" }>[
     case "tmux-card":
     case "fx-permission":
     case "fx-resume":
+    case "crew-action":
       return "card-allowed";
     case "gate":
       return "gate-decided";
@@ -360,7 +361,8 @@ export function createRouter(deps: RouterDeps): Router {
     const needsUnlock = async (): Promise<boolean> => {
       // A task that runs without asking acts on whatever it is sent: the unlock window must be open. An unknown task counts as one.
       const task = cls.taskId ? await deps.lookups.task(cls.taskId) : null;
-      return task ? runsWithoutAsking(task) : true;
+      // The orchestrator of a project asks, but the tasks it starts with what it was told don't.
+      return task ? task.lead === true || runsWithoutAsking(task) : true;
     };
     if (cls.stepUp === "none") return null;
     if (cls.stepUp === "unlock") {
@@ -459,6 +461,10 @@ export function createLiveLookups(): RouterDeps["lookups"] {
       const t = await (await db()).tasks.get(taskId);
       return !t || planApprovalFlipsToAuto(t);
     },
+    async crewActionTask(crewId, actionId) {
+      const crew = await (await db()).crews.get(crewId);
+      return crew?.actions.find((a) => a.id === actionId)?.taskId ?? null;
+    },
     async taskKind(taskId) {
       const t = await (await db()).tasks.get(taskId);
       return t ? await resolveHarnessKind(t.agent) : null;
@@ -466,7 +472,7 @@ export function createLiveLookups(): RouterDeps["lookups"] {
     async task(taskId) {
       const t = await (await db()).tasks.get(taskId);
       // `agent` here is the harness KIND (autonomy.ts is keyed by kind), resolved from the task's harness id.
-      return t ? { agent: await resolveHarnessKind(t.agent), mode: t.mode ?? null, title: t.title ?? null } : null;
+      return t ? { agent: await resolveHarnessKind(t.agent), mode: t.mode ?? null, title: t.title ?? null, lead: t.crewLeadOf != null } : null;
     },
     async previewInScope(taskId, path) {
       const t = await (await db()).tasks.get(taskId);

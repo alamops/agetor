@@ -173,7 +173,9 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId` `PUT /tasks/:id/follow` and `PUT /tasks/:id/project` for the app only. No phone may call them.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId`, `PUT /tasks/:id/follow` and `PUT /tasks/:id/project` never for the command line.
+
+A paired phone may call four: `GET /crews`, which gives it a shorter row (`phoneProject`), `POST /crews/:id/messages`, `POST /crews/:id/stop`, and `POST /crews/:id/actions/:actionId` with a signed yes ([remote-gateway.md](remote-gateway.md#projects)).
 
 | Answer | When |
 |---|---|

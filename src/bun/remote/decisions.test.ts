@@ -24,6 +24,7 @@ const sources: ContentSources = {
   fxPermission: async () => null,
   gate: async () => ({ handoffs: [], nextStepIds: gateNext, mode: "auto" }),
   fxResume: async () => null,
+  crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
 };
 
 const PLAN: ContentTarget = { kind: "plan", taskId: "t1", planId: "p1" };

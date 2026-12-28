@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:te
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { type Crew, EARLIER_TASKS_ID } from "../shared/crew.ts";
+import { type Crew, EARLIER_TASKS_ID, type PhoneProject } from "../shared/crew.ts";
 import { newStep } from "../shared/pipeline.ts";
 import type { PipelineRunState, Task } from "../shared/types.ts";
 import type { AskQuestionsRequest } from "./interactions.ts";
@@ -688,6 +688,48 @@ test("where the user starts everything, what wakes a task waits on a card, and a
   await use(crew, "message_task", { taskId: own.id, message: "Fourth" });
   await ok(call("PATCH", `/crews/${crew.id}`, { autonomy: "run" }));
   await until("it went out", () => words(own).includes("Fourth"));
+});
+
+test("a paired phone reads the project, says yes to exactly the words it was shown, and writes to the orchestrator", async () => {
+  const [{ createRouter, createLiveLookups }, { createDecisions }, { createIdempotency }, { createAudit }, phone] = await Promise.all([
+    import("./remote/router.ts"), import("./remote/decisions.ts"), import("./remote/idempotency.ts"), import("./remote/audit.ts"), import("./remote/it/inproc.ts"),
+  ]);
+  const decisions = createDecisions();
+  const router = createRouter({ limiter: { check: () => ({ ok: true }) }, idempotency: createIdempotency(), decisions, audit: createAudit(), lookups: createLiveLookups() });
+  const me = phone.principal("respond");
+  const ask = async (method: "GET" | "POST", route: string, body: unknown = null, decision: ReturnType<typeof phone.signDecision> | null = null) => {
+    const res = await router.invoke(me, { method, path: route, query: null, body, idem: method === "GET" ? null : crypto.randomUUID().replaceAll("-", ""), decision });
+    return { status: res.status, body: JSON.parse(new TextDecoder().decode(res.body)) as unknown };
+  };
+
+  const crew = await makeCrew({ instructions: "Private to the desktop" });
+  const own = await ownTask(crew, "Mine");
+  await run(own);
+  await use(crew, "message_task", { taskId: own.id, message: "Use cents." });
+
+  const rows = (await ask("GET", "/crews")).body as PhoneProject[];
+  const row = rows.find((r) => r.id === crew.id)!;
+  expect(row.actions).toMatchObject([{ kind: "message", taskId: own.id, title: "Mine", held: "user" }]);
+  expect(JSON.stringify(row)).not.toContain("Private to the desktop");
+
+  const route = `/crews/${crew.id}/actions/${row.actions[0]!.id}`;
+  const target = { kind: "crew-action" as const, taskId: own.id, crewId: crew.id, actionId: row.actions[0]!.id };
+  expect(await ask("POST", route, { allow: true })).toMatchObject({ status: 403, body: { code: "signature" } });
+  const issued = await decisions.issueChallenge(me, target);
+  expect(JSON.parse(new TextDecoder().decode(issued.contentBytes))).toMatchObject({ project: crew.name, action: { text: "Use cents." } });
+  expect((await ask("POST", route, { allow: true }, phone.signDecision(me, issued, target, `POST ${route}`, "allow-once"))).status).toBe(200);
+  await until("it went on", () => words(own).includes("Use cents."));
+  expect(await ask("POST", route, { allow: false })).toMatchObject({ status: 404, body: { code: "gone" } });
+
+  const say = () => ask("POST", `/crews/${crew.id}/messages`, { text: "How far is it?" });
+  expect(await say()).toMatchObject({ status: 403, body: { code: "unlock" } });
+  const { payload, sig } = phone.signUnlock(me);
+  decisions.verifyUnlock(me, payload, sig);
+  expect((await say()).status).toBe(200);
+  expect(mod.runs.eventsForTask(mod.tasks.leadOf(crew.id)!.id).some((e) => e.stream === "user" && e.data.includes("How far is it?"))).toBe(true);
+
+  expect((await ask("POST", `/crews/${crew.id}/stop`)).status).toBe(200);
+  expect(now(crew).pausedAt).not.toBeNull();
 });
 
 test("text from outside holds every message, and what is allowed then passes the mark on", async () => {

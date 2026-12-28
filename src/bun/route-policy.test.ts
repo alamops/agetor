@@ -201,7 +201,6 @@ describe("route coverage (server.ts ↔ ROUTE_POLICY)", () => {
 // reviewable statement of what the CLI token cannot reach.
 const DESKTOP_ONLY = [
   "POST /crews/:id/trust",
-  "POST /crews/:id/actions/:actionId",
   "PUT /tasks/:id/project",
   "PUT /tasks/:id/follow",
   "DELETE /dictation/models/:id",
