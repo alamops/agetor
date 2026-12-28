@@ -1,5 +1,6 @@
 {
   "extends": "../../tsconfig.json",
   "compilerOptions": { "types": ["bun"], "paths": {} },
-  "include": ["test", "scripts", "src/**/*.test.ts"]
+  "include": ["test", "scripts", "src/**/*.test.ts"],
+  "exclude": ["test/failing-relay.ts"]
 }

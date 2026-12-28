@@ -100,18 +100,52 @@ test("a waiting frame outlives a restart of the relay, and later numbers are hig
   expect(two!.seq > one!.seq).toBe(true);
 }, 30_000);
 
+/** The runtime puts an object to sleep that had nothing to do for ten seconds. */
+const ASLEEP_MS = 12_000;
+
 test("connections survive the object going to sleep, and it still knows who is there", async () => {
-  const relay = await start();
+  // Under 64 MB the volume is in memory only, so a mailbox that takes frames again has been asleep.
+  const relay = await start({ limits: { mailboxBytes: 2 } });
   const key = randomBytes(32);
   const mac = await RelayClient.join(relay.url, "core", [key]);
   const phone = await RelayClient.join(relay.url, "device", [key]);
-  await sleep(12_000); // the runtime puts an idle object to sleep after ten seconds
-  phone.send(frame(key, 1));
-  mac.send(frame(key, 2));
-  await mac.until(() => got(mac).length === 1);
+  for (const n of [1, 2, 3]) phone.send(frame(key, n));
+  await phone.until(() => phone.of("full").length === 1);
+  await sleep(ASLEEP_MS);
+  phone.send(frame(key, 4));
+  mac.send(frame(key, 5));
+  await mac.until(() => got(mac).length === 3);
   await phone.until(() => got(phone).length === 1);
+  expect(got(mac)).toEqual([1, 2, 4]);
   mac.close();
   await phone.until(() => phone.peerPresent === false);
+}, 30_000);
+
+test("the Mac hears that the phone left, though the object slept until then", async () => {
+  const relay = await start();
+  const pairs = await Promise.all(["closed at once", "closed after a ping"].map(async (how) => {
+    const key = randomBytes(32);
+    const mac = await RelayClient.join(relay.url, "core", [key]);
+    return { how, mac, phone: await RelayClient.join(relay.url, "device", [key]) };
+  }));
+  await sleep(ASLEEP_MS);
+  for (const { how, mac, phone } of pairs) {
+    if (how === "closed after a ping") await Promise.all([settled(mac), settled(phone)]);
+    expect(mac.peerPresent).toBe(true);
+    phone.close();
+    await mac.until(() => mac.peerPresent === false);
+  }
+}, 30_000);
+
+test("the Mac hears that the relay closed an idle phone, though the object slept until then", async () => {
+  const relay = await start({ limits: { idleCloseMs: ASLEEP_MS + 2000 } });
+  const key = randomBytes(32);
+  const phone = await RelayClient.join(relay.url, "device", [key]);
+  await sleep(1000);
+  const mac = await RelayClient.join(relay.url, "core", [key]);
+  await sleep(ASLEEP_MS);
+  await phone.until(() => phone.closed !== null);
+  await mac.until(() => mac.peerPresent === false);
 }, 30_000);
 
 test("a frame nobody fetched is deleted from storage after its time, though nobody came, and a mailbox key is never stored", async () => {

@@ -5,6 +5,6 @@
     "types": ["@cloudflare/workers-types"],
     "paths": {}
   },
-  "include": ["src"],
+  "include": ["src", "test/failing-relay.ts"],
   "exclude": ["src/**/*.test.ts"]
 }

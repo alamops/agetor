@@ -12,9 +12,9 @@ export interface LocalRelay {
   stop(): Promise<void>;
 }
 
-export async function startRelay(opts: { limits?: Partial<RelayLimits>; connectionsPerMinute?: number; dataDir?: string } = {}): Promise<LocalRelay> {
+export async function startRelay(opts: { limits?: Partial<RelayLimits>; connectionsPerMinute?: number; dataDir?: string; entry?: string } = {}): Promise<LocalRelay> {
   const dir = mkdtempSync(join(tmpdir(), "agetor-relay-build-"));
-  await Bun.write(join(dir, "relay.js"), await buildRelay());
+  await Bun.write(join(dir, "relay.js"), await buildRelay(opts.entry));
   const options = {
     modulesRoot: dir,
     modules: [{ type: "ESModule", path: join(dir, "relay.js") }],
