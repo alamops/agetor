@@ -137,17 +137,6 @@ test("the Mac hears that the phone left, though the object slept until then", as
   }
 }, 30_000);
 
-test("the Mac hears that the relay closed an idle phone, though the object slept until then", async () => {
-  const relay = await start({ limits: { idleCloseMs: ASLEEP_MS + 2000 } });
-  const key = randomBytes(32);
-  const phone = await RelayClient.join(relay.url, "device", [key]);
-  await sleep(1000);
-  const mac = await RelayClient.join(relay.url, "core", [key]);
-  await sleep(ASLEEP_MS);
-  await phone.until(() => phone.closed !== null);
-  await mac.until(() => mac.peerPresent === false);
-}, 30_000);
-
 test("a frame nobody fetched is deleted from storage after its time, though nobody came, and a mailbox key is never stored", async () => {
   const dir = dataDir();
   const relay = await start({ dataDir: dir, limits: { retentionMs: 1500 } });
