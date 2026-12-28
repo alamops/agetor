@@ -1,0 +1,149 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "taskId": {
+      "type": "string"
+    },
+    "agent": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/definitions/RunStatus"
+    },
+    "startedAt": {
+      "type": "number"
+    },
+    "endedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "exitCode": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "tmuxSession": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "claudeSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "codexSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cursorSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "geminiSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fxSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "antigravitySessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "opencodeSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "copilotSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rovoSessionId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "origin": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "continuation",
+        "imported",
+        "auto-resume",
+        "agent",
+        "harness-swap",
+        null
+      ]
+    },
+    "hostId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "awaitingTrust": {
+      "type": "boolean"
+    },
+    "legacyNote": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "taskId",
+    "agent",
+    "status",
+    "startedAt",
+    "endedAt",
+    "exitCode",
+    "tmuxSession",
+    "claudeSessionId",
+    "codexSessionId",
+    "cursorSessionId",
+    "geminiSessionId",
+    "fxSessionId"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "RunStatus": {
+      "type": "string",
+      "enum": [
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "orphaned"
+      ]
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/Run.json",
+  "title": "Run"
+}

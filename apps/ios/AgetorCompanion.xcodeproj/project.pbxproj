@@ -1,0 +1,510 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		6A92266D18772DF1AFA3AD40 /* AgetorCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = 9FC49BF187D2ACDB98CF5A12 /* AgetorCrypto */; };
+		59B4A2EB96788D65D66058AE /* AgetorModels in Frameworks */ = {isa = PBXBuildFile; productRef = 78FBBD63486797B061C4DF51 /* AgetorModels */; };
+		32583374698AD275184EFD3D /* AgetorCrypto in Frameworks */ = {isa = PBXBuildFile; productRef = 6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */; };
+		F8FA823337B9F741608E7F05 /* NotificationService.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 9E221FAE78F0347883AC334C /* NotificationService.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		FAFF29E3250E6C4EC51774EE /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E078B2C3F07D5297B65EF6EC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 62AEBF7D6F47BB23A7E05ADC;
+			remoteInfo = NotificationService;
+		};
+		F1DFB98575C3E3FB1EFEBB65 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = E078B2C3F07D5297B65EF6EC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 15609ABE86265EE81DE58C92;
+			remoteInfo = AgetorCompanion;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		39ECDFADC5A2905F80896DE1 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F8FA823337B9F741608E7F05 /* NotificationService.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		E3E0474CCC677AB6F3F744C4 /* AgetorCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AgetorCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		9E221FAE78F0347883AC334C /* NotificationService.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NotificationService.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		1982CA79AA708B3E6E242459 /* UITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = UITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		0FE9A9BD14D3F96979D3331D /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		CE80BF7F80B818896BC72602 /* NotificationService */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = NotificationService;
+			sourceTree = "<group>";
+		};
+		91FC25D99EE5B81F2EC8FACF /* UITests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		68AB0218BE80FB76F34CF877 /* Config */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Config;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BCAC1A5A70C2BB26CFAA3894 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6A92266D18772DF1AFA3AD40 /* AgetorCrypto in Frameworks */,
+				59B4A2EB96788D65D66058AE /* AgetorModels in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2194FCDFA286D7909C2CFA4A /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				32583374698AD275184EFD3D /* AgetorCrypto in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D5512CE0521BCCE14120E649 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		363E4335A5B5E9897ADCD79A = {
+			isa = PBXGroup;
+			children = (
+				0FE9A9BD14D3F96979D3331D /* App */,
+				CE80BF7F80B818896BC72602 /* NotificationService */,
+				91FC25D99EE5B81F2EC8FACF /* UITests */,
+				68AB0218BE80FB76F34CF877 /* Config */,
+				8BD06716BA79541650135F58 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		8BD06716BA79541650135F58 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E3E0474CCC677AB6F3F744C4 /* AgetorCompanion.app */,
+				9E221FAE78F0347883AC334C /* NotificationService.appex */,
+				1982CA79AA708B3E6E242459 /* UITests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		15609ABE86265EE81DE58C92 /* AgetorCompanion */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = ECB59E86FD4BDF2C59F9EF6A /* Build configuration list for PBXNativeTarget "AgetorCompanion" */;
+			buildPhases = (
+				09CC2B8DF7780AFD81113B54 /* Sources */,
+				BCAC1A5A70C2BB26CFAA3894 /* Frameworks */,
+				75792100180CA4700D7EA4A8 /* Resources */,
+				39ECDFADC5A2905F80896DE1 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				8FCCEF8CABCFAF1FEF3BECCC /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				0FE9A9BD14D3F96979D3331D /* App */,
+			);
+			name = AgetorCompanion;
+			packageProductDependencies = (
+				9FC49BF187D2ACDB98CF5A12 /* AgetorCrypto */,
+				78FBBD63486797B061C4DF51 /* AgetorModels */,
+			);
+			productName = AgetorCompanion;
+			productReference = E3E0474CCC677AB6F3F744C4 /* AgetorCompanion.app */;
+			productType = "com.apple.product-type.application";
+		};
+		62AEBF7D6F47BB23A7E05ADC /* NotificationService */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 4D103C24A3E7954CEA0BB136 /* Build configuration list for PBXNativeTarget "NotificationService" */;
+			buildPhases = (
+				99851070B1C7E459DC66EFE9 /* Sources */,
+				2194FCDFA286D7909C2CFA4A /* Frameworks */,
+				236A5C2B0F16BD690D2296E8 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				CE80BF7F80B818896BC72602 /* NotificationService */,
+			);
+			name = NotificationService;
+			packageProductDependencies = (
+				6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */,
+			);
+			productName = NotificationService;
+			productReference = 9E221FAE78F0347883AC334C /* NotificationService.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		33449026CE99830223BC9E76 /* UITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 02FD0049B3A9F616F3313B2F /* Build configuration list for PBXNativeTarget "UITests" */;
+			buildPhases = (
+				E1147E0EDB1B8C49AA1B3878 /* Sources */,
+				D5512CE0521BCCE14120E649 /* Frameworks */,
+				DD634FD48D47DBBF9F0AB48A /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				37A4E8E4724AEEB3684B0D69 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				91FC25D99EE5B81F2EC8FACF /* UITests */,
+			);
+			name = UITests;
+			packageProductDependencies = (
+			);
+			productName = UITests;
+			productReference = 1982CA79AA708B3E6E242459 /* UITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		E078B2C3F07D5297B65EF6EC /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2710;
+				LastUpgradeCheck = 2710;
+				TargetAttributes = {
+					33449026CE99830223BC9E76 = {
+						TestTargetID = 15609ABE86265EE81DE58C92;
+					};
+				};
+			};
+			buildConfigurationList = 74CFB169C6B971C8B9109558 /* Build configuration list for PBXProject "AgetorCompanion" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 363E4335A5B5E9897ADCD79A;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				B3C0A0E6E21CD752EA5D582F /* XCLocalSwiftPackageReference "Packages" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 8BD06716BA79541650135F58 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				15609ABE86265EE81DE58C92 /* AgetorCompanion */,
+				62AEBF7D6F47BB23A7E05ADC /* NotificationService */,
+				33449026CE99830223BC9E76 /* UITests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		75792100180CA4700D7EA4A8 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		236A5C2B0F16BD690D2296E8 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DD634FD48D47DBBF9F0AB48A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		09CC2B8DF7780AFD81113B54 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		99851070B1C7E459DC66EFE9 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E1147E0EDB1B8C49AA1B3878 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		8FCCEF8CABCFAF1FEF3BECCC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 62AEBF7D6F47BB23A7E05ADC /* NotificationService */;
+			targetProxy = FAFF29E3250E6C4EC51774EE /* PBXContainerItemProxy */;
+		};
+		37A4E8E4724AEEB3684B0D69 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 15609ABE86265EE81DE58C92 /* AgetorCompanion */;
+			targetProxy = F1DFB98575C3E3FB1EFEBB65 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		6FFE3C3BB2152E54FB8D38FC /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReferenceAnchor = 68AB0218BE80FB76F34CF877 /* Config */;
+			baseConfigurationReferenceRelativePath = Debug.xcconfig;
+			buildSettings = {
+			};
+			name = Debug;
+		};
+		5C09CADEC07DFC1A407F7F88 /* Staging */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReferenceAnchor = 68AB0218BE80FB76F34CF877 /* Config */;
+			baseConfigurationReferenceRelativePath = Staging.xcconfig;
+			buildSettings = {
+			};
+			name = Staging;
+		};
+		BBD3835DBE5BBB42EBC9FFDA /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReferenceAnchor = 68AB0218BE80FB76F34CF877 /* Config */;
+			baseConfigurationReferenceRelativePath = Release.xcconfig;
+			buildSettings = {
+			};
+			name = Release;
+		};
+		C5C5BB003537957CA10EF951 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.agetor.companion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		B034AB9938418610FB78D746 /* Staging */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.agetor.companion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Staging;
+		};
+		2A3160E02B0AE94D1D53E668 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = Config/App.entitlements;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
+				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your Mac shows.";
+				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = dev.agetor.companion;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		E1001659D6E8E9B8C11288C1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NotificationService.entitlements;
+				INFOPLIST_FILE = "Config/NotificationService-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.notification-service";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		B15F4406203AAA22DA7E753F /* Staging */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NotificationService.entitlements;
+				INFOPLIST_FILE = "Config/NotificationService-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.notification-service";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Staging;
+		};
+		252DAAFFD818DB90C7EFF76A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Config/NotificationService.entitlements;
+				INFOPLIST_FILE = "Config/NotificationService-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.notification-service";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+		4D980EEED8F0BDFD284DC911 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = AgetorCompanion;
+			};
+			name = Debug;
+		};
+		6C4A8A2D9A1B13DE689BFD86 /* Staging */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = AgetorCompanion;
+			};
+			name = Staging;
+		};
+		39793DFDE8EA76AECFBE35EE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				PRODUCT_BUNDLE_IDENTIFIER = "dev.agetor.companion.ui-tests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TEST_TARGET_NAME = AgetorCompanion;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		74CFB169C6B971C8B9109558 /* Build configuration list for PBXProject "AgetorCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6FFE3C3BB2152E54FB8D38FC /* Debug */,
+				5C09CADEC07DFC1A407F7F88 /* Staging */,
+				BBD3835DBE5BBB42EBC9FFDA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		ECB59E86FD4BDF2C59F9EF6A /* Build configuration list for PBXNativeTarget "AgetorCompanion" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C5C5BB003537957CA10EF951 /* Debug */,
+				B034AB9938418610FB78D746 /* Staging */,
+				2A3160E02B0AE94D1D53E668 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		4D103C24A3E7954CEA0BB136 /* Build configuration list for PBXNativeTarget "NotificationService" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E1001659D6E8E9B8C11288C1 /* Debug */,
+				B15F4406203AAA22DA7E753F /* Staging */,
+				252DAAFFD818DB90C7EFF76A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		02FD0049B3A9F616F3313B2F /* Build configuration list for PBXNativeTarget "UITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4D980EEED8F0BDFD284DC911 /* Debug */,
+				6C4A8A2D9A1B13DE689BFD86 /* Staging */,
+				39793DFDE8EA76AECFBE35EE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		B3C0A0E6E21CD752EA5D582F /* XCLocalSwiftPackageReference "Packages" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		9FC49BF187D2ACDB98CF5A12 /* AgetorCrypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorCrypto;
+		};
+		78FBBD63486797B061C4DF51 /* AgetorModels */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorModels;
+		};
+		6F0FA68DB32B3CE7104C60C8 /* AgetorCrypto */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AgetorCrypto;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = E078B2C3F07D5297B65EF6EC /* Project object */;
+}

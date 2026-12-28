@@ -1,0 +1,30 @@
+// Settings of every target and configuration (docs/architecture/companion-ios.md).
+SDKROOT = iphoneos
+SUPPORTED_PLATFORMS = iphonesimulator iphoneos
+SUPPORTS_MACCATALYST = NO
+SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO
+SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO
+TARGETED_DEVICE_FAMILY = 1,2
+IPHONEOS_DEPLOYMENT_TARGET = 18.0
+SWIFT_VERSION = 6.0
+SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES
+
+// A release sets both on the command line.
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+
+GENERATE_INFOPLIST_FILE = YES
+INFOPLIST_KEY_CFBundleDisplayName = Agetor
+CODE_SIGN_STYLE = Automatic
+ENABLE_USER_SCRIPT_SANDBOXING = YES
+ENABLE_DEBUG_DYLIB = NO
+CLANG_ENABLE_MODULES = YES
+CLANG_ENABLE_OBJC_ARC = YES
+ALWAYS_SEARCH_USER_PATHS = NO
+STRING_CATALOG_GENERATE_SYMBOLS = NO
+
+// The keychain group that the app and the notification extension share. It holds push keys and nothing else.
+PUSH_KEYCHAIN_GROUP = dev.agetor.companion.push
+
+// `DEVELOPMENT_TEAM = …` goes in this file, which Git ignores.
+#include? "Local.xcconfig"

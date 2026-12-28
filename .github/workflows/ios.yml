@@ -1,0 +1,72 @@
+# The iPhone and iPad app (docs/architecture/companion-ios.md), for changes to it or to the protocol it speaks.
+# That its generated types are current is checked by the remote-protocol job of CI.
+name: iOS
+
+on:
+  pull_request:
+    paths:
+      - "apps/ios/**"
+      - "packages/remote-protocol/**"
+      - ".github/workflows/ios.yml"
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CI: "true"
+
+jobs:
+  packages:
+    name: Packages
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Versions
+        run: xcodebuild -version && swift --version
+      # On the Mac itself: they need no simulator, and it is much faster.
+      - name: Test
+        run: swift test --package-path apps/ios/Packages
+
+  release-build:
+    name: Release build for a device
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          xcodebuild build -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/derived" CODE_SIGNING_ALLOWED=NO -quiet
+
+  ui-tests:
+    name: UI tests
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" ARCHS=arm64 -quiet
+      - name: Choose a simulator
+        run: |
+          xcrun simctl list devices available
+          id=$(xcrun simctl list devices available | grep -E '^ +iPhone' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+      - name: Test
+        run: |
+          xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/ui.xcresult"
+      - name: Keep the result
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-tests
+          path: ${{ runner.temp }}/ui.xcresult

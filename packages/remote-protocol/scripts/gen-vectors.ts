@@ -97,7 +97,7 @@ export function deriveVectors() {
 export function paddingVectors() {
   const cases: unknown[] = [];
   for (const b of PADDING_BUCKETS) {
-    for (const len of [b - 1, b - 2, b === PADDING_BUCKETS[0] ? 0 : b / 2]) {
+    for (const len of [b - 1, b - 2, b === PADDING_BUCKETS[0] ? 0 : Math.floor(b / 2)]) {
       if (len < 0 || len + 1 > b) continue;
       const payload = new Uint8Array(len).fill(0x61);
       cases.push({ payloadLength: len, paddedLength: pad(payload).length, bucket: b });

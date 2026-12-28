@@ -19,6 +19,7 @@ export const ROUTE_TYPES: ReadonlyArray<{ type: string; file: string }> = [
   { type: "Task", file: "src/shared/types.ts" },
   { type: "TaskDelta", file: "src/shared/types.ts" },
   { type: "RunEvent", file: "src/shared/types.ts" },
+  { type: "Run", file: "src/shared/types.ts" },
   { type: "TaskEventsReplayMeta", file: "src/shared/types.ts" },
   { type: "PipelineRunState", file: "src/shared/types.ts" },
   { type: "TaskGitStatus", file: "src/shared/types.ts" },
