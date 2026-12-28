@@ -46,6 +46,7 @@ import {
   WINDOWS_BUN_VERSION,
   compareVersions,
 } from "./build-channel.ts";
+import { keyHelperProfileProblems, parseKeyHelperProfile, signingCertificate } from "./keyhelper-profile.ts";
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, MIN_OS_KEY, USAGE_KEY, readPlistValues, type PlistValues } from "./patch-dictation-plist.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
 
@@ -226,7 +227,8 @@ export function profileTeamId(decoded: string): string | null {
 
 /**
  * The key helper's packaging in one built inner .app: at Contents/Resources/app/bin (not in Contents/MacOS), `codesign --verify --strict`,
- * the embedded profile's team equal to the signature's team, and the keychain entitlement for that team's group. Fails closed: a missing
+ * the embedded profile's team equal to the signature's team, a profile that macOS accepts for this signature, and the keychain entitlement
+ * for that team's group. Fails closed: a missing
  * helper, a missing profile or an unreadable signature is a failed check. `run` is injectable so tests need no signed bundle.
  */
 export async function verifyKeyHelperLayout(app: string, deps: { run?: RunFn } = {}): Promise<LayoutCheck[]> {
@@ -258,6 +260,8 @@ export async function verifyKeyHelperLayout(app: string, deps: { run?: RunFn } =
   const decoded = await run(["security", "cms", "-D", "-i", profile]);
   const profTeam = decoded.code === 0 ? profileTeamId(decoded.out) : null;
   add("key helper team matches its profile", profTeam !== null && profTeam === sigTeam, `signature ${sigTeam}, profile ${profTeam ?? "(unreadable)"}`);
+  const problems = keyHelperProfileProblems(parseKeyHelperProfile(decoded.code === 0 ? decoded.out : ""), sigTeam, (await signingCertificate(helper, run)) ?? "(unreadable)");
+  add("key helper starts with its profile", problems.length === 0, problems.join("; ") || "App ID, type, keychain group and certificate match");
   add("key helper team is the release team", sigTeam === TEAM_ID, `TeamIdentifier=${sigTeam}, expected ${TEAM_ID}`);
 
   const ent = await run(["codesign", "-d", "--entitlements", ":-", helper]);

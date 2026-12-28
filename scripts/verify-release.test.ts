@@ -58,16 +58,24 @@ function tree(opts: { helper?: "bin" | "macos" | "none"; profile?: boolean; main
   return app;
 }
 
-const PROFILE_PLIST = (team: string) => `<plist><dict><key>TeamIdentifier</key>\n<array>\n<string>${team}</string>\n</array></dict></plist>`;
+const CERT = "signing certificate";
+const PROFILE_PLIST = (team: string, cert = CERT) => `<plist><dict><key>DeveloperCertificates</key><array><data>${btoa(cert)}</data></array><key>Entitlements</key><dict>
+<key>com.apple.application-identifier</key><string>${team}.dev.agetor.mac.keyhelper</string><key>keychain-access-groups</key><array><string>${team}.*</string></array></dict>
+<key>ProvisionsAllDevices</key><true/><key>TeamIdentifier</key>\n<array>\n<string>${team}</string>\n</array></dict></plist>`;
 
 /** A scripted `run`: codesign and security answers a correct build would give. */
-function runner(over: { verifyOk?: boolean; sigTeam?: string; profileTeam?: string; entitlements?: string; profileUnreadable?: boolean } = {}) {
+function runner(over: { verifyOk?: boolean; sigTeam?: string; profileTeam?: string; entitlements?: string; profileUnreadable?: boolean; profileCert?: string } = {}) {
   const sigTeam = over.sigTeam ?? TEAM;
   return async (cmd: string[]): Promise<{ code: number; out: string }> => {
     if (cmd[0] === "codesign" && cmd.includes("--verify")) return over.verifyOk === false ? { code: 1, out: "invalid signature" } : { code: 0, out: "valid on disk" };
     if (cmd[0] === "codesign" && cmd.includes("-dvv")) return { code: 0, out: `Authority=Developer ID Application: Someone (${sigTeam})\nTeamIdentifier=${sigTeam}\nflags=0x10000(runtime)` };
     if (cmd[0] === "codesign" && cmd.includes("--entitlements")) return { code: 0, out: over.entitlements ?? `<dict><key>keychain-access-groups</key><array><string>${sigTeam}.dev.agetor.mac.keyhelper</string></array></dict>` };
-    if (cmd[0] === "security") return over.profileUnreadable ? { code: 1, out: "no" } : { code: 0, out: PROFILE_PLIST(over.profileTeam ?? sigTeam) };
+    const extract = cmd.find((a) => a.startsWith("--extract-certificates="));
+    if (extract) {
+      writeFileSync(`${extract.slice("--extract-certificates=".length)}0`, CERT);
+      return { code: 0, out: "" };
+    }
+    if (cmd[0] === "security") return over.profileUnreadable ? { code: 1, out: "no" } : { code: 0, out: PROFILE_PLIST(over.profileTeam ?? sigTeam, over.profileCert) };
     return { code: 127, out: "unexpected command" };
   };
 }
@@ -97,6 +105,10 @@ describe("verifyKeyHelperLayout", () => {
   test("a profile for another team, or one that cannot be read, fails", async () => {
     expect(failed(await verifyKeyHelperLayout(tree(), { run: runner({ profileTeam: "AAAAAAAAAA" }) }))).toContain("key helper team matches its profile");
     expect(failed(await verifyKeyHelperLayout(tree(), { run: runner({ profileUnreadable: true }) }))).toContain("key helper team matches its profile");
+  });
+
+  test("a profile for another certificate fails, because macOS would kill the helper as it starts", async () => {
+    expect(failed(await verifyKeyHelperLayout(tree(), { run: runner({ profileCert: "another certificate" }) }))).toEqual(["key helper starts with its profile"]);
   });
 
   test("a different release team, or no keychain entitlement for the team's group, fails", async () => {

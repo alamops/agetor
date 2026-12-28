@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { certificateSha1, keyHelperProfileProblems, parseKeyHelperProfile } from "./keyhelper-profile.ts";
 import { fillEntitlements, keyHelperSigningMode, parseTeamId, teamIdFromIdentity } from "./build-keyhelper.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
@@ -45,6 +46,46 @@ describe("keyHelperSigningMode", () => {
       const r = keyHelperSigningMode({ ...base, ...f, requireProfile: true });
       expect(typeof r === "object" && r.error.includes("AGETOR_KEYHELPER_PROFILE")).toBe(true);
     }
+  });
+});
+
+describe("the profile a signed helper needs", () => {
+  const TEAM = "ABCDE12345";
+  const cert = certificateSha1(Buffer.from("mine"));
+  const plist = (over: { appId?: string; group?: string; all?: boolean } = {}) => `<plist><dict>
+	<key>DeveloperCertificates</key>
+	<array>
+		<data>${btoa("other")}</data>
+		<data>
+		${btoa("mine")}
+		</data>
+	</array>
+	<key>Entitlements</key>
+	<dict>
+		<key>com.apple.application-identifier</key>
+		<string>${over.appId ?? `${TEAM}.dev.agetor.mac.keyhelper`}</string>
+		<key>keychain-access-groups</key>
+		<array>
+			<string>${over.group ?? `${TEAM}.*`}</string>
+		</array>
+	</dict>
+	${over.all === false ? "" : "<key>ProvisionsAllDevices</key>\n\t<true/>"}
+</dict></plist>`;
+  const problems = (text: string, signedWith = cert) => keyHelperProfileProblems(parseKeyHelperProfile(text), TEAM, signedWith);
+
+  test("a matching one has no problem", () => {
+    expect(problems(plist())).toEqual([]);
+    expect(problems(plist({ group: `${TEAM}.dev.agetor.mac.keyhelper` }))).toEqual([]);
+  });
+  test("another certificate, App ID, type or keychain group is named", () => {
+    const wrong = certificateSha1(Buffer.from("a third"));
+    expect(problems(plist(), wrong)).toEqual([expect.stringContaining(`signed with the certificate ${wrong}, but the profile allows only ${certificateSha1(Buffer.from("other"))}, ${cert}`)]);
+    expect(problems(plist({ appId: `${TEAM}.com.example.app` }))).toEqual([expect.stringContaining(`App ID ${TEAM}.com.example.app`)]);
+    expect(problems(plist({ all: false }))).toEqual([expect.stringContaining("Developer ID")]);
+    expect(problems(plist({ group: "ZZZZZ99999.*" }))).toEqual([expect.stringContaining("keychain group")]);
+  });
+  test("a profile that can't be read fails every check", () => {
+    expect(problems("")).toHaveLength(4);
   });
 });
 

@@ -7,6 +7,7 @@
 ## Prerequisites (owner)
 
 - The App ID `dev.agetor.mac.keyhelper` with the Keychain Sharing capability, and a Developer ID provisioning profile for it, saved OUTSIDE the repository. `*.provisionprofile` is gitignored.
+- The profile lists the certificate that `ELECTROBUN_DEVELOPER_ID` signs with. With another Developer ID certificate macOS kills the helper before it runs (`killed`, "No matching profile found"). That is a setup mistake and no result of K1V.
 - `ELECTROBUN_DEVELOPER_ID` set to the Developer ID Application identity of the same team (`.env.local`).
 - An Apple-silicon Mac (macOS 26.6.2 is the version the plan names) with a Touch ID sensor.
 
