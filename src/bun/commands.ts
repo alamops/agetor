@@ -652,7 +652,7 @@ function userSelectors(opts: DiscoveryOpts): DiscoverySelector[] {
       const out = [
         markdownTree(path.join(home, "prompts")),
         skillsDir(path.join(home, "skills")),
-        skillsDir(path.join(homeForHomeKinds(opts), ".agents", "skills")),
+        skillsDir(path.join(copilotUserHome(opts), ".agents", "skills")),
         skillsDir(path.join(home, "skills", ".system")),
         singleFile(path.join(home, "config.toml")),
       ];
@@ -717,6 +717,7 @@ function projectSelectors(agent: AgentKind, root: string, workdir: string): Disc
       return [
         markdownTree(at(".codex/prompts")),
         skillsDir(at(".codex/skills")),
+        skillsDir(at(".agents/skills")),
         singleFile(at(".codex/config.toml")),
       ];
     case "cursor":
@@ -914,7 +915,7 @@ export async function listAvailableCommands(
     const userTree = reader.tree(userCmdRoot);
     all.push(...discoverCommands(userTree, "prompts", "user"));
     all.push(...discoverSkills(userTree, "skills", "user"));
-    all.push(...discoverSkills(reader.tree(homeForHomeKinds(opts)), ".agents/skills", "user"));
+    all.push(...discoverSkills(reader.tree(copilotUserHome(opts)), ".agents/skills", "user"));
     if (projectTree) {
       all.push(...discoverCommands(projectTree, ".codex/prompts", "project"));
       all.push(...discoverSkills(projectTree, ".codex/skills", "project"));
