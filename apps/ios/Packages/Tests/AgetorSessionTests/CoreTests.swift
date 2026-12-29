@@ -117,6 +117,29 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
         }
     }
 
+    @Test func aLiveViewOpensOnceUnlocked() async throws {
+        try await withDevice(0) { core, link, device in
+            let id = try await core.task("say hello")
+            _ = try await link.call(.get("/tasks", query: "delta=1"))
+            await #expect(throws: APIError(status: 0, code: "unlock", message: "")) { try await link.openLive(task: id) }
+            try await link.unlock(with: device.approve)
+            await #expect(throws: APIError(status: 0, code: "gone", message: "")) { try await link.openLive(task: "nothing") }
+            let line = try await link.openLive(task: id)
+            line.send(.show(tab: nil, width: 390, height: 700, scale: 3, wide: false))
+            line.send(.act(.open(address: "ftp://example.com")))
+            // The runner may have no Chrome, and this needs none.
+            var note: String?
+            for await update in line.updates {
+                if case .note(let text) = update {
+                    note = text
+                    break
+                }
+            }
+            #expect(note == "Only http and https addresses open here.")
+            line.close()
+        }
+    }
+
     @Test func answersAQuestionOnceUnlocked() async throws {
         try await withDevice(1) { core, link, device in
             let id = try await core.task("__agetor_fake_claude_ask__")

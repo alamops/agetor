@@ -17,6 +17,8 @@ private let messageTypes: [any ProtocolMessage.Type] = [
     UnsubscribeMessage.self, RekeyMessage.self, ChallengeMessage.self, UnlockMessage.self, PushRegisterMessage.self, RevokeSelfMessage.self,
     PairingResultMessage.self, HelloMessage.self, ResponseMessage.self, TaskMetaMessage.self, TaskEventMessage.self, GlobalEventMessage.self,
     SnapshotRequiredMessage.self, ChallengeIssuedMessage.self, UnlockOkMessage.self, OkMessage.self, ErrorMessage.self,
+    LiveOpenMessage.self, LiveShowMessage.self, LiveDrawnMessage.self, LiveActMessage.self, LiveCloseMessage.self, LiveStateMessage.self,
+    LiveDevicesMessage.self, LiveNoteMessage.self, LivePictureMessage.self, LiveOverMessage.self,
 ]
 
 @Suite struct MessageTests {

@@ -48,6 +48,8 @@ actor FakeMac {
     private(set) var requests: [RequestMessage] = []
     private(set) var subscriptions: [SubscribeTaskMessage] = []
     private(set) var unlocks: [UnlockMessage] = []
+    /// What came for live views, each as the text of its JSON.
+    private(set) var live: [String] = []
     private(set) var rekeys = 0
     private(set) var challenges = 0
     private(set) var acknowledged: UInt64 = 0
@@ -170,6 +172,12 @@ actor FakeMac {
             requests.append(request)
             if let result = answer(request) { try respond(request.id, result.status, result.body) }
         case .subscribeTask: subscriptions.append(try SubscribeTaskMessage(strict: json, at: "subscribe"))
+        case .liveOpen:
+            let open = try LiveOpenMessage(strict: json, at: "live-open")
+            live.append("open \(open.taskId)")
+            guard !unlocks.isEmpty else { return try send(ErrorMessage(id: open.id, code: "unlock", message: "")) }
+            try send(OkMessage(id: open.id))
+        case .liveShow, .liveDrawn, .liveAct, .liveClose: live.append(String(decoding: message.body, as: UTF8.self))
         case .rekey:
             try transport!.receive.rekey()
             rekeys += 1
@@ -202,6 +210,10 @@ actor FakeMac {
     }
 
     func send(_ message: some ProtocolMessage, id: String = "m") throws { for frame in try seal(message, id: id) { deliver(frame) } }
+
+    func send(_ picture: LivePictureMessage, _ bytes: Bytes) throws {
+        try sendEnvelope(AppMessage(type: "live-picture", id: "m", body: picture.encoded() + [UInt8(ascii: "\n")] + bytes))
+    }
 
     func sendEnvelope(_ message: AppMessage) throws {
         for plaintext in try Envelope.seal(message) { deliver(try transport!.send.encrypt(plaintext)) }

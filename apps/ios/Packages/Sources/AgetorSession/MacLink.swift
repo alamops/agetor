@@ -85,6 +85,8 @@ public actor MacLink {
     }
 
     private var subscriptions: [String: Subscription] = [:]
+    /// The Mac has one live view for each session.
+    private var live: (name: String, updates: AsyncStream<LiveUpdate>.Continuation)?
     private var counter = 0
     private static let changes = "changes"
 
@@ -290,6 +292,10 @@ public actor MacLink {
             }
             // The Mac dropped the subscription; it says itself what it can still continue from.
             resubscribe(message.sub)
+        case .live(let name, let update):
+            guard let live, live.name == name else { return }
+            live.updates.yield(update)
+            if case .over = update { endLive() }
         case .complaint(let code): output.yield(.complaint(code: code))
         }
     }
@@ -330,6 +336,7 @@ public actor MacLink {
         guard let session else { return }
         self.session = nil
         opened = nil
+        endLive()
         output.yield(.unlocked(until: nil))
         if status == .connected { setStatus(.connecting) }
         Task { await session.end(reason) }
@@ -418,6 +425,42 @@ public actor MacLink {
     private func unfollow(_ name: String) {
         guard subscriptions.removeValue(forKey: name) != nil, let opened else { return }
         Task { try? await opened.unsubscribe(name) }
+    }
+
+    // MARK: The live view
+
+    /// Opens a task's browser and devices, in place of the view that was open. It takes the unlock window, so it ends with the session.
+    public func openLive(task: String) async throws -> LiveLine {
+        let session = try current()
+        endLive()
+        counter += 1
+        let name = "l\(counter)"
+        let (line, commands, updates) = LiveLine.make()
+        live = (name, updates)
+        do {
+            try await session.openLive(task: task, as: name)
+        } catch {
+            if live?.name == name { endLive() }
+            // The Mac may be opening it still.
+            try? await session.closeLive(name)
+            switch error {
+            case SessionError.refused(let code): throw APIError(status: 0, code: code, message: "")
+            case SessionError.timedOut, SessionError.tookTooLong: throw LinkError.timedOut
+            default: throw error
+            }
+        }
+        Task {
+            // A command that isn't allowed is lost, and the ones after it are sent all the same.
+            for await command in commands { try? await session.send(command, in: name) }
+            try? await session.closeLive(name)
+            if live?.name == name { endLive() }
+        }
+        return line
+    }
+
+    private func endLive() {
+        live?.updates.finish()
+        live = nil
     }
 
     // MARK: Decisions

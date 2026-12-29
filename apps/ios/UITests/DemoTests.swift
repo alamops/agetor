@@ -110,6 +110,34 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 20))
     }
 
+    @MainActor func testTheBrowserOfATask() {
+        let app = launch()
+        let task = app.staticTexts["Find products by color"]
+        XCTAssertTrue(scroll(app, to: task))
+        task.tap()
+        XCTAssertTrue(app.buttons["Task actions"].waitForExistence(timeout: 20))
+        app.buttons["Task actions"].tap()
+        XCTAssertTrue(app.buttons["Browser and devices"].waitForExistence(timeout: 20))
+        app.buttons["Browser and devices"].tap()
+        let page = app.images["Picture of Shop: red shoes"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20))
+        keep("30 browser")
+        // The field of the search.
+        page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15)).tap()
+        XCTAssertTrue(app.buttons["Hide the keyboard"].waitForExistence(timeout: 20))
+        keep("31 writing in a page")
+        app.buttons["Hide the keyboard"].tap()
+        app.buttons["Tabs"].tap()
+        let device = app.staticTexts["iPhone 17 Pro"].firstMatch
+        XCTAssertTrue(device.waitForExistence(timeout: 20))
+        keep("32 tabs")
+        device.tap()
+        XCTAssertTrue(app.images["Picture of iPhone 17 Pro"].waitForExistence(timeout: 20))
+        keep("33 simulator")
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Task actions"].waitForExistence(timeout: 20))
+    }
+
     @MainActor func testAPreparedTaskIsReadBeforeItRuns() {
         let app = launch()
         let task = app.staticTexts["Say which sizes run small"]
