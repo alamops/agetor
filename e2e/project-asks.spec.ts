@@ -117,6 +117,27 @@ test.describe("What tasks ask, in the project's chat", () => {
     await expect(asks(page)).toHaveCount(0);
   });
 
+  test("what comes and goes around the one that is being answered leaves it as it is", async ({ page, freshBackend }) => {
+    const { crew, dir } = await project(freshBackend, "Storefront");
+    const cart = await started(freshBackend, crew, dir, "Fix the cart", { prompt: ASK });
+    await started(freshBackend, crew, dir, "Restyle the footer", { prompt: ASK });
+    await gotoApp(page, freshBackend.bootBase);
+    const box = askOf(page, "Restyle the footer").getByRole("textbox");
+    await box.click();
+    await page.keyboard.type("As it");
+    await box.evaluate((el) => { el.dataset.mounted = "once"; });
+
+    await started(freshBackend, crew, dir, "Sort the prices", { prompt: ASK });
+    await expect(asks(page)).toHaveCount(3);
+    await call(freshBackend, "POST", `/runs/${(await task(freshBackend, cart.id)).runId}/cancel`);
+    await expect(asks(page)).toHaveCount(2);
+    await expect(box).toBeFocused();
+    await expect(box).toBeInViewport();
+    await expect(box).toHaveAttribute("data-mounted", "once");
+    await page.keyboard.type(" was");
+    await expect(box).toHaveValue("As it was");
+  });
+
   test("a permission of a pipeline's step names the step, and is given there", async ({ page, freshBackend }) => {
     const { crew, dir } = await project(freshBackend, "Storefront");
     const profile = await call<AgentProfile>(freshBackend, "POST", "/agent-profiles", {
