@@ -582,10 +582,11 @@ export function resizeTerminal(id: string, cols: number, rows: number): boolean 
   return true;
 }
 
-/** Explicit close (tab X button). Kills the shell and drops the tab. */
+/** Explicit close (tab X button, or a phone). Kills the shell and drops the tab. */
 export function closeTerminal(id: string): boolean {
   const e = terminals.get(id);
   if (!e) return false;
+  tellPanels(e, { t: "exit", code: null });
   for (const ws of e.sockets) {
     if (ws.readyState === 1) ws.close();
   }

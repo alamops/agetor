@@ -3,11 +3,12 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
-import { Plus, X, TerminalSquare } from "lucide-react";
+import { Plus, Smartphone, X, TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { openLink, showLinkMenu } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
+import { Button } from "../ui/button.tsx";
 import { useFontSize } from "../font-size-provider.tsx";
 import { useTheme } from "../theme-provider.tsx";
 import { TERMINAL_FONT_FAMILY, terminalFontSize } from "@/lib/font-size";
@@ -80,6 +81,10 @@ const XTERM_THEME_LIGHT: ITheme = {
  * All open panes stay mounted (positioned absolutely so each always has the
  * container's real size — `display:none` would zero the size and break fit()).
  * Only the active one is visible; the rest keep streaming in the background.
+ *
+ * A PTY has one size. While a phone shows this terminal the phone's counts: the
+ * pane draws in it, says whose phone it is, and can take the terminal back
+ * (docs/architecture/phone-terminal.md).
  */
 function TerminalPane({
   terminalId,
@@ -93,12 +98,12 @@ function TerminalPane({
   onExit: (id: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  // What the effects below and the notice do with the mount effect's terminal
+  // and WebSocket. `fit` does nothing while a phone's size counts.
+  const fitRef = useRef<{ fit: () => void; sendSize: () => void; take: () => void } | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  // Mirrors the mount effect's local `ws` so the font-size reactivity effect
-  // below can send a resize frame after a live refit without needing its own
-  // WebSocket plumbing.
-  const wsRef = useRef<WebSocket | null>(null);
+  /** The name of the phone that shows this terminal. */
+  const [phone, setPhone] = useState<string | null>(null);
   // Flips once the PTY has sent its first output frame — exposed as
   // `data-ready` on the pane so e2e can wait for a live shell rather than for
   // xterm's canvas, which renders before the socket has delivered anything.
@@ -159,8 +164,11 @@ function TerminalPane({
     term.loadAddon(fit);
     term.open(host);
     termRef.current = term;
-    fitRef.current = fit;
-    try { fit.fit(); } catch { /* host may be 0-size on first paint */ }
+    let onPhone = false;
+    const fitHere = () => {
+      if (!onPhone) fit.fit();
+    };
+    try { fitHere(); } catch { /* host may be 0-size on first paint */ }
 
     const enc = new TextEncoder();
     let ws: WebSocket | null = null;
@@ -170,11 +178,19 @@ function TerminalPane({
     let attempts = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const sendResize = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ t: "resize", cols: term.cols, rows: term.rows }));
-      }
+    const tell = (message: object) => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
     };
+    // The size of this pane, which the core keeps for when a phone is done.
+    const sendResize = () => {
+      const size = onPhone ? fit.proposeDimensions() : term;
+      if (size) tell({ t: "resize", cols: size.cols, rows: size.rows });
+    };
+    const showPhone = (name: string | null) => {
+      onPhone = name !== null;
+      setPhone(name);
+    };
+    fitRef.current = { fit: fitHere, sendSize: sendResize, take: () => tell({ t: "take" }) };
 
     // Each connect (first and every reconnect) mints its own single-use
     // ticket; a failed mint counts as a failed attempt so the bounded loop
@@ -203,16 +219,29 @@ function TerminalPane({
       const sock = new WebSocket(url);
       sock.binaryType = "arraybuffer";
       ws = sock;
-      wsRef.current = sock;
-      sock.onopen = () => { attempts = 0; sendResize(); };
+      sock.onopen = () => {
+        attempts = 0;
+        // The core says it again when a phone still has it.
+        if (onPhone) {
+          showPhone(null);
+          try { fitHere(); } catch { /* not visible yet */ }
+        }
+        sendResize();
+      };
       sock.onmessage = (ev) => {
         if (typeof ev.data === "string") {
-          // Control frame (currently only "exit").
           try {
-            const msg = JSON.parse(ev.data) as { t?: string; code?: number | null };
+            const msg = JSON.parse(ev.data) as { t: "exit" } | { t: "size"; cols: number; rows: number; phone: string | null };
             if (msg.t === "exit") {
               disposed = true; // server-side exit — don't reconnect
               onExit(terminalId);
+            } else if (msg.t === "size") {
+              showPhone(msg.phone);
+              if (onPhone) term.resize(msg.cols, msg.rows);
+              else {
+                fitHere();
+                sendResize();
+              }
             }
           } catch { /* ignore */ }
           return;
@@ -254,7 +283,7 @@ function TerminalPane({
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
-        try { fit.fit(); } catch { /* not visible yet */ }
+        try { fitHere(); } catch { /* not visible yet */ }
         sendResize();
       }, 80);
     });
@@ -272,7 +301,6 @@ function TerminalPane({
         ws.onmessage = null;
         ws.close();
       }
-      wsRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -311,10 +339,7 @@ function TerminalPane({
     term.options.fontSize = terminalFontSize(fontSizePercent);
     const id = requestAnimationFrame(() => {
       try { fitRef.current?.fit(); } catch { /* not visible yet */ }
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ t: "resize", cols: term.cols, rows: term.rows }));
-      }
+      fitRef.current?.sendSize();
     });
     return () => cancelAnimationFrame(id);
   }, [fontSizePercent]);
@@ -334,15 +359,29 @@ function TerminalPane({
 
   return (
     <div
-      ref={hostRef}
       data-testid="terminal-pane"
       data-terminal-id={terminalId}
       data-ready={ready ? "true" : "false"}
       className={cn(
-        "absolute inset-0 p-1",
+        "absolute inset-0 flex flex-col",
         visible ? "z-10 opacity-100" : "-z-10 opacity-0 pointer-events-none",
       )}
-    />
+    >
+      {phone !== null && (
+        <div role="status" data-testid="terminal-on-phone" className="flex shrink-0 items-center gap-2 border-b border-info/30 bg-info/10 px-2 py-1 text-xs">
+          <Smartphone className="size-3.5 shrink-0 text-info" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="font-medium">{phone}</span> is using this terminal, in the size of its screen.
+          </span>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-xs" onClick={() => fitRef.current?.take()}>
+            Take it back
+          </Button>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto p-1">
+        <div ref={hostRef} className="size-full" />
+      </div>
+    </div>
   );
 }
 
