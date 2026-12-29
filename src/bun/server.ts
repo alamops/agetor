@@ -168,6 +168,9 @@ import {
   createTerminal,
   detachSocket,
   getTerminal,
+  closeTerminalsOfCrew,
+  createCrewTerminal,
+  listCrewTerminals,
   listTerminals,
   writeTerminal,
   resizeTerminal,
@@ -1496,6 +1499,11 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
   if (result.ok) return json(result.crew, { status: okStatus, headers: corsHeaders(req) });
   const status = { "name-taken": 409, busy: 409, "not-found": 404, "unknown-item": 400 }[result.code];
   return json({ error: result.error, code: result.code }, { status, headers: corsHeaders(req) });
+}
+
+function terminalResponse(req: Request, result: Awaited<ReturnType<typeof createTerminal>>): Response {
+  if ("error" in result) return json({ error: result.error }, { status: result.notFound ? 404 : 400, headers: corsHeaders(req) });
+  return json(result, { status: 201, headers: corsHeaders(req) });
 }
 
 function profileResponse(req: Request, result: BrowserProfileResult, okStatus: number): Response {
@@ -6462,6 +6470,7 @@ export function startApiServer(
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
           if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
+          if (result.ok && result.crew.archivedAt !== null) closeTerminalsOfCrew(req.params.id);
           if (before && result.ok) {
             await followCrewChange(before, result.crew);
             // Its orchestrator going to rest closes what it asked.
@@ -6489,6 +6498,7 @@ export function startApiServer(
           const removed = await deleteCrew(req.params.id);
           // Its tasks went there.
           if (removed) void announceCrew(EARLIER_TASKS_ID);
+          if (removed) closeTerminalsOfCrew(req.params.id);
           if (removed) await closeBrowserOf({ kind: "crew", id: req.params.id }, { forget: true });
           if (removed) void announceCrew(req.params.id);
           return removed
@@ -6554,6 +6564,17 @@ export function startApiServer(
           const done = await decideAction(req.params.id, req.params.actionId, allow, { text, always: always === true });
           if ("error" in done) return json({ error: done.error }, { status: done.status, headers: corsHeaders(req) });
           return json(await crews.get(req.params.id), { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Terminals in the project's folders (docs/architecture/crews.md#the-terminal). From there on they are the
+      // same as a task's: `/terminals/:id` and its WebSocket.
+      "/crews/:id/terminals": {
+        GET: authed((req) => json(listCrewTerminals(req.params.id), { headers: corsHeaders(req) })),
+        POST: authed(async (req) => {
+          const { folder } = ((await req.json().catch(() => null)) ?? {}) as { folder?: unknown };
+          if (folder !== undefined && typeof folder !== "string") return json({ error: "folder must be a path" }, { status: 400, headers: corsHeaders(req) });
+          return terminalResponse(req, await createCrewTerminal(req.params.id, { folder }));
         }),
       },
 
@@ -10898,14 +10919,7 @@ export function startApiServer(
           const parsed: unknown = await req.json().catch(() => null);
           const body = parsed !== null && typeof parsed === "object" ? (parsed as { repo?: unknown }) : {};
           const repo = typeof body.repo === "string" && body.repo ? body.repo : null;
-          const result = await createTerminal(req.params.id, { repo });
-          if ("error" in result) {
-            return json(
-              { error: result.error },
-              { status: result.notFound ? 404 : 400, headers: corsHeaders(req) },
-            );
-          }
-          return json(result, { status: 201, headers: corsHeaders(req) });
+          return terminalResponse(req, await createTerminal(req.params.id, { repo }));
         }),
       },
       "/terminals/:id": {
