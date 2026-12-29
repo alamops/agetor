@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/terminal-over.json",
+  "title": "terminal-over",
+  "x-direction": "core",
+  "type": "object",
+  "properties": {
+    "view": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "gone",
+        "replaced",
+        "taken",
+        "failed"
+      ]
+    }
+  },
+  "required": [
+    "view",
+    "reason"
+  ],
+  "additionalProperties": false
+}

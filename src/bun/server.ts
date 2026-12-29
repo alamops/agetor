@@ -171,6 +171,7 @@ import {
   listTerminals,
   writeTerminal,
   resizeTerminal,
+  takeFromPhone,
   terminalCountsByTask,
   type TerminalSocketData,
 } from "./terminals.ts";
@@ -2296,6 +2297,8 @@ export function startApiServer(
           const msg = JSON.parse(message) as { t?: string; cols?: number; rows?: number };
           if (msg.t === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") {
             resizeTerminal(ws.data.terminalId, msg.cols, msg.rows);
+          } else if (msg.t === "take") {
+            takeFromPhone(ws.data.terminalId);
           }
         } catch { /* ignore malformed control frames */ }
         return;

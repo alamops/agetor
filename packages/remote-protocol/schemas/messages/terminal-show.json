@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/terminal-show.json",
+  "title": "terminal-show",
+  "x-direction": "phone",
+  "type": "object",
+  "properties": {
+    "view": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "tab": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:~-]+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cols": {
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 500
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 200
+    }
+  },
+  "required": [
+    "view",
+    "tab",
+    "cols",
+    "rows"
+  ],
+  "additionalProperties": false
+}
