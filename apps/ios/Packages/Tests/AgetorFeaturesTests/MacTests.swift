@@ -103,9 +103,9 @@ import Testing
         desk.stub.arrive()
         try await eventually("the lists") { desk.mac.isCurrent }
         try await desk.mac.unlock()
-        try await eventually("the window") { desk.mac.isUnlocked }
-        let left = try #require(desk.mac.unlockedUntil).timeIntervalSinceNow
-        #expect(left > 590 && left < 610)
+        #expect(desk.mac.isUnlocked)
+        // The Mac's own time comes a moment later.
+        try await eventually("the window") { (590..<610).contains(desk.mac.unlockedUntil?.timeIntervalSinceNow ?? 0) }
     }
 
     @Test func whatIsKeptCountsWhatWaits() async throws {
