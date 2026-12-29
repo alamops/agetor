@@ -146,8 +146,8 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* What can scroll here has `contain: size`, so with the terminal open this is never lower than the header and the
-          chat's box: the terminal gives way to them. */}
-      <div className={cn("flex min-w-0", terminal.open ? "flex-[1_0_auto]" : "min-h-0 flex-1")}>
+          chat's box, with what waits for the person (`--holds`): the terminal gives way to them. */}
+      <div className={cn("flex min-w-0", terminal.open ? "flex-[1_0_auto] [--holds:clamp(4rem,100vh-27rem,30vh)]" : "min-h-0 flex-1")}>
         {main}
         {browserOpen && (
           <div className="flex min-w-80 flex-1 [contain:size]">

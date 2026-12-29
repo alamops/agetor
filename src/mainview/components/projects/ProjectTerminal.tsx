@@ -70,15 +70,25 @@ function usePanelHeight() {
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
   }, [scale]);
+  // What the layout made of it: it can be lower, and the handle starts from what is on the screen.
+  const ref = useRef<HTMLElement>(null);
+  const [shownHeight, setShownHeight] = useState(height);
+  useEffect(() => {
+    const panel = ref.current!;
+    const seen = new ResizeObserver(() => setShownHeight(panel.offsetHeight));
+    seen.observe(panel);
+    return () => seen.disconnect();
+  }, []);
   const choose = (next: number) => {
     chosen.current = next;
     setHeight(clamp(next));
     writeTerminalHeight(next);
   };
   return {
+    ref,
     height,
     handle: {
-      value: height,
+      value: shownHeight,
       min: PROJECT_TERMINAL.min,
       max: clamp(PROJECT_TERMINAL.max),
       onChange: setHeight,
@@ -91,11 +101,11 @@ function usePanelHeight() {
 /** The terminals in a project's folders, below its conversation or board and the browser
  *  (docs/architecture/crews.md#the-terminal). */
 export function ProjectTerminal({ crew, terminal: { asked, set } }: { crew: Crew; terminal: ProjectTerminalState }) {
-  const { height, handle } = usePanelHeight();
+  const { ref, height, handle } = usePanelHeight();
   const folders = useMemo(() => crewFileScopes(crew.folders).map(({ name, dir }) => ({ value: dir, label: name })), [crew.folders]);
   const hide = useCallback(() => set(false), [set]);
   return (
-    <section aria-label="Terminal" style={{ flexBasis: height, minHeight: PROJECT_TERMINAL.min }} className="relative isolate shrink grow-0 border-t border-border/60" data-testid="project-terminal">
+    <section ref={ref} aria-label="Terminal" style={{ flexBasis: height, minHeight: PROJECT_TERMINAL.min }} className="relative isolate shrink grow-0 border-t border-border/60" data-testid="project-terminal">
       <TerminalView
         owner={{ kind: "crew", id: crew.id }}
         places={folders.length > 1 ? folders : undefined}
