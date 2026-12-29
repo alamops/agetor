@@ -45,6 +45,9 @@ function device(id: string, over: Partial<RemoteDeviceRow> = {}): RemoteDeviceRo
   };
 }
 
+/** Remote access is on, and nobody was revoked. */
+const base = { remoteOn: async () => true, allDevices: async () => [] };
+
 const decision = (kind: NotificationDecision["kind"], taskId = "task-1"): NotificationDecision => ({
   notification: { title: "Waiting on you", body: "SECRET-TITLE · claude-code", taskId, kind },
   kind,
@@ -55,7 +58,7 @@ const decision = (kind: NotificationDecision["kind"], taskId = "task-1"): Notifi
 describe("the phone sink", () => {
   test("a needs-you decision sends one sealed push per device with a push address", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1"), device("b2"), device("c3", { pushRef: null })], pushUrl: () => g.url, atTheMac: () => false, now: () => 1234 });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1"), device("b2"), device("c3", { pushRef: null })], pushUrl: () => g.url, atTheMac: () => false, now: () => 1234 });
     await sink.deliver(decision("waiting"));
     expect(g.received).toHaveLength(2);
     const r = g.received[0]!;
@@ -67,7 +70,7 @@ describe("the phone sink", () => {
 
   test("nothing readable leaves in the clear: no title, path, kind or task id in the request", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver(decision("waiting", "task-9f3b"));
     const raw = g.received[0]!.raw + JSON.stringify(g.received[0]!.headers);
     for (const secret of ["SECRET-TITLE", "Waiting on you", "task-9f3b", "claude-code", '"waiting"']) expect(raw).not.toContain(secret);
@@ -75,7 +78,7 @@ describe("the phone sink", () => {
 
   test("the request is authenticated by an HMAC under the device's push send key, over the canonical body", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver(decision("failed"));
     const r = g.received[0]!;
     expect(r.headers["x-agetor-mac"]).toBe(toHex(pushRequestMac(sendKey, canonicalBytes(r.body))));
@@ -84,7 +87,7 @@ describe("the phone sink", () => {
 
   test("the collapse id is stable per task and different per task, and never the task id", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver(decision("waiting", "task-1"));
     await sink.deliver(decision("blocked", "task-1"));
     await sink.deliver(decision("waiting", "task-2"));
@@ -97,7 +100,7 @@ describe("the phone sink", () => {
 
   test("quiet kinds are not pushed", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     for (const kind of ["succeeded", "files-sent", "pipeline-finished", "harness-swap"] as const) await sink.deliver(decision(kind));
     expect(g.received).toHaveLength(0);
   });
@@ -105,7 +108,7 @@ describe("the phone sink", () => {
   test("nothing is pushed while someone is at the Mac, and a background core with no app counts as away", async () => {
     const g = gateway();
     let atMac = true;
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => atMac });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => atMac });
     await sink.deliver(decision("waiting"));
     expect(g.received).toHaveLength(0);
     atMac = false;
@@ -117,7 +120,7 @@ describe("the phone sink", () => {
     const g = gateway(410);
     const dead: string[] = [];
     const devices = [device("a1")];
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => devices, pushUrl: () => g.url, atTheMac: () => false, markDead: async (id) => { dead.push(id); devices[0] = { ...devices[0]!, pushDead: true }; } });
+    const sink = createPhoneSink({ ...base, devices: async () => devices, pushUrl: () => g.url, atTheMac: () => false, markDead: async (id) => { dead.push(id); devices[0] = { ...devices[0]!, pushDead: true }; } });
     await sink.deliver(decision("waiting"));
     await sink.deliver(decision("waiting"));
     expect(dead).toEqual(["a1"]);
@@ -126,16 +129,16 @@ describe("the phone sink", () => {
 
   test("a 410 that can't be written down does not keep the push from the other phones", async () => {
     const g = gateway(410);
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1"), device("b2")], pushUrl: () => g.url, atTheMac: () => false, markDead: () => Promise.reject(new Error("no database")) });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1"), device("b2")], pushUrl: () => g.url, atTheMac: () => false, markDead: () => Promise.reject(new Error("no database")) });
     await sink.deliver(decision("waiting"));
     expect(g.received.map((r) => r.body.push_ref)).toEqual(["ref-a1", "ref-b2"]);
   });
 
   test("with no gateway configured it sends nothing and says so; an unreachable gateway never throws", async () => {
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => null, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => null, atTheMac: () => false });
     await sink.deliver(decision("waiting"));
     expect(sink.status()).toEqual({ configured: false });
-    const down = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => "http://127.0.0.1:1", atTheMac: () => false });
+    const down = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => "http://127.0.0.1:1", atTheMac: () => false });
     await down.deliver(decision("waiting"));
     expect(down.status()).toEqual({ configured: true });
   });
@@ -154,7 +157,7 @@ describe("the phone sink", () => {
     const dead: string[] = [];
     jest.useFakeTimers();
     try {
-      const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => "http://gateway.test", atTheMac: () => false, fetch: hanging, markDead: async (id) => void dead.push(id) });
+      const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => "http://gateway.test", atTheMac: () => false, fetch: hanging, markDead: async (id) => void dead.push(id) });
       let settled = false;
       const delivered = Promise.resolve(sink.deliver(decision("waiting"))).then(() => void (settled = true));
       const flush = async () => {
@@ -177,14 +180,14 @@ describe("the phone sink", () => {
 
   test("a decision with no task is not pushed", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver({ notification: { title: "x" }, kind: "waiting", urgency: "needs-you", meta: {} });
     expect(g.received).toHaveLength(0);
   });
 
   test("a title longer than fits is cut, never refused, and the size stays constant", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver({ ...decision("waiting"), notification: { title: "T".repeat(5000), body: "B".repeat(5000), taskId: "task-1", kind: "waiting" } });
     expect(fromBase64(g.received[0]!.body.sealed).length).toBe(SEALED_PUSH_BYTES);
   });
@@ -194,7 +197,7 @@ describe("while remote access is off", () => {
   test("nothing goes out, neither a push nor an alert, and it goes again once it is on", async () => {
     const g = gateway();
     let on = false;
-    const sink = createPhoneSink({ remoteOn: async () => on, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
+    const sink = createPhoneSink({ ...base, remoteOn: async () => on, devices: async () => [device("a1")], pushUrl: () => g.url, atTheMac: () => false });
     await sink.deliver(decision("waiting"));
     await sink.alertOtherDevices("b2", "device-paired");
     expect(g.received).toHaveLength(0);
@@ -208,7 +211,7 @@ describe("while remote access is off", () => {
 describe("alerts to the other devices", () => {
   test("a pairing alert goes to every device but the new one, sealed and generic", async () => {
     const g = gateway();
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [device("a1"), device("b2"), device("c3")], pushUrl: () => g.url, atTheMac: () => true });
+    const sink = createPhoneSink({ ...base, devices: async () => [device("a1"), device("b2"), device("c3")], pushUrl: () => g.url, atTheMac: () => true });
     await sink.alertOtherDevices("b2", "device-paired");
     expect(g.received.map((r) => r.body.push_ref).sort()).toEqual(["ref-a1", "ref-c3"]);
     expect(g.received[0]!.body.kind).toBe("alert");
@@ -219,7 +222,7 @@ describe("alerts to the other devices", () => {
 describe("push registration", () => {
   test("registers the address and the send key with the store, and keeps both out of the log", async () => {
     const calls: Array<[string, string, string]> = [];
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [], setPushRef: async (id, ref, key) => void calls.push([id, ref, toHex(key)]) });
+    const sink = createPhoneSink({ ...base, devices: async () => [], setPushRef: async (id, ref, key) => void calls.push([id, ref, toHex(key)]) });
     await sink.registerPush("a1", "opaque-push-ref-0123456789", sendKey);
     expect(calls).toEqual([["a1", "opaque-push-ref-0123456789", toHex(sendKey)]]);
     const { redactLogText } = await import("../core-log.ts");
@@ -238,7 +241,7 @@ describe("push registration", () => {
       },
     });
     const rows = new Map([device("a1", { status: "revoked" }), device("dead", { pushDead: true }), device("none", { pushRef: null, pushSendKey: null })].map((d) => [d.id, d]));
-    const sink = createPhoneSink({ remoteOn: async () => true, devices: async () => [], device: async (id) => rows.get(id) ?? null, pushUrl: () => `http://127.0.0.1:${server!.port}` });
+    const sink = createPhoneSink({ ...base, devices: async () => [], device: async (id) => rows.get(id) ?? null, pushUrl: () => `http://127.0.0.1:${server!.port}` });
     for (const id of ["a1", "dead", "none", "unknown"]) await sink.unregister(id);
     expect(asked).toHaveLength(1);
     expect(asked[0]).toMatchObject({ method: "DELETE", path: "/v1/register/ref-a1", body: { push_ref: "ref-a1" } });

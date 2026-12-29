@@ -39,7 +39,7 @@ export interface PushDeps {
   /** A device's row whatever its status: a revoked one is no longer among `devices`. */
   device?(deviceId: string): Promise<RemoteDeviceRow | null>;
   /** Every row, the revoked ones too. */
-  allDevices?(): Promise<RemoteDeviceRow[]>;
+  allDevices(): Promise<RemoteDeviceRow[]>;
   /** Only while `pushRef` is still the device's: it may have registered anew since the push went out. */
   markDead?(deviceId: string, pushRef: string): Promise<void>;
   setPushRef?(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
@@ -79,6 +79,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
   async function post(device: RemoteDeviceRow, kind: PushKind, sealed: Uint8Array, taskKey: string): Promise<void> {
     const base = gateway();
     if (!base || !device.pushRef || !device.pushSendKey || device.pushDead) return;
+    if (!(await deps.remoteOn())) return; // asked for each phone: it can go off while an earlier one's push waits
     const push = { push_ref: device.pushRef, kind, collapse: toBase64Url(collapseId(device.linkSecret, taskKey)), sealed: toBase64(sealed) };
     const res = await ask(pushRequest(base, device.pushSendKey, push, newStamp(now())));
     if (res?.status === 410) await deps.markDead?.(device.id, device.pushRef).catch(() => undefined); // the next push finds out again
@@ -88,7 +89,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     const base = gateway();
     if (!base || !device?.pushRef || !device.pushSendKey || device.pushDead) return;
     const res = await ask(unregisterRequest(base, device.pushSendKey, device.pushRef, newStamp(now())));
-    if (res?.status === 204 || res?.status === 410) await deps.markDead?.(device.id, device.pushRef);
+    if (res?.status === 204 || res?.status === 410) await deps.markDead?.(device.id, device.pushRef).catch(() => undefined); // the next try gets a 410
   }
 
   return {
@@ -98,7 +99,6 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
       if (notificationUrgency(d.kind) !== "needs-you") return;
       if (!gateway()) return;
       if (away()) return; // someone is at the Mac: no push
-      if (!(await deps.remoteOn())) return;
       const taskId = d.notification.taskId;
       if (!taskId) return;
       const devices = await deps.devices();
@@ -113,7 +113,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     },
 
     async alertOtherDevices(exceptDeviceId, kind) {
-      if (!gateway() || !(await deps.remoteOn())) return;
+      if (!gateway()) return;
       for (const device of await deps.devices()) {
         if (device.id === exceptDeviceId) continue;
         const sealed = sealPush(
@@ -138,7 +138,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
 
     async unregisterRevoked() {
       if (!gateway()) return;
-      for (const device of (await deps.allDevices?.()) ?? []) if (device.status === "revoked") await unregister(device);
+      for (const device of await deps.allDevices()) if (device.status === "revoked") await unregister(device);
     },
 
     status: () => ({ configured: gateway() !== null }),
