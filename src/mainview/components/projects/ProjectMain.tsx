@@ -110,15 +110,15 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
       </header>
       {error && tab !== "setup" && <Notice tone="danger" className="mx-5 mt-3" data-testid="project-save-error">Not saved: {error}</Notice>}
       {tab === "chat" ? (
-        <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
+        <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className={cn("flex min-h-0 flex-1 flex-col", leadOff && "[contain:size]")}>
           {leadOff ? <><TaskHolds crew={crew} />{board}</> : <ProjectConversation {...chat} crew={crew} barSlot={barSlot} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
         </TabPanel>
       ) : tab === "settings" ? (
-        <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
+        <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col [contain:size]">
           <ProjectSettings crew={value} onChange={change} onDuplicate={onDuplicate} onGone={onGone} />
         </TabPanel>
       ) : (
-        <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 [contain:size]">
           <div className="mx-auto max-w-2xl space-y-4">
             {error && <Notice tone="danger" data-testid="project-save-error">Not saved: {error}</Notice>}
             <ProjectFields idPrefix="project" fixedName={crew.id === EARLIER_TASKS_ID} value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
@@ -145,10 +145,12 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   );
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-h-0 min-w-0 flex-1">
+      {/* What can scroll here has `contain: size`, so with the terminal open this is never lower than the header and the
+          chat's box: the terminal gives way to them. */}
+      <div className={cn("flex min-w-0", terminal.open ? "flex-[1_0_auto]" : "min-h-0 flex-1")}>
         {main}
         {browserOpen && (
-          <div className="flex min-w-80 flex-1">
+          <div className="flex min-w-80 flex-1 [contain:size]">
             <BrowserPanel owner={browserOwner} crewId={browserOwner.id} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
           </div>
         )}

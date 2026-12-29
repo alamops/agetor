@@ -95,7 +95,7 @@ export function ProjectTerminal({ crew, terminal: { asked, set } }: { crew: Crew
   const folders = useMemo(() => crewFileScopes(crew.folders).map(({ name, dir }) => ({ value: dir, label: name })), [crew.folders]);
   const hide = useCallback(() => set(false), [set]);
   return (
-    <section aria-label="Terminal" style={{ height }} className="relative isolate shrink-0 border-t border-border/60" data-testid="project-terminal">
+    <section aria-label="Terminal" style={{ flexBasis: height, minHeight: PROJECT_TERMINAL.min }} className="relative isolate shrink grow-0 border-t border-border/60" data-testid="project-terminal">
       <TerminalView
         owner={{ kind: "crew", id: crew.id }}
         places={folders.length > 1 ? folders : undefined}

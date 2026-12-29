@@ -122,6 +122,20 @@ test.describe("The terminal of a project", () => {
     await waitForTerminalReady(panel(page));
     const send = (await page.getByTestId("send-textarea").boundingBox())!;
     expect(send.y + send.height).toBeLessThanOrEqual((await panel(page).boundingBox())!.y);
+
+    // Only that box takes room from the terminal: what scrolls above it, however long, takes none.
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const height = async () => (await panel(page).boundingBox())!.height;
+    await expect.poll(height).toBe(280);
+    for (const tab of ["Setup", "Settings", "Conversation"]) {
+      await page.getByRole("tab", { name: tab }).click();
+      expect(await height()).toBe(280);
+    }
+    await page.getByTestId("send-textarea").fill(Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n"));
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByTestId("conversation-pane")).toContainText("line 79");
+    await expect(page.getByTestId("send-textarea")).toHaveValue("");
+    await expect.poll(height).toBe(280);
   });
 
   test("with several folders you choose where, on a board too, and archiving closes them", async ({ page, freshBackend }) => {
