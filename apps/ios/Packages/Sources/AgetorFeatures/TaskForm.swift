@@ -20,7 +20,11 @@ import Observation
     public var type = TaskType.task
     /// The project it belongs to.
     public var project: String? {
-        didSet { if project != oldValue { Task { await readProject() } } }
+        didSet {
+            guard project != oldValue else { return }
+            setup = nil
+            Task { await readProject() }
+        }
     }
     /// The folders of the project that it works on.
     public var folders: Set<String> = []
@@ -30,6 +34,8 @@ import Observation
     public var hasCopy = true
     public var runner = Runner.account
     public var launch: Launch?
+    /// Whether a new one runs as soon as it is saved.
+    public var startsNow = true
 
     public private(set) var setup: ProjectSetup?
     public private(set) var branches: [String: [String]] = [:]
@@ -49,7 +55,7 @@ import Observation
     }
 
     public var projects: [Project] {
-        mac.projects.filter { $0.archivedAt == nil && (!$0.folders.isEmpty) }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        mac.projects.filter(mac.takesTasks).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     public func load() async {
@@ -60,8 +66,10 @@ import Observation
         await readProject()
     }
 
-    private func readProject() async {
+    /// Reads the folders and the rest of the project that was chosen, again when that failed.
+    public func readProject() async {
         guard task == nil, let project, setup?.id != project else { return }
+        problem = nil
         do {
             let setup = try ProjectSetup(json: try await mac.client.call(.get("/crews/\(project)")).json())
             guard self.project == project else { return }
@@ -74,7 +82,7 @@ import Observation
             case .pipeline(let id) where !pipelines.contains { $0.id == id }: runner = .account
             default: break
             }
-        } catch { problem = Problem(error) }
+        } catch { if self.project == project { problem = Problem(error) } }
     }
 
     /// The project's own first.
@@ -105,13 +113,14 @@ import Observation
         if words.isEmpty { return "Say what it should do." }
         guard task == nil else { return title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Give it a title." : nil }
         if project == nil { return projects.isEmpty ? "Make a project with a folder first." : "Choose a project." }
+        if setup?.id != project { return problem == nil ? "Reading the project from your Mac." : "The project could not be read." }
         if folders.isEmpty { return "Choose a folder." }
         if runner == .account, launch == nil { return "No coding agent is turned on." }
         return nil
     }
 
     /// The user would lose something by closing it.
-    public var isChanged: Bool { task.map { changes(of: $0).count > 0 } ?? !words.isEmpty }
+    public var isChanged: Bool { task.map { changes(of: $0).count > 0 } ?? (!words.isEmpty || !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
     public var canSave: Bool { obstacle == nil && !isSending && mac.isConnected }
 
     private var newTask: JSONValue {
@@ -158,6 +167,7 @@ import Observation
         do throws(Problem) {
             if let task {
                 let body = changes(of: task)
+                if body.count > 0 { try await checkNobodyElseChanged(task, body) }
                 if body.count > 0 { try await mac.send(once.again(.change(.patch, "/tasks/\(task.id)", body: .object(body))), content: true) }
                 once.settle()
                 mac.changed()
@@ -173,5 +183,21 @@ import Observation
             problem = error.text == nil ? nil : error
             return nil
         }
+    }
+
+    /// Other words that were written on the Mac meanwhile must not be lost.
+    private func checkNobodyElseChanged(_ task: BoardTask, _ changes: JSONObject) async throws(Problem) {
+        func fields(_ task: BoardTask) -> JSONObject {
+            var fields = Launch(of: task).fields
+            fields["title"] = .string(task.title)
+            fields["prompt"] = .string(task.prompt)
+            fields["taskType"] = .string(task.taskType.rawValue)
+            return fields
+        }
+        do {
+            let (before, fresh) = (fields(task), fields(try BoardTask(json: try await mac.client.call(.get("/tasks/\(task.id)")).json())))
+            // It may be there already, from a save whose answer was lost.
+            guard changes.entries.allSatisfy({ $0.key == "promptTyped" || fresh[$0.key] == before[$0.key] || fresh[$0.key] == $0.value }) else { throw Problem.changedMeanwhile }
+        } catch { throw Problem(error) }
     }
 }

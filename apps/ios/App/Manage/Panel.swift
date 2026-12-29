@@ -17,6 +17,17 @@ enum Panel: Hashable, Identifiable {
 
     var id: Self { self }
 
+    /// The user would lose something by closing it.
+    @MainActor var isUnsaved: Bool {
+        switch self {
+        case .task(let form): form.isChanged
+        case .project(let form): form.isUnsaved
+        case .plan(let edit): edit.isChanged
+        case .skip(let skip): skip.isChanged
+        case .pipelines, .agents, .accounts, .archive, .outside: false
+        }
+    }
+
     /// What a panel shows on top of itself.
     enum Step: Hashable {
         case pipeline(PipelineForm)
@@ -27,6 +38,15 @@ enum Panel: Hashable, Identifiable {
         case browse(ProjectForm, String?)
         case note(ProjectForm, String?)
         case lead(ProjectForm)
+
+        @MainActor var isUnsaved: Bool {
+            switch self {
+            case .pipeline(let form), .step(let form, _): form.isChanged
+            case .agent(let form): form.isChanged
+            // These belong to the panel's own form.
+            case .folders, .browse, .note, .lead: false
+            }
+        }
     }
 }
 
@@ -35,6 +55,9 @@ enum Panel: Hashable, Identifiable {
     let plan: TaskPlan
     let taskId: String
     var text: String
+    /// What the user is asked to sign for it.
+    var decision: DecisionModel?
+    var isChanged: Bool { text != plan.editedContent ?? plan.content }
 
     init(_ plan: TaskPlan, of taskId: String) {
         self.plan = plan
@@ -49,6 +72,7 @@ enum Panel: Hashable, Identifiable {
     let stop: TaskModel.Stop
     var steps: Set<String> = []
     var summary = ""
+    var isChanged: Bool { !steps.isEmpty || !summary.isEmpty }
 
     init(_ stop: TaskModel.Stop, of model: TaskModel) {
         self.stop = stop
@@ -64,6 +88,8 @@ struct PanelView: View {
         NavigationStack(path: $place.panelSteps) {
             root.navigationDestination(for: Panel.Step.self) { pushed($0) }
         }
+        // On any screen of it: a swipe closes the whole panel.
+        .interactiveDismissDisabled(panel.isUnsaved || place.panelSteps.contains(where: \.isUnsaved))
         .sheet(item: $place.panelDecision) { DecisionSheet(item: $0) }
     }
 
@@ -136,7 +162,6 @@ struct EditorBar: ViewModifier {
                     .overlay(alignment: .top) { Divider() }
                 }
             }
-            .interactiveDismissDisabled(isChanged)
     }
 }
 
@@ -175,8 +200,8 @@ struct TitledText: View {
 struct LaunchFields: View {
     @Binding var launch: Launch
     let options: LaunchOptions
-    /// An orchestrator asks before it uses a tool, whoever leads, so there is no mode to choose.
-    var hasMode = true
+    /// An orchestrator asks before it uses a tool, whoever leads, so there is no mode to choose, and no speed.
+    var isLead = false
 
     private var account: LaunchHarness? { options.harness(launch.harness) }
     private var model: LaunchModel? { account?.models.first { $0.id == launch.model } }
@@ -200,10 +225,10 @@ struct LaunchFields: View {
                 if !model.efforts.contains(where: { $0.id == launch.effort }) { Text(launch.effort?.oneLine ?? "The model's own").tag(launch.effort) }
             }
         }
-        if let model, model.speeds.count > 1 {
+        if !isLead, let model, model.speeds.count > 1 {
             Picker("Speed", selection: $launch.speed) { ForEach(model.speeds) { Text($0.label.oneLine).tag(Speed(rawValue: $0.id)) } }
         }
-        if hasMode, let account {
+        if !isLead, let account {
             Picker("Mode", selection: $launch.mode) {
                 ForEach(account.modes) { Text($0.label.oneLine).tag(String?.some($0.id)) }
                 if mode == nil { Text(launch.mode?.oneLine ?? "The account's own").tag(launch.mode) }
@@ -225,7 +250,7 @@ struct LimitField: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             LabeledContent(title) {
-                TextField(prompt, text: Binding { value.map(String.init) ?? "" } set: { text in value = Int64(text.filter(\.isWholeNumber)).map { Swift.min($0, max) } })
+                TextField(prompt, text: Binding { value.map(String.init) ?? "" } set: { text in value = Int64(text.filter(\.isWholeNumber)).flatMap { $0 > 0 ? Swift.min($0, max) : nil } })
                     .keyboardType(.numberPad)
                     .multilineTextAlignment(.trailing)
                     .frame(minWidth: 60, maxWidth: 110)

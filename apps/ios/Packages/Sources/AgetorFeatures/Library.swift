@@ -41,16 +41,18 @@ import Observation
             } catch {
                 problem = Problem(error)
             }
+            reading = nil
         }
         reading = task
         await task.value
-        reading = nil
     }
 
     /// Changes something in it, with the unlock window, and reads it again.
     @discardableResult
     func change(_ request: Request) async throws(Problem) -> Response {
         let response = try await mac.send(request, content: true)
+        // One that was under way may have started before the change.
+        if let reading { await reading.value }
         await read()
         return response
     }

@@ -146,8 +146,13 @@ final class DemoMac: MacClient {
                 guard let task = state.tasks[id] else { throw APIError(status: 404, code: "gone", message: "") }
                 return [
                     "kind": "task-start", "taskId": .string(id), "project": "Shop", "title": task["title"] ?? "", "prompt": task["prompt"] ?? "",
-                    "why": "Customers asked for it in three of the last ten messages.", "held": task["phoneHeld"] ?? "", "harness": "Claude Code", "model": "Opus 5.6",
-                    "effort": "High", "mode": "Ask", "folders": ["/Users/demo/shop"], "ownCopy": true, "steps": [],
+                    "why": "Customers asked for it in three of the last ten messages.", "held": task["phoneHeld"] ?? "", "references": [], "issue": nil, "agent": 0,
+                    "agents": [
+                        [
+                            "name": nil, "harness": "Claude Code", "model": "Opus 5.6", "effort": "High", "speed": "off", "maxMode": false, "mode": "Ask", "runsWithoutAsking": false,
+                            "instructions": "", "skills": [],
+                        ]
+                    ], "folders": [["path": "/Users/demo/shop", "from": "main"]], "ownCopy": true, "steps": [], "maxSteps": nil,
                 ]
             case .planEdit(let task, _, let body): return ["kind": "plan-edit", "taskId": .string(task), "mode": "Ask", "body": .string(body)]
             default: throw APIError(status: 404, code: "gone", message: "")

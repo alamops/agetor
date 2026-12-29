@@ -20,18 +20,25 @@ import Observation
     /// What the Mac had when it was read.
     private var saved: ProjectSetup
     @ObservationIgnored private var once = Once()
+    /// What the user wrote into notes and did not save yet, by the note's id. A new one has "".
+    public var notes: [String: String] = [:]
+    /// The id that a new note gets, the same one when it is sent again.
+    @ObservationIgnored private var newNote = UUID().uuidString.lowercased()
+    /// Who should lead from now on, when the user is choosing.
+    public var leader: Launch?
 
     public init(_ id: String?, on mac: MacModel) {
         self.id = id
         self.mac = mac
         isRead = id == nil
-        let empty = Self.empty(leadOff: false)
+        let empty = Self.empty
         (saved, setup) = (empty, empty)
     }
 
-    static func empty(leadOff: Bool) -> ProjectSetup {
+    /// A new project as the Mac makes it when a form says nothing else.
+    private static var empty: ProjectSetup {
         ProjectSetup(
-            id: "", name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [], notes: [], leadOff: leadOff, autonomy: .propose, customPipelines: .ask,
+            id: "", name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [], notes: [], leadOff: false, autonomy: .run, customPipelines: .allowed,
             git: [], follow: "", followChoices: [], outside: [], updatedAt: 0)
     }
 
@@ -43,19 +50,48 @@ import Observation
         async let library: Void = mac.library.read()
         do {
             if let id {
-                let fresh = try await read(id)
-                // What the user has typed stays when the Mac is asked again.
-                if !isChanged { setup = fresh }
-                saved = fresh
+                take(try await read(id))
                 isRead = true
             }
             problem = nil
         } catch { problem = Problem(error) }
         await library
-        if id == nil, !isChanged, let options = mac.library.options {
-            saved = Self.empty(leadOff: !options.newProjectsHaveLead)
-            setup = saved
+        // What Settings on the Mac says of a new project, unless the user was faster.
+        if id == nil, setup.leadOff == saved.leadOff, let options = mac.library.options {
+            saved.leadOff = !options.newProjectsHaveLead
+            setup.leadOff = saved.leadOff
         }
+    }
+
+    /// Takes what the Mac has now. A field that the user changed keeps their value, and what it was when they changed it, so that a change
+    /// of somebody else's to the same field still shows when they save.
+    private func take(_ fresh: ProjectSetup) {
+        var (before, now) = (fresh, fresh)
+        func keep<Value: Equatable>(_ field: WritableKeyPath<ProjectSetup, Value>) {
+            guard setup[keyPath: field] != saved[keyPath: field] else { return }
+            before[keyPath: field] = saved[keyPath: field]
+            now[keyPath: field] = setup[keyPath: field]
+        }
+        if isRead {
+            keep(\.name)
+            keep(\.instructions)
+            keep(\.folders)
+            keep(\.skills)
+            keep(\.pipelines)
+            keep(\.agents)
+            keep(\.leadOff)
+            keep(\.autonomy)
+            keep(\.customPipelines)
+            keep(\.maxParallel)
+            keep(\.maxStarts)
+            keep(\.maxRetries)
+            keep(\.maxAgents)
+            keep(\.maxRounds)
+            keep(\.quotaReserve)
+            keep(\.git)
+            keep(\.follow)
+        }
+        (saved, setup) = (before, now)
     }
 
     private func read(_ id: String) async throws -> ProjectSetup { try ProjectSetup(json: try await mac.client.call(.get("/crews/\(id)")).json()) }
@@ -87,6 +123,9 @@ import Observation
     }
 
     public var isChanged: Bool { changes.count > 0 }
+    /// The same, with what stands in its other screens.
+    public var isUnsaved: Bool { isChanged || leader != nil || notes.contains { $0.value != text(ofNote: $0.key) } }
+    public func text(ofNote id: String) -> String { setup.notes.first { $0.id == id }?.text ?? "" }
     public var canSave: Bool {
         isRead && !isSending && mac.isConnected && isChanged && !setup.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -96,8 +135,11 @@ import Observation
         guard canSave else { return nil }
         return await send { () throws(Problem) in
             guard let id else {
-                // What the user left as it was, the Mac fills in.
-                let response = try await mac.send(once.again(.change(.post, "/crews", body: .object(changes))), content: true)
+                // What decides how its tasks start is sent as the user saw it, changed or not.
+                var body = changes
+                let all = Self.fields(setup)
+                for name in ["leadOff", "autonomy", "customPipelines"] { body[name] = all[name] }
+                let response = try await mac.send(once.again(.change(.post, "/crews", body: .object(body))), content: true)
                 guard let made = (try? response.json())?["id"]?.stringValue else { throw .unexpected }
                 return made
             }
@@ -113,7 +155,8 @@ import Observation
         do {
             let fresh = Self.fields(try await read(id))
             let before = Self.fields(saved)
-            guard changes.keys.allSatisfy({ fresh[$0] == before[$0] }) else {
+            // It may be there already, from a save whose answer was lost.
+            guard changes.entries.allSatisfy({ fresh[$0.key] == before[$0.key] || fresh[$0.key] == $0.value }) else {
                 throw Problem.changedMeanwhile
             }
         } catch { throw Problem(error) }
@@ -139,33 +182,37 @@ import Observation
 
     // MARK: What is saved at once
 
-    private func change(_ request: Request) async {
-        guard let id else { return }
-        _ = await send { () throws(Problem) in
-            try await mac.send(request, content: true)
+    private func change(_ request: Request) async -> Bool {
+        guard let id else { return false }
+        return await send { () throws(Problem) in
+            try await mac.send(once.again(request), content: true)
             if let fresh = try? await read(id) {
                 (saved.notes, setup.notes) = (fresh.notes, fresh.notes)
                 (saved.archivedAt, setup.archivedAt) = (fresh.archivedAt, fresh.archivedAt)
             }
             return id
-        }
+        } != nil
     }
 
-    /// Writes a note for the orchestrator and its tasks: a new one, or other words for one that is there.
-    public func save(note id: String?, _ text: String) async {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let project = self.id, !words.isEmpty else { return }
-        await change(.change(.put, "/crews/\(project)/notes/\(id ?? UUID().uuidString.lowercased())", body: ["text": .string(words)]))
+    /// Writes the note for the orchestrator and its tasks: a new one, or other words for one that is there. False when it was not saved.
+    public func save(note id: String?) async -> Bool {
+        let words = (notes[id ?? ""] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let project = self.id, !words.isEmpty else { return false }
+        guard await change(.change(.put, "/crews/\(project)/notes/\(id ?? newNote)", body: ["text": .string(words)])) else { return false }
+        notes[id ?? ""] = nil
+        if id == nil { newNote = UUID().uuidString.lowercased() }
+        return true
     }
 
-    public func delete(_ note: ProjectNote) async {
-        guard let id else { return }
-        await change(.change(.delete, "/crews/\(id)/notes/\(note.id)"))
+    public func delete(_ note: ProjectNote) async -> Bool {
+        guard let id, await change(.change(.delete, "/crews/\(id)/notes/\(note.id)")) else { return false }
+        notes[note.id] = nil
+        return true
     }
 
-    public func archive(_ on: Bool) async {
-        guard let id else { return }
-        await change(.change(.patch, "/crews/\(id)", body: ["archived": .bool(on)]))
+    public func archive(_ on: Bool) async -> Bool {
+        guard let id else { return false }
+        return await change(.change(.patch, "/crews/\(id)", body: ["archived": .bool(on)]))
     }
 
     /// Its tasks stay, under Earlier tasks.
@@ -180,6 +227,14 @@ import Observation
 }
 
 extension MacModel {
+    /// Stops all that works in a project, until the user writes to its orchestrator again.
+    public func stop(project: Project) async throws(Problem) { try await send(.change(.post, "/crews/\(project.id)/stop")) }
+
+    /// The projects that a new task may be made in. Earlier tasks takes any folder of the Mac, which is a setting.
+    public func takesTasks(_ project: Project) -> Bool {
+        project.archivedAt == nil && !project.folders.isEmpty && (project.id != ProjectForm.earlierTasks || may(.configure))
+    }
+
     /// The task that is the chat of a project's orchestrator.
     public func lead(of project: String) -> BoardTask? { tasks.values.first { $0.crewLeadOf == project } }
 

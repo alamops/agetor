@@ -81,7 +81,8 @@ import Observation
     private func checkUnchanged(_ agent: SavedAgent) async throws(Problem) {
         do {
             let fresh = try SavedAgent(json: try await mac.client.call(.get("/agent-profiles/\(agent.id)")).json())
-            guard fresh.updatedAt == agent.updatedAt else { throw Problem.changedMeanwhile }
+            // It may be there already, from a save whose answer was lost.
+            guard fresh.updatedAt == agent.updatedAt || AgentForm(fresh, on: mac).body == body else { throw Problem.changedMeanwhile }
         } catch { throw Problem(error) }
     }
 }

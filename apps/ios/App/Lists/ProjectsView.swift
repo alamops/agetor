@@ -51,7 +51,7 @@ private struct ProjectRows: View {
         let running = tasks.count { $0.column == .running }
         LabeledContent("Tasks", value: running > 0 ? "\(tasks.count), \(running) running" : "\(tasks.count)")
         if !project.leadOff { chat }
-        if place.canMakeTasks, !project.folders.isEmpty {
+        if place.canMakeTasks, mac.takesTasks(project) {
             Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: mac, project: project.id)) }.disabled(!mac.isConnected)
         }
         if project.outside > 0 {

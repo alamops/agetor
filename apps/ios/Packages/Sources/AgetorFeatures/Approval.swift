@@ -105,7 +105,12 @@ public struct Approval: Sendable, Equatable, Identifiable {
     }
 
     /// What the phone must be allowed to do for it.
-    func level(_ task: BoardTask?) -> RemoteLevel { raises(task) || kind == .start ? .operate : .respond }
+    func level(_ task: BoardTask?) -> RemoteLevel {
+        switch kind {
+        case .start, .trust: .operate
+        default: raises(task) ? .operate : .respond
+        }
+    }
 
     /// Whether this lets a task act without asking from now on, which takes a phone that may operate, and the unlock window.
     func raises(_ task: BoardTask?) -> Bool {

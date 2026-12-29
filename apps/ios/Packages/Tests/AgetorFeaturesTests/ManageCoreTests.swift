@@ -75,7 +75,8 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
         project.setup.git[0].level = "off"
         #expect(await project.save() == id, "\(String(describing: project.problem))")
         #expect(project.setup.maxParallel == 2 && project.setup.git[0].level == "off" && project.setup.autonomy == .run)
-        await project.save(note: nil, "Prices are in cents")
+        project.notes[""] = "Prices are in cents"
+        #expect(await project.save(note: nil))
         #expect(project.setup.notes.map(\.text) == ["Prices are in cents"] && project.setup.notes.first?.byLead == false)
         let lead = try await mac.openLead(of: id)
         try await eventually("the chat") { mac.lead(of: id)?.id == lead }

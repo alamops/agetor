@@ -147,6 +147,11 @@ private let projectRow: JSONValue = [
         #expect(desk.stub.changes.isEmpty)
         form.title = "Fix the basket"
         form.launch?.effort = "low"
+        // Other words from the Mac are not lost, and what the user didn't touch doesn't matter.
+        desk.stub.answer("GET /tasks/t1", row("t1", ["title": "Fix the bag", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
+        #expect(await form.save() == nil)
+        #expect(form.problem == .changedMeanwhile && desk.stub.changes.isEmpty)
+        desk.stub.answer("GET /tasks/t1", row("t1", ["prompt": "Else", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
         #expect(await form.save() == "t1")
         #expect(desk.stub.calls(of: "PATCH /tasks/t1").first?.body == ["title": "Fix the basket", "effort": "low"])
     }
@@ -217,15 +222,32 @@ private let projectRow: JSONValue = [
         desk.stub.state.withLock {
             $0.content = [
                 "kind": "task-start", "taskId": "t1", "project": "Shop", "title": "Read the issue", "prompt": "Do it\u{202E}", "why": "Issue 12", "held": "text from outside",
-                "harness": "Claude", "model": "opus", "effort": nil, "mode": "auto", "folders": ["/a/shop"], "ownCopy": true,
-                "steps": [["name": "Check", "agent": nil, "instructions": ""]],
+                "references": ["/a/notes.md"], "issue": nil, "agent": nil, "folders": [["path": "/a/shop", "from": "main"]], "ownCopy": true, "maxSteps": 25,
+                "agents": [
+                    [
+                        "name": "Dev\u{202E}", "harness": "Claude", "model": "opus", "effort": nil, "speed": "off", "maxMode": false, "mode": "Auto", "runsWithoutAsking": true,
+                        "instructions": "Be brief", "skills": ["tests"],
+                    ]
+                ],
+                "steps": [
+                    [
+                        "name": "Build", "review": false, "first": true, "agent": 0, "instructions": "Build it", "helpers": [0],
+                        "next": [["step": "Check", "label": "done"]], "startsAll": false,
+                    ],
+                    ["name": "Check", "review": true, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
+                    ["name": "Lost", "review": false, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
+                ],
             ]
         }
         let sheet = DecisionModel(.approval(Approval(.start, of: "t1")), on: desk.mac)
         await sheet.load()
         guard case .start(let start) = sheet.content?.body else { throw TimedOut(what: "\(String(describing: sheet.content?.body))") }
-        #expect(start.title == "Read the issue" && start.prompt != "Do it\u{202E}" && start.why == "Issue 12" && start.steps.map(\.name) == ["Check"])
-        #expect(start.facts.map(\.value) == ["Shop", "Claude", "opus", "/a/shop", "on a branch and a copy of its own"])
+        #expect(start.title == "Read the issue" && start.prompt != "Do it\u{202E}" && start.why == "Issue 12" && start.steps.map(\.name) == ["Build", "Check", "Lost"])
+        #expect(start.facts.map(\.value) == ["Shop", "/a/shop, from main", "on a branch and a copy of its own", "/a/notes.md", "25 at most"])
+        let dev = try #require(start.agents.first)
+        #expect(dev.name != "Dev\u{202E}" && dev.runsWithoutAsking && dev.instructions == "Be brief" && dev.facts.map(\.value) == ["Claude", "opus", "Auto", "tests"])
+        #expect(start.steps[0].facts.map(\.value) == [dev.name, "first", dev.name, "Check (done)"])
+        #expect(start.steps[1].facts.map(\.value) == ["You, as a review", "it ends"] && start.steps[2].facts.first?.value == "An Agent that is gone")
         sheet.hasSeenEnd = true
         await sheet.approve()
         #expect(sheet.phase == .done && desk.stub.changes == ["POST /tasks/t1/start"])
@@ -240,13 +262,13 @@ private let projectRow: JSONValue = [
         desk.stub.state.withLock {
             $0.content = [
                 "kind": "crew-outside", "taskId": "lead", "crewId": "p1", "outsideId": "o1", "project": "Shop",
-                "outside": ["id": "o1", "label": "Issue 12", "url": "https://github.com/a/b/issues/12", "authors": [["key": "github.com/eve", "name": "eve"]]],
+                "outside": ["id": "o1", "label": "Issue 12", "url": "https://github.com/a/b/issues/12", "authors": [["key": "github.com/eve", "name": "eve"]]], "starts": ["Fix the cart"],
             ]
         }
         let text = OutsideText(id: "o1", label: "Issue 12", authors: ["eve"])
         let sheet = DecisionModel(.approval(Approval(.trust(text, project: "p1"), of: "lead")), on: desk.mac)
         await sheet.load()
-        #expect(sheet.content?.body == .outside(label: "Issue 12", url: "https://github.com/a/b/issues/12", authors: ["eve"], project: "Shop"))
+        #expect(sheet.content?.body == .outside(label: "Issue 12", url: "https://github.com/a/b/issues/12", authors: ["eve"], project: "Shop", starts: ["Fix the cart"]))
         sheet.hasSeenEnd = true
         await sheet.approve()
         #expect(desk.stub.calls(of: "POST /crews/p1/trust").first?.body == ["ids": ["o1"]])
@@ -273,10 +295,43 @@ private let projectRow: JSONValue = [
         #expect(form.problem?.text?.contains("changed on your computer") == true)
         #expect(desk.stub.calls(of: "PATCH /crews/p1").count == 1)
 
-        await form.save(note: nil, " Prices are in cents ")
-        #expect(desk.stub.changes.last?.hasPrefix("PUT /crews/p1/notes/") == true)
+        // A note that was not saved stays, and is the same one when it is sent again.
+        form.notes[""] = " Prices are in cents "
+        let notes = desk.stub.changes.count
+        #expect(form.isUnsaved)
+        desk.stub.lock()
+        try await eventually("the end of the window") { !desk.mac.isUnlocked }
+        desk.stub.state.withLock { $0.refusesUnlock = true }
+        #expect(await form.save(note: nil) == false)
+        desk.stub.state.withLock { $0.refusesUnlock = false }
+        #expect(form.notes[""] != nil && form.problem == nil && desk.stub.changes.count == notes)
+        #expect(await form.save(note: nil))
+        #expect(desk.stub.changes.last?.hasPrefix("PUT /crews/p1/notes/") == true && form.notes.isEmpty)
         await form.delete()
         #expect(form.isDeleted)
+    }
+
+    @Test func aFormReadAgainKeepsWhatTheUserAndTheMacChanged() async throws {
+        let desk = try await desk()
+        let form = ProjectForm("p1", on: desk.mac)
+        await form.load()
+        form.setup.maxStarts = 3
+        desk.stub.answer("GET /crews/p1", setup(["instructions": "New ones", "maxStarts": 10]))
+        await form.load()
+        #expect(form.setup.instructions == "New ones" && form.setup.maxStarts == 3)
+        #expect(await form.save() == "p1")
+        #expect(desk.stub.calls(of: "PATCH /crews/p1").first?.body == ["maxStarts": 3])
+
+        // Both changed the same thing: reading it again doesn't hide that.
+        form.setup.maxStarts = 4
+        desk.stub.answer("GET /crews/p1", setup(["instructions": "New ones", "maxStarts": 7]))
+        await form.load()
+        #expect(await form.save() == nil)
+        #expect(form.problem == .changedMeanwhile)
+
+        // It is there already: the answer to the first try was lost.
+        desk.stub.answer("GET /crews/p1", setup(["instructions": "New ones", "maxStarts": 4]))
+        #expect(await form.save() == "p1")
     }
 
     @Test func makesAProjectAndOpensItsChat() async throws {
@@ -288,7 +343,8 @@ private let projectRow: JSONValue = [
         form.setup.folders = [ProjectFolder(path: "/a/blog")]
         desk.stub.answer("POST /crews", ["id": "p2"])
         #expect(await form.save() == "p2")
-        #expect(desk.stub.calls(of: "POST /crews").first?.body == ["name": "Blog", "folders": [["path": "/a/blog", "base": nil]]])
+        #expect(desk.stub.calls(of: "POST /crews").first?.body
+                == ["name": "Blog", "folders": [["path": "/a/blog", "base": nil]], "leadOff": false, "autonomy": "run", "customPipelines": "allowed"])
 
         desk.stub.answer("POST /crews/p2/lead", ["id": "lead"])
         #expect(try await desk.mac.openLead(of: "p2") == "lead")
@@ -308,6 +364,18 @@ private let projectRow: JSONValue = [
         await form.load()
         #expect(form.steps.map(\.name) == ["Build", "Test", "Review"] && form.start == "b" && form.before("r") == ["Test"])
         #expect(form.others(after: "b").isEmpty, "a review follows one step alone")
+
+        // A slip of the finger costs nothing.
+        form.connect("r", to: "t", label: "again")
+        let whole = (form.ways.map(\.to).sorted(), form.start)
+        var slip = try #require(form.step("t"))
+        slip.isReview = true
+        form.change(slip)
+        #expect(form.before("t") == ["Build"] && form.obstacle?.contains("between your reviews") == true && form.others(after: "t").map(\.id) == ["b"])
+        slip.isReview = false
+        form.change(slip)
+        #expect(form.ways.map(\.to).sorted() == whole.0 && form.start == whole.1 && form.obstacle == nil)
+        form.disconnect(try #require(form.after("r").first))
 
         // Out goes the step in the middle, and the first leads to the review.
         form.remove("t")

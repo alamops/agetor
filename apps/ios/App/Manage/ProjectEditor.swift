@@ -20,7 +20,7 @@ struct ProjectEditor: View {
                     if !isNew { notes }
                     uses
                     orchestrator
-                    // A new project gets the Mac's own values for the rest.
+                    // For the rest a new project gets the Mac's own values.
                     if !isNew {
                         limits
                         git
@@ -230,14 +230,11 @@ struct ProjectEditor: View {
     private var away: some View {
         Section {
             if form.setup.archivedAt == nil {
-                AsyncButton {
-                    await form.archive(true)
-                    if form.problem == nil { place.panel = nil }
-                } label: {
-                    Label("Archive the project", systemImage: "archivebox")
-                }
+                AsyncButton { if await form.archive(true) { place.panel = nil } } label: { Label("Archive the project", systemImage: "archivebox") }
+                    .disabled(form.isUnsaved)
+                if form.isUnsaved { Text("Save what you changed before you archive it.").font(.footnote).foregroundStyle(.secondary) }
             } else {
-                AsyncButton { await form.archive(false) } label: { Label("Restore the project", systemImage: "arrow.uturn.backward") }
+                AsyncButton { _ = await form.archive(false) } label: { Label("Restore the project", systemImage: "arrow.uturn.backward") }
             }
             if !form.isEarlierTasks {
                 Button("Delete the project…", systemImage: "trash", role: .destructive) { asksToDelete = true }
@@ -348,56 +345,53 @@ struct FolderBrowser: View {
 }
 
 struct NoteEditor: View {
-    let form: ProjectForm
+    @Bindable var form: ProjectForm
     let id: String?
     let place: Place
-    @State private var text = ""
 
-    private var note: ProjectNote? { form.setup.notes.first { $0.id == id } }
+    private var key: String { id ?? "" }
+    private var saved: String { form.text(ofNote: key) }
+    private var text: String { form.notes[key] ?? saved }
 
     var body: some View {
         Form {
             Section {
-                TextField("What they should know", text: $text, axis: .vertical).lineLimit(5...20)
+                TextField("What they should know", text: Binding { text } set: { form.notes[key] = $0 }, axis: .vertical).lineLimit(5...20)
             } footer: {
                 Text("The orchestrator and the tasks that it prepares get it.")
             }
-            if let note {
-                AsyncButton(role: .destructive) {
-                    await form.delete(note)
-                    if form.problem == nil { place.panelSteps = [] }
-                } label: {
-                    Label("Delete the note", systemImage: "trash")
-                }
+            if let note = form.setup.notes.first(where: { $0.id == id }) {
+                AsyncButton(role: .destructive) { if await form.delete(note) { place.panelSteps = [] } } label: { Label("Delete the note", systemImage: "trash") }
             }
         }
         .modifier(
             EditorBar(
-                title: id == nil ? "New note" : "Note", isChanged: text != note?.text ?? "",
-                canSave: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text != note?.text && !form.isSending && form.mac.isConnected, problem: form.problem,
-                save: {
-                    await form.save(note: id, text)
-                    if form.problem == nil { place.panelSteps = [] }
-                }, close: { place.panelSteps = [] })
+                title: id == nil ? "New note" : "Note", isChanged: text != saved,
+                canSave: !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && text != saved && !form.isSending && form.mac.isConnected, problem: form.problem,
+                save: { if await form.save(note: id) { place.panelSteps = [] } },
+                close: {
+                    form.notes[key] = nil
+                    place.panelSteps = []
+                })
         )
-        .onAppear { if text.isEmpty { text = note?.text ?? "" } }
     }
 }
 
 /// Whose session the orchestrator is.
 struct LeadEditor: View {
-    let form: ProjectForm
+    @Bindable var form: ProjectForm
     let place: Place
-    @State private var launch: Launch?
     @State private var problem: Problem?
 
     private var current: Launch? { form.id.flatMap { form.mac.lead(of: $0) }.map { Launch(of: $0) } }
+    private var start: Launch? { current ?? form.mac.library.options.flatMap { Launch($0) } }
+    private var isChanged: Bool { form.leader.map { $0 != current } ?? false }
 
     var body: some View {
         Form {
             Section {
-                if let launch, let options = form.mac.library.options {
-                    LaunchFields(launch: Binding { self.launch ?? launch } set: { self.launch = $0 }, options: options, hasMode: false)
+                if let start, let options = form.mac.library.options {
+                    LaunchFields(launch: Binding { form.leader ?? start } set: { form.leader = $0 == current ? nil : $0 }, options: options, isLead: true)
                 } else {
                     Text("No coding agent is turned on.").foregroundStyle(.secondary)
                 }
@@ -407,16 +401,19 @@ struct LeadEditor: View {
         }
         .modifier(
             EditorBar(
-                title: "Who leads", isChanged: launch != nil && current != nil && launch != current, canSave: launch != nil && launch != current && form.mac.isConnected,
-                problem: problem, save: save, close: { place.panelSteps = [] })
+                title: "Who leads", isChanged: isChanged, canSave: isChanged && form.mac.isConnected, problem: problem, save: save,
+                close: {
+                    form.leader = nil
+                    place.panelSteps = []
+                })
         )
-        .onAppear { launch = launch ?? current ?? form.mac.library.options.flatMap { Launch($0) } }
     }
 
     private func save() async {
-        guard let id = form.id, let launch else { return }
+        guard let id = form.id, let leader = form.leader else { return }
         do throws(Problem) {
-            _ = try await form.mac.openLead(of: id, with: launch)
+            _ = try await form.mac.openLead(of: id, with: leader)
+            form.leader = nil
             place.panelSteps = []
         } catch { problem = error }
     }
@@ -439,7 +436,7 @@ struct OutsideView: View {
                         if let project = form.id, let lead = form.mac.lead(of: project) {
                             Button("Trust it…") { place.decide(.approval(Approval(.trust(text, project: project), of: lead.id))) }
                                 .buttonStyle(.bordered)
-                                .disabled(!form.mac.isConnected || !form.mac.may(.respond) || !form.mac.offers("POST /crews/:id/trust"))
+                                .disabled(!form.mac.isConnected || !form.mac.may(.operate) || !form.mac.offers("POST /crews/:id/trust"))
                         }
                     }
                     .padding(.vertical, 4)
@@ -450,7 +447,19 @@ struct OutsideView: View {
         }
         .overlay {
             if form.setup.outside.isEmpty {
-                if form.isRead { ContentUnavailableView("Nothing to trust", systemImage: "checkmark.shield") } else { ProgressView("Reading from your Mac") }
+                if form.isRead {
+                    ContentUnavailableView("Nothing to trust", systemImage: "checkmark.shield")
+                } else if let text = form.problem?.text {
+                    ContentUnavailableView {
+                        Label("It can't be shown", systemImage: "wifi.exclamationmark")
+                    } description: {
+                        Text(text)
+                    } actions: {
+                        AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
+                    }
+                } else {
+                    ProgressView("Reading from your Mac")
+                }
             }
         }
         .modifier(PanelBar(title: "Texts from outside", place: place))

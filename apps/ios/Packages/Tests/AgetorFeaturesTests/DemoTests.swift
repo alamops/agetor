@@ -49,7 +49,8 @@ import Testing
         let settings = ProjectForm("demo", on: mac)
         await settings.load()
         settings.setup.git[1].level = "off"
-        await settings.save(note: nil, "Shoes only")
+        settings.notes[""] = "Shoes only"
+        #expect(await settings.save(note: nil))
         #expect(settings.setup.git[1].level == "off" && settings.setup.notes.count == 2)
         #expect(await settings.save() == "demo")
         #expect(settings.setup.git.map(\.level) == ["allowed", "off", "off"] && !settings.isChanged)

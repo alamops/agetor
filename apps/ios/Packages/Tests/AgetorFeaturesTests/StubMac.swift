@@ -28,6 +28,8 @@ final class StubMac: MacClient {
         var content: JSONValue = [:]
         var signed: [(decision: Decision, comment: String?, shown: Bytes)] = []
         var unlocks = 0
+        /// The user closes the Face ID prompt.
+        var refusesUnlock = false
         var registered: [String] = []
         var refusesRegistration = false
     }
@@ -115,6 +117,7 @@ final class StubMac: MacClient {
     }
 
     func unlock(with key: any SigningKey) async throws {
+        if state.withLock({ $0.refusesUnlock }) { throw ApprovalError.cancelled }
         _ = try await key.sign([])
         state.withLock { $0.unlocks += 1 }
         say(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead } + 600) * 1000)))

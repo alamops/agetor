@@ -6,7 +6,6 @@ import SwiftUI
 struct TaskEditor: View {
     @Bindable var form: TaskForm
     let place: Place
-    @State private var startsNow = true
 
     private var isNew: Bool { form.task == nil }
 
@@ -26,8 +25,8 @@ struct TaskEditor: View {
                 if isNew { folders }
                 worker
                 if isNew {
-                    Section { Toggle("Run it now", isOn: $startsNow) } footer: {
-                        Text(startsNow ? "It starts as soon as it is saved, or waits in line when the project is at its limit." : "It waits in Backlog until you run it.")
+                    Section { Toggle("Run it now", isOn: $form.startsNow) } footer: {
+                        Text(form.startsNow ? "It starts as soon as it is saved, or waits in line when the project is at its limit." : "It waits in Backlog until you run it.")
                     }
                 }
             }
@@ -61,6 +60,8 @@ struct TaskEditor: View {
                     }
                 }
                 Toggle("On a branch and a copy of its own", isOn: $form.hasCopy)
+            } else if form.project != nil, form.problem != nil {
+                AsyncButton { await form.readProject() } label: { Text("Try again") }
             }
         } footer: {
             if !form.hasCopy { Text("It changes the files in the folder itself, beside whatever else works there.") }
@@ -93,7 +94,7 @@ struct TaskEditor: View {
         guard isNew else { return }
         place.task = id
         let task = place.model(id)
-        if startsNow { await task.run() }
+        if form.startsNow { await task.run() }
     }
 }
 
@@ -106,8 +107,6 @@ struct PlanEditor: View {
     @Bindable var edit: PlanEdit
     let place: Place
 
-    private var isChanged: Bool { edit.text != edit.plan.editedContent ?? edit.plan.content }
-
     var body: some View {
         TextEditor(text: $edit.text)
             .font(.callout.monospaced())
@@ -115,10 +114,14 @@ struct PlanEditor: View {
             .padding(.horizontal, 12)
             .modifier(
                 EditorBar(
-                    title: "Edit the plan", verb: "Next", isChanged: isChanged, canSave: isChanged && !edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    problem: nil, save: { place.decide(.approval(Approval(.editedPlan(edit.plan, text: edit.text), of: edit.taskId))) }, close: { place.panel = nil })
+                    title: "Edit the plan", verb: "Next", isChanged: edit.isChanged, canSave: edit.isChanged && !edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    problem: nil, save: {
+                        place.decide(.approval(Approval(.editedPlan(edit.plan, text: edit.text), of: edit.taskId)))
+                        edit.decision = place.panelDecision?.model
+                    }, close: { place.panel = nil })
             )
-            .onChange(of: place.panelDecision?.model.phase) { if place.panelDecision?.model.phase == .done { place.panel = nil } }
+            // The sheet closes itself then, so the place may not hold the decision any more.
+            .onChange(of: edit.decision?.phase) { if edit.decision?.phase == .done { place.panel = nil } }
     }
 }
 
@@ -149,7 +152,7 @@ struct SkipView: View {
         }
         .modifier(
             EditorBar(
-                title: "Skip a step", verb: skip.steps.isEmpty ? "End it" : "Go on", isChanged: !skip.steps.isEmpty || !skip.summary.isEmpty, canSave: place.mac.isConnected,
+                title: "Skip a step", verb: skip.steps.isEmpty ? "End it" : "Go on", isChanged: skip.isChanged, canSave: place.mac.isConnected,
                 problem: skip.model.problem,
                 save: {
                     if await skip.model.skip(skip.stop, to: choices.map(\.id).filter(skip.steps.contains), summary: skip.summary) { place.panel = nil }

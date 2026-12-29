@@ -91,6 +91,8 @@ import Observation
     public let mac: MacModel
     private var graph: JSONObject = [:]
     private var updatedAt: Int64?
+    /// What a step lost when it became a review, in case that was a slip.
+    @ObservationIgnored private var lost: [String: (ways: [Way], isStart: Bool, isAlong: Bool)] = [:]
     /// What it was when it was read.
     @ObservationIgnored private var before: JSONValue = .null
     @ObservationIgnored private var once = Once()
@@ -134,13 +136,21 @@ import Observation
 
     public func change(_ step: Step) {
         guard let index = steps.firstIndex(where: { $0.id == step.id }) else { return }
+        let was = steps[index].isReview
         steps[index] = step
-        guard step.isReview else { return }
+        guard step.isReview != was else { return }
+        guard step.isReview else {
+            guard let lost = lost.removeValue(forKey: step.id) else { return }
+            for way in lost.ways where self.step(way.from) != nil && !ways.contains(where: { $0.from == way.from && $0.to == way.to }) { ways.append(way) }
+            if lost.isStart { startHere(step.id) } else if lost.isAlong { startAlong(step.id, true) }
+            return
+        }
         // A review ends what one step did, and nothing starts with it.
+        let more = Array(ways.filter { $0.to == step.id }.dropFirst())
+        lost[step.id] = (more, start == step.id, startWith.contains(step.id))
+        ways.removeAll { way in more.contains { $0.id == way.id } }
         startWith.remove(step.id)
         if start == step.id { start = steps.first { !$0.isReview }?.id }
-        let before = ways.filter { $0.to == step.id }
-        ways.removeAll { way in before.dropFirst().contains { $0.id == way.id } }
     }
 
     /// Adds a step after the last one that nothing follows, and gives its id.
@@ -181,15 +191,16 @@ import Observation
     public func before(_ id: String) -> [String] { ways.filter { $0.to == id }.compactMap { step($0.from)?.name } }
     public func after(_ id: String) -> [Way] { ways.filter { $0.from == id } }
 
-    /// The steps that one can lead to besides those it does. A review follows one step alone.
-    public func others(after id: String) -> [Step] {
-        steps.filter { step in
-            step.id != id && !ways.contains { $0.from == id && $0.to == step.id } && !(step.isReview && ways.contains { $0.to == step.id })
-        }
+    /// The steps that one can lead to besides those it does. A review follows one step alone, and never another review.
+    public func others(after id: String) -> [Step] { steps.filter { mayConnect(id, to: $0.id) } }
+
+    private func mayConnect(_ from: String, to: String) -> Bool {
+        guard from != to, !ways.contains(where: { $0.from == from && $0.to == to }) else { return false }
+        return step(to)?.isReview != true || (step(from)?.isReview != true && !ways.contains { $0.to == to })
     }
 
     public func connect(_ from: String, to: String, label: String = "") {
-        guard from != to, !ways.contains(where: { $0.from == from && $0.to == to }), step(to)?.isReview != true || !ways.contains(where: { $0.to == to }) else { return }
+        guard mayConnect(from, to: to) else { return }
         ways.append(Way(id: UUID().uuidString.lowercased(), from: from, to: to, label: label))
     }
 
@@ -220,6 +231,9 @@ import Observation
         if steps.contains(where: { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { return "Give every step a name." }
         if let step = steps.first(where: { !$0.isReview && $0.agent == nil }) { return "Choose who does “\(step.name.oneLine)”." }
         if let step = steps.first(where: { step in step.isReview && !ways.contains { $0.to == step.id } }) { return "Say which step your review “\(step.name.oneLine)” follows." }
+        if let way = ways.first(where: { step($0.from)?.isReview == true && step($0.to)?.isReview == true }), let (one, other) = step(way.from).flatMap({ one in step(way.to).map { (one, $0) } }) {
+            return "Put a step between your reviews “\(one.name.oneLine)” and “\(other.name.oneLine)”."
+        }
         return nil
     }
 
@@ -264,8 +278,13 @@ import Observation
     /// The graph is saved whole, so what somebody drew on the Mac meanwhile must not be lost.
     private func checkUnchanged(_ id: String) async throws(Problem) {
         do {
-            let fresh = try SavedPipeline(json: try await mac.client.call(.get("/pipelines/\(id)")).json())
-            guard fresh.updatedAt == updatedAt else { throw Problem.changedMeanwhile }
+            let json = try await mac.client.call(.get("/pipelines/\(id)")).json()
+            let fresh = try SavedPipeline(json: json)
+            guard fresh.updatedAt != updatedAt else { return }
+            // It may be there already, from a save whose answer was lost.
+            let there = PipelineForm(fresh, on: mac)
+            try there.take(fresh, json["graph"]?.objectValue ?? [:])
+            guard there.body == body else { throw Problem.changedMeanwhile }
         } catch { throw Problem(error) }
     }
 }

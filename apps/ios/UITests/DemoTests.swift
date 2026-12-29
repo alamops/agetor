@@ -97,7 +97,7 @@ final class DemoTests: AppTestCase {
         type("Sell socks too", into: field(app, "What should it do?"))
         keep("16 new task")
         let create = app.buttons["Create"]
-        XCTAssertTrue(create.waitForExistence(timeout: 20))
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 20))
         create.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent works on it'")).firstMatch.waitForExistence(timeout: 30))
         keep("17 the task runs")
@@ -165,10 +165,11 @@ final class DemoTests: AppTestCase {
         let pipeline = app.staticTexts["Build, test, release"]
         XCTAssertTrue(pipeline.waitForExistence(timeout: 20))
         pipeline.tap()
-        XCTAssertTrue(app.buttons["Add a step"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Steps"].waitForExistence(timeout: 20))
         keep("26 pipeline")
+        XCTAssertTrue(scroll(app, to: app.buttons["Add a step"]))
         app.buttons["Add a step"].tap()
-        XCTAssertTrue(app.staticTexts["What comes before"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.buttons["Delete the step"].waitForExistence(timeout: 20) || scroll(app, to: app.staticTexts["What comes before"]))
         keep("27 step")
         back(app)
         let save = app.buttons["Save"]
@@ -187,7 +188,7 @@ final class DemoTests: AppTestCase {
         app.buttons["Done"].tap()
 
         app.buttons["Coding agents"].tap()
-        XCTAssertTrue(app.switches["New projects have an orchestrator"].waitForExistence(timeout: 20))
+        XCTAssertTrue(scroll(app, to: app.switches["New projects have an orchestrator"]))
         keep("29 coding agents")
     }
 

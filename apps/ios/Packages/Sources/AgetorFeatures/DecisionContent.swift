@@ -11,8 +11,8 @@ public struct DecisionContent: Sendable, Equatable {
         case gate([Work], next: [String])
         /// A task to run.
         case start(Start)
-        /// A text from outside: what it is, where it is, and who wrote it.
-        case outside(label: String, url: String?, authors: [String], project: String)
+        /// A text from outside: what it is, where it is, who wrote it, and the tasks that start with it.
+        case outside(label: String, url: String?, authors: [String], project: String, starts: [String])
         /// Anything else, field by field.
         case facts(String)
     }
@@ -28,8 +28,17 @@ public struct DecisionContent: Sendable, Equatable {
     public struct Start: Sendable, Equatable {
         public struct Step: Sendable, Equatable {
             public let name: String
-            /// Nil for a review by the user.
-            public let agent: String?
+            /// Who does it, whether it is one of the first, whom it may give work to, and what comes after it.
+            public let facts: [Fact]
+            public let instructions: String
+        }
+
+        /// One who works on it, as it would be launched.
+        public struct Agent: Sendable, Equatable {
+            /// Nil when it is only an account with a model.
+            public let name: String?
+            public let facts: [Fact]
+            public let runsWithoutAsking: Bool
             public let instructions: String
         }
 
@@ -37,9 +46,52 @@ public struct DecisionContent: Sendable, Equatable {
         public let prompt: String
         public let why: String?
         public let held: String
-        /// The project, the account and the like, by name.
+        /// The project, the folders and the like, by name.
         public let facts: [Fact]
         public let steps: [Step]
+        public let agents: [Agent]
+
+        fileprivate init(_ json: JSONValue) throws {
+            func text(_ value: JSONValue, _ field: String) throws -> String {
+                guard let text = value[field]?.stringValue else { throw ParseError("DecisionContent.\(field): expected a string") }
+                return text.visible
+            }
+            func list(_ value: JSONValue, _ field: String) throws -> [JSONValue] {
+                guard let list = value[field]?.arrayValue else { throw ParseError("DecisionContent.\(field): expected an array") }
+                return list
+            }
+            func fact(_ name: String, _ value: String?) -> [Fact] { value.map { $0.isEmpty ? [] : [Fact(name: name, value: $0)] } ?? [] }
+
+            (title, prompt, why, held) = (try text(json, "title"), try text(json, "prompt"), json["why"]?.stringValue?.visible, try text(json, "held"))
+            agents = try list(json, "agents").map { agent in
+                Agent(
+                    name: agent["name"]?.stringValue?.visible,
+                    facts: fact("Account", try text(agent, "harness")) + fact("Model", agent["model"]?.stringValue?.visible) + fact("Effort", agent["effort"]?.stringValue?.visible)
+                        + (agent["speed"] == "off" ? [] : fact("Speed", agent["speed"]?.stringValue?.visible)) + (agent["maxMode"] == true ? fact("Max mode", "on") : [])
+                        + fact("Mode", agent["mode"]?.stringValue?.visible) + fact("Skills", try list(agent, "skills").compactMap(\.stringValue?.visible).joined(separator: ", ")),
+                    // What isn't said counts as one that doesn't ask.
+                    runsWithoutAsking: agent["runsWithoutAsking"] != false, instructions: try text(agent, "instructions"))
+            }
+            let names = agents.map { $0.name ?? "An account" }
+            func who(_ place: JSONValue?) -> String { place?.intValue.flatMap { names.indices.contains(Int($0)) ? names[Int($0)] : nil } ?? "An Agent that is gone" }
+            steps = try list(json, "steps").map { step in
+                let next = try list(step, "next").map { way in
+                    let label = way["label"]?.stringValue?.visible ?? ""
+                    return try text(way, "step") + (label.isEmpty ? "" : " (\(label))")
+                }
+                return Step(
+                    name: try text(step, "name"),
+                    facts: fact("Done by", step["review"] == true ? "You, as a review" : who(step["agent"])) + (step["first"] == true ? fact("Starts", "first") : [])
+                        + fact("Helpers", try list(step, "helpers").map { who($0) }.joined(separator: ", "))
+                        + fact("Then", next.isEmpty ? "it ends" : next.joined(separator: step["startsAll"] == true ? " and " : " or ")), instructions: try text(step, "instructions"))
+            }
+            facts =
+                fact("Project", json["project"]?.stringValue?.visible) + fact("Issue", json["issue"]?.stringValue?.visible)
+                + (try list(json, "folders").flatMap { fact("Folder", try text($0, "path") + ($0["from"]?.stringValue.map { ", from \($0.visible)" } ?? "")) })
+                + fact("Works", json["ownCopy"] == true ? "on a branch and a copy of its own" : "in the folder itself")
+                + (try list(json, "references").flatMap { fact("With", $0.stringValue?.visible ?? "?") })
+                + fact("Steps", json["maxSteps"]?.intValue.map { "\($0) at most" })
+        }
     }
 
     public struct Fact: Sendable, Equatable {
@@ -96,20 +148,12 @@ public struct DecisionContent: Sendable, Equatable {
                             comment: arrival["comment"]?.stringValue?.visible)
                     }, next: try list("nextStepIds").compactMap(\.stringValue?.oneLine))
             case "task-start":
-                .start(
-                    Start(
-                        title: try text("title").oneLine, prompt: try text("prompt").visible, why: json["why"]?.stringValue?.visible, held: try text("held").visible,
-                        facts: [("Project", "project"), ("Agent", "harness"), ("Model", "model"), ("Effort", "effort")].compactMap { name, field in
-                            json[field]?.stringValue.map { Fact(name: name, value: $0.oneLine) }
-                        } + (try list("folders").map { Fact(name: "Folder", value: ($0.stringValue ?? "?").visible) })
-                            + [Fact(name: "Works", value: json["ownCopy"]?.boolValue == true ? "on a branch and a copy of its own" : "in the folder itself")],
-                        steps: try list("steps").map {
-                            Start.Step(name: ($0["name"]?.stringValue ?? "?").oneLine, agent: $0["agent"]?.stringValue?.oneLine, instructions: $0["instructions"]?.stringValue?.visible ?? "")
-                        }))
+                .start(try Start(json))
             case "crew-outside":
                 .outside(
                     label: (try field("outside")["label"]?.stringValue ?? "?").visible, url: try field("outside")["url"]?.stringValue?.visible,
-                    authors: (try field("outside")["authors"]?.arrayValue ?? []).map { ($0["name"]?.stringValue ?? "?").oneLine }, project: try text("project").oneLine)
+                    authors: (try field("outside")["authors"]?.arrayValue ?? []).map { ($0["name"]?.stringValue ?? "?").visible }, project: try text("project").visible,
+                    starts: try list("starts").map { ($0.stringValue ?? "?").visible })
             default: .facts(json.without("kind").without("mode").without("taskId").readable)
             }
     }
