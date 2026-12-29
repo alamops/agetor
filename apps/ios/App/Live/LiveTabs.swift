@@ -52,7 +52,7 @@ struct LiveTabs: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(tab.title.isEmpty ? "New tab" : tab.title.oneLine).lineLimit(1)
                         Text([tab.detail, tab.agents ? "opened by an agent" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
                     }
                     .foregroundStyle(Color.primary)
                 } icon: {
