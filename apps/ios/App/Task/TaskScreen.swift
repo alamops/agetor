@@ -16,13 +16,13 @@ struct TaskScreen: View {
         let model = model
         Group {
             if model.isGone {
-                ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted on your Mac."))
+                ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted."))
             } else if let task = model.task {
                 if task.isPipeline { PipelineScreen(place: place, model: model, task: task) } else { ChatScreen(place: place, model: model, task: task) }
             } else if place.mac.isConnected {
                 ProgressView()
             } else {
-                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your Mac is back."))
+                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your computer is back."))
             }
         }
         .navigationTitle(title)
@@ -30,7 +30,7 @@ struct TaskScreen: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if model.canStop { StopButton(model: model) }
-                Button("Details", systemImage: "info.circle") { showsDetails = true }.disabled(model.task == nil)
+                TaskMenu(model: model, place: place, showsDetails: $showsDetails)
             }
         }
         .sheet(isPresented: $showsDetails) { TaskDetails(model: model) }
@@ -113,6 +113,10 @@ private struct ChatScreen: View {
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
+        if task.crewLeadOf != nil, task.runId == nil {
+            Text("Tell the orchestrator what you want to get done. It plans the work, makes tasks for it, and asks you when it needs you.").foregroundStyle(.secondary)
+        }
+        StartCard(model: model, place: place)
         ForEach(model.cards, id: \.id) { CardView(card: $0, place: place) }
         if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
@@ -203,7 +207,7 @@ private struct Composer: View {
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title2)
                 }
-                .accessibilityLabel("More")
+                .accessibilityLabel("Message options")
                 .padding(.bottom, 4)
                 AsyncButton { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
                     .accessibilityLabel("Send")
@@ -212,7 +216,7 @@ private struct Composer: View {
                     .padding(.bottom, 1)
             }
             if let obstacle = model.obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary) }
-            else if !model.mac.isConnected { Text("You can write now, and send when your Mac is back.").font(.footnote).foregroundStyle(.secondary) }
+            else if !model.mac.isConnected { Text("You can write now, and send when your computer is back.").font(.footnote).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: 760)
         .padding(.horizontal)

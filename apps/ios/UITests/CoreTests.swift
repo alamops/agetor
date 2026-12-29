@@ -41,10 +41,10 @@ final class CoreTests: AppTestCase {
         // The code names the relay that this pairing uses, and the app takes no other.
         app.launchArguments = ["-relay", try Self.relay(in: qr), "-pairing-code", qr]
         app.launch()
-        app.buttons["Pair a Mac"].tap()
+        app.buttons["Pair a computer"].tap()
         let pair = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pair with '")).firstMatch
         XCTAssertTrue(pair.waitForExistence(timeout: 30))
-        keep("20 which Mac")
+        keep("20 which computer")
         pair.tap()
         let digits = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]( [0-9]){5}'")).firstMatch
         XCTAssertTrue(digits.waitForExistence(timeout: 30))
@@ -84,7 +84,7 @@ final class CoreTests: AppTestCase {
         app.launch()
         let row = app.staticTexts["Pick a color"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
-        keep("23 inbox of a real Mac")
+        keep("23 inbox of a real computer")
         row.tap()
         let green = app.buttons.containing(.staticText, identifier: "Green").firstMatch
         XCTAssertTrue(green.waitForExistence(timeout: 30))

@@ -23,6 +23,16 @@ import SwiftUI
     var column = NavigationSplitViewColumn.sidebar
     var steps: [String] = []
     var sheet: DecisionSheet.Item?
+    /// What is open to manage something, the screens on top of it, and the decision that it leads to.
+    var panel: Panel? {
+        didSet {
+            guard panel != oldValue else { return }
+            panelSteps = []
+            panelDecision = nil
+        }
+    }
+    var panelSteps: [Panel.Step] = []
+    var panelDecision: DecisionSheet.Item?
     /// The row that each open task is scrolled to.
     @ObservationIgnored var positions: [String: Transcript.Row.ID] = [:]
     /// What the user filled in on a card and did not send yet, by the card's id.
@@ -40,5 +50,25 @@ import SwiftUI
         return model
     }
 
-    func decide(_ subject: DecisionModel.Subject) { sheet = DecisionSheet.Item(model: DecisionModel(subject, on: mac)) }
+    func decide(_ subject: DecisionModel.Subject) {
+        let item = DecisionSheet.Item(model: DecisionModel(subject, on: mac))
+        if panel == nil { sheet = item } else { panelDecision = item }
+    }
+
+    /// The task is gone, and so is its screen.
+    func leave(_ id: String) {
+        if steps.last == id {
+            steps.removeLast()
+        } else if task == id {
+            task = nil
+            column = .sidebar
+        }
+        models[id] = nil
+    }
+
+    // MARK: What this phone may manage
+
+    var canMakeTasks: Bool { mac.offers("POST /tasks") }
+    var canMakeProjects: Bool { mac.offers("POST /crews") }
+    var canSetUp: Bool { mac.offers("PATCH /pipelines/:id") }
 }

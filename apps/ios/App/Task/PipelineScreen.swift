@@ -15,6 +15,14 @@ struct PipelineScreen: View {
                 FactsView(task: task, mac: place.mac, showsBranch: true)
                 ProblemText(problem: model.problem)
             }
+            if model.canRun || task.crewQueuedAt != nil {
+                Section { StartCard(model: model, place: place) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+            }
+            if model.canGoOn {
+                Section {
+                    AsyncButton { await model.retry() } label: { Label("Go on where it was stopped", systemImage: "play") }.disabled(!place.mac.isConnected)
+                }
+            }
             ForEach(place.mac.gates(of: task.id), id: \.seq) { gate in
                 Section { GateCard(gate: gate, place: place) }.listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
             }
@@ -27,11 +35,7 @@ struct PipelineScreen: View {
                 }
             }
             if let pipeline = model.pipeline {
-                if !pipeline.blocks.isEmpty {
-                    Section("Blocked") {
-                        ForEach(pipeline.blocks, id: \.self) { Label($0.visible, systemImage: "exclamationmark.octagon").foregroundStyle(.red) }
-                    }
-                }
+                if !model.stops.isEmpty { Section("Blocked") { ForEach(model.stops) { StopRow(stop: $0, model: model, place: place) } } }
                 Section(pipeline.name.visible) {
                     ForEach(pipeline.steps) { step in
                         if let id = step.taskId { NavigationLink(value: id) { StepRow(step: step) } } else { StepRow(step: step) }

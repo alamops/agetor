@@ -114,6 +114,8 @@ public enum DecisionTarget: Sendable, Equatable {
     case gate(taskId: String, stepId: String, seq: Int64)
     case fxResume(taskId: String)
     case crewAction(taskId: String, crewId: String, actionId: String)
+    case crewOutside(taskId: String, crewId: String, outsideId: String)
+    case taskStart(taskId: String)
 
     public init(strict json: JSONValue, at location: String) throws {
         switch json["kind"]?.stringValue {
@@ -160,6 +162,16 @@ public enum DecisionTarget: Sendable, Equatable {
                 taskId: try Strict.string(try object.required("taskId"), 1...128, .id, at: "\(location).taskId"),
                 crewId: try Strict.string(try object.required("crewId"), 1...128, .id, at: "\(location).crewId"),
                 actionId: try Strict.string(try object.required("actionId"), 1...128, .id, at: "\(location).actionId"))
+        case "crew-outside":
+            let object = try StrictObject(json, fields: ["kind", "taskId", "crewId", "outsideId"], at: location)
+            self = .crewOutside(
+                taskId: try Strict.string(try object.required("taskId"), 1...128, .id, at: "\(location).taskId"),
+                crewId: try Strict.string(try object.required("crewId"), 1...128, .id, at: "\(location).crewId"),
+                outsideId: try Strict.string(try object.required("outsideId"), 1...128, .id, at: "\(location).outsideId"))
+        case "task-start":
+            let object = try StrictObject(json, fields: ["kind", "taskId"], at: location)
+            self = .taskStart(
+                taskId: try Strict.string(try object.required("taskId"), 1...128, .id, at: "\(location).taskId"))
         default: throw ParseError("\(location): unknown kind")
         }
     }
@@ -182,6 +194,10 @@ public enum DecisionTarget: Sendable, Equatable {
             ["kind": "fx-resume", "taskId": .string(taskId)]
         case .crewAction(let taskId, let crewId, let actionId):
             ["kind": "crew-action", "taskId": .string(taskId), "crewId": .string(crewId), "actionId": .string(actionId)]
+        case .crewOutside(let taskId, let crewId, let outsideId):
+            ["kind": "crew-outside", "taskId": .string(taskId), "crewId": .string(crewId), "outsideId": .string(outsideId)]
+        case .taskStart(let taskId):
+            ["kind": "task-start", "taskId": .string(taskId)]
         }
     }
 }

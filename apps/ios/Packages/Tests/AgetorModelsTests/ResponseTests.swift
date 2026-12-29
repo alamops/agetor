@@ -6,7 +6,7 @@ import Testing
 @Suite struct ResponseTests {
     private func task(_ id: String, _ extra: String = "") throws -> JSONValue {
         try JSONValue(
-            content: #"{"id":"\#(id)","title":"Fix the login","prompt":"p","column":"running","agent":"claude-code","workdir":"/w","taskType":"bug","backlog":[],"plans":[],"hasOpenableRun":true,"pendingInteractionCount":0,"createdAt":1,"updatedAt":2\#(extra)}"#)
+            content: #"{"id":"\#(id)","title":"Fix the login","prompt":"p","column":"running","agent":"claude-code","workdir":"/w","taskType":"bug","speed":"off","backlog":[],"plans":[],"hasOpenableRun":true,"pendingInteractionCount":0,"createdAt":1,"updatedAt":2\#(extra)}"#)
     }
 
     private func delta(snapshot: Bool, tasks: [JSONValue], removed: [String] = [], decorations: JSONValue = [:]) throws -> TaskDelta {

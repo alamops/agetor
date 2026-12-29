@@ -388,6 +388,9 @@
     },
     "phone": {
       "$ref": "#/definitions/PhoneTaskFacts"
+    },
+    "phoneHeld": {
+      "type": "string"
     }
   },
   "required": [

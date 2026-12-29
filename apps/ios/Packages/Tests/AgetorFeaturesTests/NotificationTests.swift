@@ -96,7 +96,7 @@ private final class StubGateway: Sendable {
 
     func connect() async throws {
         stub.arrive()
-        try await eventually("the Mac") { app.mac?.isCurrent == true }
+        try await eventually("the computer") { app.mac?.isCurrent == true }
         await app.notifications?.settled()
     }
 

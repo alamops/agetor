@@ -1,0 +1,199 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "graph": {
+      "$ref": "#/definitions/PipelineGraph"
+    },
+    "maxSteps": {
+      "type": "number"
+    },
+    "createdAt": {
+      "type": "number"
+    },
+    "updatedAt": {
+      "type": "number"
+    },
+    "taskCount": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "description",
+    "graph",
+    "maxSteps",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "PipelineGraph": {
+      "type": "object",
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PipelineStep"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PipelineEdge"
+          }
+        },
+        "startStepId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "startWith": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "steps",
+        "edges",
+        "startStepId"
+      ],
+      "additionalProperties": false
+    },
+    "PipelineStep": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "agent",
+            "human"
+          ]
+        },
+        "instructions": {
+          "type": "string"
+        },
+        "agentProfileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "position": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y"
+          ],
+          "additionalProperties": false
+        },
+        "subagents": {
+          "type": "object",
+          "properties": {
+            "profileIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cap": {
+              "type": [
+                "number",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "profileIds",
+            "cap"
+          ],
+          "additionalProperties": false
+        },
+        "browserOff": {
+          "type": "boolean"
+        },
+        "transition": {
+          "type": "string",
+          "enum": [
+            "choose",
+            "all"
+          ]
+        },
+        "join": {
+          "type": "string",
+          "enum": [
+            "any",
+            "all"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "instructions",
+        "agentProfileId",
+        "position",
+        "subagents",
+        "transition",
+        "join"
+      ],
+      "additionalProperties": false
+    },
+    "PipelineEdge": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to",
+        "label"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/Pipeline.json",
+  "title": "Pipeline"
+}

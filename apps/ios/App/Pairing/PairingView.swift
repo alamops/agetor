@@ -20,7 +20,7 @@ struct PairingView: View {
         NavigationStack {
             step
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .navigationTitle("Pair a Mac")
+                .navigationTitle("Pair a computer")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -53,7 +53,7 @@ struct PairingView: View {
         case .connecting:
             VStack(spacing: 16) {
                 ProgressView().controlSize(.large)
-                Text("Connecting to your Mac")
+                Text("Connecting to your computer")
             }
         case .code(let code): Code(code: code, until: model.expiresAt)
         case .failed(let text):
@@ -68,7 +68,7 @@ struct PairingView: View {
             ContentUnavailableView {
                 Label("Paired", systemImage: "checkmark.circle")
             } description: {
-                Text("This phone can now \(mac.level.words). You can change that on your Mac, under Remote Access.")
+                Text("This phone can now \(mac.level.words). To change that, pair it again and choose another level on your computer.")
             } actions: {
                 AsyncButton {
                     await app.paired(mac)
@@ -95,12 +95,12 @@ private struct Scanning: View {
                     .clipShape(.rect(cornerRadius: 16))
                     .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.5)) }
                     .accessibilityLabel("Camera")
-                    .accessibilityHint("Point it at the code on your Mac")
+                    .accessibilityHint("Point it at the code on your computer")
             case false?:
                 ContentUnavailableView {
                     Label("The camera is off for Agetor", systemImage: "camera")
                 } description: {
-                    Text("Allow it in Settings to scan the code that your Mac shows.")
+                    Text("Allow it in Settings to scan the code that your computer shows.")
                 } actions: {
                     Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
                 }
@@ -109,7 +109,7 @@ private struct Scanning: View {
             if let hint = model.hint {
                 Label(hint, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.red)
             }
-            Text("On your Mac, open Agetor, then Settings, then Remote Access, and choose Pair a Phone. Point the camera at the code.")
+            Text("On your computer, open Agetor, then Settings, then Remote Access, and choose Pair a Phone. Point the camera at the code.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -132,16 +132,16 @@ private struct Naming: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Mac", value: model.macName)
+                LabeledContent("Computer", value: model.macName)
             } footer: {
-                Text("Check that this is the Mac in front of you.")
+                Text("Check that this is the computer in front of you.")
             }
             Section {
                 TextField("Name", text: $model.name).submitLabel(.done).onSubmit { model.pair() }
             } header: {
                 Text("What to call this phone")
             } footer: {
-                Text("Your Mac shows this name in its list of phones and in its activity log.")
+                Text("Your computer shows this name in its list of phones and in its activity log.")
             }
             Section {
                 Button("Pair with \(model.macName)") { model.pair() }.disabled(!model.canPair)
@@ -158,7 +158,7 @@ private struct Code: View {
 
     var body: some View {
         VStack(spacing: 20) {
-            Text("Type these digits on your Mac").font(.headline)
+            Text("Type these digits on your computer").font(.headline)
             Text(code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code)
                 .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
                 .minimumScaleFactor(0.5)
@@ -169,7 +169,7 @@ private struct Code: View {
                 Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()
             }
             .foregroundStyle(.secondary)
-            Text("Only type them if your Mac asks for them right now.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Text("Only type them if your computer asks for them right now.").font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
         }
         .padding()
     }

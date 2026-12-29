@@ -89,7 +89,7 @@ public actor MacLink {
     private static let changes = "changes"
 
     /// `relays`: the one to use, then others that Agetor still runs, where a Mac may be that hasn't moved yet. `lastSeen`: when the Mac was
-    /// last there, for "Mac offline since".
+    /// last there, for "Offline since".
     public init(
         mac: PairedMac, relays: @escaping @Sendable () async -> [String], dialer: any RelayDialer = WebSocketDialer(), timing: Timing = Timing(),
         lastSeen: Date = .now

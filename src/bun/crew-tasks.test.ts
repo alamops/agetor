@@ -368,6 +368,13 @@ test("a new process picks the line up in the same order", async () => {
 const move = (t: Task, to: string, token = appToken) => call("PUT", `/tasks/${t.id}/project`, { crewId: to }, token);
 const moved = (t: Task, to: string) => ok<{ task: Task; addedFolders: string[] }>(move(t, to));
 
+test("the command line moves no task", async () => {
+  const from = await makeCrew();
+  const task = await makeTask(from, { prompt: "hi" });
+  expect((await move(task, (await makeCrew({ name: "Backend" })).id, cliToken)).status).toBe(403);
+  expect(row(task).crewId).toBe(from.id);
+});
+
 test("a task moves with its worktree and runs, and its folder comes along when the project lacks it", async () => {
   const from = await makeCrew();
   const to = await makeCrew({ name: "Backend", folders: [{ path: API, base: "main" }] });

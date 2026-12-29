@@ -2,6 +2,7 @@
  * What a phone gets with a task besides its row: its facts in words, and what the router will ask for (docs/architecture/remote-gateway.md).
  * Both come from the tables the core itself uses, so the app holds no copy of them.
  */
+import { HELD_TEXT, waitsForYes } from "../../shared/crew-lead.ts";
 import { planApprovalFlipsToAuto } from "../../shared/plan-approval.ts";
 import { AGENT_OPTIONS, DEFAULT_MODEL, type AgentKind, type Harness, type PhoneTaskFacts, type Task } from "../../shared/types.ts";
 import { harnesses } from "../db-async.ts";
@@ -28,5 +29,8 @@ export function phoneTaskFacts(task: Task, harness: Harness | null): PhoneTaskFa
 export async function withPhoneFacts<T extends Task>(tasks: readonly T[]): Promise<T[]> {
   if (tasks.length === 0) return [];
   const known = new Map((await harnesses.list()).map((h) => [h.id, h]));
-  return tasks.map((task) => ({ ...task, phone: phoneTaskFacts(task, known.get(task.agent) ?? null) }));
+  return tasks.map((task) => {
+    const held = waitsForYes(task);
+    return { ...task, phone: phoneTaskFacts(task, known.get(task.agent) ?? null), ...(held ? { phoneHeld: HELD_TEXT[held] } : {}) };
+  });
 }

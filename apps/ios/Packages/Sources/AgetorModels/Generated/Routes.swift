@@ -95,6 +95,32 @@ public enum CrewHold: Sendable, Hashable, LenientChoice {
     }
 }
 
+public enum Speed: Sendable, Hashable, LenientChoice {
+    case off
+    case fast
+    case ultrafast
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "off": self = .off
+        case "fast": self = .fast
+        case "ultrafast": self = .ultrafast
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .off: "off"
+        case .fast: "fast"
+        case .ultrafast: "ultrafast"
+        case .unknown(let value): value
+        }
+    }
+}
+
 public struct BoardTask: Sendable, Equatable, Identifiable {
     public var id: String
     public var title: String
@@ -138,8 +164,10 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
     public var queuedInputs: [QueuedInput]?
     public var stalledSince: Int64?
     public var phone: TaskFacts?
+    public var phoneHeld: String?
+    public var speed: Speed
 
-    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, crewQueuedAt: Int64? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil, phone: TaskFacts? = nil) {
+    public init(id: String, title: String, prompt: String, column: ColumnId, agent: String, workdir: String, taskType: TaskType, branch: String? = nil, worktreePath: String? = nil, prs: [TaskPullRequest]? = nil, agentProfile: AgentProfile? = nil, pipelineId: String? = nil, pipelineRun: PipelineRun? = nil, pipelineParentId: String? = nil, pipelineStepId: String? = nil, helperOfTaskId: String? = nil, crewId: String? = nil, crewLeadOf: String? = nil, crewReason: String? = nil, crewHeld: CrewHold? = nil, crewQueuedAt: Int64? = nil, mode: String? = nil, model: String? = nil, effort: String? = nil, backlog: [SavedDraft], plans: [TaskPlan], runId: String? = nil, hasOpenableRun: Bool, pendingInteractionCount: Int64, todoProgress: TodoCount? = nil, sentFiles: [SentFile]? = nil, fxRecovery: PausedRecovery? = nil, checkoutBranch: String? = nil, repositories: [TaskRepository]? = nil, unread: Bool? = nil, createdAt: Int64, updatedAt: Int64, archivedAt: Int64? = nil, runningSubagents: Int64? = nil, queuedInputs: [QueuedInput]? = nil, stalledSince: Int64? = nil, phone: TaskFacts? = nil, phoneHeld: String? = nil, speed: Speed) {
         self.id = id
         self.title = title
         self.prompt = prompt
@@ -182,6 +210,8 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         self.queuedInputs = queuedInputs
         self.stalledSince = stalledSince
         self.phone = phone
+        self.phoneHeld = phoneHeld
+        self.speed = speed
     }
 
     public init(json: JSONValue) throws {
@@ -228,6 +258,8 @@ public struct BoardTask: Sendable, Equatable, Identifiable {
         queuedInputs = try object.optional("queuedInputs") { try Lenient.readable($0) { try QueuedInput(json: $0) } }
         stalledSince = try object.optional("stalledSince") { try Lenient.integer($0) }
         phone = try object.optional("phone") { try TaskFacts(json: $0) }
+        phoneHeld = try object.optional("phoneHeld") { try Lenient.string($0) }
+        speed = try object.required("speed") { try Lenient.choice($0) }
     }
 }
 
@@ -1208,6 +1240,644 @@ public struct ProjectAction: Sendable, Equatable, Identifiable {
         title = try object.required("title") { try Lenient.string($0) }
         held = try object.required("held") { try Lenient.choice($0) }
         createdAt = try object.required("createdAt") { try Lenient.integer($0) }
+    }
+}
+
+public struct KnownFolder: Sendable, Equatable {
+    public var path: String
+    public var name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "KnownFolder")
+        path = try object.required("path") { try Lenient.string($0) }
+        name = try object.required("name") { try Lenient.string($0) }
+    }
+}
+
+public struct SavedPipeline: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var description: String
+    public var purpose: String?
+    public var graph: PipelineSetup
+    public var maxSteps: Int64
+    public var taskCount: Int64?
+    public var updatedAt: Int64
+
+    public init(id: String, name: String, description: String, purpose: String? = nil, graph: PipelineSetup, maxSteps: Int64, taskCount: Int64? = nil, updatedAt: Int64) {
+        self.id = id
+        self.name = name
+        self.description = description
+        self.purpose = purpose
+        self.graph = graph
+        self.maxSteps = maxSteps
+        self.taskCount = taskCount
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "SavedPipeline")
+        id = try object.required("id") { try Lenient.string($0) }
+        name = try object.required("name") { try Lenient.string($0) }
+        description = try object.required("description") { try Lenient.string($0) }
+        purpose = try object.optional("purpose") { try Lenient.string($0) }
+        graph = try object.required("graph") { try PipelineSetup(json: $0) }
+        maxSteps = try object.required("maxSteps") { try Lenient.integer($0) }
+        taskCount = try object.optional("taskCount") { try Lenient.integer($0) }
+        updatedAt = try object.required("updatedAt") { try Lenient.integer($0) }
+    }
+}
+
+public struct PipelineSetup: Sendable, Equatable {
+    public var steps: [StepSetup]
+    public var edges: [EdgeSetup]
+    public var startStepId: String?
+    public var startWith: [String]?
+
+    public init(steps: [StepSetup], edges: [EdgeSetup], startStepId: String? = nil, startWith: [String]? = nil) {
+        self.steps = steps
+        self.edges = edges
+        self.startStepId = startStepId
+        self.startWith = startWith
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "PipelineSetup")
+        steps = try object.required("steps") { try Lenient.array($0) { try StepSetup(json: $0) } }
+        edges = try object.required("edges") { try Lenient.array($0) { try EdgeSetup(json: $0) } }
+        startStepId = try object.optional("startStepId") { try Lenient.string($0) }
+        startWith = try object.optional("startWith") { try Lenient.array($0) { try Lenient.string($0) } }
+    }
+}
+
+public enum StepSetupTransition: Sendable, Hashable, LenientChoice {
+    case choose
+    case all
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "choose": self = .choose
+        case "all": self = .all
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .choose: "choose"
+        case .all: "all"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public enum StepSetupJoin: Sendable, Hashable, LenientChoice {
+    case any
+    case all
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "any": self = .any
+        case "all": self = .all
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .any: "any"
+        case .all: "all"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct StepSetup: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var type: StepType?
+    public var instructions: String
+    public var agentProfileId: String?
+    public var subagents: StepHelpers
+    public var browserOff: Bool?
+    public var transition: StepSetupTransition
+    public var join: StepSetupJoin
+
+    public init(id: String, name: String, type: StepType? = nil, instructions: String, agentProfileId: String? = nil, subagents: StepHelpers, browserOff: Bool? = nil, transition: StepSetupTransition, join: StepSetupJoin) {
+        self.id = id
+        self.name = name
+        self.type = type
+        self.instructions = instructions
+        self.agentProfileId = agentProfileId
+        self.subagents = subagents
+        self.browserOff = browserOff
+        self.transition = transition
+        self.join = join
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "StepSetup")
+        id = try object.required("id") { try Lenient.string($0) }
+        name = try object.required("name") { try Lenient.string($0) }
+        type = try object.optional("type") { try Lenient.choice($0) }
+        instructions = try object.required("instructions") { try Lenient.string($0) }
+        agentProfileId = try object.optional("agentProfileId") { try Lenient.string($0) }
+        subagents = try object.required("subagents") { try StepHelpers(json: $0) }
+        browserOff = try object.optional("browserOff") { try Lenient.bool($0) }
+        transition = try object.required("transition") { try Lenient.choice($0) }
+        join = try object.required("join") { try Lenient.choice($0) }
+    }
+}
+
+public struct StepHelpers: Sendable, Equatable {
+    public var profileIds: [String]
+    public var cap: Int64?
+
+    public init(profileIds: [String], cap: Int64? = nil) {
+        self.profileIds = profileIds
+        self.cap = cap
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "StepHelpers")
+        profileIds = try object.required("profileIds") { try Lenient.array($0) { try Lenient.string($0) } }
+        cap = try object.optional("cap") { try Lenient.integer($0) }
+    }
+}
+
+public struct EdgeSetup: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var from: String
+    public var to: String
+    public var label: String
+
+    public init(id: String, from: String, to: String, label: String) {
+        self.id = id
+        self.from = from
+        self.to = to
+        self.label = label
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "EdgeSetup")
+        id = try object.required("id") { try Lenient.string($0) }
+        from = try object.required("from") { try Lenient.string($0) }
+        to = try object.required("to") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+    }
+}
+
+public struct SavedAgent: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var harness: String
+    public var model: String
+    public var effort: String?
+    public var mode: String?
+    public var speed: Speed
+    public var instructions: String
+    public var purpose: String?
+    public var browserOff: Bool?
+    public var skills: [String]
+    public var taskCount: Int64?
+    public var updatedAt: Int64
+
+    public init(id: String, name: String, harness: String, model: String, effort: String? = nil, mode: String? = nil, speed: Speed, instructions: String, purpose: String? = nil, browserOff: Bool? = nil, skills: [String], taskCount: Int64? = nil, updatedAt: Int64) {
+        self.id = id
+        self.name = name
+        self.harness = harness
+        self.model = model
+        self.effort = effort
+        self.mode = mode
+        self.speed = speed
+        self.instructions = instructions
+        self.purpose = purpose
+        self.browserOff = browserOff
+        self.skills = skills
+        self.taskCount = taskCount
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "SavedAgent")
+        id = try object.required("id") { try Lenient.string($0) }
+        name = try object.required("name") { try Lenient.string($0) }
+        harness = try object.required("harness") { try Lenient.string($0) }
+        model = try object.required("model") { try Lenient.string($0) }
+        effort = try object.optional("effort") { try Lenient.string($0) }
+        mode = try object.optional("mode") { try Lenient.string($0) }
+        speed = try object.required("speed") { try Lenient.choice($0) }
+        instructions = try object.required("instructions") { try Lenient.string($0) }
+        purpose = try object.optional("purpose") { try Lenient.string($0) }
+        browserOff = try object.optional("browserOff") { try Lenient.bool($0) }
+        skills = try object.required("skills") { try Lenient.array($0) { try Lenient.string($0) } }
+        taskCount = try object.optional("taskCount") { try Lenient.integer($0) }
+        updatedAt = try object.required("updatedAt") { try Lenient.integer($0) }
+    }
+}
+
+public enum CrewCustomPipelines: Sendable, Hashable, LenientChoice {
+    case off
+    case ask
+    case allowed
+    /// A value this version of the app does not know.
+    case unknown(String)
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "off": self = .off
+        case "ask": self = .ask
+        case "allowed": self = .allowed
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .off: "off"
+        case .ask: "ask"
+        case .allowed: "allowed"
+        case .unknown(let value): value
+        }
+    }
+}
+
+public struct ProjectSetup: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var instructions: String
+    public var folders: [ProjectFolder]
+    public var skills: [String]
+    public var pipelines: [ProjectPipeline]
+    public var agents: [ProjectAgent]
+    public var notes: [ProjectNote]
+    public var leadOff: Bool
+    public var autonomy: CrewAutonomy
+    public var customPipelines: CrewCustomPipelines
+    public var maxParallel: Int64?
+    public var maxStarts: Int64?
+    public var maxRetries: Int64?
+    public var maxAgents: Int64?
+    public var maxRounds: Int64?
+    public var quotaReserve: Int64?
+    public var git: [GitSwitch]
+    public var follow: String
+    public var followChoices: [Choice]
+    public var outside: [OutsideText]
+    public var updatedAt: Int64
+    public var archivedAt: Int64?
+
+    public init(id: String, name: String, instructions: String, folders: [ProjectFolder], skills: [String], pipelines: [ProjectPipeline], agents: [ProjectAgent], notes: [ProjectNote], leadOff: Bool, autonomy: CrewAutonomy, customPipelines: CrewCustomPipelines, maxParallel: Int64? = nil, maxStarts: Int64? = nil, maxRetries: Int64? = nil, maxAgents: Int64? = nil, maxRounds: Int64? = nil, quotaReserve: Int64? = nil, git: [GitSwitch], follow: String, followChoices: [Choice], outside: [OutsideText], updatedAt: Int64, archivedAt: Int64? = nil) {
+        self.id = id
+        self.name = name
+        self.instructions = instructions
+        self.folders = folders
+        self.skills = skills
+        self.pipelines = pipelines
+        self.agents = agents
+        self.notes = notes
+        self.leadOff = leadOff
+        self.autonomy = autonomy
+        self.customPipelines = customPipelines
+        self.maxParallel = maxParallel
+        self.maxStarts = maxStarts
+        self.maxRetries = maxRetries
+        self.maxAgents = maxAgents
+        self.maxRounds = maxRounds
+        self.quotaReserve = quotaReserve
+        self.git = git
+        self.follow = follow
+        self.followChoices = followChoices
+        self.outside = outside
+        self.updatedAt = updatedAt
+        self.archivedAt = archivedAt
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "ProjectSetup")
+        id = try object.required("id") { try Lenient.string($0) }
+        name = try object.required("name") { try Lenient.string($0) }
+        instructions = try object.required("instructions") { try Lenient.string($0) }
+        folders = try object.required("folders") { try Lenient.array($0) { try ProjectFolder(json: $0) } }
+        skills = try object.required("skills") { try Lenient.array($0) { try Lenient.string($0) } }
+        pipelines = try object.required("pipelines") { try Lenient.array($0) { try ProjectPipeline(json: $0) } }
+        agents = try object.required("agents") { try Lenient.array($0) { try ProjectAgent(json: $0) } }
+        notes = try object.required("notes") { try Lenient.array($0) { try ProjectNote(json: $0) } }
+        leadOff = try object.required("leadOff") { try Lenient.bool($0) }
+        autonomy = try object.required("autonomy") { try Lenient.choice($0) }
+        customPipelines = try object.required("customPipelines") { try Lenient.choice($0) }
+        maxParallel = try object.optional("maxParallel") { try Lenient.integer($0) }
+        maxStarts = try object.optional("maxStarts") { try Lenient.integer($0) }
+        maxRetries = try object.optional("maxRetries") { try Lenient.integer($0) }
+        maxAgents = try object.optional("maxAgents") { try Lenient.integer($0) }
+        maxRounds = try object.optional("maxRounds") { try Lenient.integer($0) }
+        quotaReserve = try object.optional("quotaReserve") { try Lenient.integer($0) }
+        git = try object.required("git") { try Lenient.array($0) { try GitSwitch(json: $0) } }
+        follow = try object.required("follow") { try Lenient.string($0) }
+        followChoices = try object.required("followChoices") { try Lenient.array($0) { try Choice(json: $0) } }
+        outside = try object.required("outside") { try Lenient.array($0) { try OutsideText(json: $0) } }
+        updatedAt = try object.required("updatedAt") { try Lenient.integer($0) }
+        archivedAt = try object.optional("archivedAt") { try Lenient.integer($0) }
+    }
+}
+
+public struct ProjectFolder: Sendable, Equatable {
+    public var path: String
+    public var base: String?
+
+    public init(path: String, base: String? = nil) {
+        self.path = path
+        self.base = base
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "ProjectFolder")
+        path = try object.required("path") { try Lenient.string($0) }
+        base = try object.optional("base") { try Lenient.string($0) }
+    }
+}
+
+public struct ProjectPipeline: Sendable, Equatable {
+    public var pipelineId: String
+    public var purpose: String?
+    public var leadReviews: Bool
+
+    public init(pipelineId: String, purpose: String? = nil, leadReviews: Bool) {
+        self.pipelineId = pipelineId
+        self.purpose = purpose
+        self.leadReviews = leadReviews
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "ProjectPipeline")
+        pipelineId = try object.required("pipelineId") { try Lenient.string($0) }
+        purpose = try object.optional("purpose") { try Lenient.string($0) }
+        leadReviews = try object.required("leadReviews") { try Lenient.bool($0) }
+    }
+}
+
+public struct ProjectAgent: Sendable, Equatable {
+    public var profileId: String
+    public var purpose: String?
+
+    public init(profileId: String, purpose: String? = nil) {
+        self.profileId = profileId
+        self.purpose = purpose
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "ProjectAgent")
+        profileId = try object.required("profileId") { try Lenient.string($0) }
+        purpose = try object.optional("purpose") { try Lenient.string($0) }
+    }
+}
+
+public struct ProjectNote: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var text: String
+    public var byLead: Bool
+    public var updatedAt: Int64
+
+    public init(id: String, text: String, byLead: Bool, updatedAt: Int64) {
+        self.id = id
+        self.text = text
+        self.byLead = byLead
+        self.updatedAt = updatedAt
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "ProjectNote")
+        id = try object.required("id") { try Lenient.string($0) }
+        text = try object.required("text") { try Lenient.string($0) }
+        byLead = try object.required("byLead") { try Lenient.bool($0) }
+        updatedAt = try object.required("updatedAt") { try Lenient.integer($0) }
+    }
+}
+
+public struct OutsideText: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var url: String?
+    public var authors: [String]
+
+    public init(id: String, label: String, url: String? = nil, authors: [String]) {
+        self.id = id
+        self.label = label
+        self.url = url
+        self.authors = authors
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "OutsideText")
+        id = try object.required("id") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        url = try object.optional("url") { try Lenient.string($0) }
+        authors = try object.required("authors") { try Lenient.array($0) { try Lenient.string($0) } }
+    }
+}
+
+public struct Choice: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var hint: String?
+
+    public init(id: String, label: String, hint: String? = nil) {
+        self.id = id
+        self.label = label
+        self.hint = hint
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "Choice")
+        id = try object.required("id") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        hint = try object.optional("hint") { try Lenient.string($0) }
+    }
+}
+
+public struct GitSwitch: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var hint: String?
+    public var level: String
+    public var levels: [Choice]
+
+    public init(id: String, label: String, hint: String? = nil, level: String, levels: [Choice]) {
+        self.id = id
+        self.label = label
+        self.hint = hint
+        self.level = level
+        self.levels = levels
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "GitSwitch")
+        id = try object.required("id") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        hint = try object.optional("hint") { try Lenient.string($0) }
+        level = try object.required("level") { try Lenient.string($0) }
+        levels = try object.required("levels") { try Lenient.array($0) { try Choice(json: $0) } }
+    }
+}
+
+public struct LaunchOptions: Sendable, Equatable {
+    public var harnesses: [LaunchHarness]
+    public var defaultHarness: String?
+    public var newProjectsHaveLead: Bool
+
+    public init(harnesses: [LaunchHarness], defaultHarness: String? = nil, newProjectsHaveLead: Bool) {
+        self.harnesses = harnesses
+        self.defaultHarness = defaultHarness
+        self.newProjectsHaveLead = newProjectsHaveLead
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "LaunchOptions")
+        harnesses = try object.required("harnesses") { try Lenient.array($0) { try LaunchHarness(json: $0) } }
+        defaultHarness = try object.optional("defaultHarness") { try Lenient.string($0) }
+        newProjectsHaveLead = try object.required("newProjectsHaveLead") { try Lenient.bool($0) }
+    }
+}
+
+public struct LaunchHarness: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var kind: String
+    public var label: String
+    public var builtIn: Bool
+    public var enabled: Bool
+    public var installed: Bool
+    public var loggedIn: Bool?
+    public var version: String?
+    public var problem: String?
+    public var account: String?
+    public var stack: String?
+    public var profileMcpServers: Bool?
+    public var modes: [LaunchMode]
+    public var defaultMode: String
+    public var models: [LaunchModel]
+    public var defaultModel: String
+
+    public init(id: String, kind: String, label: String, builtIn: Bool, enabled: Bool, installed: Bool, loggedIn: Bool? = nil, version: String? = nil, problem: String? = nil, account: String? = nil, stack: String? = nil, profileMcpServers: Bool? = nil, modes: [LaunchMode], defaultMode: String, models: [LaunchModel], defaultModel: String) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.builtIn = builtIn
+        self.enabled = enabled
+        self.installed = installed
+        self.loggedIn = loggedIn
+        self.version = version
+        self.problem = problem
+        self.account = account
+        self.stack = stack
+        self.profileMcpServers = profileMcpServers
+        self.modes = modes
+        self.defaultMode = defaultMode
+        self.models = models
+        self.defaultModel = defaultModel
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "LaunchHarness")
+        id = try object.required("id") { try Lenient.string($0) }
+        kind = try object.required("kind") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        builtIn = try object.required("builtIn") { try Lenient.bool($0) }
+        enabled = try object.required("enabled") { try Lenient.bool($0) }
+        installed = try object.required("installed") { try Lenient.bool($0) }
+        loggedIn = try object.optional("loggedIn") { try Lenient.bool($0) }
+        version = try object.optional("version") { try Lenient.string($0) }
+        problem = try object.optional("problem") { try Lenient.string($0) }
+        account = try object.optional("account") { try Lenient.string($0) }
+        stack = try object.optional("stack") { try Lenient.string($0) }
+        profileMcpServers = try object.optional("profileMcpServers") { try Lenient.bool($0) }
+        modes = try object.required("modes") { try Lenient.array($0) { try LaunchMode(json: $0) } }
+        defaultMode = try object.required("defaultMode") { try Lenient.string($0) }
+        models = try object.required("models") { try Lenient.array($0) { try LaunchModel(json: $0) } }
+        defaultModel = try object.required("defaultModel") { try Lenient.string($0) }
+    }
+}
+
+public struct LaunchMode: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var hint: String?
+    public var runsWithoutAsking: Bool
+
+    public init(id: String, label: String, hint: String? = nil, runsWithoutAsking: Bool) {
+        self.id = id
+        self.label = label
+        self.hint = hint
+        self.runsWithoutAsking = runsWithoutAsking
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "LaunchMode")
+        id = try object.required("id") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        hint = try object.optional("hint") { try Lenient.string($0) }
+        runsWithoutAsking = try object.required("runsWithoutAsking") { try Lenient.bool($0) }
+    }
+}
+
+public struct LaunchModel: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var hint: String?
+    public var efforts: [Choice]
+    public var defaultEffort: String?
+    public var speeds: [Choice]
+
+    public init(id: String, label: String, hint: String? = nil, efforts: [Choice], defaultEffort: String? = nil, speeds: [Choice]) {
+        self.id = id
+        self.label = label
+        self.hint = hint
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+        self.speeds = speeds
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "LaunchModel")
+        id = try object.required("id") { try Lenient.string($0) }
+        label = try object.required("label") { try Lenient.string($0) }
+        hint = try object.optional("hint") { try Lenient.string($0) }
+        efforts = try object.required("efforts") { try Lenient.array($0) { try Choice(json: $0) } }
+        defaultEffort = try object.optional("defaultEffort") { try Lenient.string($0) }
+        speeds = try object.required("speeds") { try Lenient.array($0) { try Choice(json: $0) } }
+    }
+}
+
+public struct FolderListing: Sendable, Equatable {
+    public var path: String
+    public var parent: String?
+    public var isRepository: Bool
+    public var folders: [String]
+    public var more: Bool
+
+    public init(path: String, parent: String? = nil, isRepository: Bool, folders: [String], more: Bool) {
+        self.path = path
+        self.parent = parent
+        self.isRepository = isRepository
+        self.folders = folders
+        self.more = more
+    }
+
+    public init(json: JSONValue) throws {
+        let object = try LenientObject(json, "FolderListing")
+        path = try object.required("path") { try Lenient.string($0) }
+        parent = try object.optional("parent") { try Lenient.string($0) }
+        isRepository = try object.required("isRepository") { try Lenient.bool($0) }
+        folders = try object.required("folders") { try Lenient.array($0) { try Lenient.string($0) } }
+        more = try object.required("more") { try Lenient.bool($0) }
     }
 }
 

@@ -16,7 +16,7 @@ struct CardView: View {
     }
 }
 
-private struct CardFrame<Content: View>: View {
+struct CardFrame<Content: View>: View {
     let title: String
     let icon: String
     @ViewBuilder let content: Content
@@ -177,7 +177,7 @@ private struct PromptView: View {
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card) }.disabled(!canAct)
             }
             if !forTheMac.isEmpty {
-                Text("Only on your Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Only on your computer").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 AgentBox { ForEach(forTheMac, id: \.key) { Text("• \($0.label.visible)").font(.footnote) } }
             }
         }
@@ -213,7 +213,7 @@ private struct PermissionView: View {
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason.wrappedValue) }
                     .disabled(!canAct)
             }
-            if card.allowance == nil || card.rejection == nil { Text("Do the rest on your Mac.").font(.footnote).foregroundStyle(.secondary) }
+            if card.allowance == nil || card.rejection == nil { Text("Do the rest on your computer.").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 }
@@ -230,7 +230,13 @@ struct PlanCard: View {
             Button { place.decide(.approval(Approval(.plan(plan), of: task.id))) } label: { Text("Read and approve…").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))
-            Text("To change it, write to the agent.").font(.footnote).foregroundStyle(.secondary)
+            if place.mac.offers("PATCH /tasks/:id/plans/:planId") {
+                Button("Edit it…") { place.panel = .plan(PlanEdit(plan, of: task.id)) }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    .disabled(!place.mac.isConnected || !place.mac.may(.respond))
+            }
+            Text("For a new plan, write to the agent.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

@@ -68,11 +68,12 @@ import Observation
         }
     }
 
+    private var level: RemoteLevel { if case .approval(let approval) = subject { approval.level(task) } else { .respond } }
     private var raises: Bool { if case .approval(let approval) = subject { approval.raises(task) } else { false } }
 
     /// Why the yes can't be given from this phone, or nil.
     public var obstacle: String? {
-        if !mac.may(raises ? .operate : .respond) { return "This phone may only \(mac.may(.respond) ? "answer" : "watch"). Do this on your Mac." }
+        if !mac.may(level) { return "This phone may only \(mac.may(.respond) ? "answer" : "watch"). Do this on your computer." }
         return nil
     }
 
@@ -111,7 +112,7 @@ import Observation
             // A card that was answered elsewhere in the meantime is no error for the Mac.
             guard (try? response.json())?["ok"] != false else { throw Problem.changed }
             phase = .done
-            mac.refresh([.pending, .tasks])
+            mac.refresh([.pending, .tasks, .projects])
         } catch {
             if case .refused("unlock", _) = error { needsUnlock = true }
             // The challenge is used up, or belongs to a session that ended.
@@ -125,7 +126,7 @@ extension DecisionTarget {
     var taskId: String {
         switch self {
         case .plan(let task, _), .planEdit(let task, _, _), .claudePlan(let task, _, _), .tmuxCard(let task, _), .fxPermission(let task, _),
-            .gate(let task, _, _), .fxResume(let task), .crewAction(let task, _, _):
+            .gate(let task, _, _), .fxResume(let task), .crewAction(let task, _, _), .crewOutside(let task, _, _), .taskStart(let task):
             task
         }
     }
