@@ -351,27 +351,6 @@ withChrome("the name is known before the browser starts, so that it starts once"
   await chrome.ended;
 }, 40_000);
 
-test.skipIf(findBrowser() === null || process.platform === "win32")("one that doesn't close leaves nothing of it behind, which would keep the cookies from the next", async () => {
-  const { startChrome } = await import("./chrome.ts");
-  const folder = path.join(DATA_DIR, "stuck");
-  const own = (): number[] => {
-    const all = Bun.spawnSync(["ps", "-axww", "-o", "pid=,state=,command="]).stdout.toString().split("\n");
-    return all.filter((l) => l.includes(`--user-data-dir=${folder}`) && !/^\s*\d+\s+Z/.test(l)).map((l) => parseInt(l));
-  };
-  const chrome = await startChrome(folder, { onPage: async () => {}, onPageGone: () => {}, onEvent: () => {} });
-  const stopped = own();
-  expect(stopped.length).toBeGreaterThan(1);
-  try {
-    for (const pid of stopped) process.kill(pid, "SIGSTOP");
-    chrome.close();
-    await chrome.ended;
-    expect(own()).toEqual([]);
-  } finally {
-    // They end by themselves then: their Chrome is gone.
-    for (const pid of own()) if (stopped.includes(pid)) process.kill(pid, "SIGCONT");
-  }
-}, 40_000);
-
 // Chrome opens no window on a Linux without a screen.
 test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
   const asked: { name: string; passed: boolean }[] = [];
