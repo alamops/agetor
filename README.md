@@ -413,7 +413,7 @@ Every command accepts `--json` for scripting. Short id prefixes (the 8 character
 
 ## Keep Agetor running in the background
 
-By default a core only runs while the app is open (or a CLI daemon is up for five idle minutes). Turn on **Settings → General → Keep Agetor running in the background** and Agetor registers a macOS login item. From then on a background core starts at every login and keeps running with the app closed, so tasks and pipelines carry on, and the [Companion app](docs/plans/companion-pairing-requirements.md) can reach this Mac once it ships.
+By default a core only runs while the app is open (or a CLI daemon is up for five idle minutes). Turn on **Settings → General → Keep Agetor running in the background** and Agetor registers a login item (on Windows and Linux an entry that starts with your session). From then on a background core starts at every login and keeps running with the app closed, so tasks and pipelines carry on, and the [Companion app](docs/plans/companion-pairing-requirements.md) can reach this Mac once it ships.
 
 - **It's a switch, off by default.** Only the desktop app can turn it on. You can turn it off from Settings or with `agetor daemon background off`. The first time, macOS shows a "Background Items Added" notice. If you later switch Agetor off in **System Settings › Login Items**, Settings says "Needs approval" and offers **Open Login Items**.
 - **The background core never idle-exits.** It's the same headless core the CLI starts, but without the 5-minute idle shutdown. Set `AGETOR_DAEMON_IDLE_MS` to override that.
