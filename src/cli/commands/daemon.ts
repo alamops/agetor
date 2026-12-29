@@ -70,7 +70,7 @@ function publicCore(core: CoreInfo) {
 }
 
 const UNAVAILABLE_TEXT: Record<BackgroundUnavailableReason, string> = {
-  "not-macos": "only available on macOS",
+  "not-macos": "not available on this system",
   "dev-build": "not available in a dev build",
   unsigned: "this build is not signed",
   "not-in-applications": "Agetor is not installed in Applications",
@@ -104,7 +104,7 @@ export function formatBackground(b: BackgroundStatus): string {
     case "needs-approval":
       head =
         c.yellow("needs approval") +
-        c.dim(" (allow Agetor in System Settings › Login Items)");
+        c.dim(process.platform === "darwin" ? " (allow Agetor in System Settings › Login Items)" : " (switch Agetor on in your system's startup settings)");
       break;
     case "off":
       head = c.gray("off");

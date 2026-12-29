@@ -95,6 +95,20 @@ export function buildAppMenu(opts: { companion?: boolean } = {}): MenuItem[] {
   ];
 }
 
+export type TrayItem = { type: "separator" } | { type: "normal"; label: string; action: string };
+
+/** The tray menu on Windows and Linux, which have no menu bar: the Companion's items are there only in a build that ships it. */
+export function buildTrayMenu(opts: { companion?: boolean } = {}): TrayItem[] {
+  const item = (label: string, action: string): TrayItem => ({ type: "normal", label, action });
+  const companion = opts.companion ?? COMPANION_ENABLED;
+  return [
+    item("Open Agetor", "open"),
+    { type: "separator" },
+    ...(companion ? [item("Remote Access…", "remote-access"), item("Pair a Phone…", "pair-phone"), { type: "separator" } as const] : []),
+    item("Quit Agetor", "quit"),
+  ];
+}
+
 /** The webview action a menu click's `action` string names, or null for
  *  anything else (other menu handlers, unknown ids, no action at all). */
 export function menuActionFromClick(action: unknown): AppMenuAction | null {

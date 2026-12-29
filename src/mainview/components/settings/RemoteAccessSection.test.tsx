@@ -1,6 +1,7 @@
 // Static-markup contract of the Settings → Remote access view (no DOM in `bun test`): what is drawn for a seeded list, an untrusted row, the log
 // and the chain status, and what is NOT drawn (a pair button, an "on" switch). Wiring to the routes is covered by lib/remote-access-store.test.ts.
 import { describe, expect, test } from "bun:test";
+import { companionMenu } from "@/lib/companion-menu";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { RemoteDeviceDto, RemoteLogResult } from "../../../shared/remote-types.ts";
 import type { RemoteAccessStatus } from "../../../shared/types.ts";
@@ -72,10 +73,12 @@ describe("the Remote access view", () => {
   test("the switch state is shown but there is no way to turn it on from here, and no pair button", () => {
     const html = view({ status: status({ enabled: false }) });
     expect(html).toContain('data-enabled="false"');
-    expect(html).toContain("Turn it on from Agetor › Remote Access…");
+    expect(html).toContain(`Turn it on from ${companionMenu("Remote Access…")}`);
     expect(html).not.toMatch(/role="switch"/);
     expect(html).not.toMatch(/<button[^>]*>\s*(?:Pair|Turn on|Enable)/);
-    expect(html).toContain("Pair a phone from the menu bar: Agetor › Pair a Phone…");
+    expect(html).toContain(`Pair a phone from ${companionMenu("Pair a Phone…")}`);
+    expect(companionMenu("Pair a Phone…", true)).toBe("the menu bar: Agetor › Pair a Phone…");
+    expect(companionMenu("Pair a Phone…", false)).toContain("system tray");
   });
 
   test("no phones: the empty state points at the menu", () => {
@@ -106,7 +109,7 @@ describe("the Remote access view", () => {
   test("the Mac's name: Save is off while it is invalid or unchanged, with the reason", () => {
     expect(view()).toMatch(/data-testid="remote-mac-name-save"[^>]*disabled/);
     const bad = view({ nameDraft: "" });
-    expect(bad).toContain("Give this Mac a name.");
+    expect(bad).toContain("Give this computer a name.");
     expect(bad).toMatch(/data-testid="remote-mac-name-save"[^>]*disabled/);
     const edited = view({ nameDraft: "New name" });
     expect(edited).not.toMatch(/data-testid="remote-mac-name-save"[^>]*disabled/);

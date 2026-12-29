@@ -178,7 +178,7 @@ export function createRegistry(deps: RegistryDeps = {}): Registry {
       throw new Error(`the revoke was not recorded: ${msg(helperError)}; ${msg(storeError)}`, { cause: storeError });
     }
     fire(id, reason);
-    deps.notify?.({ deviceId: id, deviceName: row?.name ?? id.slice(0, 8), title: "Phone revoked", body: `${row?.name ?? "A phone"} can no longer reach this Mac.` });
+    deps.notify?.({ deviceId: id, deviceName: row?.name ?? id.slice(0, 8), title: "Phone revoked", body: `${row?.name ?? "A phone"} can no longer reach this computer.` });
     if (storeError) throw storeError;
     if (helperError) throw helperError;
   }

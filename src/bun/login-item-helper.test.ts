@@ -8,6 +8,8 @@ import {
   endRecordedSupervisor,
   loginItemHelper,
   resolveLoginItemHelperPath,
+  startupEntryText,
+  startupLoginItemHelper,
 } from "./login-item-helper.ts";
 import type { ProcInfo, ProcessTable } from "./host/process-tree.ts";
 import { writeLoginDaemonState, type LoginDaemonState } from "./login-daemon-state.ts";
@@ -87,6 +89,53 @@ const INFO_JSON = {
 // Mach-O inside Contents/MacOS). Windows uses the built-in Startup-folder
 // helper instead (see docs/architecture/windows.md); its fake seam still runs.
 const onWindows = process.platform === "win32";
+
+describe("the entry that starts at login (Windows and Linux)", () => {
+  const env = { AGETOR_DATA_DIR: "/home/ana/.agetor", AGETOR_API_PORT: "4317" };
+
+  test("Linux: a desktop entry that starts the supervisor, with every argument quoted", () => {
+    const text = startupEntryText("linux", "/opt/Agetor/bin/bun", "/opt/Agetor/login-daemon.js", env);
+    expect(text).toStartWith("[Desktop Entry]\nType=Application\n");
+    expect(text).toContain('\nExec="/usr/bin/env" "AGETOR_DATA_DIR=/home/ana/.agetor" "AGETOR_API_PORT=4317" "/opt/Agetor/bin/bun" "/opt/Agetor/login-daemon.js"\n');
+  });
+  test("Linux: characters that mean something to a desktop are escaped, and a line break is refused", () => {
+    const exec = (bun: string) => /^Exec="\/usr\/bin\/env" (.*) "d"$/m.exec(startupEntryText("linux", bun, "d", {}))![1];
+    expect(exec("/a b")).toBe('"/a b"');
+    expect(exec("/100%")).toBe('"/100%%"');
+    expect(exec('/a"b$c`d')).toBe(String.raw`"/a\\"b\\$c\\${"`"}d"`);
+    expect(exec("/a\\b")).toBe(String.raw`"/a\\\\b"`);
+    expect(() => startupEntryText("linux", "/a\nExec=evil", "d", {})).toThrow();
+  });
+  test("Windows: a command file that sets the environment first", () => {
+    expect(startupEntryText("win32", "C:\\100%\\bun.exe", "C:\\d.js", { A: "1%" })).toBe('@echo off\r\nset "A=1%%"\r\n"C:\\100%%\\bun.exe" "C:\\d.js"\r\n');
+  });
+
+  test("on, switched off in the desktop's settings, on again, off", async () => {
+    const saved = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = path.join(root, "xdg");
+    try {
+      let starts = 0;
+      const helper = startupLoginItemHelper(path.join(root, "startup-data"), "linux", () => ++starts > 0);
+      const file = path.join(root, "xdg", "autostart", "sh.alamops.agetor.desktop");
+      expect(await helper.status()).toBe("notRegistered");
+      expect(await helper.register()).toEqual({ ok: true, registration: "enabled" });
+      expect((await helper.info()).plist).toBe(file);
+      expect(await helper.status()).toBe("enabled");
+      for (const off of ["Hidden=true", "X-GNOME-Autostart-enabled=false"]) {
+        writeFileSync(file, `${readFileSync(file, "utf8").replace("X-GNOME-Autostart-enabled=true\n", "")}${off}\n`);
+        expect(await helper.status()).toBe("requiresApproval");
+        await helper.register();
+        expect(await helper.status()).toBe("enabled");
+      }
+      expect(await helper.unregister()).toEqual({ ok: true, registration: "notRegistered" });
+      expect(existsSync(file)).toBe(false);
+      expect(starts).toBe(3);
+    } finally {
+      if (saved === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = saved;
+    }
+  });
+});
 
 describe.skipIf(onWindows)("resolveLoginItemHelperPath", () => {
   test("AGETOR_LOGIN_ITEM_HELPER wins when the file exists", () => {
@@ -170,7 +219,7 @@ describe.skipIf(onWindows)("resolveLoginItemHelperPath", () => {
     expect(await resolveInChild(false)).toBeNull();
   });
 
-  test("loginItemHelper returns null when nothing resolves", () => {
+  test.skipIf(process.platform === "linux")("loginItemHelper returns null when nothing resolves (Linux has its own, built in)", () => {
     const empty = path.join(root, "bundle-empty-null");
     mkdirSync(empty, { recursive: true });
     process.execPath = path.join(empty, "bun");

@@ -3,6 +3,7 @@ import type {
   BackgroundUnavailableReason,
   RemoteAccessSwitch,
 } from "../shared/types.ts";
+import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { MAX_DEVICES } from "./remote/pairing.ts";
 
 /**
@@ -51,6 +52,10 @@ export interface RemoteAccessBoxDeps {
   background: RemoteAccessBackground;
   openLoginItems: () => Promise<void>;
   log?: (msg: string) => void;
+  /** Default: this computer's. */
+  platform?: NodeJS.Platform;
+  /** Whether this build can pair a phone. Default: the build flag. */
+  companion?: boolean;
   /** How long to wait for the supervisor after turning the host on (default 6 s). */
   hostWaitMs?: number;
   /** Poll interval of that wait (default 400 ms). */
@@ -72,7 +77,7 @@ const TITLE_ON = "Remote access is on (preview)";
 
 /** Plain wording for why the switch is unavailable; mirrors the Settings copy. */
 const UNAVAILABLE_TEXT: Record<BackgroundUnavailableReason, string> = {
-  "not-macos": "Only available on macOS.",
+  "not-macos": "Not available on this system.",
   "dev-build": "Unavailable in development builds.",
   unsigned: "Unavailable in unsigned builds.",
   "not-in-applications": "Move Agetor to Applications first.",
@@ -89,6 +94,12 @@ function unavailableText(status: BackgroundStatus): string {
   return status.detail && status.detail !== reason ? `${reason} ${status.detail}` : reason;
 }
 
+const KEYS_NOT_SAFE: Record<string, string> = {
+  darwin: "This Mac cannot keep the pairing keys safe (Secure Enclave or keychain unavailable), so pairing is refused.",
+  win32: "Windows could not open or keep the pairing keys, so pairing is refused.",
+  linux: "Pairing keeps its keys in the desktop's password manager (GNOME Keyring or KWallet through libsecret), which is locked or not there. Unlock it, then try again.",
+};
+
 export interface PairPhoneDeps extends RemoteAccessBoxDeps {
   /** The gateway's pairing entry; absent when the Companion is not compiled in or this core cannot pair. */
   startPairing?: () => Promise<{ expiresAt: number; alreadyOpen: boolean }>;
@@ -99,7 +110,7 @@ export interface PairPhoneDeps extends RemoteAccessBoxDeps {
  * opens the key helper's own window with the QR code. Every refusal is a plain message box; none of this is reachable from a route.
  */
 export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "needs-remote-access" | "unavailable" | "failed"> {
-  const { showMessageBox, background } = deps;
+  const { showMessageBox, background, platform = process.platform } = deps;
   if (!deps.startPairing) {
     await showMessageBox({ type: "info", title: "Pair a Phone", message: "Pairing is not available in this build.", buttons: ["OK"], defaultId: 0, cancelId: 0 });
     return "unavailable";
@@ -114,9 +125,11 @@ export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "nee
   } catch (err) {
     const code = (err as { code?: string } | null)?.code;
     const detail =
-      code === "relay-not-configured" ? "Agetor knows no relay yet, so a phone cannot connect. It gets the address from agetor.dev: check that this Mac is online, then try again."
-      : code === "too-many-devices" ? `${MAX_DEVICES} devices are paired with this Mac, and that is the most it takes. Revoke one in Settings › Remote access first.`
-      : code === "no-secure-enclave" || code === "keychain-unavailable" ? "This Mac cannot keep the pairing keys safe (Secure Enclave or keychain unavailable), so pairing is refused."
+      code === "relay-not-configured" ? "Agetor knows no relay yet, so a phone cannot connect. It gets the address from agetor.dev: check that this computer is online, then try again."
+      : code === "too-many-devices" ? `${MAX_DEVICES} devices are paired with this computer, and that is the most it takes. Revoke one in Settings › Remote access first.`
+      : code === "no-secure-enclave" || code === "keychain-unavailable" ? KEYS_NOT_SAFE[platform] ?? KEYS_NOT_SAFE.linux
+      : code === "no-user-verification" ? "Pairing asks Windows Hello whether it is you. Set up a PIN, a fingerprint or face recognition in Windows Settings › Accounts › Sign-in options, then try again."
+      : code === "no-display" ? "The pairing window could not open. On Linux it needs GTK 3 (the package is called libgtk-3-0 or gtk3) and a desktop session."
       : code === "helper-missing" || code === "helper-crashed" ? "The pairing helper could not start. Reinstall Agetor and try again."
       : err instanceof Error ? err.message : "Something went wrong.";
     deps.log?.(`[agetor] pair a phone failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -125,17 +138,19 @@ export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "nee
   }
 }
 
+const NO_PAIRING_YET = "This is a preview: pairing arrives in a later version, so no device can connect yet.";
+
 export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<void> {
-  const { showMessageBox, background } = deps;
+  const { showMessageBox, background, companion = COMPANION_ENABLED, platform = process.platform } = deps;
   try {
     const remote = await background.getRemoteAccess();
     if (remote.enabled) {
       const { response } = await showMessageBox({
         type: "question",
         title: TITLE_ON,
-        message: "This Mac is set up to stay reachable for the Agetor Companion app.",
+        message: "This computer is set up to stay reachable for the Agetor Companion app.",
         detail:
-          "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it off leaves Keep Agetor running in the background as it is.",
+          `${companion ? "This is a preview. Phones you paired can connect while it is on." : NO_PAIRING_YET} Turning it off leaves Keep Agetor running in the background as it is.`,
         buttons: ["Turn Off", "Keep On"],
         defaultId: 1,
         cancelId: 1,
@@ -161,9 +176,9 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
     const { response } = await showMessageBox({
       type: "question",
       title: TITLE_OFF,
-      message: "Keep this Mac reachable for the Agetor Companion app.",
+      message: "Keep this computer reachable for the Agetor Companion app.",
       detail:
-        "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it on also turns on Keep Agetor running in the background.",
+        `${companion ? "This is a preview. Only phones you pair can connect." : NO_PAIRING_YET} Turning it on also turns on Keep Agetor running in the background.`,
       buttons: ["Turn On", "Cancel"],
       defaultId: 1,
       cancelId: 1,
@@ -196,10 +211,12 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
       const second = await showMessageBox({
         type: "warning",
         title: TITLE_OFF,
-        message: "Remote access stays off: macOS needs your approval first.",
+        message: platform === "darwin" ? "Remote access stays off: macOS needs your approval first." : "Remote access stays off: Agetor may not start at login.",
         detail:
-          "Allow Agetor in System Settings › General › Login Items, then turn remote access on again.",
-        buttons: ["Open Login Items", "OK"],
+          platform === "darwin"
+            ? "Allow Agetor in System Settings › General › Login Items, then turn remote access on again."
+            : "Switch Agetor on in your system's startup settings, then turn remote access on again.",
+        buttons: [platform === "darwin" ? "Open Login Items" : "Open Startup Settings", "OK"],
         defaultId: 0,
         cancelId: 1,
       });
@@ -215,7 +232,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
           ? (result.detail && result.detail !== "Stopped until the next login."
               ? result.detail
               : "The login item is on, but the background host did not start. Try again in a moment.")
-          : (result.detail ?? "macOS did not enable the login item.");
+          : (result.detail ?? "The login item could not be turned on.");
     await showMessageBox({
       type: "error",
       title: TITLE_OFF,

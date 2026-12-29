@@ -6,7 +6,7 @@ $helper = (Resolve-Path "$PSScriptRoot/../../vendor/keyhelper/agetor-keyhelper.e
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 
-& $helper selftest
+& $helper selftest | Out-Host # a program without a console is waited for only when its output is read
 if ($LASTEXITCODE -ne 0) { throw "selftest ended with $LASTEXITCODE" }
 
 # The same core key from two processes, and no registry key before the first phone.

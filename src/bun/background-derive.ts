@@ -60,7 +60,7 @@ export function expectedDataDirForChannel(channel: string, home: string): string
 const HELPER_ERROR_DETAIL_CAP = 300;
 
 const UNAVAILABLE_DETAIL: Record<Exclude<BackgroundUnavailableReason, "helper-failed">, string> = {
-  "not-macos": "Running in the background is only available on macOS and Windows.",
+  "not-macos": "Running in the background is only available on macOS, Windows and Linux.",
   "helper-missing": "This install has no login-item helper.",
   "dev-build": "Development builds can't register a login item.",
   unsigned: "This build isn't signed with a developer certificate, so macOS won't allow a login item.",
@@ -95,7 +95,7 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
 
   // Step 1 — can the switch be used on this install at all? Order matters: the
   // first failing check names the reason.
-  if (i.platform !== "darwin" && i.platform !== "win32") {
+  if (i.platform !== "darwin" && i.platform !== "win32" && i.platform !== "linux") {
     return unavailable("not-macos", UNAVAILABLE_DETAIL["not-macos"], remote);
   }
   if (!i.info && !i.helperError) {
@@ -108,9 +108,9 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
   if (info.channel !== "stable" && info.channel !== "canary") {
     return unavailable("dev-build", UNAVAILABLE_DETAIL["dev-build"], remote);
   }
-  // Windows has no Developer ID/notarization gate and no translocated bundle:
-  // the Startup command is writable by the same user the app already runs as.
-  if (i.platform === "win32") {
+  // Windows and Linux have no Developer ID/notarization gate and no translocated
+  // bundle: the startup entry is writable by the same user the app already runs as.
+  if (i.platform !== "darwin") {
     if (i.registration === null) {
       return unavailable("helper-failed", "The login-item helper reported no registration status.", remote);
     }
@@ -129,7 +129,7 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
       return {
         ...base,
         state: "needs-approval",
-        detail: "Windows didn't enable the startup task.",
+        detail: i.platform === "win32" ? "Windows didn't enable the startup task." : "Agetor is switched off in your desktop's startup settings.",
         supervisorPid: null,
         corePid: null,
       };

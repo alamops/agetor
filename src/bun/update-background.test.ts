@@ -12,7 +12,7 @@ function harness(over: Partial<UpdateBackgroundDeps> = {}, opts: { supervisor?: 
   let sup: LoginDaemonState | null = opts.supervisor === undefined ? SUP : opts.supervisor;
   let clock = 0;
   const deps: UpdateBackgroundDeps = {
-    isWindows: true,
+    usesStartupEntry: true,
     dataDir: "/d",
     liveSupervisor: () => sup,
     requestSupervisorStop: () => {
@@ -39,7 +39,7 @@ function harness(over: Partial<UpdateBackgroundDeps> = {}, opts: { supervisor?: 
 
 describe("prepareBackgroundForUpdate", () => {
   test("not Windows: only the handback marker is written; no supervisor is touched", async () => {
-    const h = harness({ isWindows: false });
+    const h = harness({ usesStartupEntry: false });
     expect(await prepareBackgroundForUpdate(h.deps)).toEqual({ kind: "handed-back" });
     expect(h.calls).toEqual(["marker"]);
   });
@@ -103,7 +103,7 @@ describe("resumeBackgroundAfterUpdate", () => {
 
   test("not Windows: the marker is the supervisor's, it is left alone", () => {
     let taken = 0;
-    const h = harness({ isWindows: false, takeHandbackMarker: () => (taken++, marker) }, { supervisor: null });
+    const h = harness({ usesStartupEntry: false, takeHandbackMarker: () => (taken++, marker) }, { supervisor: null });
     expect(resumeBackgroundAfterUpdate(h.deps)).toBe(false);
     expect(taken).toBe(0);
   });
