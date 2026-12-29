@@ -190,8 +190,10 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     d.phoneSink ??
     createPhoneSink({
       devices: async () => (await registry.trustedDevices()).trusted,
+      remoteOn: () => remoteOn().catch(() => false),
       atTheMac: () => atTheMac(),
       device: async (id) => (await import("../db-async.ts")).remoteDevices.get(id),
+      allDevices: async () => (await import("../db-async.ts")).remoteDevices.list(),
       markDead: async (id, ref) => void (await (await import("../db-async.ts")).remoteDevices.markPushDead(id, ref)),
       setPushRef: async (id, ref, key) => void (await (await import("../db-async.ts")).remoteDevices.setPushRef(id, ref, key)),
     });
@@ -492,7 +494,12 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     first.unref();
     const daily = setInterval(expire, 24 * 3600_000);
     daily.unref();
-    stopFns.push(() => (clearTimeout(first), clearInterval(daily)));
+    const unregister = () => void phoneSink.unregisterRevoked().catch(() => undefined);
+    const firstUnregister = setTimeout(unregister, 60_000);
+    firstUnregister.unref();
+    const hourly = setInterval(unregister, 3600_000);
+    hourly.unref();
+    stopFns.push(() => (clearTimeout(first), clearInterval(daily), clearTimeout(firstUnregister), clearInterval(hourly)));
   }
 
   // ── start ─────────────────────────────────────────────────────────────────────────────────────────────────────────────

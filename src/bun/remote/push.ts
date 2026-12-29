@@ -2,6 +2,7 @@
  * The phone push sink (docs/specs/remote-readiness-spec.md "Push notifications"). The core's notification policy decides once
  * (`src/bun/notification-policy.ts`) and tells every sink; this one turns a decision into a SEALED push for each paired device.
  *
+ *  - Nothing goes out while remote access is off: neither a push nor an alert.
  *  - Only `needs-you` kinds, and nothing while the Mac window had focus in the last 2 minutes (`presence.atTheMac`; a background core
  *    with no app counts as away).
  *  - The payload `{v, taskId, kind, title, subtitle, ts}` is padded to 1 KB and sealed with HPKE to the device's push key; the
@@ -9,7 +10,8 @@
  *    the task id under the device's link secret: opaque and stable, so one task keeps one lock-screen entry.
  *  - The request to the gateway names the device's opaque `push_ref` and is authenticated by an HMAC under the device's push send key
  *    (registered with the phone over its session): docs/specs/push-gateway-contract.md. A 410 means the token is dead: the device is
- *    marked and skipped until it registers again. Revoking a device deletes its registration at the gateway.
+ *    marked and skipped until it registers again. Revoking a device deletes its registration at the gateway, also while remote access is off,
+ *    and a deletion that failed is tried again (`unregisterRevoked`). `push_dead` marks one that is done.
  *  - No gateway known yet (`pushUrl()` null): nothing is sent, and `status()` says why.
  */
 import { toBase64, toBase64Url, toHex, fromHex, utf8 } from "@agetor/remote-protocol/bytes";
@@ -26,6 +28,8 @@ import { remoteAddresses } from "./relay-config.ts";
 export interface PushDeps {
   /** The trusted, active devices (registry), each with its push registration. */
   devices(): Promise<RemoteDeviceRow[]>;
+  /** The remote access switch. */
+  remoteOn(): Promise<boolean>;
   /** The gateway's base URL, or null. */
   pushUrl?: () => string | null;
   fetch?: typeof fetch;
@@ -34,6 +38,8 @@ export interface PushDeps {
   atTheMac?: () => boolean;
   /** A device's row whatever its status: a revoked one is no longer among `devices`. */
   device?(deviceId: string): Promise<RemoteDeviceRow | null>;
+  /** Every row, the revoked ones too. */
+  allDevices?(): Promise<RemoteDeviceRow[]>;
   /** Only while `pushRef` is still the device's: it may have registered anew since the push went out. */
   markDead?(deviceId: string, pushRef: string): Promise<void>;
   setPushRef?(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
@@ -48,8 +54,10 @@ export interface PhoneSink extends NotificationSink {
   alertOtherDevices(exceptDeviceId: string, kind: "device-paired" | "device-revoked"): Promise<void>;
   /** The `push-register` session op: store the device's push address and send key, and register them as log secrets. */
   registerPush(deviceId: string, pushRef: string, sendKey: Uint8Array): Promise<void>;
-  /** Delete a revoked device's registration at the gateway. Best effort: one that stays gets no pushes and expires there. */
+  /** Delete a revoked device's registration at the gateway. When that fails, `unregisterRevoked` tries again. */
   unregister(deviceId: string): Promise<void>;
+  /** Delete what is still at the gateway of the devices that were revoked. */
+  unregisterRevoked(): Promise<void>;
   /** For Settings and the CLI: why pushes would not go out right now. */
   status(): { configured: boolean };
 }
@@ -76,6 +84,13 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     if (res?.status === 410) await deps.markDead?.(device.id, device.pushRef).catch(() => undefined); // the next push finds out again
   }
 
+  async function unregister(device: RemoteDeviceRow | null | undefined): Promise<void> {
+    const base = gateway();
+    if (!base || !device?.pushRef || !device.pushSendKey || device.pushDead) return;
+    const res = await ask(unregisterRequest(base, device.pushSendKey, device.pushRef, newStamp(now())));
+    if (res?.status === 204 || res?.status === 410) await deps.markDead?.(device.id, device.pushRef);
+  }
+
   return {
     id: "phone",
 
@@ -83,6 +98,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
       if (notificationUrgency(d.kind) !== "needs-you") return;
       if (!gateway()) return;
       if (away()) return; // someone is at the Mac: no push
+      if (!(await deps.remoteOn())) return;
       const taskId = d.notification.taskId;
       if (!taskId) return;
       const devices = await deps.devices();
@@ -97,7 +113,7 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     },
 
     async alertOtherDevices(exceptDeviceId, kind) {
-      if (!gateway()) return;
+      if (!gateway() || !(await deps.remoteOn())) return;
       for (const device of await deps.devices()) {
         if (device.id === exceptDeviceId) continue;
         const sealed = sealPush(
@@ -117,10 +133,12 @@ export function createPhoneSink(deps: PushDeps): PhoneSink {
     },
 
     async unregister(deviceId) {
-      const base = gateway();
-      const device = await deps.device?.(deviceId);
-      if (!base || !device?.pushRef || !device.pushSendKey || device.pushDead) return;
-      await ask(unregisterRequest(base, device.pushSendKey, device.pushRef, newStamp(now())));
+      await unregister(await deps.device?.(deviceId));
+    },
+
+    async unregisterRevoked() {
+      if (!gateway()) return;
+      for (const device of (await deps.allDevices?.()) ?? []) if (device.status === "revoked") await unregister(device);
     },
 
     status: () => ({ configured: gateway() !== null }),
