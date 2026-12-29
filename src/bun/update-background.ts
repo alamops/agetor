@@ -7,7 +7,8 @@
 // no end while any `bun.exe` is running, then replaces the folder (F20, F21): an update with the background option on hangs
 // today. So before the update is applied on Windows the supervisor is asked to stop (its core child is ended with it), the
 // wait is bounded, and a marker is left; the new app finds the marker, sees the background option is still on, and starts the
-// supervisor again. On macOS nothing is stopped: launchd restarts the job, and the marker tells the supervisor the app's
+// supervisor again. Linux does the same, because nothing there starts the supervisor again before the next login: left alone, the old
+// version would go on in the background. On macOS nothing is stopped: launchd restarts the job, and the marker tells the supervisor the app's
 // disappearance is an update, not a crash (D8).
 //
 // A leaf: `login-daemon-state.ts`, `core-creds.ts` and `login-item-helper.ts` only, no database, no Electrobun; every effect is
@@ -21,8 +22,7 @@ import {
   writeHandbackMarker,
   type LoginDaemonState,
 } from "./login-daemon-state.ts";
-import { startWindowsSupervisor, windowsStartupEntryExists } from "./login-item-helper.ts";
-import { IS_WINDOWS } from "./platform.ts";
+import { startSupervisor, startupEntryExists, USES_STARTUP_ENTRY } from "./login-item-helper.ts";
 
 /** How long the supervisor and its core get to leave before the update goes on anyway. */
 export const UPDATE_STOP_WAIT_MS = 15_000;
@@ -30,7 +30,7 @@ export const UPDATE_STOP_WAIT_MS = 15_000;
 export const UPDATE_RESUME_MAX_AGE_MS = 15 * 60_000;
 
 export interface UpdateBackgroundDeps {
-  isWindows: boolean;
+  usesStartupEntry: boolean;
   dataDir: string;
   liveSupervisor(dataDir: string): LoginDaemonState | null;
   requestSupervisorStop(dataDir: string): void;
@@ -46,7 +46,7 @@ export interface UpdateBackgroundDeps {
 
 export function defaultUpdateBackgroundDeps(dataDir: string): UpdateBackgroundDeps {
   return {
-    isWindows: IS_WINDOWS,
+    usesStartupEntry: USES_STARTUP_ENTRY,
     dataDir,
     liveSupervisor: (d) => liveSupervisor(d),
     requestSupervisorStop: (d) => requestSupervisorStop(d),
@@ -55,25 +55,25 @@ export function defaultUpdateBackgroundDeps(dataDir: string): UpdateBackgroundDe
     isPidAlive,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     now: () => Date.now(),
-    startSupervisor: (d) => startWindowsSupervisor(d),
-    startupEntryExists: () => windowsStartupEntryExists(),
+    startSupervisor: (d) => startSupervisor(d),
+    startupEntryExists: () => startupEntryExists(),
     log: (m) => console.warn(m),
   };
 }
 
 export type PrepareUpdateResult =
-  /** Not Windows (or nothing to stop): the supervisor was told this quit is an update and takes the port back. */
+  /** macOS: the supervisor was told this quit is an update and takes the port back. */
   | { kind: "handed-back" }
-  /** Windows, no supervisor was running: nothing to stop and nothing to start again. */
+  /** Windows and Linux, no supervisor was running: nothing to stop and nothing to start again. */
   | { kind: "none" }
-  /** Windows: the supervisor and its core are gone. A marker asks the new app to start it again. */
+  /** Windows and Linux: the supervisor and its core are gone. A marker asks the new app to start it again. */
   | { kind: "stopped" }
-  /** Windows: they were still there after the wait. The update goes on; the marker is left. */
+  /** Windows and Linux: they were still there after the wait. The update goes on; the marker is left. */
   | { kind: "stuck"; supervisorPid: number; corePid: number | null };
 
 /** Before `Updater.applyUpdate()`. Never throws; bounded by `waitMs`. */
 export async function prepareBackgroundForUpdate(deps: UpdateBackgroundDeps, waitMs: number = UPDATE_STOP_WAIT_MS): Promise<PrepareUpdateResult> {
-  if (!deps.isWindows) {
+  if (!deps.usesStartupEntry) {
     try {
       deps.writeHandbackMarker(deps.dataDir);
     } catch (err) {
@@ -109,9 +109,9 @@ export async function prepareBackgroundForUpdate(deps: UpdateBackgroundDeps, wai
  * entry exists) and no supervisor runs, start it again. True when it was started. Never throws.
  */
 export function resumeBackgroundAfterUpdate(deps: UpdateBackgroundDeps, maxAgeMs: number = UPDATE_RESUME_MAX_AGE_MS): boolean {
-  if (!deps.isWindows) return false;
+  if (!deps.usesStartupEntry) return false;
   try {
-    // On macOS the supervisor itself consumes the marker; here, only a Windows app reads it.
+    // On macOS the supervisor itself consumes the marker; here, only an app on Windows or Linux reads it.
     const marker = deps.takeHandbackMarker(maxAgeMs, deps.dataDir);
     if (!marker) return false;
     if (!deps.startupEntryExists()) return false;

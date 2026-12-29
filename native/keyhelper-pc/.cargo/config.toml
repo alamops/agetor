@@ -1,0 +1,3 @@
+# The helper carries its C runtime, so a Windows without the Visual C++ redistributable can start it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

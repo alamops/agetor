@@ -4,6 +4,7 @@ import type { BackgroundStatus } from "../../../shared/types.ts";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useConfirm } from "@/components/ui/confirm";
+import { isMacPlatform } from "@/lib/platform";
 import { backgroundCopy, subscribeBackgroundStatus } from "@/lib/background";
 import { reportRemoteSwitch, subscribeRemoteSwitch } from "@/lib/remote-access-store";
 
@@ -146,7 +147,7 @@ export function BackgroundSection() {
         />
       </div>
       <p className="text-[11px] text-muted-foreground">
-        Tasks keep running after you quit the app. Agetor adds itself to your Login Items so a small background core can take over.
+        Tasks keep running after you quit the app. Agetor starts itself when you log in, so a small background core can take over.
       </p>
 
       <p
@@ -176,7 +177,7 @@ export function BackgroundSection() {
               disabled={busy}
               onClick={() => { void mutate(async () => { await api.openLoginItems(); }); }}
             >
-              Open Login Items
+              {isMacPlatform() ? "Open Login Items" : "Open startup settings"}
             </Button>
           )}
           {copy.actions.includes("start-now") && (

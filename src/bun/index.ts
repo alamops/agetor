@@ -136,7 +136,7 @@ import { fetchTaskRows } from "./headless-notifications.ts";
 import { installNotificationPolicy, registerDeviceNotificationHook } from "./notification-policy.ts";
 import { clearWebviewPresence, setAppAttached, setNativeWindowFocus } from "./presence.ts";
 import { setPendingMenuAction, setPendingOpenTask } from "./pending-open.ts";
-import { buildAppMenu, deliverMenuAction, menuActionFromClick } from "./app-menu.ts";
+import { buildAppMenu, buildTrayMenu, deliverMenuAction, menuActionFromClick } from "./app-menu.ts";
 import pkg from "../../package.json" with { type: "json" };
 
 // First statement of the module body (static imports have run, so the channel
@@ -642,38 +642,31 @@ async function showLabelledMessageBox(opts: Parameters<typeof Utils.showMessageB
   }
 }
 
+/** "Remote Access…" and "Pair a Phone…", in the Mac's menu bar and in the tray menu elsewhere. True when the action is one of them. */
+function handleRemoteAction(action: string | undefined): boolean {
+  if (action !== "remote-access" && action !== "pair-phone") return false;
+  const deps = {
+    showMessageBox: showLabelledMessageBox,
+    background: {
+      getBackgroundStatus,
+      turnOnBackground,
+      startBackgroundNow,
+      getRemoteAccess,
+      setRemoteAccessOff,
+      setRemoteAccessOnFromNativeBox,
+    },
+    openLoginItems,
+    log: (m: string) => console.warn(m),
+  };
+  if (action === "remote-access") void runRemoteAccessBox(deps);
+  else void runPairPhone({ ...deps, startPairing: remoteGateway?.startPairing ? () => remoteGateway!.startPairing!() : undefined });
+  return true;
+}
+
 Electrobun.events.on("application-menu-clicked", (e: { data?: { action?: string } }) => {
   const action = e?.data?.action;
-  if (action === "remote-access") {
-    void runRemoteAccessBox({
-      showMessageBox: showLabelledMessageBox,
-      background: {
-        getBackgroundStatus,
-        turnOnBackground,
-        startBackgroundNow,
-        getRemoteAccess,
-        setRemoteAccessOff,
-        setRemoteAccessOnFromNativeBox,
-      },
-      openLoginItems,
-      log: (m) => console.warn(m),
-    });
-  } else if (action === "pair-phone") {
-    void runPairPhone({
-      showMessageBox: showLabelledMessageBox,
-      background: {
-        getBackgroundStatus,
-        turnOnBackground,
-        startBackgroundNow,
-        getRemoteAccess,
-        setRemoteAccessOff,
-        setRemoteAccessOnFromNativeBox,
-      },
-      openLoginItems,
-      startPairing: remoteGateway?.startPairing ? () => remoteGateway!.startPairing!() : undefined,
-      log: (m) => console.warn(m),
-    });
-  } else if (action === "quit-completely") {
+  if (handleRemoteAction(action)) return;
+  if (action === "quit-completely") {
     // before-quit reads this one-shot; with runs active it still asks first.
     requestQuitCompletely();
     Utils.quit();
@@ -1021,7 +1014,7 @@ process.on("exit", () => {
 // Defers its first probe 5s past boot so it doesn't slow window open.
 startUpdaterLoop();
 
-// Windows: an update stopped the background supervisor so the installer would not wait for its `bun.exe` (P6). This new app
+// Windows and Linux: an update stopped the background supervisor (update-background.ts, P6). This new app
 // starts it again when the background option is still on. A no-op everywhere else and when no update stopped it.
 try {
   if (resumeBackgroundAfterUpdate(defaultUpdateBackgroundDeps(dataDir))) console.log("[agetor] started the background supervisor again after the update");
@@ -1295,7 +1288,7 @@ Electrobun.events.on("open-url", (e: { data: { url: string } }) => {
 /**
  * Windows/Linux keep the process alive when the window is closed (running
  * agents), but there is no Dock to bring it back. A tray icon with "Open" and
- * "Quit" is that surface: clicking it recreates the window (the same path as
+ * "Quit" (and the Companion's two items, which a Mac has in its menu bar) is that surface: clicking it recreates the window (the same path as
  * the macOS `reopen` event).
  */
 function installTray(): void {
@@ -1311,13 +1304,10 @@ function installTray(): void {
       height: 16,
       template: false,
     });
-    tray.setMenu([
-      { label: "Open Agetor", action: "open", type: "normal" },
-      { type: "separator" },
-      { label: "Quit Agetor", action: "quit", type: "normal" },
-    ]);
+    tray.setMenu(buildTrayMenu());
     tray.on("tray-clicked", (raw: unknown) => {
       const action = (raw as { data?: { action?: string } } | null)?.data?.action;
+      if (handleRemoteAction(action)) return;
       if (action === "quit") {
         requestQuitCompletely();
         Utils.quit();

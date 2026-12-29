@@ -149,7 +149,7 @@ export class FakeKeyHelper implements KeyHelper {
 
   async status(): Promise<KeyHelperStatus> {
     this.assertOpen();
-    return { version: "fake-1", secureEnclave: true, corePub: x25519.getPublicKey(this.corePriv), registryPub: p256.getPublicKey(this.registryPriv, false) };
+    return { version: "fake-1", keyStore: "secure-enclave", corePub: x25519.getPublicKey(this.corePriv), registry: { alg: "ES256", pub: p256.getPublicKey(this.registryPriv, false) } };
   }
 
   async dh(peerPub: Uint8Array): Promise<Uint8Array> {
@@ -375,7 +375,7 @@ export async function serveHelperOverStdio(helper: KeyHelper, io: { stdin: Async
       switch (req.cmd) {
         case "status": {
           const s = await helper.status();
-          result = { version: s.version, secureEnclave: true, corePub: toHex(s.corePub), registryPub: toHex(s.registryPub) };
+          result = { version: s.version, corePub: toHex(s.corePub), registryPub: toHex(s.registry!.pub) };
           break;
         }
         case "dh":

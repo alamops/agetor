@@ -32,7 +32,7 @@
 // `verifyDictationLayout` (inner bundle) and `verifyDictationWrapper`.
 
 import { createHash } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
@@ -47,6 +47,7 @@ import {
   compareVersions,
 } from "./build-channel.ts";
 import { ADDRESS_FILES } from "../src/bun/remote/address-keys.ts";
+import { keyHelperRelPath } from "../src/bun/remote/key-helper.ts";
 import { keyHelperProfileProblems, parseKeyHelperProfile, signingCertificate } from "./keyhelper-profile.ts";
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, MIN_OS_KEY, USAGE_KEY, readPlistValues, type PlistValues } from "./patch-dictation-plist.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
@@ -393,6 +394,15 @@ export async function verifyUpdateAddress(versionJson: string, channel: string):
   return [{ name: "update address is usable", ok, detail: `baseUrl is ${JSON.stringify(baseUrl)}` }];
 }
 
+/** The Companion's key helper in a Windows or Linux app: without it (or, on Linux, without its executable bit) no phone can be paired. */
+function pcKeyHelperCheck(resources: string, platform: "win32" | "linux"): LayoutCheck {
+  const rel = `app/bin/${keyHelperRelPath(platform)}`;
+  const file = join(resources, rel);
+  const present = existsSync(file);
+  const ok = present && (platform === "win32" || (statSync(file).mode & 0o111) !== 0);
+  return { name: "key helper", ok, detail: ok ? `Resources/${rel}` : `Resources/${rel} is ${present ? "not executable" : "missing"}` };
+}
+
 /**
  * A built Windows app folder (the one holding bin/ and Resources/): it bundles the Bun the Windows build pins (1.4.5, never older than
  * 1.3.14: P23), carries the patched update script, ships daemon/agent-host.js, holds the right update address and holds no tmux, psmux or terminfo. Never throws: every
@@ -420,6 +430,7 @@ export async function verifyWindowsApp(app: string, opts: { channel?: string } =
   checks.push(...(await verifyUpdateScriptPatch(join(resources, "app", "bun", "index.js"))));
   const host = join(resources, "app", "daemon", "agent-host.js");
   add("daemon agent-host.js", existsSync(host), existsSync(host) ? "Resources/app/daemon/agent-host.js" : "Resources/app/daemon/agent-host.js is missing");
+  checks.push(pcKeyHelperCheck(resources, "win32"));
   checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
   checks.push(...(await verifyNoMultiplexer(app)));
   return checks;
@@ -451,6 +462,7 @@ export async function verifyLinuxApp(app: string, opts: { channel?: string } = {
     const present = existsSync(join(resources, rel));
     add(`Resources/${rel}`, present, present ? "present" : `Resources/${rel} is missing`);
   }
+  checks.push(pcKeyHelperCheck(resources, "linux"));
   checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
   checks.push(...(await verifyNoMultiplexer(app)));
   return checks;

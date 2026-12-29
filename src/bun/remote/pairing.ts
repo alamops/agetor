@@ -20,7 +20,7 @@
  *
  * Any failure writes nothing, audits a refusal, tells the phone (generically) and recomputes the gate.
  */
-import { equalBytes, fromHex, randomBytes, toHex, utf8 } from "@agetor/remote-protocol/bytes";
+import { equalBytes, fromHex, randomBytes, toHex } from "@agetor/remote-protocol/bytes";
 import { PAIRING_TTL_MS, PROLOGUE_PREFIX } from "@agetor/remote-protocol/constants";
 import { coreId, mailboxId, pairingMailboxKey } from "@agetor/remote-protocol/derive";
 import { Reassembler, sealStream } from "@agetor/remote-protocol/envelope";
@@ -31,7 +31,7 @@ import type { RemoteDeviceInsert } from "../../shared/remote-types.ts";
 import type { AppEvent } from "../../shared/types.ts";
 import type { Audit } from "./audit.ts";
 import { KeyHelperError, type KeyHelper } from "./key-helper-api.ts";
-import { registryEntryJson } from "./registry.ts";
+import { registryEntryJson, verifyRegistryEntry } from "./registry.ts";
 import type { Delivered, MailboxSpec } from "./relay-link.ts";
 
 export const PAIRING_GROUP = "pairing";
@@ -315,7 +315,7 @@ export function createPairing(deps: PairingDeps): Pairing {
     const expected = registryEntryJson(row);
     let registryOk = false;
     try {
-      registryOk = completed.entry === expected && verifyEs256((await helper.status()).registryPub, utf8(expected), completed.sig);
+      registryOk = completed.entry === expected && verifyRegistryEntry((await helper.status()).registry, expected, completed.sig);
     } catch {
       registryOk = false;
     }

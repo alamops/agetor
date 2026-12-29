@@ -94,6 +94,11 @@ a warning, and an explicit `--platforms macos` is refused there.
   below it. There is no native menu bar (Electrobun has none on Linux), so the
   app bar and the webview's own shortcuts are the surface, as on Windows. The
   tray icon (Open, Quit) reopens a closed window.
+- **Keep Agetor running in the background** is an XDG autostart entry,
+  `~/.config/autostart/sh.alamops.agetor.desktop`, that runs
+  `login-daemon.js` at login ([always-on-host.md](always-on-host.md)). An
+  entry that the desktop's own startup settings switched off reads as
+  "needs approval".
 - **Show in file manager** (`revealPath`, `src/bun/reveal-path.ts`) asks the
   file manager over D-Bus (`org.freedesktop.FileManager1.ShowItems`, through
   `gdbus`) to select the item. When that call fails or `gdbus` is missing it
@@ -133,12 +138,11 @@ a warning, and an explicit `--platforms macos` is refused there.
 
 ## Not available on Linux yet
 
-- **Keep Agetor running in the background** reports `not-macos` ("only
-  available on macOS and Windows"). An XDG autostart entry
-  (`~/.config/autostart/`) that runs `login-daemon.js` the way the Windows
-  Startup command does is the likely shape.
 - **Dictation**: the `agetor-dictation` helper is built for macOS only.
 - **Companion** (remote access): dark in every release build, as on Windows.
+  Pairing works in a build that has it on; it needs a password manager
+  (GNOME Keyring or KWallet through libsecret), GTK 3 and a tray
+  ([keyhelper-pc.md](keyhelper-pc.md)).
 - **Permission isolation** (the macOS TCC disclaim helper and Git helper) has
   no Linux counterpart and needs none.
 

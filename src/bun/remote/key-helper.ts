@@ -10,6 +10,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fromHex, toHex } from "@agetor/remote-protocol/bytes";
+import { P256_PUB_BYTES } from "@agetor/remote-protocol/es256";
 import { isRemoteLevel, type RemoteLevel } from "@agetor/remote-protocol/levels";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 import {
@@ -18,10 +19,12 @@ import {
   type KeyHelperErrorCode,
   type KeyHelperEvent,
   type KeyHelperStatus,
+  type KeyStore,
   type PairBeginArgs,
   type PairBeginResult,
   type PairCompleteArgs,
   type PairCompleteResult,
+  type RegistryKey,
 } from "./key-helper-api.ts";
 
 /** Per-command timeouts, ms. `pair-complete` waits for the owner (until the window expires, plus a margin). */
@@ -52,14 +55,23 @@ export const KEY_HELPER_TIMEOUTS_MS: KeyHelperTimeouts = {
   pairCompleteFallbackMs: 150_000,
 };
 
-/** The helper executable inside the packaged app, mirroring notifier.ts: `Contents/Resources/app/bin/AgetorKeyHelper.app/…`. */
+/** On Linux the password manager may ask the owner to unlock it before the window opens. */
+const PC_PAIR_BEGIN_TIMEOUT_MS = 120_000;
+
+/** The helper under `vendor/keyhelper`, which the build copies to the app's `bin`: an app on the Mac, a plain program elsewhere. */
+export function keyHelperRelPath(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "darwin") return path.join("AgetorKeyHelper.app", "Contents", "MacOS", "keyhelper");
+  return platform === "win32" ? "agetor-keyhelper.exe" : "agetor-keyhelper";
+}
+
+/** The helper executable inside the packaged app, mirroring notifier.ts: `Resources/app/bin/…` beside the folder of the app's own Bun. */
 function bundledKeyHelperExe(): string {
-  return path.join(path.dirname(process.execPath), "..", "Resources", "app", "bin", "AgetorKeyHelper.app", "Contents", "MacOS", "keyhelper");
+  return path.join(path.dirname(process.execPath), "..", "Resources", "app", "bin", keyHelperRelPath());
 }
 
 /** The locally built helper (`bun run vendor:keyhelper`), used when running from source. */
 function devKeyHelperExe(): string {
-  return path.join(import.meta.dir, "..", "..", "..", "vendor", "keyhelper", "AgetorKeyHelper.app", "Contents", "MacOS", "keyhelper");
+  return path.join(import.meta.dir, "..", "..", "..", "vendor", "keyhelper", keyHelperRelPath());
 }
 
 export function resolveKeyHelper(exists: (p: string) => boolean = existsSync): string | null {
@@ -94,9 +106,25 @@ function defaultSpawn(bin: string): HelperProc {
 }
 
 const ERROR_CODES: ReadonlySet<string> = new Set<KeyHelperErrorCode>([
-  "no-secure-enclave", "keychain-unavailable", "wrong-code", "expired", "cancelled", "auth-failed", "busy", "bad-args", "bad-json",
+  "no-secure-enclave", "keychain-unavailable", "no-user-verification", "no-display", "wrong-code", "expired", "cancelled", "auth-failed", "busy", "bad-args", "bad-json",
   "line-too-long", "unknown-command", "internal",
 ]);
+
+/** The Mac's helper doesn't name its store: it has only one. */
+function keyStoreOf(v: unknown): KeyStore {
+  if (v === undefined) return "secure-enclave";
+  if (v === "windows-hello" || v === "password") return v;
+  throw new KeyHelperError("internal", "the helper named an unknown key store");
+}
+
+/** Strict: a key that is not what its algorithm says is an error, never "no key". The Mac's helper sends no algorithm, only ES256 keys. */
+function registryKeyOf(r: Record<string, unknown>): RegistryKey | null {
+  if (r.registryPub === null) return null;
+  const pub = fromHex(String(r.registryPub));
+  const alg = r.registryAlg ?? "ES256";
+  if ((alg === "ES256" && pub.length === P256_PUB_BYTES) || (alg === "RS256" && pub.length > 0)) return { alg, pub };
+  throw new KeyHelperError("internal", "the helper returned an unknown registry key");
+}
 
 export class RealKeyHelper implements KeyHelper {
   private proc: HelperProc | null = null;
@@ -113,7 +141,7 @@ export class RealKeyHelper implements KeyHelper {
   constructor(deps: RealKeyHelperDeps = {}) {
     this.resolveBin = deps.resolveBin ?? (() => resolveKeyHelper());
     this.spawn = deps.spawn ?? defaultSpawn;
-    this.timeouts = { ...KEY_HELPER_TIMEOUTS_MS, ...deps.timeouts };
+    this.timeouts = { ...KEY_HELPER_TIMEOUTS_MS, ...(process.platform === "darwin" ? {} : { "pair-begin": PC_PAIR_BEGIN_TIMEOUT_MS }), ...deps.timeouts };
   }
 
   /** True when a helper executable resolves (status shows `helper-missing` otherwise). */
@@ -233,7 +261,7 @@ export class RealKeyHelper implements KeyHelper {
 
   async status(): Promise<KeyHelperStatus> {
     const r = await this.call("status", {}, this.timeouts.status);
-    return { version: String(r.version), secureEnclave: true, corePub: fromHex(String(r.corePub)), registryPub: fromHex(String(r.registryPub)) };
+    return { version: String(r.version), keyStore: keyStoreOf(r.keyStore), corePub: fromHex(String(r.corePub)), registry: registryKeyOf(r) };
   }
 
   async dh(peerPub: Uint8Array): Promise<Uint8Array> {

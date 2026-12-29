@@ -15,7 +15,7 @@ import { verifyEs256 } from "@agetor/remote-protocol/es256";
 import { decodeQr } from "@agetor/remote-protocol/qr";
 import { getKeyHelper, setKeyHelperForTests, type KeyHelper, type PairCompleteArgs } from "./key-helper-api.ts";
 import { FakeKeyHelper } from "./key-helper-fake.ts";
-import { RealKeyHelper, createRealKeyHelper, resolveKeyHelper } from "./key-helper.ts";
+import { RealKeyHelper, createRealKeyHelper, keyHelperRelPath, resolveKeyHelper } from "./key-helper.ts";
 
 const FAKE_MODULE = path.join(import.meta.dir, "key-helper-fake.ts");
 let work: string;
@@ -84,7 +84,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("conformance: the fake and the real client 
         const { helper } = rig();
         const s = await helper.status();
         expect(s.corePub.length).toBe(32);
-        expect(s.registryPub.length).toBe(65);
+        expect(s.registry!.pub.length).toBe(65);
         const e = x25519.utils.randomSecretKey();
         expect(toHex(await helper.dh(x25519.getPublicKey(e)))).toBe(toHex(x25519.getSharedSecret(e, s.corePub)));
         await expect(helper.dh(new Uint8Array(32))).rejects.toMatchObject({ code: "bad-args" });
@@ -109,7 +109,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("conformance: the fake and the real client 
         r.control({ code: sasCode(hash), level: "operate" });
         const done = await pending;
         expect(done.level).toBe("operate");
-        expect(verifyEs256((await r.helper.status()).registryPub, utf8(done.entry), done.sig)).toBe(true);
+        expect(verifyEs256((await r.helper.status()).registry!.pub, utf8(done.entry), done.sig)).toBe(true);
         await expect(r.helper.pairComplete(pairArgs())).rejects.toMatchObject({ code: "cancelled" });
       });
 
@@ -232,12 +232,58 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     expect(seen).toEqual([]);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("resolveKeyHelper prefers the bundled helper, then the dev build", () => {
+  test("resolveKeyHelper prefers the bundled helper, then the dev build", () => {
     const calls: string[] = [];
-    expect(resolveKeyHelper((p) => (calls.push(p), p.includes("vendor")))).toContain("vendor/keyhelper/AgetorKeyHelper.app/Contents/MacOS/keyhelper");
-    expect(calls[0]).toContain("Resources/app/bin/AgetorKeyHelper.app");
-    expect(resolveKeyHelper(() => true)).toContain("Resources/app/bin/AgetorKeyHelper.app");
+    expect(resolveKeyHelper((p) => (calls.push(p), p.includes("vendor")))).toEndWith(path.join("vendor", "keyhelper", keyHelperRelPath()));
+    expect(calls[0]).toEndWith(path.join("Resources", "app", "bin", keyHelperRelPath()));
+    expect(resolveKeyHelper(() => true)).toBe(calls[0]!);
     expect(resolveKeyHelper(() => false)).toBeNull();
+  });
+
+  test("the helper is an app on the Mac and a plain program elsewhere", () => {
+    expect(keyHelperRelPath("darwin")).toBe(path.join("AgetorKeyHelper.app", "Contents", "MacOS", "keyhelper"));
+    expect(keyHelperRelPath("win32")).toBe("agetor-keyhelper.exe");
+    expect(keyHelperRelPath("linux")).toBe("agetor-keyhelper");
+  });
+});
+
+describe("what `status` says about the keys", () => {
+  const es256 = "04" + "11".repeat(64);
+  const statusOf = (keys: Record<string, unknown>) => {
+    const body = JSON.stringify({ version: 1, corePub: "22".repeat(32), ...keys });
+    const enc = new TextEncoder();
+    const lines = new TransformStream<Uint8Array, Uint8Array>();
+    const out = lines.writable.getWriter();
+    const helper = createRealKeyHelper({
+      resolveBin: () => "stub",
+      spawn: () => ({
+        stdin: { write: (l: string) => void out.write(enc.encode(`{"id":${(JSON.parse(l) as { id: number }).id},"ok":true,"result":${body}}\n`)) },
+        stdout: lines.readable,
+        exited: new Promise<number>(() => {}),
+        kill: () => {},
+      }),
+    });
+    toClose.push(helper);
+    return helper.status();
+  };
+
+  test("a Mac names neither the store nor the algorithm", async () => {
+    expect(await statusOf({ secureEnclave: true, registryPub: es256 })).toMatchObject({ keyStore: "secure-enclave", registry: { alg: "ES256" } });
+  });
+  test("Windows and Linux name both, and have no registry key before the first phone", async () => {
+    expect(await statusOf({ keyStore: "password", registryAlg: "ES256", registryPub: es256 })).toMatchObject({ keyStore: "password", registry: { alg: "ES256" } });
+    expect(await statusOf({ keyStore: "windows-hello", registryAlg: "RS256", registryPub: "30".repeat(294) })).toMatchObject({ keyStore: "windows-hello", registry: { alg: "RS256" } });
+    expect(await statusOf({ keyStore: "windows-hello", registryAlg: null, registryPub: null })).toMatchObject({ registry: null });
+  });
+  test("anything else is an error, never a computer without a key", async () => {
+    for (const keys of [
+      { registryPub: undefined },
+      { registryPub: "" },
+      { registryPub: es256.slice(2) },
+      { registryPub: es256, registryAlg: "none" },
+      { registryPub: "", registryAlg: "RS256" },
+      { registryPub: es256, keyStore: "file" },
+    ]) await expect(statusOf(keys)).rejects.toThrow();
   });
 });
 

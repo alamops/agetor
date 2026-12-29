@@ -318,13 +318,81 @@ jobs:
       - name: Linux platform gate (host, terminal, reveal, path gate and platform tests)
         run: bun run test:linux
 
+  # The Companion's key helper for Windows and Linux (native/keyhelper-pc, Rust). Linux pairs two pretend phones with the real helper on a
+  # screen nobody sees. Windows has no Windows Hello on these machines, so there the job checks everything up to it and keeps pictures of
+  # the window (artifact `keyhelper-window-windows`).
+  keyhelper-pc:
+    name: keyhelper-pc (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            native/keyhelper-pc/target
+          key: keyhelper-pc-${{ runner.os }}-${{ hashFiles('bun.lock', 'native/keyhelper-pc/**') }}
+          restore-keys: keyhelper-pc-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # rustup takes the compiler rust-toolchain.toml names.
+      - name: Tests and clippy
+        working-directory: native/keyhelper-pc
+        run: |
+          cargo test --locked
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Build it as the app does
+        env:
+          AGETOR_RELEASE_BUILD: "1"
+        run: bun scripts/build-keyhelper.ts
+
+      - name: Vectors
+        run: vendor/keyhelper/agetor-keyhelper selftest-vectors packages/remote-protocol/vectors
+
+      - name: Pair two phones
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xdotool gnome-keyring dbus-x11 libgtk-3-0t64 libsecret-1-0
+          scripts/qa/linux-pairing.sh
+
+      - name: Key store and window
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/qa/windows-keyhelper.ps1 -Out keyhelper-window
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && runner.os == 'Windows'
+        with:
+          name: keyhelper-window-windows
+          path: keyhelper-window/
+          if-no-files-found: ignore
+          retention-days: 7
+
   # Required status check aggregator: branch protection pins `check`.
   check:
     name: check
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: always()
-    needs: [typecheck, lint, remote-protocol, services, native, test, windows-test, linux-test]
+    needs: [typecheck, lint, remote-protocol, services, native, keyhelper-pc, test, windows-test, linux-test]
     steps:
       - name: Verify all CI jobs passed
         env:
@@ -333,6 +401,7 @@ jobs:
           R_PROTOCOL: ${{ needs.remote-protocol.result }}
           R_SERVICES: ${{ needs.services.result }}
           R_NATIVE: ${{ needs.native.result }}
+          R_KEYHELPER_PC: ${{ needs.keyhelper-pc.result }}
           R_TEST: ${{ needs.test.result }}
           R_WINDOWS: ${{ needs.windows-test.result }}
           R_LINUX: ${{ needs.linux-test.result }}
@@ -342,10 +411,11 @@ jobs:
           echo "remote-protocol: $R_PROTOCOL"
           echo "services:        $R_SERVICES"
           echo "native:          $R_NATIVE"
+          echo "keyhelper-pc:    $R_KEYHELPER_PC"
           echo "test:            $R_TEST"
           echo "windows-test:    $R_WINDOWS"
           echo "linux-test:      $R_LINUX"
-          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_SERVICES" "$R_NATIVE" "$R_TEST" "$R_WINDOWS" "$R_LINUX"; do
+          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_SERVICES" "$R_NATIVE" "$R_KEYHELPER_PC" "$R_TEST" "$R_WINDOWS" "$R_LINUX"; do
             if [ "$r" != "success" ]; then
               echo "::error::One or more CI jobs did not succeed"
               exit 1

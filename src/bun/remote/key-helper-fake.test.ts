@@ -40,8 +40,8 @@ describe("keys", () => {
     const h = make();
     const s = await h.status();
     expect(s.corePub.length).toBe(32);
-    expect(s.registryPub.length).toBe(65);
-    expect(s.registryPub[0]).toBe(4);
+    expect(s.registry!.pub.length).toBe(65);
+    expect(s.registry!.pub[0]).toBe(4);
     expect(toHex((await h.status()).corePub)).toBe(toHex(s.corePub));
     const e = x25519.utils.randomSecretKey();
     expect(toHex(await h.dh(x25519.getPublicKey(e)))).toBe(toHex(x25519.getSharedSecret(e, s.corePub)));
@@ -59,7 +59,7 @@ describe("keys", () => {
     const a = make({ dir });
     const b = make({ dir });
     expect(toHex((await a.status()).corePub)).toBe(toHex((await b.status()).corePub));
-    expect(toHex((await a.status()).registryPub)).toBe(toHex((await b.status()).registryPub));
+    expect(toHex((await a.status()).registry!.pub)).toBe(toHex((await b.status()).registry!.pub));
     expect(toHex((await make().status()).corePub)).not.toBe(toHex((await a.status()).corePub));
   });
 });
@@ -115,7 +115,7 @@ describe("the pairing window", () => {
       push_pub: "04".repeat(32), level: "respond", enrolled_at: 1_800_000_000_000,
     });
     expect(Object.keys(JSON.parse(r.entry))).toEqual(Object.keys(JSON.parse(r.entry)).slice().sort());
-    expect(verifyEs256((await h.status()).registryPub, utf8(r.entry), r.sig)).toBe(true);
+    expect(verifyEs256((await h.status()).registry!.pub, utf8(r.entry), r.sig)).toBe(true);
     // the window is gone
     await expect(h.pairComplete(args())).rejects.toMatchObject({ code: "cancelled" });
   });
