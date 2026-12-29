@@ -55,6 +55,7 @@ import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
 import { buildResolveConflictsPrompt } from "@/lib/resolve-conflicts-prompt";
 import { EVENTS_TRIM_SLACK, eventWindowKeepCount } from "@/lib/event-window";
+import { createCardHold, watchCardHold } from "@/lib/card-hold";
 import { followsBottom, nextFollowTop, sameItems } from "@/lib/follow-bottom";
 import { openLink } from "@/lib/open-link";
 import { useOfferMessageTarget } from "@/lib/message-target";
@@ -1712,6 +1713,11 @@ function RunPanelBody({
   /** Where the last pin or scroll event left the view (`nextFollowTop`). A scroll
    *  event only ends the auto-scroll when the view moved up from here (`followsBottom`). */
   const followTopRef = useRef(0);
+  /** Keeps the card that is being answered in place (`lib/card-hold.ts`). */
+  const [cardHold] = useState(() => createCardHold(() => logRef.current));
+  /** The log followed its newest message until a held card stopped it, and goes on once that card is gone. */
+  const followAfterCardRef = useRef(false);
+  useEffect(() => watchCardHold(cardHold), [cardHold]);
   // Timestamp (performance.now()) until which the ResizeObserver pin effect
   // below must not force-scroll. Armed on every pointerdown inside the log
   // (capture phase, see `onPointerDownCapture` on the scroll container) so a
@@ -1862,6 +1868,8 @@ function RunPanelBody({
     setActiveMatchId(null);
     nearBottomRef.current = true;
     followTopRef.current = 0;
+    cardHold.release();
+    followAfterCardRef.current = false;
     setRuns([]);
     setRunsLoaded(false);
     // Resolve any waiters a still-tearing-down previous task's git-status/
@@ -2744,6 +2752,31 @@ function RunPanelBody({
     scrollRestoreRef.current = null;
   }, [task.id]);
 
+  /** True while a card is being answered: it was put back where it was, and nothing else may scroll the log. */
+  const holdCard = useCallback((): boolean => {
+    const el = logRef.current;
+    const card = cardHold.settle();
+    if (!el) return false;
+    if (card === null) {
+      if (!cardHold.active()) followAfterCardRef.current = false;
+      return false;
+    }
+    if (card === "over") {
+      if (followAfterCardRef.current) nearBottomRef.current = true;
+      followAfterCardRef.current = false;
+      return false;
+    }
+    const fromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (nearBottomRef.current && fromBottom >= NEAR_BOTTOM_PX) {
+      nearBottomRef.current = false;
+      followAfterCardRef.current = true;
+    }
+    followTopRef.current = el.scrollTop;
+    // What came below moved nothing, so no scroll event says it.
+    setShowJumpLatest(fromBottom > JUMP_LATEST_PX);
+    return true;
+  }, [cardHold]);
+
   // Restores scroll position after "Load earlier" prepends older events above
   // the current viewport — without this the browser leaves `scrollTop`
   // unchanged, which visually yanks the previously-visible content down by
@@ -2759,7 +2792,7 @@ function RunPanelBody({
     // restore for the commit that shows the Conversation pane again.
     if (el && el.getClientRects().length === 0) return;
     scrollRestoreRef.current = null;
-    if (!el) return;
+    if (!el || holdCard()) return;
     const delta = el.scrollHeight - pending.prevScrollHeight;
     el.scrollTop = pending.prevScrollTop + delta;
   });
@@ -2830,13 +2863,16 @@ function RunPanelBody({
   //          `true` mid-fling. `el.scrollTop` read synchronously is always
   //          current even when scroll events lag, so the pre-resize
   //          distance is trustworthy where the latched ref may not be.
+  //
+  // Before either of them, a card that is being answered stays where it is
+  // (`holdCard`).
   useLayoutEffect(() => {
-    if (!nearBottomRef.current) return;
+    if (holdCard() || !nearBottomRef.current) return;
     const el = logRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
     followTopRef.current = el.scrollTop;
-  }, [events, rebuilt, interactions.length, activeStream]);
+  }, [events, rebuilt, interactions.length, activeStream, holdCard]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -2851,6 +2887,7 @@ function RunPanelBody({
       // delivery that itself skips the pin (suppressed, or not near bottom).
       lastScrollHeight = el.scrollHeight;
       lastClientHeight = el.clientHeight;
+      if (holdCard()) return;
       if (performance.now() < pinSuppressUntilRef.current) return;
       if (!nearBottomRef.current) return;
       if (prevDist >= NEAR_BOTTOM_PX) return;
@@ -2860,7 +2897,7 @@ function RunPanelBody({
     ro.observe(el);      // viewport shrink: SubagentTabs / terminals mounting above
     ro.observe(content); // content growth: replay flushes, markdown, "Show more" toggles
     return () => ro.disconnect();
-  }, []);
+  }, [holdCard]);
 
   // Auto-rebuild from the latest run's on-disk JSONL when the run is
   // finished and has a claude session id. The persisted `run_events`
@@ -6373,7 +6410,8 @@ function RunPanelBody({
           ) : (
             <TranscriptContent
               subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
-              empty={displayedEvents.length === 0}
+              // An open card stays while a reconnect swaps the messages for a fresh window.
+              empty={displayedEvents.length === 0 && interactions.length === 0}
             >
               <div className={cn("mb-2 flex items-center justify-between gap-2", chat && "hidden")}>
                 {activeStream === "main" && latestRun?.claudeSessionId ? (
@@ -8451,22 +8489,24 @@ const RunEventList = memo(function RunEventList({
       // renders nothing and must not open a headerless section) live in
       // `groupStickySections`.
       const items: StickyItem<React.ReactNode>[] = [];
+      const cardsItem = (cards: PendingInteraction[]): StickyItem<React.ReactNode> =>
+        ({ kind: "cards", ids: cards.map((c) => c.id), nodes: cards.map(renderInteraction) });
       for (let i = 0; i < normalised.length; i++) {
         const e = normalised[i]!;
         const key = stableEventKey(e);
-        const before = (interactionByIndex.get(i) ?? []).map(renderInteraction);
+        const open = interactionByIndex.get(i);
+        if (open) items.push(cardsItem(open));
         // News heads no section: what the user asked last stays in view.
         if (e.stream === "user" && projectNewsBody(normalizeDeliveredUserText(e.data)) === null) {
-          items.push({ kind: "turn", key, header: renderEvent(e, key, i)[0] ?? null, before });
+          items.push({ kind: "turn", key, header: renderEvent(e, key, i)[0] ?? null });
         } else {
-          items.push({ kind: "body", key, nodes: [...before, ...renderEvent(e, key, i)] });
+          items.push({ kind: "body", key, nodes: renderEvent(e, key, i) });
         }
       }
-      const sections = groupStickySections(
-        items,
-        (interactionByIndex.get(normalised.length) ?? []).map(renderInteraction),
-        sectionKeysRef.current,
-      );
+      // Interactions that fired after the last event.
+      const last = interactionByIndex.get(normalised.length);
+      if (last) items.push(cardsItem(last));
+      const sections = groupStickySections(items, sectionKeysRef.current);
       sectionKeysRef.current = stickySectionKeys(items, sections);
       return sections.map((section, index) => (
         <section key={section.key || `section-${index}`} className="flex flex-col gap-4">
@@ -8480,16 +8520,7 @@ const RunEventList = memo(function RunEventList({
     for (let i = 0; i < normalised.length; i++) {
       const e = normalised[i]!;
       const key = stableEventKey(e);
-      const before = (interactionByIndex.get(i) ?? []).map(renderInteraction);
-      if (e.stream === "user") {
-        // Order quirk preserved from the old section grouping: an
-        // interaction slotted AT a user message's index renders after the
-        // message (it used to land in the new section's body, below the
-        // section's header).
-        out.push(...renderEvent(e, key, i), ...before);
-      } else {
-        out.push(...before, ...renderEvent(e, key, i));
-      }
+      out.push(...(interactionByIndex.get(i) ?? []).map(renderInteraction), ...renderEvent(e, key, i));
     }
     // Interactions that fired after the last event ("since the run
     // finished") spill out at the bottom.

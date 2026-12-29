@@ -31,6 +31,15 @@ export function asksOf(cards: readonly InboxCard<PendingInteraction>[], tasks: r
   });
 }
 
+/** `next`, with the objects of `cur` for what did not change, so a card that is being answered isn't rendered for nothing. */
+function keepSame<T extends { id: string }>(cur: readonly T[], next: readonly T[]): T[] {
+  const had = new Map(cur.map((c) => [c.id, c]));
+  return next.map((c) => {
+    const before = had.get(c.id);
+    return before && JSON.stringify(before) === JSON.stringify(c) ? before : c;
+  });
+}
+
 /** What the tasks of a project ask now. `tasks` are those of the project. `onResolved` takes an answered card away at once. */
 export function useTaskAsks(tasks: readonly Task[], openTaskId: string | null): { asks: TaskAsk[]; onResolved: (id: string) => void } {
   const [cards, setCards] = useState<InboxCard<PendingInteraction>[]>([]);
@@ -59,7 +68,7 @@ export function useTaskAsks(tasks: readonly Task[], openTaskId: string | null): 
   // The counts find what the events of a dropped stream would have said.
   const counts = tasks.filter((t) => t.pendingInteractionCount > 0).map((t) => `${t.id}:${t.pendingInteractionCount}`).join();
   useEffect(
-    () => bootstrapPendingInteractions(api.listPendingInbox, (inbox) => setCards(inbox.cards.filter((c) => !gone.current.has(c.id)))),
+    () => bootstrapPendingInteractions(api.listPendingInbox, (inbox) => setCards((cur) => keepSame(cur, inbox.cards.filter((c) => !gone.current.has(c.id))))),
     [counts, heard],
   );
 

@@ -66,6 +66,16 @@ The transcript follows its newest message until the user scrolls up, and a new m
 - **The live window is trimmed in steps** of `EVENTS_TRIM_SLACK` (300) rows past the cap, because a trim moves the index of every row left (`eventWindowKeepCount`, `lib/event-window.ts`). Trimmed rows leave `loadedDbIdsRef`, so "Load earlier" can bring them back, and a page still in flight when a trim happens is dropped (`historyGenRef`), since it ends before the rows just trimmed.
 - **A batch that touches only another stream keeps `displayedEvents` identical** (`sameItems`), so a busy subagent does not rebuild the Main transcript.
 
+## Answering while messages come
+
+An open card (a question, a permission, a plan) stands among the messages, and an orchestrator goes on working while its question is open. So messages, whole turns and reloads come while somebody fills it in. They all arrive, and the card stays. Pinned by `e2e/project-ask-in-place.spec.ts`.
+
+- **It keeps its place on the screen.** From the press or the focus that lands in a card until the next one outside it, `holdCard` (`lib/card-hold.ts`) moves the log by as much as the card moved, and nothing pins the log to its bottom. The focus alone doesn't tell, because WebKit gives none to a radio button that is pressed. The user can still scroll: a card that is scrolled off the screen is no longer held. New messages collect below it, with Jump to latest, and once the card is gone the log follows its newest message again if it did before. Any new code that scrolls the log by itself asks `holdCard` first.
+- **It is never mounted anew**, or the focus, the caret and a dictation would be lost. When a turn of Claude ends, its messages are read again from the transcript and all get new keys, twice for each turn of an orchestrator. So the section a card is in keeps the key it had (`groupStickySections`), a message sent later opens its section below the card, and the list stays while a reconnect swaps the messages (`TranscriptContent`).
+- **What is filled in is kept by the card's id** (`lib/card-drafts.ts`), so it also outlives a tab or a panel that closes.
+
+The cards above a project's chat are held the same way in their own list (`LeadHolds.tsx`).
+
 ## Harness stacks
 
 The task header shows the active account with its position (`2/3`; no

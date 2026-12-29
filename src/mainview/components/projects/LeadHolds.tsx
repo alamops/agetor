@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CirclePause, GitPullRequest, MessageCircleQuestion, ShieldAlert, UserCheck } from "lucide-react";
 import { ExternalLink } from "@/components/kanban/md-components";
 import { InteractionCard } from "@/components/kanban/RunPanel";
@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { createCardHold, watchCardHold } from "@/lib/card-hold";
 import { crewTasks, decideAction, leadDecides, openActions, trustOutside } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { type TaskAsk, useTaskAsks } from "@/lib/task-asks";
@@ -43,14 +44,19 @@ export function TaskHolds({ crew }: { crew: Crew }) {
   return actions.length === 0 ? null : <div className={HOLDS} data-testid="task-holds">{actions.map(byKind(crew.id))}</div>;
 }
 
-const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto px-5 pt-3";
+const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
 /** With the card of a task in it: high enough for a question with its answers and its button. */
-const ASKS = "max-h-[60%] shrink-0 space-y-3 overflow-y-auto px-5 pt-3";
+const ASKS = "max-h-[60%] shrink-0 space-y-3 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
 
 /** Above the chat: what waits for the person, and why the orchestrator starts nothing by itself now. */
 export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: Props) {
   const own = useMemo(() => crewTasks(tasks, crew.id), [tasks, crew.id]);
   const { asks, onResolved } = useTaskAsks(own, openTaskId);
+  // What comes and goes above the card that is being answered doesn't move it.
+  const holdsRef = useRef<HTMLDivElement>(null);
+  const [cardHold] = useState(() => createCardHold(() => holdsRef.current));
+  useEffect(() => watchCardHold(cardHold), [cardHold]);
+  useLayoutEffect(() => void cardHold.settle());
   // A review handed over waits for the person only while the orchestrator can't decide.
   const reviews = own.flatMap((task) => {
     if (task.archivedAt != null || leadDecides(crew, lead, task)) return [];
@@ -58,7 +64,7 @@ export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: P
   });
   if (crew.pausedAt === null && crew.outside.length === 0 && crew.actions.length === 0 && reviews.length === 0 && asks.length === 0) return null;
   return (
-    <div className={asks.length > 0 ? ASKS : HOLDS} data-testid="lead-holds">
+    <div ref={holdsRef} className={asks.length > 0 ? ASKS : HOLDS} data-testid="lead-holds">
       {crew.pausedAt !== null && (
         <Notice tone="muted" role="status" icon={<CirclePause className="size-3.5" />} data-testid="lead-paused">
           You stopped everything. The orchestrator does nothing until you write to it.
@@ -244,7 +250,7 @@ function Ask({ ask: { card, task, step }, place, onResolved, onOpen }: { ask: Ta
   // As when the task is opened: a toast from before this was on the screen has said it.
   useEffect(() => dismissPending(task.id), [task.id]);
   return (
-    <section aria-label={`“${task.title}” asks you`} data-testid="task-ask" data-task-ask={task.id}>
+    <section aria-label={`“${task.title}” asks you`} data-testid="task-ask" data-task-ask={task.id} data-interaction-id={card.id}>
       <div className="flex items-center justify-between gap-3 pb-1 text-xs">
         <p className="min-w-0 font-medium [overflow-wrap:anywhere]">“{task.title}” waits for your answer{step && `, at its step ${step}`}{place && <span className="font-normal text-muted-foreground"> · {place}</span>}</p>
         <Button size="sm" variant="ghost" className={BTN} onClick={onOpen} data-testid="task-ask-open">Open task</Button>
