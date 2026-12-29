@@ -87,6 +87,7 @@ test.describe("Chat about it", () => {
     await expect(chat(page).getByRole("button", { name: "Send", exact: true })).toBeDisabled();
     await card.getByTestId("chat-about").click();
     await expect(quote(chat(page))).toHaveCount(1);
+    await expect(box(chat(page))).toBeFocused();
 
     await page.keyboard.type("Is it tested?");
     if (process.env.SHOTS) await page.screenshot({ path: path.join(process.env.SHOTS, "1-quoted.png") });
@@ -126,8 +127,9 @@ test.describe("Chat about it", () => {
 
   test("an agent that takes no message while it waits gets one that says no to its request", async ({ page, freshBackend }) => {
     const { crew, dir } = await project(freshBackend);
-    await call(freshBackend, "PATCH", "/harnesses/fx", { enabled: true });
-    const made = await call<Task>(freshBackend, "POST", "/tasks", { title: "Tidy up", prompt: "__agetor_fake_fx_permission__", agent: "fx", mode: "ask", workdir: dir, isolation: "none", crewId: crew.id });
+    // Cursor's stand-in starts on every system; that of fx is a shell script.
+    await call(freshBackend, "PATCH", "/harnesses/cursor", { enabled: true });
+    const made = await call<Task>(freshBackend, "POST", "/tasks", { title: "Tidy up", prompt: "__agetor_fake_fx_permission__", agent: "cursor", workdir: dir, isolation: "none", crewId: crew.id });
     await call(freshBackend, "POST", `/tasks/${made.id}/start`);
     await gotoApp(page, freshBackend.bootBase);
     await page.getByTestId("lead-holds").getByTestId("task-ask-open").click();
