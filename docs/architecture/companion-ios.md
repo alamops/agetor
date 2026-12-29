@@ -121,6 +121,8 @@ bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packa
 
 **Pictures of every screen.** Each run of the UI tests keeps pictures of the main screens. For all of them, write `[screens]` in the text of the pull request before a push: two more jobs then go through the app on an iPhone and an iPad (`ScreenTests`, with the demo that `-demo-full` fills in `DemoFull.swift`, and only in a debug build), the iPhone also in the dark, and keep the pictures as an artifact and, smaller, in the log.
 
+**When a UI test times out**, look at the step "What the app and the machine were busy with" first. `scripts/watch.sh` runs beside the tests: it writes the load of the machine every minute, and what the main thread of the app does whenever the app keeps a core busy for 20 seconds. No such entry means that the machine was slow, not that the app hung.
+
 The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 
 Without a Mac, the libraries also build with the Swift toolchain on Linux when `CryptoKit` is replaced by `Crypto` from Apple's `swift-crypto`, which has the same interface. That is a quick check while writing, not a supported platform.

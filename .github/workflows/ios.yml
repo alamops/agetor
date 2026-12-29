@@ -68,6 +68,9 @@ jobs:
           echo "SIMULATOR=$id" >> "$GITHUB_ENV"
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
+      # Tells a slow machine from an app that hangs.
+      - name: Watch the app
+        run: nohup apps/ios/scripts/watch.sh > "$RUNNER_TEMP/watch.log" 2>&1 &
       - name: Test
         run: |
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
@@ -86,6 +89,9 @@ jobs:
             xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
             -only-testing:UITests/CoreTests
+      - name: What the app and the machine were busy with
+        if: always()
+        run: cat "$RUNNER_TEMP/watch.log"
       # What the screens look like, for whoever reviews a change to them.
       - name: Take the pictures out
         if: always()
@@ -133,6 +139,9 @@ jobs:
           xcrun simctl status_bar "$id" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
         env:
           DEVICE: ${{ matrix.device }}
+      # Tells a slow machine from an app that hangs.
+      - name: Watch the app
+        run: nohup apps/ios/scripts/watch.sh > "$RUNNER_TEMP/watch.log" 2>&1 &
       - name: Go through the app
         run: |
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
@@ -158,6 +167,9 @@ jobs:
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/dark.xcresult" \
             -only-testing:UITests/ScreenTests/testDark
+      - name: What the app and the machine were busy with
+        if: always()
+        run: cat "$RUNNER_TEMP/watch.log"
       - name: Take the pictures out
         if: always()
         run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1500 55
