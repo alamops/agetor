@@ -3,7 +3,7 @@ import Ajv2020 from "ajv/dist/2020.js";
 import type { ValidateFunction } from "ajv";
 import { resolve } from "node:path";
 import { toHex, utf8 } from "./bytes.ts";
-import { DECISIONS, MESSAGES, ParseError, cleanDeviceName, encodeMessage, isMessageType, parseMessage, schemaFor, type MessageType } from "./messages.ts";
+import { bytesOf, DECISIONS, MESSAGES, ParseError, cleanDeviceName, encodeMessage, isMessageType, parseMessage, schemaFor, type MessageType } from "./messages.ts";
 import vectors from "../vectors/agetor-messages.json";
 
 const h = (bytes: number, fill = "ab") => fill.repeat(bytes);
@@ -29,6 +29,11 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   unlock: { id: "u-1", payload: { kind: "unlock", sessionHash: h(32, "01"), expiresAt: 1795560600000 }, sig: h(64, "33") },
   "push-register": { id: "p-1", pushRef: "opaque-ref", sendKey: h(32, "44") },
   "revoke-self": { id: "x-1" },
+  "live-open": { id: "l-1", live: "v1", taskId: "t1" },
+  "live-show": { live: "v1", tab: "tab-1", width: 390, height: 700, scale: 3, wide: false },
+  "live-drawn": { live: "v1", n: 7 },
+  "live-act": { live: "v1", act: { kind: "tap", x: 120, y: 48 } },
+  "live-close": { live: "v1" },
   "pairing-result": { deviceId: DEVICE, linkSecret: h(32, "66"), level: "respond" },
   hello: {
     protocolVersion: 1, minProtocolVersion: 1, deviceId: DEVICE, level: "respond",
@@ -43,8 +48,24 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   "challenge-issued": { id: "c-1", challenge: h(16, "02"), contentBytes: "eyJhIjoxfQ==", contentHash: HASH, expiresAt: 1795560120000 },
   "unlock-ok": { id: "u-1", expiresAt: 1795560600000 },
   ok: { id: "x-1" },
+  "live-state": {
+    live: "v1",
+    tabs: [
+      { id: "tab-1", title: "Shop", address: "http://localhost:3000/", accounts: "Main", agents: true, loading: false, canGoBack: true, canGoForward: false, problem: null, watchOnly: false, device: null },
+      { id: "tab-2", title: "iPhone 17", address: "", accounts: null, agents: false, loading: true, canGoBack: false, canGoForward: false, problem: null, watchOnly: false, device: { platform: "ios", os: "iOS 27.0", buttons: ["home", "turn"] } },
+    ],
+    shown: "tab-1", ask: { kind: "choose", id: "a1", options: [{ label: "Red", group: null, selected: true, disabled: false }] }, typing: true,
+  },
+  "live-devices": { live: "v1", systems: [{ platform: "ios", missing: null, devices: [{ id: "ios:1", name: "iPhone 17", os: "iOS 27.0", running: true }] }, { platform: "android", missing: "Android Studio isn't installed.", devices: [] }] },
+  "live-note": { live: "v1", text: "There can be 20 tabs here. Close one first." },
+  "live-picture": { live: "v1", tab: "tab-1", n: 7, width: 390, height: 700, across: 780, down: 1400, x: 10, y: 20, partWidth: 200, partHeight: 40 },
+  "live-over": { live: "v1", reason: "gone" },
   error: { id: null, code: "level", message: "this device's level is too low" },
 };
+
+/** As it goes into an envelope. A type with bytes gets some, and `parsed` is what comes out. */
+const wire = (type: string, value: unknown) => JSON.stringify(value) + (bytesOf(type as MessageType) > 0 ? "\nabc" : "");
+const parsed = (type: string, value: unknown) => (bytesOf(type as MessageType) > 0 ? { ...(value as object), bytes: utf8("abc") } : value);
 
 /** A value that must be refused for a message type, with the reason. */
 export const INVALID: Array<{ type: MessageType; why: string; value: unknown }> = [
@@ -64,6 +85,13 @@ export const INVALID: Array<{ type: MessageType; why: string; value: unknown }> 
   { type: "subscribe-task", why: "a task id with a slash", value: { ...(EXAMPLES["subscribe-task"] as object), taskId: "a/b" } },
   { type: "challenge", why: "a plan-edit target with no body", value: { id: "c", target: { kind: "plan-edit", taskId: "t", planId: "p" } } },
   { type: "unlock", why: "a payload of another kind", value: { id: "u", payload: { kind: "decision" }, sig: h(64) } },
+  { type: "live-open", why: "no task", value: { id: "l-1", live: "v1", taskId: "" } },
+  { type: "live-act", why: "an act the phone doesn't have", value: { live: "v1", act: { kind: "trust", tab: "tab-1" } } },
+  { type: "live-act", why: "a key outside the list", value: { live: "v1", act: { kind: "key", key: "F1" } } },
+  { type: "live-act", why: "an act with a path", value: { live: "v1", act: { kind: "answer", ask: "a1", accept: true, choice: null, text: null, paths: ["/etc/passwd"] } } },
+  { type: "live-act", why: "a place off the page", value: { live: "v1", act: { kind: "tap", x: -1, y: 0 } } },
+  { type: "live-show", why: "no size", value: { ...(EXAMPLES["live-show"] as object), width: 0 } },
+  { type: "live-picture", why: "a part with nothing in it", value: { ...(EXAMPLES["live-picture"] as object), partWidth: 0 } },
   { type: "hello", why: "a level outside the vocabulary", value: { ...(EXAMPLES.hello as object), level: "full" } },
   { type: "hello", why: "a Mac name over 40 characters", value: { ...(EXAMPLES.hello as object), macName: "m".repeat(41) } },
   { type: "response", why: "a status outside HTTP", value: { ...(EXAMPLES.response as object), status: 99 } },
@@ -98,13 +126,13 @@ describe("strict message parsers", () => {
   test("every message type has an example, and every example parses to itself", () => {
     expect(Object.keys(EXAMPLES).sort()).toEqual(Object.keys(MESSAGES).sort());
     for (const [type, value] of Object.entries(EXAMPLES)) {
-      expect(parseMessage<unknown>(type, JSON.stringify(value))).toEqual(value as never);
+      expect(parseMessage<unknown>(type, wire(type, value))).toEqual(parsed(type, value) as never);
     }
   });
 
   test("every invalid case is refused with a ParseError", () => {
     for (const bad of INVALID) {
-      expect(() => parseMessage(bad.type, JSON.stringify(bad.value)), `${bad.type}: ${bad.why}`).toThrow(ParseError);
+      expect(() => parseMessage(bad.type, wire(bad.type, bad.value)), `${bad.type}: ${bad.why}`).toThrow(ParseError);
     }
   });
 
@@ -155,7 +183,7 @@ describe("strict message parsers", () => {
           if (keys.length) (base as Record<string, unknown>)[keys[Math.floor(Math.random() * keys.length)]!] = rnd();
         }
         try {
-          parseMessage(type, JSON.stringify(base));
+          parseMessage(type, wire(type, base));
         } catch (e) {
           expect(e).toBeInstanceOf(ParseError);
         }
@@ -166,6 +194,25 @@ describe("strict message parsers", () => {
   test("encodeMessage refuses a malformed value and returns canonical bytes for a good one", () => {
     expect(() => encodeMessage("ok", { id: "x", extra: 1 })).toThrow(ParseError);
     expect(new TextDecoder().decode(encodeMessage("ok", { id: "x" }))).toBe('{"id":"x"}');
+  });
+});
+
+describe("a message with bytes", () => {
+  const head = EXAMPLES["live-picture"] as Record<string, unknown>;
+
+  test("they come back as they were, line feeds and all", () => {
+    const bytes = new Uint8Array([10, 0, 255, 10, 13, 10]);
+    expect(parseMessage<Record<string, unknown>>("live-picture", encodeMessage("live-picture", { ...head, bytes }))).toEqual({ ...head, bytes });
+  });
+
+  test("none, too many, no line feed, or bytes behind another type are refused", () => {
+    expect(() => encodeMessage("live-picture", head)).toThrow(ParseError);
+    expect(() => encodeMessage("live-picture", { ...head, bytes: new Uint8Array(0) })).toThrow(ParseError);
+    expect(() => encodeMessage("live-picture", { ...head, bytes: new Uint8Array(bytesOf("live-picture") + 1) })).toThrow(ParseError);
+    expect(() => encodeMessage("ok", { id: "x", bytes: new Uint8Array(1) })).toThrow(ParseError);
+    expect(() => parseMessage("live-picture", JSON.stringify(head))).toThrow(ParseError);
+    expect(() => parseMessage("live-picture", `${JSON.stringify(head)}\n`)).toThrow(ParseError);
+    expect(() => parseMessage("ok", '{"id":"x"}\nabc')).toThrow(ParseError);
   });
 });
 
@@ -192,7 +239,7 @@ describe("checked-in vectors", () => {
   test("each vector parses (or is refused) under the parser and the schema", () => {
     for (const [type, entry] of Object.entries(vectors.messages)) {
       const value = (entry as { value: unknown }).value;
-      expect(parseMessage<unknown>(type, JSON.stringify(value))).toEqual(value as never);
+      expect(parseMessage<unknown>(type, wire(type, value))).toEqual(parsed(type, value) as never);
       expect(schemaAccepts(type as MessageType, value)).toBe(true);
     }
   });

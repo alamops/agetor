@@ -97,6 +97,49 @@
         "id": "x-1"
       }
     },
+    "live-open": {
+      "direction": "phone",
+      "value": {
+        "id": "l-1",
+        "live": "v1",
+        "taskId": "t1"
+      }
+    },
+    "live-show": {
+      "direction": "phone",
+      "value": {
+        "live": "v1",
+        "tab": "tab-1",
+        "width": 390,
+        "height": 700,
+        "scale": 3,
+        "wide": false
+      }
+    },
+    "live-drawn": {
+      "direction": "phone",
+      "value": {
+        "live": "v1",
+        "n": 7
+      }
+    },
+    "live-act": {
+      "direction": "phone",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "tap",
+          "x": 120,
+          "y": 48
+        }
+      }
+    },
+    "live-close": {
+      "direction": "phone",
+      "value": {
+        "live": "v1"
+      }
+    },
     "pairing-result": {
       "direction": "core",
       "value": {
@@ -209,6 +252,116 @@
       "direction": "core",
       "value": {
         "id": "x-1"
+      }
+    },
+    "live-state": {
+      "direction": "core",
+      "value": {
+        "live": "v1",
+        "tabs": [
+          {
+            "id": "tab-1",
+            "title": "Shop",
+            "address": "http://localhost:3000/",
+            "accounts": "Main",
+            "agents": true,
+            "loading": false,
+            "canGoBack": true,
+            "canGoForward": false,
+            "problem": null,
+            "watchOnly": false,
+            "device": null
+          },
+          {
+            "id": "tab-2",
+            "title": "iPhone 17",
+            "address": "",
+            "accounts": null,
+            "agents": false,
+            "loading": true,
+            "canGoBack": false,
+            "canGoForward": false,
+            "problem": null,
+            "watchOnly": false,
+            "device": {
+              "platform": "ios",
+              "os": "iOS 27.0",
+              "buttons": [
+                "home",
+                "turn"
+              ]
+            }
+          }
+        ],
+        "shown": "tab-1",
+        "ask": {
+          "kind": "choose",
+          "id": "a1",
+          "options": [
+            {
+              "label": "Red",
+              "group": null,
+              "selected": true,
+              "disabled": false
+            }
+          ]
+        },
+        "typing": true
+      }
+    },
+    "live-devices": {
+      "direction": "core",
+      "value": {
+        "live": "v1",
+        "systems": [
+          {
+            "platform": "ios",
+            "missing": null,
+            "devices": [
+              {
+                "id": "ios:1",
+                "name": "iPhone 17",
+                "os": "iOS 27.0",
+                "running": true
+              }
+            ]
+          },
+          {
+            "platform": "android",
+            "missing": "Android Studio isn't installed.",
+            "devices": []
+          }
+        ]
+      }
+    },
+    "live-note": {
+      "direction": "core",
+      "value": {
+        "live": "v1",
+        "text": "There can be 20 tabs here. Close one first."
+      }
+    },
+    "live-picture": {
+      "direction": "core",
+      "value": {
+        "live": "v1",
+        "tab": "tab-1",
+        "n": 7,
+        "width": 390,
+        "height": 700,
+        "across": 780,
+        "down": 1400,
+        "x": 10,
+        "y": 20,
+        "partWidth": 200,
+        "partHeight": 40
+      }
+    },
+    "live-over": {
+      "direction": "core",
+      "value": {
+        "live": "v1",
+        "reason": "gone"
       }
     },
     "error": {
@@ -450,6 +603,95 @@
           "kind": "decision"
         },
         "sig": "abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab"
+      }
+    },
+    {
+      "type": "live-open",
+      "why": "no task",
+      "value": {
+        "id": "l-1",
+        "live": "v1",
+        "taskId": ""
+      }
+    },
+    {
+      "type": "live-act",
+      "why": "an act the phone doesn't have",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "trust",
+          "tab": "tab-1"
+        }
+      }
+    },
+    {
+      "type": "live-act",
+      "why": "a key outside the list",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "key",
+          "key": "F1"
+        }
+      }
+    },
+    {
+      "type": "live-act",
+      "why": "an act with a path",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "answer",
+          "ask": "a1",
+          "accept": true,
+          "choice": null,
+          "text": null,
+          "paths": [
+            "/etc/passwd"
+          ]
+        }
+      }
+    },
+    {
+      "type": "live-act",
+      "why": "a place off the page",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "tap",
+          "x": -1,
+          "y": 0
+        }
+      }
+    },
+    {
+      "type": "live-show",
+      "why": "no size",
+      "value": {
+        "live": "v1",
+        "tab": "tab-1",
+        "width": 0,
+        "height": 700,
+        "scale": 3,
+        "wide": false
+      }
+    },
+    {
+      "type": "live-picture",
+      "why": "a part with nothing in it",
+      "value": {
+        "live": "v1",
+        "tab": "tab-1",
+        "n": 7,
+        "width": 390,
+        "height": 700,
+        "across": 780,
+        "down": 1400,
+        "x": 10,
+        "y": 20,
+        "partWidth": 0,
+        "partHeight": 40
       }
     },
     {

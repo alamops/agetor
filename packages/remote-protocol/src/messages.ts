@@ -9,7 +9,7 @@
  * Envelope types are the message names below. Directions: `phone` messages the core receives (parsed with the strictest limits),
  * `core` messages a phone receives.
  */
-import { fromUtf8, isHex } from "./bytes.ts";
+import { concat, fromUtf8, isHex, utf8 } from "./bytes.ts";
 import { canonicalBytes, parseJsonStrict, type Json } from "./canonical-json.ts";
 import { DEVICE_NAME_MAX } from "./constants.ts";
 import { REMOTE_LEVELS } from "./levels.ts";
@@ -120,8 +120,85 @@ const REPLAY_META: Spec = obj(
   ["resumedAfter", "snapshotRequired"],
 );
 
+// ── The live view (docs/architecture/live-view.md) ─────────────────────────────────────────────────────────────────────
+
+const LIVE = id(64);
+const TAB = id(64);
+/** A place in the page's own pixels, or in the points of a device. */
+const PLACE = int(0, 20_000);
+export const LIVE_KEYS = ["Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"] as const;
+export const LIVE_BUTTONS = ["home", "back", "recents", "turn"] as const;
+const lit = (value: string): Spec => ({ t: "lit", value });
+
+/** What the user does in the tab that is shown, or with the tabs. */
+const LIVE_ACT: Spec = {
+  t: "union",
+  tag: "kind",
+  variants: {
+    tap: obj({ kind: lit("tap"), x: PLACE, y: PLACE }),
+    touch: obj({ kind: lit("touch"), phase: { t: "enum", values: ["down", "move", "up"] }, x: PLACE, y: PLACE }),
+    scroll: obj({ kind: lit("scroll"), x: PLACE, y: PLACE, dx: int(-20_000, 20_000), dy: int(-20_000, 20_000) }),
+    text: obj({ kind: lit("text"), text: str(10_000, 1) }),
+    key: obj({ kind: lit("key"), key: { t: "enum", values: LIVE_KEYS } }),
+    press: obj({ kind: lit("press"), button: { t: "enum", values: LIVE_BUTTONS } }),
+    go: obj({ kind: lit("go"), tab: TAB, address: str(4000, 1) }),
+    move: obj({ kind: lit("move"), tab: TAB, to: { t: "enum", values: ["back", "forward", "reload", "stop"] } }),
+    open: obj({ kind: lit("open"), address: str(4000) }),
+    close: obj({ kind: lit("close"), tab: TAB }),
+    answer: obj({ kind: lit("answer"), ask: id(64), accept: { t: "bool" }, choice: nullable(int(0, 100_000)), text: nullable(str(10_000)) }),
+    devices: obj({ kind: lit("devices") }),
+    device: obj({ kind: lit("device"), device: str(200, 1), fresh: { t: "bool" } }),
+  },
+};
+
+const LIVE_TAB: Spec = obj({
+  id: TAB,
+  title: str(300),
+  address: str(4000),
+  /** The name of the accounts it has. Null for a device. */
+  accounts: nullable(str(40)),
+  /** An agent opened it. */
+  agents: { t: "bool" },
+  loading: { t: "bool" },
+  canGoBack: { t: "bool" },
+  canGoForward: { t: "bool" },
+  /** Why it shows nothing. */
+  problem: nullable(str(1000)),
+  /** Only to look at: a test runs in it. */
+  watchOnly: { t: "bool" },
+  device: nullable(obj({ platform: { t: "enum", values: ["ios", "android"] }, os: str(100), buttons: { t: "array", of: { t: "enum", values: LIVE_BUTTONS }, max: 8 } })),
+});
+
+/** What the shown page waits for. */
+const LIVE_ASK: Spec = {
+  t: "union",
+  tag: "kind",
+  variants: {
+    choose: obj({ kind: lit("choose"), id: id(64), options: { t: "array", of: obj({ label: str(300), group: nullable(str(300)), selected: { t: "bool" }, disabled: { t: "bool" } }), max: 500 } }),
+    dialog: obj({ kind: lit("dialog"), id: id(64), type: { t: "enum", values: ["alert", "confirm", "prompt", "beforeunload"] }, message: str(5000), value: str(5000) }),
+    files: obj({ kind: lit("files"), id: id(64) }),
+  },
+};
+
+const LIVE_DEVICES: Spec = {
+  t: "array",
+  max: 4,
+  of: obj({
+    platform: { t: "enum", values: ["ios", "android"] },
+    missing: nullable(str(1000)),
+    devices: { t: "array", of: obj({ id: str(200, 1), name: str(300), os: str(100), running: { t: "bool" } }), max: 200 },
+  }),
+};
+
 /** `both`: a control message either side may send (the in-band rekey marker). */
 export type Direction = "phone" | "core" | "both";
+
+export interface MessageSpec {
+  dir: Direction;
+  spec: Spec;
+  /** How many raw bytes may follow the JSON, which a line feed ends: canonical JSON has none. The field `bytes` holds them. */
+  bytes?: number;
+}
 
 export const MESSAGES = {
   // ── phone → core ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -160,6 +237,11 @@ export const MESSAGES = {
   unlock: { dir: "phone", spec: obj({ id: id(64), payload: UNLOCK_PAYLOAD, sig: SIG }) },
   "push-register": { dir: "phone", spec: obj({ id: id(64), pushRef: str(512, 1), sendKey: hex(32) }) },
   "revoke-self": { dir: "phone", spec: obj({ id: id(64) }) },
+  "live-open": { dir: "phone", spec: obj({ id: id(64), live: LIVE, taskId: id() }) },
+  "live-show": { dir: "phone", spec: obj({ live: LIVE, tab: nullable(TAB), width: int(100, 4000), height: int(100, 4000), scale: int(1, 4), wide: { t: "bool" } }) },
+  "live-drawn": { dir: "phone", spec: obj({ live: LIVE, n: int(1, 2 ** 53 - 1) }) },
+  "live-act": { dir: "phone", spec: obj({ live: LIVE, act: LIVE_ACT }) },
+  "live-close": { dir: "phone", spec: obj({ live: LIVE }) },
 
   // ── core → phone ───────────────────────────────────────────────────────────────────────────────────────────────────
   "pairing-result": { dir: "core", spec: obj({ deviceId: DEVICE_ID, linkSecret: hex(32), level: levelEnum }) },
@@ -202,8 +284,24 @@ export const MESSAGES = {
   },
   "unlock-ok": { dir: "core", spec: obj({ id: id(64), expiresAt: MS }) },
   ok: { dir: "core", spec: obj({ id: id(64) }) },
+  "live-state": { dir: "core", spec: obj({ live: LIVE, tabs: { t: "array", of: LIVE_TAB, max: 50 }, shown: nullable(TAB), ask: nullable(LIVE_ASK), typing: { t: "bool" } }) },
+  "live-devices": { dir: "core", spec: obj({ live: LIVE, systems: LIVE_DEVICES }) },
+  "live-note": { dir: "core", spec: obj({ live: LIVE, text: str(1000, 1) }) },
+  /**
+   * `width` and `height`: of the page, in its own pixels. `across` and `down`: of the whole picture. The bytes are a WebP of the part
+   * at `x`, `y` that is `partWidth` by `partHeight` of the picture; when that is all of it, whatever was there before is gone.
+   */
+  "live-picture": {
+    dir: "core",
+    bytes: 4 * 1024 * 1024,
+    spec: obj({
+      live: LIVE, tab: TAB, n: int(1, 2 ** 53 - 1), width: int(1, 20_000), height: int(1, 20_000), across: int(1, 8192), down: int(1, 8192),
+      x: int(0, 8192), y: int(0, 8192), partWidth: int(1, 8192), partHeight: int(1, 8192),
+    }),
+  },
+  "live-over": { dir: "core", spec: obj({ live: LIVE, reason: { t: "enum", values: ["gone", "replaced", "failed"] } }) },
   error: { dir: "core", spec: obj({ id: nullable(id(64)), code: { t: "str", min: 1, max: 64, pattern: /^[a-z0-9-]+$/ }, message: str(400) }) },
-} as const satisfies Record<string, { dir: Direction; spec: Spec }>;
+} as const satisfies Record<string, MessageSpec>;
 
 export type MessageType = keyof typeof MESSAGES;
 
@@ -292,9 +390,25 @@ export function parseValue<T>(spec: Spec, value: unknown): T {
   return check(spec, value, "") as T;
 }
 
+const LINE_FEED = 0x0a;
+/** The most bytes a type may carry beside its JSON; 0 for one that is JSON alone. */
+export const bytesOf = (type: MessageType): number => (MESSAGES[type] as MessageSpec).bytes ?? 0;
+
 /** Parse a message body (the canonical JSON bytes of an envelope chunk set) for a message type, strictly. */
 export function parseMessage<T = unknown>(type: string, body: Uint8Array | string): T {
   if (!isMessageType(type)) throw new ParseError(`unknown message type ${JSON.stringify(type.slice(0, 64))}`);
+  if (bytesOf(type) > 0) {
+    const all = typeof body === "string" ? utf8(body) : body;
+    const end = all.indexOf(LINE_FEED);
+    if (end < 0) throw new ParseError("no bytes");
+    const bytes = all.subarray(end + 1);
+    if (bytes.length === 0 || bytes.length > bytesOf(type)) throw new ParseError("bytes: bad length");
+    return { ...(parseJson<object>(type, all.subarray(0, end))), bytes } as T;
+  }
+  return parseJson<T>(type, body);
+}
+
+function parseJson<T>(type: MessageType, body: Uint8Array | string): T {
   let value: Json;
   try {
     value = parseJsonStrict(typeof body === "string" ? body : fromUtf8(body));
@@ -306,6 +420,12 @@ export function parseMessage<T = unknown>(type: string, body: Uint8Array | strin
 
 /** Validate then serialize a message the core sends, so a malformed message can never leave the core. */
 export function encodeMessage(type: MessageType, value: unknown): Uint8Array {
+  if (bytesOf(type) > 0) {
+    const { bytes, ...head } = value as { bytes?: unknown };
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > bytesOf(type)) throw new ParseError("bytes: bad length");
+    parseValue(MESSAGES[type].spec, head);
+    return concat(canonicalBytes(head), new Uint8Array([LINE_FEED]), bytes);
+  }
   parseValue(MESSAGES[type].spec, value);
   return canonicalBytes(value);
 }
@@ -360,6 +480,7 @@ export function schemaFor(type: MessageType): Schema {
     $id: `https://agetor.dev/schemas/remote/messages/${type}.json`,
     title: type,
     "x-direction": MESSAGES[type].dir,
+    ...(bytesOf(type) > 0 ? { "x-bytes": bytesOf(type) } : {}),
     ...schemaOf(MESSAGES[type].spec),
   };
 }

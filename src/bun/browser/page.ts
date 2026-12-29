@@ -9,7 +9,7 @@ import type { Chrome, ChromePage } from "./chrome.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
 import type { Recorder } from "./recorder.ts";
-import { chooseExpression, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
+import { chooseExpression, IS_TYPING, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
 
 type Sender = Pick<Chrome, "send" | "version">;
 type Input = Extract<BrowserClientMessage, { t: "mouse" | "wheel" | "key" | "compose" | "text" }> & { commands?: string[] };
@@ -572,10 +572,10 @@ export class LivePage {
     await this.#send("Target.closeTarget", { targetId: this.targetId }).catch(() => {});
   }
 
-  /** Its size on the screen; null while nobody looks. */
-  show(view: PageView | null): Promise<void> {
+  /** Its size on the screen; null while nobody looks, and then the size it is left at. */
+  show(view: PageView | null, rest?: PageView): Promise<void> {
     this.#seen = view;
-    return this.#look();
+    return this.#look(rest);
   }
 
   /** Begin with the pictures of one that is watched, whoever looks. */
@@ -593,8 +593,8 @@ export class LivePage {
     return this.#size;
   }
 
-  async #look(): Promise<void> {
-    const view = this.#watched ? this.view : this.#size ?? this.#seen ?? this.view;
+  async #look(rest = this.view): Promise<void> {
+    const view = this.#watched ? this.view : this.#size ?? this.#seen ?? rest;
     const film = this.#seen !== null || this.#recorder !== null || this.#watched;
     const other = !sameView(view, this.view);
     const was = this.#filming;
@@ -712,6 +712,13 @@ export class LivePage {
       case "text":
         await this.send("Input.insertText", { text: m.text });
     }
+  }
+
+  /** Whether what is typed now goes into a field. A frame of another site doesn't say. */
+  async isTyping(): Promise<boolean> {
+    if (this.isAsking) return false;
+    const { result } = await this.send<{ result: { value?: unknown } }>("Runtime.evaluate", { expression: IS_TYPING, returnByValue: true });
+    return result.value === true;
   }
 
   async selectedText(cut: boolean): Promise<string> {
