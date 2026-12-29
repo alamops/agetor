@@ -5,7 +5,7 @@ export interface ResizeHandleProps {
   value: number;
   min: number;
   max: number;
-  /** Called continuously while dragging / on each key press with the live width. */
+  /** Called continuously while dragging / on each key press with the live size. */
   onChange: (width: number) => void;
   /** Called once a drag or key press settles (persist here). */
   onCommit: (width: number) => void;
@@ -15,15 +15,15 @@ export interface ResizeHandleProps {
   label: string;
   testId?: string;
   /** Which edge of the panel the handle sits on: moving away from the panel
-   *  grows it. */
-  side?: "left" | "right";
+   *  grows it. On the top it changes the height. */
+  side?: "left" | "right" | "top";
   /** Keyboard step in px. */
   step?: number;
   className?: string;
 }
 
-/** A vertical separator that resizes a panel by pointer drag and by keyboard
- *  (ArrowLeft/Right ±`step`, Shift ×4, Home = min, End = max). Mirrors the
+/** A separator that resizes a panel by pointer drag and by keyboard (the arrows
+ *  along its way ±`step`, Shift ×4, Home = min, End = max). Mirrors the
  *  RunPanel's handle (`role="separator"`, `aria-valuenow`). */
 export function ResizeHandle({
   value,
@@ -39,7 +39,9 @@ export function ResizeHandle({
   className,
 }: ResizeHandleProps) {
   const sign = side === "right" ? 1 : -1;
-  const drag = React.useRef<{ startX: number; startWidth: number; last: number; moved: boolean } | null>(null);
+  const across = side !== "top";
+  const at = (e: { clientX: number; clientY: number }) => (across ? e.clientX : e.clientY);
+  const drag = React.useRef<{ start: number; startWidth: number; last: number; moved: boolean } | null>(null);
   const [dragging, setDragging] = React.useState(false);
   // The window listeners below outlive a render: read the latest callbacks through a ref.
   const cbs = React.useRef({ onChange, onCommit, min, max });
@@ -54,12 +56,12 @@ export function ResizeHandle({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const d = { startX: e.clientX, startWidth: value, last: value, moved: false };
+    const d = { start: at(e), startWidth: value, last: value, moved: false };
     drag.current = d;
     setDragging(true);
     const move = (ev: PointerEvent) => {
       const { min: lo, max: hi } = cbs.current;
-      const next = Math.min(hi, Math.max(lo, Math.round(d.startWidth + sign * (ev.clientX - d.startX))));
+      const next = Math.min(hi, Math.max(lo, Math.round(d.startWidth + sign * (at(ev) - d.start))));
       if (next !== d.last) {
         d.last = next;
         d.moved = true;
@@ -91,8 +93,8 @@ export function ResizeHandle({
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const delta = e.shiftKey ? step * 4 : step;
     let next: number | null = null;
-    if (e.key === "ArrowRight") next = clamp(value + sign * delta);
-    else if (e.key === "ArrowLeft") next = clamp(value - sign * delta);
+    if (e.key === (across ? "ArrowRight" : "ArrowDown")) next = clamp(value + sign * delta);
+    else if (e.key === (across ? "ArrowLeft" : "ArrowUp")) next = clamp(value - sign * delta);
     else if (e.key === "Home") next = min;
     else if (e.key === "End") next = max;
     if (next === null) return;
@@ -106,7 +108,7 @@ export function ResizeHandle({
   return (
     <div
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={across ? "vertical" : "horizontal"}
       aria-label={label}
       aria-valuenow={value}
       aria-valuemin={min}
@@ -118,8 +120,9 @@ export function ResizeHandle({
       onKeyDown={onKeyDown}
       onDoubleClick={onReset}
       className={cn(
-        "absolute inset-y-0 z-10 w-1.5 cursor-col-resize touch-none transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none data-[dragging]:bg-primary/40",
-        side === "right" ? "right-0" : "left-0",
+        "absolute z-10 touch-none transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none data-[dragging]:bg-primary/40",
+        across ? "inset-y-0 w-1.5 cursor-col-resize" : "inset-x-0 top-0 h-1.5 cursor-row-resize",
+        side === "right" ? "right-0" : side === "left" && "left-0",
         className,
       )}
     />

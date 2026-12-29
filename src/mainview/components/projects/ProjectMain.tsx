@@ -15,6 +15,7 @@ import { ProjectConversation, type ProjectConversationProps } from "./ProjectCon
 import { TaskHolds } from "./LeadHolds";
 import { ProjectFields } from "./ProjectFields";
 import { ProjectNotes } from "./ProjectNotes";
+import { ProjectTerminal, ProjectTerminalButton, useProjectTerminal } from "./ProjectTerminal";
 import { ProjectSettings } from "./ProjectSettings";
 
 type Tab = "chat" | "setup" | "settings";
@@ -59,6 +60,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
   const browserOpen = useBrowserOpen(browserOwner);
   useBrowserPlace(browserOwner, crew.id);
+  const terminal = useProjectTerminal(crew);
   const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [chatWidth, setChatWidth] = useState(readChatWidth);
   const main = (
@@ -72,7 +74,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
       <header className="shrink-0 border-b border-border/60 [container-type:inline-size]" data-testid="project-header">
         <div className={cn("flex min-h-[calc(2.75rem-1px)] items-center gap-x-3 gap-y-1.5 px-5 py-1.5", chatShown && "flex-wrap [@container_(min-width:42rem)]:flex-nowrap")}>
           <h1
-            className={cn("min-w-0 truncate text-base font-semibold", chatShown && "max-w-[calc(100%-17rem)] [@container_(min-width:42rem)]:max-w-[15%] [@container_(min-width:42rem)]:shrink-0 [@container_(min-width:66rem)]:max-w-none [@container_(min-width:66rem)]:shrink-[99] [@container_(min-width:42rem)_and_(max-width:47.99rem)]:sr-only [@container_(min-width:66rem)]:min-w-16")}
+            className={cn("min-w-0 truncate text-base font-semibold", chatShown && "max-w-[calc(100%-19rem)] [@container_(min-width:42rem)]:max-w-[15%] [@container_(min-width:42rem)]:shrink-0 [@container_(min-width:66rem)]:max-w-none [@container_(min-width:66rem)]:shrink-[99] [@container_(min-width:42rem)_and_(max-width:47.99rem)]:sr-only [@container_(min-width:66rem)]:min-w-16")}
             title={crew.name}
           >
             {crew.name}
@@ -99,7 +101,10 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
           {chatShown && <div ref={setBarSlot} className="order-last flex min-w-0 basis-full [@container_(min-width:42rem)]:order-none [@container_(min-width:42rem)]:flex-auto" />}
           <span className={cn("flex shrink-0 items-center gap-2", chatShown ? "ml-auto [@container_(min-width:42rem)]:-ml-1.5" : "ml-auto")}>
             <span role="status" className={cn("text-xs text-muted-foreground empty:-mr-2", chatShown && "[@container_(max-width:41.99rem)]:sr-only")}>{saving ? "Saving…" : ""}</span>
-            <BrowserButton owner={browserOwner} className="size-7" />
+            <span className="flex items-center gap-0.5">
+              <ProjectTerminalButton terminal={terminal} className="size-7" />
+              <BrowserButton owner={browserOwner} className="size-7" />
+            </span>
           </span>
         </div>
       </header>
@@ -139,13 +144,16 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
     </section>
   );
   return (
-    <div className="flex min-h-0 min-w-0 flex-1">
-      {main}
-      {browserOpen && (
-        <div className="flex min-w-80 flex-1">
-          <BrowserPanel owner={browserOwner} crewId={browserOwner.id} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
-        </div>
-      )}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1">
+        {main}
+        {browserOpen && (
+          <div className="flex min-w-80 flex-1">
+            <BrowserPanel owner={browserOwner} crewId={browserOwner.id} active={chat.active} onClose={() => setBrowserOpen(browserOwner, false)} />
+          </div>
+        )}
+      </div>
+      {terminal.open && <ProjectTerminal crew={crew} terminal={terminal} />}
     </div>
   );
 }

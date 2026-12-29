@@ -60,4 +60,13 @@ test("a pane follows the size of the phone that uses its terminal, and takes it 
   await expect(notice).toHaveCount(0);
   await expect(rows).toHaveCount(own);
   expect(said.at(-1)).toMatchObject({ t: "resize", rows: own });
+
+  // A phone opens another one, and ends the first.
+  const tabs = panel.getByTestId("terminal-tab");
+  const terminals = `${backend.apiBase}/tasks/${id}/terminals`;
+  expect((await request.post(terminals, { headers: auth, data: {} })).ok()).toBeTruthy();
+  await expect(tabs).toHaveText(["Terminal 1", "Terminal 2"]);
+  const [first] = (await (await request.get(terminals, { headers: auth })).json()) as { id: string }[];
+  expect((await request.delete(`${backend.apiBase}/terminals/${first!.id}`, { headers: auth })).ok()).toBeTruthy();
+  await expect(tabs).toHaveText(["Terminal 2"]);
 });

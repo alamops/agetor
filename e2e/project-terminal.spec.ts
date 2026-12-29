@@ -1,0 +1,133 @@
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
+import { gotoApp, waitForTerminalReady } from "./helpers";
+import type { Crew } from "../src/shared/crew.ts";
+
+/** The terminal of a project (docs/architecture/crews.md#the-terminal), with real shells. */
+
+async function call<T>(backend: E2EBackend, method: string, route: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${backend.apiBase}${route}`, {
+    method,
+    headers: { authorization: `Bearer ${backend.apiToken}`, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!res.ok) throw new Error(`${method} ${route} -> ${res.status}: ${await res.text()}`);
+  return (await res.json()) as T;
+}
+
+async function project(backend: E2EBackend, name: string, folders: string[], leadOff = false): Promise<Crew> {
+  const paths: { path: string }[] = [];
+  for (const folder of folders) {
+    const dir = path.join(backend.dataDir, "e2e-folders", folder);
+    mkdirSync(dir, { recursive: true });
+    await call(backend, "POST", "/projects", { path: dir, name: folder });
+    paths.push({ path: dir });
+  }
+  return call<Crew>(backend, "POST", "/crews", { name, folders: paths, leadOff });
+}
+
+const toggle = (page: Page): Locator => page.getByTestId("project-terminal-toggle");
+const panel = (page: Page): Locator => page.getByTestId("project-terminal");
+const tabs = (page: Page): Locator => panel(page).getByTestId("terminal-tab");
+const row = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
+/** The text in the shell on the screen. */
+const screen = (page: Page): Locator => panel(page).locator('[data-testid="terminal-pane"].z-10 .xterm-rows');
+
+async function run(page: Page, line: string): Promise<void> {
+  await page.keyboard.type(line);
+  await page.keyboard.press("Enter");
+}
+
+test.describe("The terminal of a project", () => {
+  test.describe.configure({ timeout: 90_000 });
+
+  test("one press opens a shell in the project's folder, below the chat, and hiding it leaves it running", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront", ["storefront"]);
+    await project(freshBackend, "Backoffice", ["backoffice"], true);
+    await gotoApp(page, freshBackend.bootBase);
+    await row(page, "Storefront").click();
+    await expect(page.getByTestId("project-chat")).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+
+    await toggle(page).click();
+    await waitForTerminalReady(panel(page));
+    await expect(tabs(page)).toHaveCount(1);
+    // It has the focus, and there is nothing to choose.
+    await expect(panel(page).getByTestId("terminal-repo-select")).toHaveCount(0);
+    await run(page, "basename $PWD | sed s/^/in-/");
+    await expect(screen(page)).toContainText("in-storefront");
+    // The chat stands above it, and can be written to.
+    const send = page.getByTestId("send-textarea");
+    await expect(send).toBeInViewport({ ratio: 1 });
+    const box = (await panel(page).boundingBox())!;
+    expect((await send.boundingBox())!.y).toBeLessThan(box.y);
+
+    // Cmd/Ctrl+F is the shell's.
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(panel(page).locator("textarea:focus")).toHaveCount(1);
+
+    // Higher with the keyboard and with the mouse, and as high after a reload.
+    const handle = page.getByTestId("project-terminal-resize");
+    await handle.press("ArrowUp");
+    expect((await panel(page).boundingBox())!.height).toBe(box.height + 16);
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + 200, grip.y + 3);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + 200, grip.y - 37, { steps: 4 });
+    await page.mouse.up();
+    const height = (await panel(page).boundingBox())!.height;
+    expect(height).toBe(box.height + 56);
+
+    // Another tab of the project, another project, and back: the same shell, and it takes no focus.
+    await page.getByRole("tab", { name: "Setup" }).click();
+    await expect(panel(page)).toBeVisible();
+    await row(page, "Backoffice").click();
+    await expect(page.getByTestId("project-board")).toBeVisible();
+    await expect(panel(page)).toHaveCount(0);
+    await row(page, "Storefront").click();
+    await waitForTerminalReady(panel(page));
+    await expect(screen(page)).toContainText("in-storefront");
+    await expect(panel(page).locator("textarea:focus")).toHaveCount(0);
+
+    await toggle(page).click();
+    await expect(panel(page)).toHaveCount(0);
+    await toggle(page).click();
+    await waitForTerminalReady(panel(page));
+    await expect(tabs(page)).toHaveCount(1);
+    await expect(screen(page)).toContainText("in-storefront");
+    expect((await panel(page).boundingBox())!.height).toBe(height);
+
+    // The shell ends, and with the last one the panel goes.
+    await expect(panel(page).locator("textarea:focus")).toHaveCount(1);
+    await run(page, "exit");
+    await expect(panel(page)).toHaveCount(0);
+  });
+
+  test("with several folders you choose where, on a board too, and archiving closes them", async ({ page, freshBackend }) => {
+    const crew = await project(freshBackend, "Shop", ["web", "api"], true);
+    await gotoApp(page, freshBackend.bootBase);
+    await expect(page.getByTestId("project-board")).toBeVisible();
+    await toggle(page).click();
+    await expect(tabs(page)).toHaveCount(0);
+    await panel(page).getByRole("button", { name: "api", exact: true }).click();
+    await waitForTerminalReady(panel(page));
+    await expect(tabs(page)).toHaveText(["Terminal 1api"]);
+    await run(page, "basename $PWD | sed s/^/in-/");
+    await expect(screen(page)).toContainText("in-api");
+
+    const where = panel(page).getByTestId("terminal-repo-select");
+    await expect(where.locator("option")).toHaveText(["web", "api"]);
+    await where.selectOption("web");
+    await panel(page).getByTestId("terminal-open").click();
+    await expect(tabs(page)).toHaveText(["Terminal 1api", "Terminal 2web"]);
+    // The first one stays as it was.
+    await tabs(page).first().getByRole("button", { name: /Terminal 1/ }).click();
+    await expect(screen(page)).toContainText("in-api");
+
+    await call(freshBackend, "PATCH", `/crews/${crew.id}`, { archived: true });
+    await expect(panel(page)).toHaveCount(0);
+    await expect(toggle(page)).toHaveCount(0);
+    expect(await call(freshBackend, "GET", `/crews/${crew.id}/terminals`)).toEqual([]);
+  });
+});

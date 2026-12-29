@@ -8020,10 +8020,11 @@ function TerminalsSection({ task, awaitReady, activeRepo, visible }: { task: Tas
       <div className="min-h-0 flex-1">
         {ready && shown && (
           <TerminalView
-            taskId={task.id}
+            owner={{ kind: "task", id: task.id }}
             archived={task.archivedAt != null}
-            repositories={isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.name) : undefined}
-            activeRepo={activeRepo ?? null}
+            // A multi task left with one repository keeps the selector.
+            places={isMultiRepoTask(task) ? [{ value: null, label: "Workspace" }, ...(task.repositories ?? []).map((r) => ({ value: r.name, label: r.name }))] : undefined}
+            activePlace={activeRepo ?? null}
           />
         )}
       </div>
