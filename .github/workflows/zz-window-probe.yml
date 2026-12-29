@@ -14,9 +14,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [alone, file]
+        how: [with, without]
     env:
       CI: "true"
+      ZZ_HELPERS: ${{ matrix.how == 'with' && '1' || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -26,15 +27,15 @@ jobs:
       - name: loop
         run: |
           if [ ${{ matrix.how }} != file ]; then for h in 1 2 3; do (while :; do :; done) & done; fi
-          set +e; bad=0; end=$((SECONDS + 420))
+          set +e; bad=0; end=$((SECONDS + 660))
           mkdir -p /tmp/zzlog
-          for i in $(seq 1 40); do
+          for i in $(seq 1 60); do
             if [ ${{ matrix.how }} != file ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
             c=$?
             echo "run $i exit $c $(grep -a '(fail)\|somebody is human\|while its Chrome ends\|leaves nothing' /tmp/run.log | tr '\n' ' ')"
             show=no
             if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); show=yes; fi
-            if [ $i -le 2 ]; then show=yes; fi
+            if [ $i -le 1 ]; then show=yes; fi
             if [ $show = yes ]; then
               awk '/^ZZ(PASS|FAIL)/{p=1} p{print substr($0,1,900)} /^ZZEND/{p=0}' /tmp/run.log
               for f in /tmp/zzlog/*; do echo "=== $f"; grep -aviE "gpu|metal|viz|sandbox|font|audio|segmentation|gcm|history_embed" "$f" | cut -c1-330 | head -60; done

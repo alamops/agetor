@@ -128,7 +128,7 @@ const isRunning = (proc: Bun.Subprocess): boolean => proc.exitCode === null && p
 
 /** What a Chrome has started. Asked before it is told to close: afterwards nothing says any more whose they were. */
 async function helpersOf(proc: Bun.Subprocess): Promise<ProcInfo[]> {
-  if (process.platform === "win32") return [];
+  if (process.platform === "win32" || process.env.ZZ_HELPERS === "0") return [];
   const all = await systemProcessTable().list();
   // Its number is its own as long as it runs.
   return all === "lookup-failed" || !isRunning(proc) ? [] : descendantsOf(proc.pid, all);
@@ -226,7 +226,7 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, ...zzLog("window"), "--new-window", url], {
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, ...zzLog("window"), "--enable-features=NetworkServiceInProcess2", "--new-window", url], {
     stdio: ["ignore", "ignore", "ignore"],
     cwd: profileDir,
     // Windows ends what a program started together with it: a window that is asked to close as Agetor quits has to finish that.
