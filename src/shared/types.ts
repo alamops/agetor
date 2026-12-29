@@ -6734,7 +6734,7 @@ export interface GitHubReactionsResult {
  *  "Issue", "Commit", "Discussion", …) — not narrowed to `GitHubItemKind`
  *  since notifications cover subjects the rest of the UI doesn't model.
  *  `subjectUrl`/`latestCommentUrl` are api.github.com URLs (or null); the UI
- *  opens whichever is present via `api.openExternal`. */
+ *  opens whichever is present. */
 export interface GitHubNotification {
   id: string;
   unread: boolean;

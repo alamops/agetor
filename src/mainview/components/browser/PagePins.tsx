@@ -95,7 +95,8 @@ export function PagePins({ pins, page, fit, onRemove }: Props) {
             {!shown.with && <Button size="sm" variant="outline" className="ml-auto h-7" onClick={() => { onRemove(shown.id); setOpen(null); }}>Remove</Button>}
           </div>
         </div>,
-        document.body,
+        // In the window it belongs to that dialog, which leaves it the Escape and takes Tab to it.
+        layer.current?.closest('[role="dialog"]')?.firstElementChild ?? document.body,
       )}
     </div>
   );

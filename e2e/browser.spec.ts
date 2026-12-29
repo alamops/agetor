@@ -527,7 +527,7 @@ test("an agent gets a profile of the user only with their OK, given in the app",
 });
 
 test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the user's own browser", async ({ page, freshBackend }) => {
-  await openTask(page, freshBackend, true, `See http://${site}/receipt`);
+  await openTask(page, freshBackend, true, `See http://${site}/receipt [![Build](http://${site}/badge.png)](http://${site}/account)`);
   const panel = page.getByTestId("browser-panel");
   await browserButton(page).click();
   await expect(panel).toHaveCount(0);
@@ -537,6 +537,10 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   await expect(address(page)).toHaveValue(`${site}/receipt`);
   await linkIn(page).click();
   await expect(tabs(page)).toHaveText(["Receipt", "Receipt"]);
+  // A picture in a link is that link.
+  await page.getByTestId("md-image-fallback").last().click();
+  await expect(tabs(page)).toHaveText(["Receipt", "Receipt", "Signed out"]);
+  await expect(address(page)).toHaveValue(`${site}/account`);
 
   // A terminal's too.
   await page.getByTestId("task-panel-tab-terminal").click();
@@ -550,7 +554,7 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   await written.hover({ force: true });
   await expect(page.locator(".xterm-cursor-pointer")).toBeVisible();
   await written.click({ force: true });
-  await expect(tabs(page)).toHaveText(["Receipt", "Receipt", "Signed out"]);
+  await expect(tabs(page)).toHaveText(["Receipt", "Receipt", "Signed out", "Signed out"]);
   await page.getByTestId("task-panel-tab-conversation").click();
 
   let own = inOwnBrowser(page);
@@ -562,7 +566,7 @@ test("a web link opens beside the task, and with Cmd/Ctrl or the setting in the 
   own = inOwnBrowser(page);
   await linkIn(page).click();
   await own;
-  await expect(tabs(page)).toHaveCount(3);
+  await expect(tabs(page)).toHaveCount(4);
 });
 
 test("a right-click on a web link chooses the profile it opens with", async ({ page, context, freshBackend }) => {
@@ -726,6 +730,17 @@ test("a web link in the view of a pipeline, in a handoff there and in a dialog o
   await shown.getByTestId("browser-close").click();
   await page.keyboard.press("Escape");
   await expect(tabs(page)).toHaveCount(5);
+
+  // Where no task or project is on the screen, in a browser of its own.
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Pipelines", exact: true }).click();
+  await expect(page.getByTestId("pipelines-page")).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+,");
+  await page.getByRole("dialog").getByRole("button", { name: "Git Integration" }).click();
+  await page.getByRole("button", { name: "Setup guide" }).click();
+  await page.getByRole("button", { name: "GitHub's token documentation" }).click();
+  await expect(tabs(shown)).toHaveCount(1);
+  await expect(address(page)).toHaveValue(/^docs\.github\.com/);
 });
 
 /** A newer Ubuntu starts no Chrome that was only downloaded (`keepsDownloadsOut` in `browser/find.ts`). */

@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { AuthedImg } from "@/components/ui/authed-img";
 import { previewFailureTitle, type PreviewFailure } from "@/lib/preview-copy";
+import { renderLinkified } from "@/lib/linkify";
 import { CHECKERBOARD_STYLE } from "./BinaryFilePreview";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "./AttachmentDialogs";
 import {
@@ -382,7 +383,7 @@ export const SentFilesCard = memo(function SentFilesCard({ call, result, taskId 
         {req.status === "proactive" && <Pill>proactive</Pill>}
       </div>
 
-      {req.caption && <p className="mt-1 whitespace-pre-wrap break-words text-sm">{req.caption}</p>}
+      {req.caption && <p className="mt-1 whitespace-pre-wrap break-words text-sm">{renderLinkified(req.caption)}</p>}
 
       <div className="mt-2 grid grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-2">
         {tiles.map((tile) => (

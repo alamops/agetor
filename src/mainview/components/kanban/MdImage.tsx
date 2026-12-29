@@ -63,7 +63,7 @@ import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "./Attachmen
 import type { MdComponents } from "./md-components";
 
 /** Task-scoped context `MdImage` reads to resolve a relative `src`, to pass
- *  `taskId` through to `api.openPath`/`api.openExternal`, and to gate
+ *  `taskId` through to `api.openPath`, and to gate
  *  whether a `local`/`file` source may touch the filesystem at all
  *  (`allowLocal` — see the file-header comment). */
 export interface MdImageScope {
@@ -94,15 +94,25 @@ const EMPTY_CHIP_CLASS =
 /** Stop a click/keypress from doing anything the markdown container's own
  *  handlers would (e.g. `GitHubDialog` renders markdown inside clickable
  *  list rows — see `ghMdLink`'s comment in `GitHubDialog.tsx:132-135`),
- *  before running `run`. */
+ *  before running `run`. An image that is itself a link (`[![…](img)](url)`,
+ *  a badge) opens what it links to, as the link around it does. */
 function stopAnd(
   e: MouseEvent | KeyboardEvent,
   run: () => void,
 ) {
+  const link = linkAround(e);
+  if (link && e.type === "click") return;
   e.preventDefault();
   e.stopPropagation();
-  run();
+  if (link) link.click();
+  else run();
 }
+
+const linkAround = (e: { currentTarget: EventTarget }) => (e.currentTarget as Element).closest<HTMLAnchorElement>('a[href]:not([href="#"])');
+
+const imageMenu = (url: string) => (e: MouseEvent) => {
+  if (!linkAround(e)) linkMenu(url)(e);
+};
 
 function isActivationKey(e: KeyboardEvent): boolean {
   return e.key === "Enter" || e.key === " ";
@@ -174,7 +184,7 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
           data-testid="md-image-fallback"
           title={`Image not found: ${source.url}`}
           onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
-          onContextMenu={linkMenu(source.url)}
+          onContextMenu={imageMenu(source.url)}
           className={FALLBACK_CHIP_CLASS}
         >
           <ImageOff className="size-3 shrink-0" aria-hidden />
@@ -196,7 +206,7 @@ export const MdImage: NonNullable<MdComponents["img"]> = ({ src, alt, title, nod
             role="button"
             tabIndex={0}
             onClick={(e) => stopAnd(e, () => openLink(source.url, e))}
-            onContextMenu={linkMenu(source.url)}
+            onContextMenu={imageMenu(source.url)}
             onKeyDown={(e) => {
               if (isActivationKey(e)) stopAnd(e, () => openLink(source.url));
             }}

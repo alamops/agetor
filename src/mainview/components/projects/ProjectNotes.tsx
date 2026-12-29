@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { refreshCrews } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { isImeKey } from "@/lib/ime-key";
+import { renderLinkified } from "@/lib/linkify";
 import { CREW_LIMITS, type Crew, type CrewNote } from "../../../shared/crew.ts";
 import { Section } from "./ProjectFields";
 
@@ -105,7 +106,7 @@ function NoteRow({ note, onEdit, onRemove }: { note: CrewNote; onEdit: () => voi
   return (
     <div className="flex items-start gap-2.5 px-3 py-2">
       <div className="min-w-0 flex-1">
-        <p className="whitespace-pre-wrap break-words text-sm">{note.text}</p>
+        <p className="whitespace-pre-wrap break-words text-sm">{renderLinkified(note.text)}</p>
         <p className="text-xs text-muted-foreground">
           {note.byLead ? "By the orchestrator" : "By you"}, {new Date(note.updatedAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
         </p>

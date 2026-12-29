@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
@@ -199,7 +200,8 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
   useEffect(() => {
     // An agent can close the last tab while the user writes elsewhere.
     // In the window a link is on its way, and until the user goes to the page an Escape closes it again.
-    if (empty && active && !inWindow && !isWritingOutside(panel.current)) address.current?.focus();
+    // A dialog that is still open keeps the keyboard.
+    if (empty && active && !inWindow && hasDialogKeyboard(panel.current!) && !isWritingOutside(panel.current)) address.current?.focus();
   }, [empty, active, inWindow]);
   // Its page lists them, as they are now.
   useEffect(() => {

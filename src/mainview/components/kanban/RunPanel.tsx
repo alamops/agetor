@@ -9255,7 +9255,7 @@ const RawText = memo(function RawText({ text, muted }: { text: string; muted?: b
         muted ? "text-muted-foreground" : "text-foreground",
       )}
     >
-      {text}
+      {renderLinkified(text)}
     </div>
   );
 });
@@ -9263,7 +9263,7 @@ const RawText = memo(function RawText({ text, muted }: { text: string; muted?: b
 const ErrorBlock = memo(function ErrorBlock({ text }: { text: string }) {
   return (
     <div className="whitespace-pre-wrap rounded-md border border-destructive/40 bg-destructive/5 p-2 font-mono text-[11px] text-destructive">
-      {text}
+      {renderLinkified(text)}
     </div>
   );
 });
@@ -10644,7 +10644,7 @@ function TaskDetails({
                 </Button>
               )}
             </div>
-            <p className="mt-1.5 max-h-[40vh] overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-3 text-xs leading-relaxed">{task.prompt}</p>
+            <p className="mt-1.5 max-h-[40vh] overflow-y-auto whitespace-pre-wrap rounded-md border border-border/60 bg-muted/30 p-3 text-xs leading-relaxed">{renderLinkified(task.prompt)}</p>
           </div>
 
           {!editable && (
@@ -11546,7 +11546,7 @@ export function AskQuestionsCard({
       </div>
       {req.title ? (
         <div className="mb-2 text-[13px] font-medium" data-testid="ask-questions-args-title">
-          {req.title}
+          {renderLinkified(req.title)}
         </div>
       ) : null}
 

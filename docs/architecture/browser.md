@@ -107,7 +107,7 @@ An agent of a pipeline step, or of a helper of one, comments on a page with `bro
 
 ## Links
 
-A plain click on a web link anywhere in Agetor opens it here, in a new tab (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and its chips, in a question or a pipeline's goal, in a terminal and in a dialog, and for pictures. A pull request or issue that Agetor shows itself still opens in the Git dialog. Where the page shows (`openHere`):
+A plain click on a web link anywhere in Agetor opens it here, in a new tab (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and its chips, in plain text such as a question or a pipeline's goal (`renderLinkified`), in a terminal and in a dialog, and for pictures. A pull request or issue that Agetor shows itself still opens in the Git dialog. Where the page shows (`openHere`):
 
 - **Beside the task or project on the screen** (`useBrowserPlace`: a task's place goes before its project's). The Git dialog closes for it, unless it holds something the user has written.
 - **In a window over everything** (`BrowserWindow`, mounted once in `App.tsx`) where a page beside would not be seen: a dialog is open, or the screen has no panel for it, as the view of a pipeline (`beside: false`) and the Pipelines page. The dialog stays as it is under the window. The tabs are those of the same task or project, so they are in its panel afterwards; without either they are the ones that belong to nobody. While the window is open, the panels under it film nothing and take no link (`covered` in `BrowserPanel`). A page in the window takes no comments, because Escape closes the window.
@@ -118,7 +118,7 @@ It opens in the user's own browser instead only when:
 - there is no Chrome (`GET /browser`), so that a link never ends in an offer to download one;
 - it isn't a web address, such as `mailto:`.
 
-Pages where the user signs in to an agent or makes a token always open in their own browser: those call `api.openExternal`, and everything else calls `openLink`.
+Pages where the user signs in to an agent, makes a token, adds a connector on claude.ai or goes because an MCP server asks always open in their own browser, where their accounts are: those call `api.openExternal`, and everything else calls `openLink`.
 
 `openInBrowser` keeps the address until the panel has its line and knows its tabs, and only then asks for the tab. A link gets the profile a new tab would get.
 

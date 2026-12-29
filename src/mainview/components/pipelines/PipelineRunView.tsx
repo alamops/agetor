@@ -1187,7 +1187,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
                         {stepName ? `${stepName} — ` : ""}
                         {entry.kind}
                       </p>
-                      <p className="mt-0.5 text-xs text-muted-foreground">{entry.message}</p>
+                      <p className="mt-0.5 text-xs text-muted-foreground">{renderLinkified(entry.message)}</p>
                       <div className="mt-2 flex flex-wrap items-center gap-2">
                         {stepTask && (
                           <Button

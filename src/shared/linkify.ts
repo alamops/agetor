@@ -2,9 +2,9 @@
 // (`src/mainview/lib/linkify.tsx`) and its unit tests — no React import here
 // so bun-side code (and a jsdom-free test runner) can exercise the splitting
 // logic directly. This is deliberately NOT a markdown-link parser: the
-// surfaces that use it (fx recovery notices, plain transcript `status`
-// lines) are always plain text, never markdown, so the only job here is
-// finding bare `http(s)://` runs and handing back a clean split.
+// surfaces that use it (status lines, prompts, questions, notes) show their
+// text as it is, never as markdown, so the only job here is finding
+// bare `http(s)://` runs and handing back a clean split.
 
 export interface LinkSegment {
   type: "text" | "link";
