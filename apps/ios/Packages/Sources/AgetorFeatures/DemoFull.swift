@@ -110,8 +110,8 @@
                         "details": ["Title: Find posts by tag", "Branch: agetor/tags", "Into: main"],
                     ],
                     "action": [
-                        "id": .string(action), "taskId": .string(task), "kind": "git", "title": "Open a pull request: Find posts by tag", "text": "", "step": nil, "decision": nil, "next": [], "seq": nil,
-                        "git": ["act": "open_pull", "dir": "/Users/demo/blog", "repo": "demo/blog", "taskId": "tags", "branch": "agetor/tags", "base": "main", "title": "Find posts by tag", "text": "Every tag of a post is a link now, and opens the list of the posts that have it.\n\nCloses issue 12."], "byLead": true, "held": "git",
+                        "id": .string(action), "taskId": .string(task), "kind": "git", "title": "Open a pull request: Find posts by tag", "text": .string(pullText), "step": nil, "decision": nil, "next": [], "seq": nil,
+                        "git": ["act": "open_pull", "dir": "/Users/demo/blog", "repo": "demo/blog", "taskId": "tags", "branch": "agetor/tags", "base": "main", "title": "Find posts by tag", "text": .string(pullText)], "byLead": true, "held": "git",
                         "createdAt": 1,
                     ],
                 ]
@@ -124,6 +124,7 @@
             }
         }
 
+        private static let pullText = "Every tag of a post is a link now, and opens the list of the posts that have it.\n\nCloses issue 12."
         private static let speedPlan = """
             # A faster start page
 

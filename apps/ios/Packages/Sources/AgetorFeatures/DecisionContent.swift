@@ -37,7 +37,6 @@ public struct DecisionContent: Sendable, Equatable {
             public let text: String
         }
 
-        public let project: String
         /// "The orchestrator wants to merge pull request 42 of acme/shop"
         public let title: String
         public let because: String
@@ -48,24 +47,24 @@ public struct DecisionContent: Sendable, Equatable {
         public let comments: [Comment]
         public let whole: String
 
-        public static func == (a: Self, b: Self) -> Bool { a.whole == b.whole && a.title == b.title && a.because == b.because && a.details == b.details && a.project == b.project }
+        public static func == (a: Self, b: Self) -> Bool { a.whole == b.whole && a.title == b.title && a.because == b.because && a.details == b.details }
 
         /// Nil without the words, which an older Mac doesn't send.
         fileprivate init?(_ json: JSONValue) {
             guard let words = json["words"], let action = json["action"], let asker = words["asker"]?.stringValue, let wants = words["wants"]?.stringValue,
                 let because = words["because"]?.stringValue, let details = words["details"]?.arrayValue
             else { return nil }
-            project = (json["project"]?.stringValue ?? "?").visible
             title = "\(asker) wants to \(wants)".visible
             self.because = because.visible
             self.details = details.map { ($0.stringValue ?? "?").visible } + (action["next"]?.arrayValue.flatMap { $0.isEmpty ? nil : ["Goes on with: " + $0.map { ($0.stringValue ?? "?").visible }.joined(separator: ", ")] } ?? [])
             let git = action["git"]
             about = git?["about"].flatMap { about in about["title"]?.stringValue.map { ($0.visible, (about["url"]?.stringValue ?? "").visible) } }
-            text = [action["text"], git?["text"]].compactMap { $0?.stringValue?.visible }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            // The Mac keeps the text of a call to a Git host in both places.
+            text = (git?["text"]?.stringValue ?? action["text"]?.stringValue ?? "").visible
             comments = (action["comments"]?.arrayValue ?? []).map {
                 Comment(title: "\($0["by"]?["name"]?.stringValue ?? "?") \($0["did"]?.stringValue ?? "?")".visible, url: $0["url"]?.stringValue?.visible, text: ($0["text"]?.stringValue ?? "?").visible)
             }
-            whole = action.readable
+            whole = json.without("kind").without("taskId").without("words").readable
         }
     }
 
@@ -151,7 +150,7 @@ public struct DecisionContent: Sendable, Equatable {
     /// It names its project, account and mode itself.
     public var isWhole: Bool {
         switch body {
-        case .start, .outside, .action: true
+        case .start, .outside: true
         default: false
         }
     }

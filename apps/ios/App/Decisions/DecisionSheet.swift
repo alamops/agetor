@@ -177,13 +177,17 @@ private struct ContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(action.title).font(.headline)
                 if let about = action.about {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(about.title).font(.callout)
+                    VStack(alignment: .leading, spacing: 4) {
+                        CodeText(about.title)
                         if !about.url.isEmpty { Text(about.url).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
                     }
                 }
-                ForEach(Array(action.details.enumerated()), id: \.offset) { Text($0.element).font(.callout) }
-                if !action.text.isEmpty { AgentBox { CodeText(action.text) } }
+                if !action.details.isEmpty || !action.text.isEmpty {
+                    AgentBox {
+                        ForEach(Array(action.details.enumerated()), id: \.offset) { Text($0.element).font(.callout) }
+                        if !action.text.isEmpty { CodeText(action.text) }
+                    }
+                }
                 ForEach(Array(action.comments.enumerated()), id: \.offset) { item in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.element.title).font(.subheadline.weight(.semibold))
@@ -191,7 +195,6 @@ private struct ContentView: View {
                         CodeText(item.element.text)
                     }
                 }
-                LabeledContent("Project", value: action.project)
                 Label("It asks because \(action.because).", systemImage: "hand.raised").font(.callout)
                 whole(action.whole)
             }
