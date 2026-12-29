@@ -21,10 +21,15 @@
 //        `keychain-unavailable` (there is no login-keychain fallback, grill D3). Needs no secrets, so CI can run it.
 //
 // Flags: --adhoc, --out <dir> (default vendor/keyhelper; tests build into a temp dir).
+//
+// On Windows and Linux the helper is another program, native/keyhelper-pc/ (Rust), built with cargo into
+// vendor/keyhelper/agetor-keyhelper[.exe]. Without cargo a local build goes on without the helper, and pairing says that it is
+// missing; a release build (AGETOR_RELEASE_BUILD=1) stops.
 
 import { existsSync, statSync } from "node:fs";
 import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { keyHelperRelPath } from "../src/bun/remote/key-helper.ts";
 import { keyHelperProfileProblems, parseKeyHelperProfile, signingCertificate } from "./keyhelper-profile.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
@@ -83,13 +88,26 @@ async function run(cmd: string[], opts: { silent?: boolean } = {}): Promise<stri
   return out.trim();
 }
 
-async function main() {
-  if (process.platform !== "darwin") {
-    // Secure Enclave + keychain helper: macOS-only, and the Companion ships
-    // dark on Windows. Nothing to build here.
-    console.log("[build-keyhelper] non-darwin host — skipping the macOS key helper");
+async function buildPc(outDir: string): Promise<void> {
+  // electrobun copies this folder, so it must exist whatever happens next (same as build-notifier.ts).
+  await mkdir(outDir, { recursive: true });
+  const cargo = Bun.which("cargo");
+  if (!cargo) {
+    if (process.env.AGETOR_RELEASE_BUILD === "1") fail("cargo is not installed, and a release needs the key helper (https://rustup.rs)");
+    console.warn("[build-keyhelper] cargo is not installed: this build can't pair a phone (https://rustup.rs)");
     return;
   }
+  const crate = path.join(REPO_ROOT, "native", "keyhelper-pc");
+  const name = keyHelperRelPath();
+  console.log(`[build-keyhelper] compiling native/keyhelper-pc for ${process.platform} ${process.arch}`);
+  // Run from the crate, whose rust-toolchain.toml names the compiler.
+  const code = await Bun.spawn([cargo, "build", "--release", "--locked"], { cwd: crate, stdio: ["ignore", "inherit", "inherit"] }).exited;
+  if (code !== 0) fail(`cargo ended with ${code}`);
+  await copyFile(path.join(crate, "target", "release", name), path.join(outDir, name));
+  console.log(`[build-keyhelper] ✓ ${name}`);
+}
+
+async function main() {
   const args = process.argv.slice(2);
   const outIdx = args.indexOf("--out");
   const outDir = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1] as string) : path.join(REPO_ROOT, "vendor", "keyhelper");
@@ -100,12 +118,7 @@ async function main() {
   const exe = path.join(contents, "MacOS", "keyhelper");
   const stampFile = path.join(outDir, ".signed-by");
 
-  if (process.platform !== "darwin") {
-    // electrobun's dev watcher fs.watch()es every `copy` source dir, so the directory must exist (same as build-notifier.ts).
-    await mkdir(outDir, { recursive: true });
-    console.log(`[build-keyhelper] skipped on ${process.platform} (macOS-only step)`);
-    return;
-  }
+  if (process.platform !== "darwin") return buildPc(outDir);
   if (process.arch !== "arm64") fail(`expected an arm64 build host (got ${process.arch}); Agetor only ships arm64`);
   const sources = [...SWIFT_FILES.map((f) => path.join(SRC_DIR, f)), PLIST, ENTITLEMENTS_TEMPLATE];
   for (const s of sources) if (!existsSync(s)) fail(`missing helper source ${path.relative(REPO_ROOT, s)}`);

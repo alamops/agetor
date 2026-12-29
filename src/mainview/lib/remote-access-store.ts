@@ -15,10 +15,10 @@ export const MAC_NAME_MAX = 40;
 /** Why a Mac name would be refused, or null when it is fine. Mirrors the core's rule (at most 40 as typed, not empty once cleaned). */
 export function macNameProblem(raw: string): string | null {
   const t = raw.trim();
-  if (t.length === 0) return "Give this Mac a name.";
+  if (t.length === 0) return "Give this computer a name.";
   if (t.length > MAC_NAME_MAX) return `At most ${MAC_NAME_MAX} characters.`;
   // Control and invisible characters are removed by the core; a name made only of them would end up empty.
-  if (t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿­]/g, "").trim().length === 0) return "Give this Mac a name.";
+  if (t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿­]/g, "").trim().length === 0) return "Give this computer a name.";
   return null;
 }
 

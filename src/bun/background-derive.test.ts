@@ -76,10 +76,17 @@ describe("deriveBackgroundStatus — unavailable reasons (step 1)", () => {
   };
 
   test("not-macos", () => {
-    expect(reason({ platform: "linux" }).unavailableReason).toBe("not-macos");
-    // Windows is supported now; an unrelated POSIX platform still reports the
-    // shared "this platform isn't supported" reason.
+    // Windows and Linux are supported; any other platform reports the shared
+    // "this platform isn't supported" reason.
     expect(reason({ platform: "aix" }).unavailableReason).toBe("not-macos");
+  });
+
+  test("Linux needs no signature and no Applications folder, and says who switched it off", () => {
+    const on = (registration: "enabled" | "requiresApproval" | "notRegistered") =>
+      deriveBackgroundStatus(input({ platform: "linux", registration, info: { ...INFO, signed: false, location: "other" }, supervisor: null }));
+    expect(on("notRegistered").state).toBe("off");
+    expect(on("enabled").state).toBe("stopped");
+    expect(on("requiresApproval")).toMatchObject({ state: "needs-approval", detail: "Agetor is switched off in your desktop's startup settings." });
   });
 
   test("helper-missing: no info and no error", () => {
@@ -153,14 +160,14 @@ describe("deriveBackgroundStatus — unavailable reasons (step 1)", () => {
   });
 
   test("the remote-access flag survives into unavailable statuses", () => {
-    expect(reason({ platform: "linux", remoteAccess: true }).remoteAccess).toBe(true);
-    expect(reason({ platform: "linux", remoteAccess: false }).remoteAccess).toBe(false);
+    expect(reason({ platform: "aix", remoteAccess: true }).remoteAccess).toBe(true);
+    expect(reason({ platform: "aix", remoteAccess: false }).remoteAccess).toBe(false);
   });
 
   test("precedence: the first failing check names the reason", () => {
     // Everything wrong at once → not-macos.
     const everything = input({
-      platform: "linux",
+      platform: "aix",
       info: { ...INFO, channel: "dev", signed: false, location: "volume" },
       dataDir: "/x",
       registration: null,

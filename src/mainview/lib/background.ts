@@ -6,6 +6,7 @@
  * `/app/events` stream `App.tsx` already holds open instead of opening its own
  * (WKWebView caps HTTP/1.1 connections per host at ~6 — see clone-progress.ts).
  */
+import { isMacPlatform } from "./platform.ts";
 import type {
   BackgroundState,
   BackgroundStatus,
@@ -30,7 +31,7 @@ export interface BackgroundCopy {
 
 /** Plain-English reasons the switch can't be used on this install. */
 export const UNAVAILABLE_REASON_TEXT: Record<BackgroundUnavailableReason, string> = {
-  "not-macos": "Only available on macOS",
+  "not-macos": "Not available on this system",
   "dev-build": "Unavailable in development builds",
   unsigned: "Unavailable in unsigned builds",
   "not-in-applications": "Move Agetor to Applications first",
@@ -56,9 +57,15 @@ const STATE_DETAIL: Partial<Record<BackgroundState, string>> = {
   "needs-approval": "Agetor was turned off in Login Items. Approve it there to use the background core.",
 };
 
+/** Windows and Linux have a list of programs that start at login, not Login Items. */
+const NEEDS_APPROVAL_ELSEWHERE = {
+  label: "Off in your system's startup settings",
+  detail: "Agetor was turned off there. Switch it on again to use the background core.",
+};
+
 /** What the Settings section shows for a status: label, detail, switch state
  *  and the action buttons. Total over every state and every unavailable reason. */
-export function backgroundCopy(status: BackgroundStatus): BackgroundCopy {
+export function backgroundCopy(status: BackgroundStatus, mac: boolean = isMacPlatform()): BackgroundCopy {
   if (status.state === "unavailable") {
     const reason = status.unavailableReason;
     const label = reason ? UNAVAILABLE_REASON_TEXT[reason] : "Unavailable on this install";
@@ -66,9 +73,10 @@ export function backgroundCopy(status: BackgroundStatus): BackgroundCopy {
     const detail = status.detail && status.detail !== label ? status.detail : null;
     return { label, detail, toggleEnabled: false, toggleChecked: false, actions: [] };
   }
-  const detail = status.detail ?? STATE_DETAIL[status.state] ?? null;
+  const elsewhere = !mac && status.state === "needs-approval" ? NEEDS_APPROVAL_ELSEWHERE : null;
+  const detail = elsewhere?.detail ?? status.detail ?? STATE_DETAIL[status.state] ?? null;
   const base = {
-    label: STATE_LABEL[status.state],
+    label: elsewhere?.label ?? STATE_LABEL[status.state],
     detail,
     toggleEnabled: true,
     toggleChecked: status.state !== "off",

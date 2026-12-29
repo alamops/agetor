@@ -107,14 +107,14 @@ describe("Claude host cards (D8, D9)", () => {
     expect(await answer("bash", { reject: true })).toMatchObject({ class: "remove" });
   });
   test("an always-allow row and an unknown row are never", async () => {
-    expect(await answer("bash", { key: "2" })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    expect(await answer("bash", { key: "2" })).toMatchObject({ class: "never", reason: "answer this on your computer" });
     expect(await answer("bash", { key: "4" })).toMatchObject({ class: "never" });
     expect(await answer("bash", { key: "9" })).toMatchObject({ class: "never" });
   });
   test("a code or an Enter answer is never, whatever card it names", async () => {
-    expect(await answer("bash", { code: "abc" })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
-    expect(await answer("bash", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
-    expect(await answer("plan", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    expect(await answer("bash", { code: "abc" })).toMatchObject({ class: "never", reason: "answer this on your computer" });
+    expect(await answer("bash", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your computer" });
+    expect(await answer("plan", { enter: true })).toMatchObject({ class: "never", reason: "answer this on your computer" });
   });
   test("more than one answer field, or none, is refused", async () => {
     expect((await answer("bash", { key: "1", reject: true })).class).toBe("never");
@@ -211,7 +211,7 @@ describe("the folder-trust card (7.3: a phone answers only the card Agetor regis
 
   test("the same text under a card the lookup does not mark as the trust card, or one that cannot tell, is answered on the Mac", async () => {
     for (const mark of [false, undefined]) {
-      for (const key of ["1", "2"]) expect(await answer(key, trustLookups(mark)), `${mark} ${key}`).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+      for (const key of ["1", "2"]) expect(await answer(key, trustLookups(mark)), `${mark} ${key}`).toMatchObject({ class: "never", reason: "answer this on your computer" });
     }
   });
 });

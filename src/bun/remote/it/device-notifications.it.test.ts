@@ -58,7 +58,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")("device no
     await until(() => mine(ana).length > 0, 10_000, "the revoke notice to reach the helper");
     expect(mine(ana)).toHaveLength(1);
     expect(mine(ana)[0]).toContain("--title Phone revoked");
-    expect(mine(ana)[0]).toContain("Ana's iPhone can no longer reach this Mac.");
+    expect(mine(ana)[0]).toContain("Ana's iPhone can no longer reach this computer.");
     expect(mine(ana)[0]).not.toContain("--url");
     // a device notice is never posted under a task's id
     expect(notifier.posts().some((l) => l.includes("--id agetor.task."))).toBe(false);

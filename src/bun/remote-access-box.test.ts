@@ -40,6 +40,8 @@ function fixture(opts: {
   showThrows?: boolean;
   /** What `startBackgroundNow()` returns (or throws when given an Error). Absent = not injected. */
   startNow?: BackgroundStatus | Error;
+  /** Default: a Mac. */
+  platform?: NodeJS.Platform;
   /** Statuses for the 2nd, 3rd… `getBackgroundStatus` call (the last one repeats). */
   later?: BackgroundStatus[];
 }): Fixture {
@@ -92,6 +94,7 @@ function fixture(opts: {
         openLoginItems: async () => {
           calls.push("openLoginItems");
         },
+        platform: opts.platform ?? "darwin",
         log: (m) => logs.push(m),
         hostWaitMs: 1_000,
         hostPollMs: 100,
@@ -173,7 +176,7 @@ describe("runRemoteAccessBox: off", () => {
     });
     await f.run();
     expect(f.calls).not.toContain("setRemoteAccessOnFromNativeBox");
-    expect(f.boxes[1]!.detail).toBe("macOS did not enable the login item.");
+    expect(f.boxes[1]!.detail).toBe("The login item could not be turned on.");
   });
 
   test("registration turning unavailable during turn-on reports the unavailable reason", async () => {
@@ -186,6 +189,13 @@ describe("runRemoteAccessBox: off", () => {
     expect(f.calls).not.toContain("setRemoteAccessOnFromNativeBox");
     expect(f.boxes[1]!.type).toBe("error");
     expect(f.boxes[1]!.detail).toBe("Unavailable in unsigned builds.");
+  });
+
+  test("requiresApproval on Linux: the box speaks of startup settings, not of macOS", async () => {
+    const f = fixture({ remoteEnabled: false, platform: "linux", answers: [0, 1], turnOn: status({ state: "needs-approval", registration: "requiresApproval" }) });
+    await f.run();
+    expect(f.boxes[1]!.buttons).toEqual(["Open Startup Settings", "OK"]);
+    expect(`${f.boxes[1]!.message} ${f.boxes[1]!.detail}`).not.toMatch(/macOS|Login Items/);
   });
 
   test("requiresApproval: a second box offers Open Login Items; choosing it opens them, remote stays off", async () => {
@@ -378,7 +388,7 @@ describe("runRemoteAccessBox: failures", () => {
 
 
 describe("runPairPhone", () => {
-  function pairFixture(opts: { enabled: boolean[]; startPairing?: () => Promise<{ expiresAt: number; alreadyOpen: boolean }>; answers?: number[] }) {
+  function pairFixture(opts: { enabled: boolean[]; platform?: NodeJS.Platform; startPairing?: () => Promise<{ expiresAt: number; alreadyOpen: boolean }>; answers?: number[] }) {
     const boxes: MessageBoxOptions[] = [];
     const enabled = [...opts.enabled];
     const calls: string[] = [];
@@ -393,6 +403,7 @@ describe("runPairPhone", () => {
           setRemoteAccessOnFromNativeBox: async () => void calls.push("on"),
         },
         openLoginItems: async () => undefined,
+        platform: opts.platform ?? "darwin",
         startPairing: opts.startPairing,
         log: () => undefined,
       });
@@ -428,6 +439,18 @@ describe("runPairPhone", () => {
       expect(await f.run()).toBe("failed");
       expect(f.boxes[0]!.detail).toContain(text);
       expect(f.boxes[0]!.type).toBe("error");
+    }
+  });
+
+  test("on Windows and Linux the reason names what is missing there", async () => {
+    for (const [platform, code, text] of [
+      ["win32", "no-user-verification", "Windows Hello"], ["win32", "keychain-unavailable", "Windows could not"],
+      ["linux", "keychain-unavailable", "password manager"], ["linux", "no-display", "GTK 3"],
+    ] as const) {
+      const f = pairFixture({ enabled: [true], platform, startPairing: async () => { throw Object.assign(new Error("x"), { code }); } });
+      expect(await f.run()).toBe("failed");
+      expect(f.boxes[0]!.detail).toContain(text);
+      expect(f.boxes[0]!.detail).not.toContain("Mac");
     }
   });
 });

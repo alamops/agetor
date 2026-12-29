@@ -54,7 +54,8 @@ describe("backgroundCopy — available states", () => {
   });
 
   test("needs-approval offers Login Items and the switch reads on (it is registered)", () => {
-    expect(backgroundCopy(status("needs-approval"))).toMatchObject({
+    expect(backgroundCopy(status("needs-approval"), false).label).toBe("Off in your system's startup settings");
+    expect(backgroundCopy(status("needs-approval"), true)).toMatchObject({
       label: "Needs approval in System Settings › Login Items",
       toggleEnabled: true,
       toggleChecked: true,
@@ -84,7 +85,7 @@ describe("backgroundCopy — unavailable", () => {
     "not-macos", "dev-build", "unsigned", "not-in-applications", "helper-missing", "other-install", "helper-failed",
   ];
   const expected: Record<BackgroundUnavailableReason, string> = {
-    "not-macos": "Only available on macOS",
+    "not-macos": "Not available on this system",
     "dev-build": "Unavailable in development builds",
     unsigned: "Unavailable in unsigned builds",
     "not-in-applications": "Move Agetor to Applications first",
@@ -114,7 +115,7 @@ describe("backgroundCopy — unavailable", () => {
   });
 
   test("a detail equal to the label is not repeated", () => {
-    const c = backgroundCopy(status("unavailable", { unavailableReason: "not-macos", detail: "Only available on macOS" }));
+    const c = backgroundCopy(status("unavailable", { unavailableReason: "not-macos", detail: "Not available on this system" }));
     expect(c.detail).toBeNull();
   });
 

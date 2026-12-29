@@ -13,13 +13,14 @@
  * Revoking only removes authority, so it needs no Touch ID: the helper records the id (append-only, so a replayed signed row cannot bring
  * it back), the row is marked revoked (with its audit entry, one transaction), live sessions end, and the Mac says so.
  */
+import { createPublicKey, verify } from "node:crypto";
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalize } from "@agetor/remote-protocol/canonical-json";
 import { verifyEs256 } from "@agetor/remote-protocol/es256";
 import { DEFAULT_DEVICE_EXPIRY, DEVICE_EXPIRY_PREF, deviceExpiryMs, isDeviceExpiry, type DeviceExpiry } from "../../shared/device-expiry.ts";
 import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
 import type { Audit } from "./audit.ts";
-import { getKeyHelper, type KeyHelper } from "./key-helper-api.ts";
+import { getKeyHelper, type KeyHelper, type RegistryKey } from "./key-helper-api.ts";
 
 export type UntrustedReason = "bad-signature" | "revoked" | "status";
 
@@ -66,6 +67,22 @@ export function registryEntryJson(r: Pick<RemoteDeviceRow, "id" | "name" | "plat
     level: r.level,
     enrolled_at: r.enrolledAt,
   });
+}
+
+/**
+ * Whether the registry key signed an entry. The algorithm comes from the key the helper reports, never from the row, so a row can't pick
+ * how it is checked. With no key (Windows and Linux before the first phone) nothing verifies.
+ */
+export function verifyRegistryEntry(key: RegistryKey | null, entry: string, sig: Uint8Array): boolean {
+  if (!key) return false;
+  if (key.alg === "ES256") return verifyEs256(key.pub, utf8(entry), sig);
+  try {
+    const rsa = createPublicKey({ key: Buffer.from(key.pub), format: "der", type: "spki" });
+    if (rsa.asymmetricKeyType !== "rsa" || (rsa.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) return false;
+    return verify("sha256", utf8(entry), rsa, sig); // PKCS #1 v1.5, which Windows Hello signs with
+  } catch {
+    return false;
+  }
 }
 
 export interface RegistryDeps {
@@ -122,7 +139,7 @@ export function createRegistry(deps: RegistryDeps = {}): Registry {
     for (const row of rows) {
       let reason: UntrustedReason | null = null;
       if (revokedSet.has(row.id)) reason = "revoked";
-      else if (!verifyEs256(status.registryPub, utf8(registryEntryJson(row)), row.sig)) reason = "bad-signature";
+      else if (!verifyRegistryEntry(status.registry, registryEntryJson(row), row.sig)) reason = "bad-signature";
       else if (row.status !== "active") reason = "status";
       if (reason === null) {
         out.trusted.push(row);
@@ -161,7 +178,7 @@ export function createRegistry(deps: RegistryDeps = {}): Registry {
       throw new Error(`the revoke was not recorded: ${msg(helperError)}; ${msg(storeError)}`, { cause: storeError });
     }
     fire(id, reason);
-    deps.notify?.({ deviceId: id, deviceName: row?.name ?? id.slice(0, 8), title: "Phone revoked", body: `${row?.name ?? "A phone"} can no longer reach this Mac.` });
+    deps.notify?.({ deviceId: id, deviceName: row?.name ?? id.slice(0, 8), title: "Phone revoked", body: `${row?.name ?? "A phone"} can no longer reach this computer.` });
     if (storeError) throw storeError;
     if (helperError) throw helperError;
   }
