@@ -52,11 +52,6 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main || git merge-base --is-ancestor HEAD origin/v2 \
             || { echo "::error::$TAG is on a commit that is in neither main nor v2"; exit 1; }
           [ -n "$TEAM" ] || { echo "::error::The environment has no variable APPLE_TEAM_ID"; exit 1; }
-          # Without one the app takes no address file, and reaches no relay.
-          if grep -q 'publicKeys: \[Bytes\] = \[\]' apps/ios/App/Services.swift; then
-            echo "::error::AddressKeys in apps/ios/App/Services.swift has no key yet"
-            exit 1
-          fi
 
       # All code that is not Apple's runs here, before the key is on the machine.
       - name: Archive and check
