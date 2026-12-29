@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, waitForTerminalReady } from "./helpers";
@@ -21,6 +21,7 @@ async function project(backend: E2EBackend, name: string, folders: string[], lea
   for (const folder of folders) {
     const dir = path.join(backend.dataDir, "e2e-folders", folder);
     mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "where.txt"), `in-${folder}\n`);
     await call(backend, "POST", "/projects", { path: dir, name: folder });
     paths.push({ path: dir });
   }
@@ -33,6 +34,9 @@ const tabs = (page: Page): Locator => panel(page).getByTestId("terminal-tab");
 const row = (page: Page, name: string): Locator => page.getByTestId("projects-panel").getByTestId("project-row").filter({ hasText: name });
 /** The text in the shell on the screen. */
 const screen = (page: Page): Locator => panel(page).locator('[data-testid="terminal-pane"].z-10 .xterm-rows');
+
+/** What the shell of each system says a file with. */
+const SAY_WHERE = `${process.platform === "win32" ? "type" : "cat"} where.txt`;
 
 async function run(page: Page, line: string): Promise<void> {
   await page.keyboard.type(line);
@@ -55,7 +59,7 @@ test.describe("The terminal of a project", () => {
     await expect(tabs(page)).toHaveCount(1);
     // It has the focus, and there is nothing to choose.
     await expect(panel(page).getByTestId("terminal-repo-select")).toHaveCount(0);
-    await run(page, "basename $PWD | sed s/^/in-/");
+    await run(page, SAY_WHERE);
     await expect(screen(page)).toContainText("in-storefront");
     // The chat stands above it, and can be written to.
     const send = page.getByTestId("send-textarea");
@@ -66,6 +70,8 @@ test.describe("The terminal of a project", () => {
     // Cmd/Ctrl+F is the shell's.
     await page.keyboard.press("ControlOrMeta+f");
     await expect(panel(page).locator("textarea:focus")).toHaveCount(1);
+    // On Windows it leaves a character on the line.
+    await page.keyboard.press("Enter");
 
     // Higher with the keyboard and with the mouse, and as high after a reload.
     const handle = page.getByTestId("project-terminal-resize");
@@ -113,7 +119,7 @@ test.describe("The terminal of a project", () => {
     await panel(page).getByRole("button", { name: "api", exact: true }).click();
     await waitForTerminalReady(panel(page));
     await expect(tabs(page)).toHaveText(["Terminal 1api"]);
-    await run(page, "basename $PWD | sed s/^/in-/");
+    await run(page, SAY_WHERE);
     await expect(screen(page)).toContainText("in-api");
 
     const where = panel(page).getByTestId("terminal-repo-select");
