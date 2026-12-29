@@ -300,6 +300,6 @@ describe("managing from a phone", () => {
     const trust = (body: unknown) => call("POST", "/crews/:id/trust", { id: "c1" }, body);
     expect(await trust({ ids: ["o1"] })).toMatchObject({ class: "consent", stepUp: "signed", target: { kind: "crew-outside", taskId: "lead1", crewId: "c1", outsideId: "o1" } });
     expect(await trust({ ids: ["gone"] })).toMatchObject({ class: "never", reason: "gone" });
-    for (const body of [{ ids: ["o1", "o2"] }, { ids: [] }, { authors: ["github.com/x"] }, { ids: ["o1"], authors: [] }, null]) expect(await trust(body), JSON.stringify(body)).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    for (const body of [{ ids: ["o1", "o2"] }, { ids: [] }, { authors: ["github.com/x"] }, { ids: ["o1"], authors: [] }, null]) expect(await trust(body), JSON.stringify(body)).toMatchObject({ class: "never", reason: "answer this on your computer" });
   });
 });
