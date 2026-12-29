@@ -13,6 +13,10 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case permission(card: String, option: PermissionOption)
         case action(ProjectAction, project: String)
         case resume
+        /// A task that an orchestrator prepared, and that the project keeps for the user.
+        case start
+        /// A text from outside that the orchestrator read.
+        case trust(OutsideText, project: String)
     }
 
     public let kind: Kind
@@ -32,6 +36,8 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case .editedPlan(let plan, _): "edit-\(plan.id)"
         case .action(let action, _): "action-\(action.id)"
         case .resume: "resume-\(taskId)"
+        case .start: "start-\(taskId)"
+        case .trust(let text, _): "trust-\(text.id)"
         }
     }
 
@@ -44,6 +50,8 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case .permission(let card, _): .fxPermission(taskId: taskId, permissionId: card)
         case .action(let action, let project): .crewAction(taskId: taskId, crewId: project, actionId: action.id)
         case .resume: .fxResume(taskId: taskId)
+        case .start: .taskStart(taskId: taskId)
+        case .trust(let text, let project): .crewOutside(taskId: taskId, crewId: project, outsideId: text.id)
         }
     }
 
@@ -56,14 +64,16 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case .permission(let card, let option): .change(.post, "/fx-permissions/\(card)/answer", body: ["optionId": .string(option.optionId)])
         case .action(let action, let project): .change(.post, "/crews/\(project)/actions/\(action.id)", body: ["allow": true])
         case .resume: .change(.post, "/tasks/\(taskId)/fx-resume")
+        case .start: .change(.post, "/tasks/\(taskId)/start")
+        case .trust(let text, let project): .change(.post, "/crews/\(project)/trust", body: ["ids": [.string(text.id)]])
         }
     }
 
     var decision: Decision {
         switch kind {
-        case .claudePlan, .plan: .approve
+        case .claudePlan, .plan, .start: .approve
         case .editedPlan: .edit
-        case .prompt, .permission, .action: .allowOnce
+        case .prompt, .permission, .action, .trust: .allowOnce
         case .resume: .resume
         }
     }
@@ -77,6 +87,8 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case .prompt(_, let choice): choice.label
         case .permission, .action: "Allow once"
         case .resume: "Go on"
+        case .start: "Run it"
+        case .trust: "Trust this text"
         }
     }
 
@@ -87,8 +99,13 @@ public struct Approval: Sendable, Equatable, Identifiable {
         case .editedPlan: "Save the plan of"
         case .prompt, .permission, .action: "Allow this once for"
         case .resume: "Go on with"
+        case .start: "Run"
+        case .trust: "Trust a text for"
         }
     }
+
+    /// What the phone must be allowed to do for it.
+    func level(_ task: BoardTask?) -> RemoteLevel { raises(task) || kind == .start ? .operate : .respond }
 
     /// Whether this lets a task act without asking from now on, which takes a phone that may operate, and the unlock window.
     func raises(_ task: BoardTask?) -> Bool {

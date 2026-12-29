@@ -261,7 +261,7 @@ final class DemoMac: MacClient {
         ) -> (String, JSONObject) {
             var row: JSONObject = [
                 "id": .string(id), "title": .string(title), "prompt": .string(title), "column": .string(column), "agent": .string(kind),
-                "workdir": "/Users/demo/shop", "taskType": "task", "branch": .string("agetor/\(id)"), "crewId": .string(project), "backlog": [], "plans": [],
+                "workdir": "/Users/demo/shop", "taskType": "task", "speed": "off", "branch": .string("agetor/\(id)"), "crewId": .string(project), "backlog": [], "plans": [],
                 "runId": .string(id), "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": JSONValue(now - 90 * minute),
                 "updatedAt": JSONValue(now - minutes * minute),
                 "phone": [

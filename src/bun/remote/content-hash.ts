@@ -58,6 +58,8 @@ export interface TaskStart {
   effort: string | null;
   mode: string | null;
   folders: string[];
+  /** It gets a branch and a copy of the code, and doesn't work in the folders themselves. */
+  ownCopy: boolean;
   /** Of a pipeline. */
   steps: { name: string; agent: string | null; instructions: string }[];
 }
@@ -205,6 +207,7 @@ export function createLiveContentSources(): ContentSources {
         // A pipeline has no agent of its own.
         ...(t.pipelineId ? { harness: null, model: null, effort: null, mode: null } : { harness: (await harnesses.getByIdOrKind(t.agent))?.label ?? t.agent, model: t.model, effort: t.effort, mode: await modeOf(taskId) }),
         folders: t.repositories?.length ? t.repositories.map((r) => r.path) : [t.workdir],
+        ownCopy: t.isolation === "worktree",
         steps: (graph?.steps ?? []).map((s) => ({ name: s.name, agent: s.agentProfileId ? (names.get(s.agentProfileId) ?? null) : null, instructions: s.instructions })),
       };
     },

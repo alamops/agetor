@@ -24,6 +24,11 @@ import Observation
     /// The Mac's activity log is not the one that this phone saw last, continued.
     public internal(set) var historyChanged = false
 
+    /// What it has set up besides its projects.
+    @ObservationIgnored public private(set) lazy var library = Library(self)
+    /// The calls that the Mac takes from this phone. An older one doesn't know them all, and each level has more.
+    private var offered: Set<String> = []
+
     @ObservationIgnored let client: any MacClient
     @ObservationIgnored let store: Store
     @ObservationIgnored private let feed: Feed
@@ -104,6 +109,7 @@ import Observation
         case .hello(let hello):
             if !record.continues(with: hello.auditHead) { historyChanged = true }
             record.auditHead = hello.auditHead
+            offered = Set(hello.routes.map { "\($0.method.rawValue) \($0.route)" })
             record.level = hello.level
             if !hello.macName.isEmpty { record.name = hello.macName }
             record.lastSeen = .now
@@ -211,6 +217,9 @@ import Observation
 
     public func may(_ level: RemoteLevel) -> Bool { record.level.rank >= level.rank }
 
+    /// Whether the Mac takes this call from this phone, as it names its routes: `POST /tasks/:id/start`. Never while it is away.
+    public func offers(_ route: String) -> Bool { isConnected && offered.contains(route) }
+
     private func unlocked(until: Date?) {
         locking?.cancel()
         unlockedUntil = until
@@ -262,7 +271,8 @@ import Observation
         }
     }
 
-    public func stop(project: Project) async throws(Problem) { try await send(.change(.post, "/crews/\(project.id)/stop")) }
+    /// Something was changed whose lists don't say so by themselves in every case.
+    func changed() { refresh([.tasks, .projects]) }
 }
 
 extension RemoteLevel {

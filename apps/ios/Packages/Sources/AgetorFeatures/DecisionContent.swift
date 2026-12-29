@@ -9,6 +9,10 @@ public struct DecisionContent: Sendable, Equatable {
         case prompt(question: String, choices: [String])
         case permission(title: String?, details: String, options: [String])
         case gate([Work], next: [String])
+        /// A task to run.
+        case start(Start)
+        /// A text from outside: what it is, where it is, and who wrote it.
+        case outside(label: String, url: String?, authors: [String], project: String)
         /// Anything else, field by field.
         case facts(String)
     }
@@ -18,6 +22,29 @@ public struct DecisionContent: Sendable, Equatable {
         public let step: String
         public let handoff: Handoff?
         public let comment: String?
+    }
+
+    /// All that decides what runs.
+    public struct Start: Sendable, Equatable {
+        public struct Step: Sendable, Equatable {
+            public let name: String
+            /// Nil for a review by the user.
+            public let agent: String?
+            public let instructions: String
+        }
+
+        public let title: String
+        public let prompt: String
+        public let why: String?
+        public let held: String
+        /// The project, the account and the like, by name.
+        public let facts: [Fact]
+        public let steps: [Step]
+    }
+
+    public struct Fact: Sendable, Equatable {
+        public let name: String
+        public let value: String
     }
 
     public let bytes: Bytes
@@ -60,6 +87,21 @@ public struct DecisionContent: Sendable, Equatable {
                             step: (arrival["fromStepId"]?.stringValue ?? "?").oneLine, handoff: handoff?.visible,
                             comment: arrival["comment"]?.stringValue?.visible)
                     }, next: try list("nextStepIds").compactMap(\.stringValue?.oneLine))
+            case "task-start":
+                .start(
+                    Start(
+                        title: try text("title").oneLine, prompt: try text("prompt").visible, why: json["why"]?.stringValue?.visible, held: try text("held").visible,
+                        facts: [("Project", "project"), ("Agent", "harness"), ("Model", "model"), ("Effort", "effort")].compactMap { name, field in
+                            json[field]?.stringValue.map { Fact(name: name, value: $0.oneLine) }
+                        } + (try list("folders").map { Fact(name: "Folder", value: ($0.stringValue ?? "?").visible) })
+                            + [Fact(name: "Works", value: json["ownCopy"]?.boolValue == true ? "on a branch and a copy of its own" : "in the folder itself")],
+                        steps: try list("steps").map {
+                            Start.Step(name: ($0["name"]?.stringValue ?? "?").oneLine, agent: $0["agent"]?.stringValue?.oneLine, instructions: $0["instructions"]?.stringValue?.visible ?? "")
+                        }))
+            case "crew-outside":
+                .outside(
+                    label: (try field("outside")["label"]?.stringValue ?? "?").visible, url: try field("outside")["url"]?.stringValue?.visible,
+                    authors: (try field("outside")["authors"]?.arrayValue ?? []).map { ($0["name"]?.stringValue ?? "?").oneLine }, project: try text("project").oneLine)
             default: .facts(json.without("kind").without("mode").without("taskId").readable)
             }
     }

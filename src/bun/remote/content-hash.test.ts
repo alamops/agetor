@@ -12,7 +12,7 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
     crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
     crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
-    taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], steps: [] }),
+    taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], ownCopy: true, steps: [] }),
     ...over,
   };
 }
