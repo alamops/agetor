@@ -30,6 +30,7 @@ const [CUT, COPY, PASTE] = [277, 278, 279];
 const BUTTONS: Partial<Record<DeviceButton, number>> = { home: 3, back: KEYCODES.Escape, recents: 187 };
 
 const STATE_MS = 500;
+const ASK_MS = 30_000;
 /** What is longer goes over the clipboard, which is faster. */
 const TYPED = 200;
 const CLIPBOARD_MS = 300;
@@ -89,13 +90,20 @@ export class AndroidScreen implements DeviceScreen {
     const status = await this.#emulator.grpc.call("getStatus").catch(() => null);
     if (this.#closed) return;
     // Its third field: it has started.
-    if (status?.int(3)) {
+    if (status?.int(3) && (await this.#isUp())) {
+      if (this.#closed) return;
       this.ready = true;
       // It takes the emulator's touches for those of a pen. Without this a tap on a field opens a lesson in handwriting, which gets what is typed.
       this.#emulator.shell.run("settings put secure stylus_handwriting_enabled 0").catch(() => {});
       return this.#hooks.onState();
     }
     this.#waiting = setTimeout(() => void this.#start(), STATE_MS);
+  }
+
+  /** The emulator can say so before Android has all it needs for an app. Where its shell can't be asked, that has to do. */
+  async #isUp(): Promise<boolean> {
+    const said = await Promise.race([this.#emulator.shell.run("getprop sys.boot_completed").catch(() => "1"), Bun.sleep(ASK_MS).then(() => "1")]);
+    return said.trim() === "1";
   }
 
   show(view: ScreenView | null): void {

@@ -249,12 +249,12 @@ test("a device is what its files say it is", () => {
 test("a phone comes before a device that is like none", () => {
   const folder = mkdtempSync(path.join(tmpdir(), "agetor-avds-"));
   const image = "image.sysdir.1=system-images/android-35/google_apis/x86_64/\n";
-  for (const [name, size] of [["A_plain", ""], ["B_phone", "hw.lcd.width=1080\nhw.lcd.height=2400\n"]] as const) {
+  for (const [name, size] of [["A_bare", ""], ["A_plain", "hw.lcd.width=320\nhw.lcd.height=640\n"], ["B_phone", "hw.lcd.width=1080\nhw.lcd.height=2400\n"]] as const) {
     mkdirSync(path.join(folder, `${name}.avd`));
     writeFileSync(path.join(folder, `${name}.avd`, "config.ini"), image + size);
     writeFileSync(path.join(folder, `${name}.ini`), "");
   }
-  expect(listAvds(folder).map((a) => a.name)).toEqual(["B_phone", "A_plain"]);
+  expect(listAvds(folder).map((a) => a.name)).toEqual(["B_phone", "A_bare", "A_plain"]);
   rmSync(folder, { recursive: true });
 });
 

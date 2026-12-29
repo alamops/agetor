@@ -86,7 +86,7 @@ The wheel is a finger (`WheelFinger`): it goes down where the pointer is, follow
 - **Keys go through its shell** (`input`), over one `adb shell` that stays open (`AdbShell`). The line has `sendKey`, but a device that was made without a keyboard (`hw.keyboard=no`) says yes to that and does nothing. A key takes about a tenth of a second, so letters that wait are typed together (`InTurn.type`).
 - **Typing:** plain letters are typed; anything else, and long text, goes over the clipboard and is pasted. Escape is Back, and Cmd or Ctrl with a letter is Ctrl with it.
 - **Android Studio starts its own emulators another way**, with keys in place of the token. Agetor says so, and does not use them (`Announced.locked`, `LockedEmulator`). One that was started from a command line without a flag for it announces both (seen with emulator 37.3): Agetor shows it in a tab, its own window stays, and Agetor never ends it.
-- **A device that was made without naming a phone** has no size in its file, and gets the one the emulator gives it (`avdFrom`). It is small, so it comes after the phones in the list, and isn't what an agent or a test gets that names none.
+- **A device that was made without naming a phone** has 320 by 640 pixels, which its file may leave out (`avdFrom`). So it comes after the phones in the list, and isn't what an agent or a test gets that names none.
 - **A dark screen** sends an empty picture. The next tap wakes it.
 
 ## iOS

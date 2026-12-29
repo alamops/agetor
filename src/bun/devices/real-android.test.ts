@@ -182,6 +182,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   const plainId = `android:${plain}` as const;
   const runs = async () => (await findDevices()).flatMap((f) => f.devices).find((d) => d.id === plainId)?.running;
   const display = process.env.AGETOR_REAL_DISPLAY;
+  say("its file", readFileSync(path.join(plainAvd.folder, "config.ini"), "utf8").match(/^(hw\.(lcd|device)|skin|avd\.ini).*/gm));
   for (const [how, args, env] of [["no window", ["-no-window"], {}], ...(display ? [["a window", ["-gpu", "swiftshader_indirect"], { DISPLAY: display }] as const] : [])] as const) {
     const inShell = Bun.spawn([sdk.emulator, "-avd", plain, "-no-audio", "-no-snapshot", ...args], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, ...env } });
     try {
@@ -203,7 +204,15 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
       // At once, as an agent might: it is waited for the other one to be gone.
       const { running } = await useDevice({ device: { id: plainId }, user: "test" });
       const one = running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
-      await until("it to have started here", () => one.ready, 300_000);
+      const { grpc: line, shell: its_ } = await emulatorOf(plainAvd);
+      let before_ = "";
+      await until("it to have started here", async () => {
+        const [status, facts] = await Promise.all([line.call("getStatus"), its_.run("getprop sys.boot_completed; getprop dev.bootcomplete; service check window; pidof system_server; cat /proc/uptime").catch(String)]);
+        const now_ = `${one.ready} ${status.int(3)} ${facts.replaceAll("\n", " | ")}`;
+        if (now_.replace(/[\d.]+ [\d.]+ \| $/, "") !== before_) say("its start", now_);
+        before_ = now_.replace(/[\d.]+ [\d.]+ \| $/, "");
+        return one.ready && /found/.test(facts) && !/not found/.test(facts);
+      }, 300_000);
       const its = await (await emulatorOf(plainAvd)).shell.run("wm size; wm density");
       say("a plain one opens here", running.name, its);
       expect(its).toContain(`${plainAvd.width}x${plainAvd.height}`);
