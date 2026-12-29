@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_UPDATE_BASE_URL, STOCK_BUN_WAIT_LINE, UPDATE_SCRIPT_FALLBACK_LINE, UPDATE_SCRIPT_MARKER, WINDOWS_BUN_VERSION } from "./build-channel.ts";
@@ -241,7 +241,7 @@ describe("verifyUpdateAddress (P24)", () => {
 });
 
 describe("verifyWindowsApp (P23, P24, T13)", () => {
-  function winApp(over: { bunVersion?: string | null; bunExe?: boolean; index?: string; host?: boolean; baseUrl?: string } = {}): string {
+  function winApp(over: { bunVersion?: string | null; bunExe?: boolean; index?: string; host?: boolean; keyHelper?: boolean; baseUrl?: string } = {}): string {
     const root = mkdtempSync(join(tmpdir(), "agt-verify-win-"));
     roots.push(root);
     const app = join(root, "Agetor");
@@ -252,6 +252,8 @@ describe("verifyWindowsApp (P23, P24, T13)", () => {
     if (over.bunVersion !== null) writeFileSync(join(app, "Resources", "build.json"), JSON.stringify({ bunVersion: over.bunVersion ?? WINDOWS_BUN_VERSION }));
     writeFileSync(join(app, "Resources", "app", "bun", "index.js"), over.index ?? PATCHED_INDEX);
     if (over.host !== false) writeFileSync(join(app, "Resources", "app", "daemon", "agent-host.js"), "x");
+    mkdirSync(join(app, "Resources", "app", "bin"));
+    if (over.keyHelper !== false) writeFileSync(join(app, "Resources", "app", "bin", "agetor-keyhelper.exe"), "MZ");
     writeFileSync(join(app, "Resources", "version.json"), JSON.stringify({ baseUrl: over.baseUrl ?? DEFAULT_UPDATE_BASE_URL }));
     return app;
   }
@@ -271,6 +273,10 @@ describe("verifyWindowsApp (P23, P24, T13)", () => {
     expect(failed(await verifyWindowsApp(winApp({ bunVersion: "1.3.14" })))).toEqual(["bundled Bun version"]); // new enough, but not the pin
     expect(failed(await verifyWindowsApp(winApp({ bunVersion: null })))).toEqual(["bundled Bun version", "bundled Bun is not older than the minimum"]);
     expect(failed(await verifyWindowsApp(winApp({ bunExe: false })))).toEqual(["bundled bun.exe exists"]);
+  });
+
+  test("a missing key helper fails: such an app could not pair a phone", async () => {
+    expect(failed(await verifyWindowsApp(winApp({ keyHelper: false })))).toEqual(["key helper"]);
   });
 
   test("an unpatched update script, a missing agent host and a stable build with another update address each fail alone", async () => {
@@ -337,6 +343,8 @@ describe("verifyNoMultiplexer: no tmux, psmux or terminfo in a bundle", () => {
     writeFileSync(join(app, "Resources", "build.json"), JSON.stringify({ bunVersion: WINDOWS_BUN_VERSION }));
     writeFileSync(join(app, "Resources", "app", "bun", "index.js"), PATCHED_INDEX);
     writeFileSync(join(app, "Resources", "app", "daemon", "agent-host.js"), "x");
+    mkdirSync(join(app, "Resources", "app", "bin"));
+    writeFileSync(join(app, "Resources", "app", "bin", "agetor-keyhelper.exe"), "MZ");
     writeFileSync(join(app, "Resources", "version.json"), JSON.stringify({ baseUrl: DEFAULT_UPDATE_BASE_URL }));
     expect(failed(await verifyWindowsApp(app, { channel: "stable" }))).toEqual([NAME]);
   });
@@ -821,6 +829,7 @@ describe("verifyDictationWrapper on a real Info.plist: the patch script and the 
 });
 
 describe("verifyLinuxApp (docs/architecture/linux.md)", () => {
+  const KEY_HELPER = "Resources/app/bin/agetor-keyhelper";
   function linuxApp(over: { drop?: string[]; index?: string; baseUrl?: string; extra?: string } = {}): string {
     const root = mkdtempSync(join(tmpdir(), "agt-verify-linux-"));
     roots.push(root);
@@ -836,13 +845,14 @@ describe("verifyLinuxApp (docs/architecture/linux.md)", () => {
       "Resources/app/daemon/login-daemon.js": "x",
       "Resources/app/daemon/core-worker.js": "x",
       "Resources/app/views/mainview/index.html": "<html></html>",
+      [KEY_HELPER]: "ELF",
       "Resources/version.json": JSON.stringify({ baseUrl: over.baseUrl ?? DEFAULT_UPDATE_BASE_URL }),
     };
     if (over.extra) files[over.extra] = "x";
     for (const [rel, body] of Object.entries(files)) {
       if (over.drop?.includes(rel)) continue;
       mkdirSync(join(app, rel, ".."), { recursive: true });
-      writeFileSync(join(app, rel), body);
+      writeFileSync(join(app, rel), body, { mode: rel === KEY_HELPER ? 0o755 : 0o644 });
     }
     return app;
   }
@@ -857,6 +867,13 @@ describe("verifyLinuxApp (docs/architecture/linux.md)", () => {
       "app bin/libNativeWrapper.so",
       "Resources/app/daemon/agent-host.js",
     ]);
+  });
+
+  test("a key helper that is missing or can't be started fails: such an app could not pair a phone", async () => {
+    expect(failed(await verifyLinuxApp(linuxApp({ drop: [KEY_HELPER] })))).toEqual(["key helper"]);
+    const app = linuxApp();
+    chmodSync(join(app, KEY_HELPER), 0o644);
+    expect(failed(await verifyLinuxApp(app))).toEqual(["key helper"]);
   });
 
   test("a stable build with a canary update address fails", async () => {

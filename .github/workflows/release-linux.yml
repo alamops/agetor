@@ -91,6 +91,13 @@ jobs:
           bun run typecheck
           bun run lint:async
 
+      # The key helper is Rust (native/keyhelper-pc); the arm64 image may come without it. rustup takes the version rust-toolchain.toml names.
+      - name: Make sure cargo is installed
+        run: |
+          command -v cargo && exit 0
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Build the Linux app, updater and CLI
         run: |
           bun run build:linux

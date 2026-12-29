@@ -1,0 +1,57 @@
+[package]
+name = "agetor-keyhelper"
+version = "1.0.0"
+edition = "2024"
+publish = false
+description = "Agetor's key helper for Windows and Linux (docs/architecture/remote-gateway.md)"
+
+[[bin]]
+name = "agetor-keyhelper"
+path = "src/main.rs"
+
+[dependencies]
+getrandom = "0.3"
+hkdf = "0.12"
+qrcodegen = "1.8"
+ryu-js = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+zeroize = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+libc = "0.2"
+p256 = { version = "0.13", features = ["ecdsa"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Security_Credentials",
+  "Security_Cryptography_Core",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
+  "Win32_System_LibraryLoader",
+  "Win32_System_WinRT",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-manifest = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "unwind"
+strip = true
+
+# The password's key derivation takes seconds without it.
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { generateKeyPairSync, sign, type KeyObject } from "node:crypto";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { p256 } from "@noble/curves/nist.js";
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
@@ -7,7 +8,7 @@ import { signEs256 } from "@agetor/remote-protocol/es256";
 import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
 import { FakeKeyHelper, fakeKeyHelperControl } from "./key-helper-fake.ts";
 import { DEFAULT_DEVICE_EXPIRY, deviceExpiryMs, type DeviceExpiry } from "../../shared/device-expiry.ts";
-import { createRegistry, registryEntryJson, type RegistryStore } from "./registry.ts";
+import { createRegistry, registryEntryJson, verifyRegistryEntry, type RegistryStore } from "./registry.ts";
 
 const helpers: FakeKeyHelper[] = [];
 afterEach(() => {
@@ -65,6 +66,39 @@ function rig(expiry: DeviceExpiry = DEFAULT_DEVICE_EXPIRY) {
   });
   return { helper, store, registry, audited, notices };
 }
+
+describe("the registry signature", () => {
+  const entry = '{"id":"ab","level":"respond"}';
+  const der = (k: KeyObject) => new Uint8Array(k.export({ format: "der", type: "spki" }));
+  const rsa = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const rsaSig = new Uint8Array(sign("sha256", utf8(entry), rsa.privateKey));
+
+  test("RS256: what Windows Hello signs verifies, and only that", () => {
+    const key = { alg: "RS256", pub: der(rsa.publicKey) } as const;
+    expect(verifyRegistryEntry(key, entry, rsaSig)).toBe(true);
+    expect(verifyRegistryEntry(key, entry.replace("respond", "operate"), rsaSig)).toBe(false);
+    expect(verifyRegistryEntry(key, entry, rsaSig.map((b, i) => (i === 9 ? b ^ 1 : b)))).toBe(false);
+    expect(verifyRegistryEntry(key, entry, new Uint8Array())).toBe(false);
+    const other = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    expect(verifyRegistryEntry({ alg: "RS256", pub: der(other.publicKey) }, entry, rsaSig)).toBe(false);
+  });
+  test("RS256 refuses a short RSA key, a key of another kind and bytes that are no key", () => {
+    const short = generateKeyPairSync("rsa", { modulusLength: 1024 });
+    expect(verifyRegistryEntry({ alg: "RS256", pub: der(short.publicKey) }, entry, new Uint8Array(sign("sha256", utf8(entry), short.privateKey)))).toBe(false);
+    const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    expect(verifyRegistryEntry({ alg: "RS256", pub: der(ec.publicKey) }, entry, new Uint8Array(sign("sha256", utf8(entry), ec.privateKey)))).toBe(false);
+    expect(verifyRegistryEntry({ alg: "RS256", pub: new Uint8Array(294).fill(48) }, entry, rsaSig)).toBe(false);
+  });
+  test("ES256 takes only its own key and signature, and no key verifies nothing", () => {
+    const secret = p256.utils.randomSecretKey();
+    const pub = p256.getPublicKey(secret, false);
+    const sig = signEs256(secret, utf8(entry));
+    expect(verifyRegistryEntry({ alg: "ES256", pub }, entry, sig)).toBe(true);
+    expect(verifyRegistryEntry({ alg: "ES256", pub }, entry, rsaSig)).toBe(false);
+    expect(verifyRegistryEntry({ alg: "RS256", pub }, entry, sig)).toBe(false);
+    expect(verifyRegistryEntry(null, entry, sig)).toBe(false);
+  });
+});
 
 describe("trust", () => {
   test("a row the helper signed is trusted, at the level that was signed", async () => {
