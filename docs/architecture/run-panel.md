@@ -35,6 +35,7 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 - The lines that say a run started, resumed and ended well are left out of the transcript (`dropRunBookkeeping`). What went wrong stays.
 - `@` lists the project's folders, each under its own name (`atScopes`).
 - A `crew-task:` status line is the live card of a task the orchestrator prepared, and a question of its own (`source: "crew"`) holds nothing up: Send, the status and the working line go by the other cards only (`holdingCards`).
+- The cards of the project's tasks stand above it ([crew-lead.md](crew-lead.md#what-tasks-ask)): `InteractionCard` with `apart`, which leaves out what points at the message box of the task. One card is never on the screen twice, because its ids, its radio names and its dictation sinks would clash. Its unsent answers are kept by card id (`lib/card-drafts.ts`), not in the card's own state, so they move with it.
 - The Claude extensions button and notice are left out: Agetor alone decides which tools an orchestrator has.
 - It answers Cmd/Ctrl+F only when the focus is inside it (`PROJECT_CHAT_SELECTOR`), and a task panel can be open over it at the same time. So a test id of the send box or the transcript can be on the screen twice: scope to `project-chat` or to the panel.
 

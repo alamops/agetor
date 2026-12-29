@@ -992,6 +992,17 @@ test("a pipeline that is blocked, waits for a review or is done is news, and onl
 const card = (crew: Crew): AskQuestionsRequest | undefined => interactions.activeAskQuestionsForTask(leadOf(crew).id)[0];
 const ASK = { questions: [{ question: "Which currency?", header: "Currency", options: [{ label: "Euro" }, { label: "Dollar", description: "US" }] }] };
 
+test("what a task asks is told once, with the word that the user can answer it already", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const task = await start(crew, { brief: "__agetor_fake_claude_ask__" });
+  const asked = await until("it asks", () => interactions.activeAskQuestionsForTask(task.id)[0]);
+  await until("it is told", () => told(crew).length === 1);
+  expect(told(crew)[0]).toContain('- Task "Fix the cart" asks the user something.');
+  expect(told(crew)[0]).toContain("Don't ask it again.");
+  await ok(call("POST", `/ask-questions/${asked.id}/answer`, { answers: [{ selected: [asked.questions[0]!.options[0]!.label] }] }));
+  await until("the task ends", () => mod.tasks.get(task.id)?.column === "review");
+});
+
 // ── messages from tasks ─────────────────────────────────────────────────────
 
 const reach = (message: string) => tool("message_orchestrator", { message });

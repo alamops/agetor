@@ -224,6 +224,7 @@ import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
 import { createInteractionRefetchTracker, mergeRefetchedInteractions } from "@/lib/interaction-refetch";
+import { useCardDraft } from "@/lib/card-drafts";
 import {
   TASK_STREAM_GAP_NOTICE,
   classifyReplayMeta,
@@ -8434,35 +8435,16 @@ const RunEventList = memo(function RunEventList({
           return [wrap(key, evid, <RawText text={e.data} />)];
       }
     };
-    const renderInteraction = (it: PendingInteraction) => {
-      const onResolved = onInteractionResolved ?? (() => {});
-      switch (it.kind) {
-        // `data-interaction-id` is what the "Waiting for you" bar's Jump
-        // scrolls to.
-        case "ask_questions":
-          return (
-            <div key={`int-${it.id}`} data-interaction-id={it.id}>
-              <AskQuestionsCard req={it} onResolved={onResolved} />
-            </div>
-          );
-        case "tmux_prompt":
-          return (
-            <div key={`int-${it.id}`} data-interaction-id={it.id}>
-              <TmuxPromptCard
-                req={it}
-                onResolved={onResolved}
-                planMarkdown={it.id === latestPlanPromptId ? latestPlanMarkdown : null}
-              />
-            </div>
-          );
-        case "fx_permission":
-          return (
-            <div key={`int-${it.id}`} data-interaction-id={it.id}>
-              <FxPermissionCard req={it} onResolved={onResolved} />
-            </div>
-          );
-      }
-    };
+    // `data-interaction-id` is what the "Waiting for you" bar's Jump scrolls to.
+    const renderInteraction = (it: PendingInteraction) => (
+      <div key={`int-${it.id}`} data-interaction-id={it.id}>
+        <InteractionCard
+          req={it}
+          onResolved={onInteractionResolved ?? (() => {})}
+          planMarkdown={it.id === latestPlanPromptId ? latestPlanMarkdown : null}
+        />
+      </div>
+    );
 
     if (stickyUserMessages) {
       // Grouping rules (incl. skipping a hidden continuation prompt, which
@@ -11167,6 +11149,21 @@ function summarizeToolInput(toolName: string, input: unknown): string {
   return s.length > 120 ? s.slice(0, 120) + "…" : s;
 }
 
+/** The card of whatever an agent asks. `apart`: it stands outside the panel of its task, above the project's chat. */
+export function InteractionCard({ req, onResolved, planMarkdown = null, apart = false }: {
+  req: PendingInteraction;
+  onResolved: (id: string) => void;
+  planMarkdown?: string | null;
+  apart?: boolean;
+}) {
+  switch (req.kind) {
+    case "ask_questions": return <AskQuestionsCard req={req} onResolved={onResolved} />;
+    // A plan's own request holds its text, where there is no transcript to take it from.
+    case "tmux_prompt": return <TmuxPromptCard req={req} onResolved={onResolved} planMarkdown={apart ? req.paneText : planMarkdown} apart={apart} />;
+    case "fx_permission": return <FxPermissionCard req={req} onResolved={onResolved} />;
+  }
+}
+
 type AskCardRequest = Extract<PendingInteraction, { kind: "ask_questions" }>;
 type AskCardDraft = AskDraft;
 const EMPTY_ASK_DRAFT: AskCardDraft = { selected: [], custom: "" };
@@ -11325,18 +11322,18 @@ export function AskQuestionsCard({
 }) {
   // One entry per question. selected = picked option values; custom = the text
   // box (a note beside a pick, or a custom answer when nothing is picked).
-  const [answers, setAnswers] = useState<AskDraft[]>(() => emptyOpencodeDrafts(req.questions));
+  const [answers, setAnswers] = useCardDraft<AskDraft[]>(req.id, "answers", () => emptyOpencodeDrafts(req.questions));
   const [submitting, setSubmitting] = useState(false);
   // Two-phase flow mirroring claude's native modal: answer every question,
   // then a review screen ("✔ Submit" tab) before the final submit.
-  const [phase, setPhase] = useState<"answer" | "review">("answer");
+  const [phase, setPhase] = useCardDraft<"answer" | "review">(req.id, "phase", () => "answer");
 
   const opencode = req.source === "opencode";
   const form = isFormAsk(req.source);
   const formAgent = req.source === "antigravity" ? "Antigravity" : "OpenCode";
   // OpenCode's optional reason for Skip. The card is keyed by its id, so this
   // starts empty for every new card.
-  const [skipReason, setSkipReason] = useState("");
+  const [skipReason, setSkipReason] = useCardDraft(req.id, "reason", () => "");
 
   // Changing a pick never touches the text; a single choice's picked option
   // is unselected by clicking it again (`toggleAskPick`, shared by every card).
@@ -11663,6 +11660,7 @@ export function TmuxPromptCard({
   req,
   onResolved,
   planMarkdown = null,
+  apart = false,
 }: {
   req: Extract<PendingInteraction, { kind: "tmux_prompt" }>;
   onResolved: (id: string) => void;
@@ -11675,6 +11673,8 @@ export function TmuxPromptCard({
    *  plan` — but the card degrades to today's buttons-only behaviour rather
    *  than rendering an empty block). */
   planMarkdown?: string | null;
+  /** It stands outside its task's panel, so the message box below is not the task's. */
+  apart?: boolean;
 }) {
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -11771,7 +11771,7 @@ export function TmuxPromptCard({
           </Button>
         </div>
         <p className="mt-2 text-[11px] text-muted-foreground">
-          Rejecting dismisses the plan; then describe your changes in the message box below.
+          Rejecting dismisses the plan; then describe your changes in {apart ? "the task" : "the message box below"}.
         </p>
         {error && <p className="mt-2 text-[11px] text-destructive">{error}</p>}
       </div>
@@ -11856,7 +11856,7 @@ function FxPermissionCard({
   const antigravity = req.harness === "antigravity";
   // Agetor's own question, not one of a harness: may the agent use this profile.
   const browser = req.harness === "browser";
-  const [reason, setReason] = useState("");
+  const [reason, setReason] = useCardDraft(req.id, "reason", () => "");
   // Dictated text for the reject reason; the sink keeps it when the box leaves
   // the screen while it is being transcribed. Registered for the card's life.
   const rejectReasonSinkId = `permission-reason:${req.id}`;

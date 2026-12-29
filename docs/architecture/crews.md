@@ -129,7 +129,7 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Part | Component | What it does |
 |---|---|---|
 | Left | `ProjectSidebar` | The projects by name, [Earlier tasks](#earlier-tasks) last, New project, the archived ones behind a disclosure, and what the open project is made of. A row shows how many of its tasks run, and a dot when something in it waits for you or its orchestrator wrote. What waits is what can be answered there (`openActions`, `leadDecides`): while the orchestrator is off, only what tasks ask in Git and what strangers wrote to them |
-| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)) and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and [Settings](#the-settings-tab) |
+| Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)), with [what its tasks ask](crew-lead.md#what-tasks-ask) above it, and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and [Settings](#the-settings-tab) |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
 ### The board

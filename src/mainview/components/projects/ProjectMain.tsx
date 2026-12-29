@@ -52,7 +52,8 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
     onChatShown(shownLead);
     return () => onChatShown(null);
   }, [shownLead, onChatShown]);
-  const asks = (lead?.pendingInteractionCount ?? 0) > 0;
+  const asks = (lead?.pendingInteractionCount ?? 0) > 0
+    || (!leadOff && chat.tasks.some((t) => t.crewId === crew.id && t.archivedAt == null && t.pendingInteractionCount > 0));
   const { value, change, saving, error } = useCrewEditor(crew);
   const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
   const browserOpen = useBrowserOpen(browserOwner);
