@@ -99,6 +99,7 @@ import {
   handoffScanIsCodeAware,
   handoffSourceStatusLine,
   isHumanStep,
+  joinHasAllThatComes,
   joinSources,
   nextRunSeq,
   normalizeHandoff,
@@ -289,6 +290,23 @@ function arriveAtJoin(run: PipelineRunState, graph: PipelineGraph, stepId: strin
   }
   run.joins[stepId] = { arrivals };
   return null;
+}
+
+/**
+ * Start every `join: "all"` step that waits only for steps a `"choose-some"`
+ * step left out ({@link joinHasAllThatComes}). Called when an execution or a
+ * review is over and its next steps are started, since that is when a step can
+ * become one that won't come. `start` launches or holds the join.
+ */
+async function startJoinsLeftWaiting(run: PipelineRunState, start: (step: PipelineStep, previous: PreviousArrival[]) => unknown): Promise<void> {
+  for (const stepId of Object.keys(run.joins)) {
+    const step = run.snapshot?.graph.steps.find((s) => s.id === stepId);
+    if (!step || !joinHasAllThatComes(run, stepId)) continue;
+    const { arrivals } = run.joins[stepId]!;
+    delete run.joins[stepId];
+    run.blocked = run.blocked.filter((b) => !(b.stepId === stepId && b.kind === "join-incomplete"));
+    await start(step, arrivals.map(joinArrivalToPrevious));
+  }
 }
 
 /** After every settle/advance, decide whether any `join: "all"` step is
@@ -2327,6 +2345,7 @@ export async function advancePipeline(
         });
       }
 
+      await startJoinsLeftWaiting(run, (step, previous) => launchTarget(parentRow, run, step, previous, { skipWorktreeRefresh: true }));
       checkJoinIncomplete(run);
       await persist(parentId, run);
       return { task: (await tasks.get(parentId))! };
@@ -2416,6 +2435,7 @@ export async function advancePipeline(
       }
     }
 
+    await startJoinsLeftWaiting(run, (step, previous) => launchTarget(parentRow, run, step, previous, { skipWorktreeRefresh: true }));
     checkJoinIncomplete(run);
     await persist(parentId, run);
     return { task: (await tasks.get(parentId))! };
@@ -2813,11 +2833,11 @@ export async function reviewHumanStep(
     }
 
     // Accept target resolution — the graph's own transition rules. A
-    // supplied `nextStepIds` may only narrow a `choose` gate with several
-    // outgoing edges; on a single-edge or `all` gate it cannot be honored, so
+    // supplied `nextStepIds` may only narrow a `choose` or `choose-some` gate
+    // with several outgoing edges; on a single-edge or `all` gate it cannot be honored, so
     // reject it rather than silently launching every outgoing step (S3).
     const outgoing = outgoingSteps(graph, step.id);
-    if (input.nextStepIds !== undefined && !(step.transition === "choose" && outgoing.length > 1)) {
+    if (input.nextStepIds !== undefined && !(step.transition !== "all" && outgoing.length > 1)) {
       return {
         error: "nextStepIds is only valid for a gate with several outgoing choices",
         status: 400 as const,
@@ -2916,6 +2936,7 @@ export async function reviewHumanStep(
           }
         }
       }
+      await startJoinsLeftWaiting(run, (join, previous) => launchTarget(parentRow, run, join, previous));
       checkJoinIncomplete(run);
       await persist(parentId, run);
       return { task: (await tasks.get(parentId))! };
@@ -3866,6 +3887,7 @@ async function advanceOnHandoff(input: {
         holdForStoppedRun(run, targetStep, [{ stepId: activeEntry.stepId, seq: activeEntry.seq, handoff }]);
       }
     }
+    await startJoinsLeftWaiting(run, (step, previous) => holdForStoppedRun(run, step, previous));
     await finalizeCancelled(parentId, run);
     return;
   }
@@ -3937,6 +3959,9 @@ async function advanceOnHandoff(input: {
     }
   }
 
+  await startJoinsLeftWaiting(run, (step, previous) => parentArchived
+    ? holdForArchivedParent(run, step, previous)
+    : launchTarget(batchParent, run, step, previous, { skipWorktreeRefresh: worktreeReady }));
   checkJoinIncomplete(run);
   await persist(parentId, run);
 }
@@ -4232,7 +4257,7 @@ async function settleStepRun(
           graph,
           stepName,
           reason: "handoff-next-unknown",
-          detail: `choose exactly one of: ${candidates}`,
+          detail: `${graph.steps.find((s) => s.id === activeEntry.stepId)?.transition === "choose-some" ? "choose one or more" : "choose exactly one"} of: ${candidates}`,
           baseMessage,
         });
       }

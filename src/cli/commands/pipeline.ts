@@ -167,12 +167,14 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
         if (!graph) throw new Error("pipeline has no run snapshot yet — nothing to accept");
         nextStepIds = [...new Set(f.next.map((name) => resolveStepRef(graph, name)))];
       } else if (f.accept && graph) {
-        // The server refuses a `choose` gate with several outgoing edges and
+        // The server refuses a choosing gate with several outgoing edges and
         // no pick; say so before the round-trip.
         const step = graph.steps.find((s) => s.id === gate.stepId);
         const outgoing = step ? outgoingSteps(graph, step.id) : [];
-        if (step && step.transition === "choose" && outgoing.length > 1) {
-          throw new Error("this review has several next steps — pick one with --next");
+        if (step && step.transition !== "all" && outgoing.length > 1) {
+          throw new Error(
+            `this review has several next steps — pick ${step.transition === "choose-some" ? "one or more" : "one"} with --next`,
+          );
         }
       }
 

@@ -264,3 +264,35 @@ test("context menu: Review pipeline present, Mark done absent while a gate is pe
   expect(await getTaskRest(backend, task.id)).toBeTruthy();
   void menu;
 });
+
+test("choose-some: the reviewer picks two of three next steps, and the third never runs", async ({ page, freshBackend: backend }) => {
+  const profileId = await createProfileRest(backend, `human-${randomUUID().slice(0, 6)}`);
+  const agent = (name: string) => makeStep({ id: randomUUID(), name, agentProfileId: profileId, instructions: `${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+  const A = agent("A");
+  const Hstep = { ...makeStep({ id: randomUUID(), name: "H", agentProfileId: null, type: H }), transition: "choose-some" as const };
+  const [B, C, D] = [agent("B"), agent("C"), agent("D")];
+  const end = { ...agent("End"), join: "all" as const };
+  const pipelineId = await createPipelineRest(backend, `human-some-${randomUUID().slice(0, 6)}`, [A, Hstep, B, C, D, end], [
+    { from: A.id, to: Hstep.id },
+    ...[B, C, D].flatMap((s) => [{ from: Hstep.id, to: s.id }, { from: s.id, to: end.id }]),
+  ]);
+  const task = await createPipelineTaskRest(backend, `Human some ${randomUUID().slice(0, 6)}`, pipelineId, "goal");
+
+  await gotoApp(page, backend.bootBase);
+  await startTaskRest(backend, task.id);
+  await gateRow(backend, task.id);
+  await page.locator(`[data-task-id="${task.id}"]`).getByTestId("task-card-pipeline-review").click();
+  const panel = page.getByTestId("pipeline-human-panel");
+  const accept = panel.getByTestId("pipeline-human-accept");
+  const target = (name: string) => panel.getByTestId("pipeline-human-target").filter({ hasText: name });
+  await expect(accept).toBeDisabled();
+  for (const name of ["B", "C", "D", "C"]) await target(name).click();
+  await expect(target("C")).toHaveAttribute("aria-pressed", "false");
+  await expect(target("D")).toHaveAttribute("aria-pressed", "true");
+  await accept.click();
+
+  await waitForPipelineRest(backend, task.id, (t) => t.pipelineRun?.status === "done");
+  const detail = await fetch(`${backend.apiBase}/tasks/${task.id}/pipeline`, { headers: auth(backend) });
+  const { steps } = (await detail.json()) as { steps: { pipelineStepId: string }[] };
+  expect(steps.map((s) => s.pipelineStepId).sort()).toEqual([A.id, B.id, D.id, end.id].sort());
+});

@@ -69,6 +69,7 @@ Display: a reminder is an ordinary `user` event whose first line is the marker, 
 UI: the run view's history rows grow a `pipeline-run-response-kind` chip (`responseKindLabel` in `src/mainview/lib/pipelines.ts`, tone-mapped success/warning/danger/muted) and, when a reminder was sent, a `pipeline-run-reminder` chip reading "Reminder sent"/"Reminder failed" (`data-delivered`, tone warning/danger) with its timestamp; the still-active step node shows a small spinning-arrow glyph (`pipeline-step-reminded`, via `stepReminded`) while its current execution has been reminded and hasn't settled since.
 CLI: `agetor pipeline status <ref>` appends a dim `[<responseKind>]` tag and, when reminded, a yellow `(reminder sent)` or red `(reminder failed)` tag to each history line.
 `resolveNextSteps` decides what runs next: a step's `transition:"all"` always fans out to every outgoing target (deduplicated), ignoring `next` entirely; `transition:"choose"` (default) with zero outgoing edges is terminal, exactly one edge is taken unconditionally (`next` ignored), and with several edges `next` (trimmed, case-insensitive) is matched against a target step's name, then its id (exact), then the connecting edge's label — no `next` given is `"ambiguous"`, a `next` matching nothing is `"unknown"`, both surfacing as `handoff-invalid` blocks naming the candidates.
+`transition:"choose-some"` lets the agent start one or more of them ([Choosing several next steps](#choosing-several-next-steps)).
 A step's `join:"any"` (default) starts a **fresh execution on every arrival** — how cycles work, the same step can run many times, each a new `history` entry (`PipelineStepRecord.nextStepIds: string[]` records what actually got launched off it — empty for a terminal/failed/cancelled/still-pending execution), bounded by the run's *effective* step cap → blocked kind `step-cap`; `join:"all"` instead accumulates `{fromStepId, seq, handoff}` arrivals per step id in `run.joins` and only launches once every distinct incoming step (per the frozen graph's edges) has arrived this generation — a run with nothing left `active` and no pending human gate (whose Accept can still deliver an arrival) but a still-partial join blocks run-level (`taskId:null`) as `join-incomplete`, naming the missing sources, resolvable only via Retry or manual advance (which launches the join step immediately with whatever handoffs did arrive).
 
 **Step cap and its extension** (M2): `effectiveStepCap(run)` (`src/shared/pipeline.ts`) is `snapshot.maxSteps` (default 25; an integer in 1..200 or REJECTED — 400 at the route, a thrown error from `resolveMaxSteps` at the db layer — never clamped; round-4 review fix, the two layers used to disagree) scaled by `1 + (run.capExtensions ?? 0)` — additive, not multiplicative (one extension is 2x `maxSteps`, two is 3x, not 4x) — rather than the block being a dead end.
@@ -237,7 +238,7 @@ Helpers follow the same rules: `pipeline status` lists each execution's helpers 
 
 **Test seams**: `FAKE_CLAUDE_HANDOFF_PROMPT_MARKER = "__agetor_fake_claude_handoff__"` (`agents.ts`, checked before every other fake-driver marker) with an optional `:<suffix>` — the **last** occurrence in the composed prompt wins (a step's own instructions can override a default the overall goal text carries)
 — `:missing` emits assistant prose with no `<handoff>` tag, `:invalid` emits a `<handoff>` block whose body isn't valid JSON, `:done` (or no suffix) emits a valid terminal handoff (`next:null`), `:rich`/`:rich-blocked` write `<cwd>/agetor-handoff/notes.md` + `report.txt` and emit the canonical rich handoff (8 artifacts incl. a missing file, a URL and two free-text entries, two open questions;
-`fakeRichHandoffArtifacts`), `:mention` mentions `` `<handoff>` `` and a `{…}` in prose before a valid block, `:fenced` wraps a valid block entirely in a code fence (`fenced-then-<token>` joins the two-turn family), and any other token is used verbatim as `next`.
+`fakeRichHandoffArtifacts`), `:mention` mentions `` `<handoff>` `` and a `{…}` in prose before a valid block, `:fenced` wraps a valid block entirely in a code fence (`fenced-then-<token>` joins the two-turn family), and any other token is used verbatim as `next`, and tokens joined with `+` (`:B+C`) as a list.
 E2e coverage now exists: `e2e/pipelines-editor.spec.ts` (canvas: add/connect/assign-profile/save/reload/delete, plus the per-step subagent picker + cap round-tripping through save/reload/REST) and `e2e/pipelines-run.spec.ts` (New Task → card badge → run view → fake-driver-advanced steps → blocked → manual advance → review, plus the retry/restart paths, and a step-delegation scenario asserting the `## Delegation` section — personas, cap and channel, and no section at all for a step without preset agents — in each step task's prompt bubble, with the satellites following the helper tasks) — both landed in the review-fix wave alongside the runner/state-machine changes above.
 
 **Round-4 review fixes** (a whole-feature review after the v1 merge; findings note in the fleet KB): the RUNNER now learns about every step outcome — `spawnAgentOrFail`'s failure path, `consumePendingCancel`, and both bounded-spawn continuations (the [bounded spawn](core-responsiveness.md)'s > 1.5 s window, the COMMON case for a real claude launch) emit `run-status` (gated on the run still being the task's current run), and `handleColumnChange` gained `ready`/`review` branches that re-read the step's latest run row and feed it through the shared, idempotent `settleStepRun` body — a failed or Stopped step spawn used to sit in `run.active` with no block and the pipeline read `running` until the next boot's `reconcilePipelineRuns`.
@@ -338,6 +339,17 @@ A step waiting on helpers has no live run of its own, yet Stop finds it and the 
 - **`PipelineGraph.startWith`** holds the steps that start side by side with `startStepId`. It is left out when there are none, and needs a `startStepId`. A human step can't be one. `resolveStartSteps` is what a run begins with, and `startPipelineRun` launches them as one batch. One that could be launched is a start: what stopped the others is on the run as a block. In the editor it is the switch "Start side by side with …" of a step's panel.
 - **A `join: "all"` step waits for `joinSources`**: its incoming steps that a run can come to without passing the join itself. A step that only comes after the join, such as a review that sends work back to it, can't arrive before it has run, so nothing waits for it, and what it sends back starts the join at once. When every incoming step comes after it, because the run starts there, it waits for all of them. `arriveAtJoin` in the runner is the only place that records an arrival.
 
+## Choosing several next steps
+
+A step with several outgoing edges has one of three transitions (`PipelineTransition`, `types.ts`): `choose` starts the one its agent picks, `all` starts every one, and `choose-some` starts one or more that its agent picks, side by side. At a human step the owner picks. With one outgoing edge all three take it.
+
+- **The answer.** The prompt asks for `"next": ["Docs", "Tests"]`. `normalizeHandoff` keeps the names as `Handoff.nextSteps` and writes them in one line to `next`, which stays a string for every reader that shows it, an older phone included. `nextSteps` is absent when the agent wrote a plain name, which still works.
+- **Resolving it** (`resolveNextSteps`). Each name is matched as for `choose`: step name, then id, then label. One wrong name refuses the whole list, and an empty one is `"ambiguous"`: both get the one automatic reminder and then block, so a run never goes on with half of what the agent meant. The steps start in the order of the graph. A `choose` step takes a list only when it names one step.
+- **Joins.** A `join: "all"` step after the choice doesn't wait for what was left out. `joinHasAllThatComes` is true when every missing source was left out by the last pick of a `choose-some` step, and nothing the run still has to do leads there (active steps, pending reviews, held launches, other joins that gather). `startJoinsLeftWaiting` in the runner then starts the join with what arrived. It runs after every settle, Advance and Accept, because a step that ends elsewhere can be the last one that could still have led there. A stopped or archived run gets a hold in place of the launch.
+- **What still blocks.** A source that is missing because a `choose` step went the other way is `join-incomplete`, as before, also after a `choose-some` step.
+- **Steps that an orchestrator makes for one task** (`composeSteps`) are `all` or `choose` only.
+- **On the phone**, the content that the user approves before a task starts says `startsSome: true` for such a step (`StartStep`, `remote/content-hash.ts`). `startsAll` is false there.
+
 ## Sending a finished run back, and pipelines that were never saved
 
 Both are for the orchestrator of a v2 project ([crew-lead.md](crew-lead.md)): `message_task` sends back, and `start_task` makes the steps.
@@ -363,7 +375,7 @@ and exists to pause the run for an owner decision. Rules enforced by
 - exactly one incoming edge (0 or 2+ is an error), so it is never a root; no
   human→human edges;
 - no `agentProfileId`, no `subagents`, `join` normalized to `"any"`;
-- `transition: "choose" | "all"` still applies to Accept; it may be terminal
+- `transition` (`choose`, `choose-some` or `all`) still applies to Accept; it may be terminal
   (0 outgoing) or have several outgoing edges.
 
 **Run state.** A pending gate lives in `PipelineRunState.humanSteps`
@@ -397,8 +409,8 @@ never-run, archived, no pending gate, stale seq, already decided, resume
 unavailable, or launches frozen.
 
 - **Accept** reuses the gate's `transition`: 0 outgoing finishes the run;
-  `all` launches every outgoing; `choose` with one launches it; `choose` with
-  several requires `nextStepIds` naming outgoing targets. The comment is
+  `all` launches every outgoing; `choose` and `choose-some` with one launch it; with
+  several they require `nextStepIds` naming outgoing targets. The comment is
   optional and rides the launch as `PipelineJoinArrival.comment` (through
   joins and pending-launch holds, so a Retry after a step-cap/launch failure
   keeps it; `PipelineBlock.pending` persists a Return's `returnToStepId`/

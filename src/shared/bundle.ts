@@ -33,7 +33,7 @@ import {
   stripInvisible,
 } from "./terminal-text.ts";
 import { isSpeed, speedFromFast } from "./speed.ts";
-import type { AgentProfile, Harness, OpencodeServerMode, Pipeline, PipelineEdge, PipelineGraph, Speed } from "./types.ts";
+import type { AgentProfile, Harness, OpencodeServerMode, Pipeline, PipelineEdge, PipelineGraph, PipelineTransition, Speed } from "./types.ts";
 
 export const BUNDLE_FORMAT = "agetor-bundle";
 /** Highest bundle version this build reads and writes. Version 1 is the
@@ -122,7 +122,7 @@ export interface BundleStep {
   subagents: { agents: string[]; cap: number | null };
   /** The step does not get the browser. Written only when true; an older agetor ignores it. */
   browserOff?: boolean;
-  transition: "choose" | "all";
+  transition: PipelineTransition;
   join: "any" | "all";
 }
 

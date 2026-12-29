@@ -559,9 +559,10 @@ export const USAGE: Record<string, string> = {
   gate's previous step and requires --comment explaining what to change;
   --mode fresh (default) starts a new execution, resume re-arms the existing
   step task. --next picks the target(s) for a gate with several outgoing
-  choices (required when the gate is 'choose' with more than one edge; not
-  valid on a single-edge or 'all' gate). --step names the gate when several
-  are pending. 'agetor pipeline status <task-id>' lists pending gates.`,
+  choices (required when the gate is 'choose' or 'choose-some' with more than
+  one edge; repeat it to start several of a 'choose-some' gate; not valid
+  on a single-edge or 'all' gate). --step names the gate when several are
+  pending. 'agetor pipeline status <task-id>' lists pending gates.`,
 
   "pipeline restart": `usage: agetor pipeline restart <task-id>
 

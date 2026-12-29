@@ -875,11 +875,7 @@
           "type": "boolean"
         },
         "transition": {
-          "type": "string",
-          "enum": [
-            "choose",
-            "all"
-          ]
+          "$ref": "#/definitions/PipelineTransition"
         },
         "join": {
           "type": "string",
@@ -900,6 +896,14 @@
         "join"
       ],
       "additionalProperties": false
+    },
+    "PipelineTransition": {
+      "type": "string",
+      "enum": [
+        "choose",
+        "choose-some",
+        "all"
+      ]
     },
     "PipelineEdge": {
       "type": "object",
@@ -1018,6 +1022,12 @@
             "string",
             "null"
           ]
+        },
+        "nextSteps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "artifacts": {
           "type": "array",
