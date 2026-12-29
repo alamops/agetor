@@ -46,6 +46,7 @@ import {
   WINDOWS_BUN_VERSION,
   compareVersions,
 } from "./build-channel.ts";
+import { ADDRESS_FILES } from "../src/bun/remote/address-keys.ts";
 import { keyHelperProfileProblems, parseKeyHelperProfile, signingCertificate } from "./keyhelper-profile.ts";
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, MIN_OS_KEY, USAGE_KEY, readPlistValues, type PlistValues } from "./patch-dictation-plist.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
@@ -755,6 +756,10 @@ async function verifyArtifacts() {
       console.log("    key helper (inner bundle):");
       const helperChecks = await verifyKeyHelperLayout(inner2.app);
       const bundleChecks = await verifyReleaseBundles(inner2.app, { companion: process.env.AGETOR_COMPANION_BUILD === "1" });
+      if (process.env.AGETOR_COMPANION_BUILD === "1") {
+        const keys = ADDRESS_FILES.production.publicKeys.length;
+        bundleChecks.push({ name: "the keys of the address file are built in", ok: keys >= 2, detail: `${keys} of 2 in src/bun/remote/address-keys.ts` });
+      }
       const ok = printChecks(helperChecks, "      ") && printChecks(bundleChecks, "      ");
       if (!ok) {
         const bad = [...helperChecks, ...bundleChecks].filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail ?? ""}`);

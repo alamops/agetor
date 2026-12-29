@@ -10,7 +10,7 @@
  *  - The request to the gateway names the device's opaque `push_ref` and is authenticated by an HMAC under the device's push send key
  *    (registered with the phone over its session): docs/specs/push-gateway-contract.md. A 410 means the token is dead: the device is
  *    marked and skipped until it registers again. Revoking a device deletes its registration at the gateway.
- *  - No gateway configured (`pushUrl()` null, the state of this change outside tests): nothing is sent, and `status()` says why.
+ *  - No gateway known yet (`pushUrl()` null): nothing is sent, and `status()` says why.
  */
 import { toBase64, toBase64Url, toHex, fromHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { collapseId } from "@agetor/remote-protocol/derive";
@@ -21,7 +21,7 @@ import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
 import { registerLogSecret } from "../core-log.ts";
 import type { NotificationDecision, NotificationSink } from "../notification-policy.ts";
 import { atTheMac } from "../presence.ts";
-import { pushUrl as defaultPushUrl } from "./relay-config.ts";
+import { remoteAddresses } from "./relay-config.ts";
 
 export interface PushDeps {
   /** The trusted, active devices (registry), each with its push registration. */
@@ -59,7 +59,7 @@ export const PUSH_TIMEOUT_MS = 10_000;
 
 export function createPhoneSink(deps: PushDeps): PhoneSink {
   const now = deps.now ?? Date.now;
-  const gateway = deps.pushUrl ?? (() => defaultPushUrl());
+  const gateway = deps.pushUrl ?? (() => remoteAddresses().pushUrl());
   const away = deps.atTheMac ?? (() => atTheMac());
   const doFetch = deps.fetch ?? fetch;
 

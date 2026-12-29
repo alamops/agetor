@@ -85,8 +85,8 @@ All four are honored only when `remoteSeamsAllowed(env)` (`src/shared/build-flag
 |---|---|
 | `AGETOR_FAKE_KEY_HELPER=1` | `getKeyHelper()` returns the in-process `FakeKeyHelper` (`remote/key-helper-fake.ts`) instead of the Swift helper: real X25519 and P-256 keys, a window driven by `fakeKeyHelperControl` (`enterCode`, `chooseLevel`, `confirmConfigure`, `deny`, `closeWindow`). Tests inject one with `setKeyHelperForTests`. |
 | `AGETOR_FAKE_KEY_HELPER_DIR=<dir>` | The fake persists its keys and its append-only revoked and signed lists in `<dir>/keyhelper-state.json`, and reads `<dir>/pairing-control.json` once, so a test process and a core in another process (`src/bun/remote/it/harness.ts`) share one helper. The fake keeps its private keys in that file by design; the key-hygiene test scans the data dir, never this one. |
-| `AGETOR_REMOTE_RELAY_URL` | The relay's WebSocket address (`remote/relay-config.ts`); null otherwise in this change. |
-| `AGETOR_REMOTE_PUSH_URL` | The push gateway's base URL; null otherwise. |
+| `AGETOR_REMOTE_RELAY_URL` | The relay's WebSocket address (`remote/relay-config.ts`), instead of the one in the signed address file. |
+| `AGETOR_REMOTE_PUSH_URL` | The push gateway's base URL, likewise. A core that may use these seams never asks the website. |
 
 The headless phone (`packages/remote-protocol/src/test-client.ts`) and the local relay (`test-relay.ts`, with its own frame and byte counters and a `tap` that sees every relayed frame) are test code only. `AGETOR_FAKE_LOGIN_ITEM=1` with `AGETOR_FAKE_REMOTE_ACCESS=on` starts a core with remote access already on.
 
