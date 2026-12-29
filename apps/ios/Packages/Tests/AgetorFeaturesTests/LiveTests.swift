@@ -101,7 +101,7 @@ import Testing
         desk.stub.send(state(tabs, shown: nil))
         // An agent's page stays as wide as the agent sees it.
         try await eventually("the tab") { desk.stub.said == [show(1, nil), show(2, "b", wide: true)] }
-        desk.stub.send(state(tabs, shown: "b"))
+        desk.stub.send(state(tabs, shown: "b", shows: 2))
         live.select("a")
         // What the Mac said before it heard that changes nothing.
         desk.stub.send(state(tabs, shown: "b", shows: 2))
