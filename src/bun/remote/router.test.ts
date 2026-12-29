@@ -45,6 +45,8 @@ const sources: ContentSources = {
   gate: async () => ({ handoffs: [], nextStepIds: ["s2"], mode: "ask" }),
   fxResume: async () => null,
   crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
+  crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
+  taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], steps: [] }),
 };
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";
@@ -88,6 +90,8 @@ function rig(over: { mode?: string; agent?: string; lead?: boolean; lookups?: Ro
     previewInScope: async (_t, p) => p.startsWith("/work/"),
     planApprovalFlipsToAuto: async () => false,
     crewActionTask: async (crewId, id) => (crewId === "c1" && id === "a1" ? "t1" : null),
+    crewOutsideTask: async (crewId, id) => (crewId === "c1" && id === "o1" ? "lead1" : null),
+    taskWaitsForYes: async (id) => id === "theld",
     taskKind: async (id) => (id === "t1" ? over.agent ?? "claude-code" : null),
     task: async (id) => (id === "t1" ? { agent: over.agent ?? "claude-code", mode: over.mode ?? "auto", lead: over.lead } : null),
   };
@@ -160,7 +164,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("matching and refusals", () => {
     const r = rig();
     for (const path of ["/events", "/tasks/t1/events"]) expect(await body(await r.call(principal("configure"), { method: "GET", path }))).toMatchObject({ code: "use-subscription" });
     expect((await r.call(principal("configure"), { method: "GET", path: "/nope" })).status).toBe(404);
-    expect(await body(await r.call(principal("configure"), { method: "POST", path: "/tasks", body: {}, idem: IDEM }))).toMatchObject({ code: "not-remote" });
+    expect(await body(await r.call(principal("configure"), { method: "POST", path: "/harnesses", body: {}, idem: IDEM }))).toMatchObject({ code: "not-remote" });
     expect((await r.call(principal("configure"), { method: "PATCH", path: "/tasks/t1/seen", body: {}, idem: IDEM })).status).toBe(404);
   });
   test.skipIf(AGETOR_WINDOWS_SKIP)("a route above the device's level is 403 level, not 404", async () => {

@@ -200,8 +200,6 @@ describe("route coverage (server.ts ↔ ROUTE_POLICY)", () => {
 // Plan §3 "Desktop-only set" (D9, P7). Keep this list literal: it is the
 // reviewable statement of what the CLI token cannot reach.
 const DESKTOP_ONLY = [
-  "POST /crews/:id/trust",
-  "PUT /tasks/:id/project",
   "PUT /tasks/:id/follow",
   "DELETE /dictation/models/:id",
   "DELETE /dictation/models/:id/download",
@@ -907,6 +905,7 @@ describe("path-valued fields (D24)", () => {
       "GET /agent-discovery: query.workdir(exists)",
       "GET /files/index: query.dir(exists)",
       "GET /projects/branches: query.path(exists)",
+      "GET /projects/browse: query.path(exists)",
       "GET /tasks/:id/files/preview: query.path(exists)",
       "PATCH /harnesses/:id: body.home(nearest-ancestor), body.bin(exists)",
       "PATCH /tasks/:id: body.workdir(exists)",

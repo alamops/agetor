@@ -27,6 +27,7 @@
 // interpolated into script text.
 
 import { statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { IS_MAC } from "./platform.ts";
@@ -499,4 +500,35 @@ function warnIncomplete(root: string, truncated: boolean, timedOut: boolean): vo
   if (timedOut) {
     console.warn(`[agetor] capability discovery for ${root} timed out; some project skills/commands may be missing`);
   }
+}
+
+const LISTED_FOLDERS = 1000;
+
+/**
+ * The folders directly in `dir`, without hidden ones and links, and whether `dir` is a Git repository. For a caller that isn't the app a disclaimed
+ * `find` answers, as for {@link probePaths}, and it looks no deeper: a look into Documents or Photos would make macOS ask the user something.
+ */
+export async function listFolders(dir: string, caller: ApiCaller): Promise<{ folders: string[]; isRepository: boolean; more: boolean } | null> {
+  let folders: string[];
+  let isRepository: boolean;
+  let more = false;
+  if (caller === "app" || NO_TCC) {
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
+    if (!entries) return null;
+    isRepository = entries.some((e) => e.name === ".git");
+    folders = entries.filter((e) => e.isDirectory()).map((e) => e.name);
+  } else {
+    // The slash makes it list what a link to a folder holds.
+    const at = dir.endsWith("/") ? dir : `${dir}/`;
+    const { bytes, truncated, timedOut } = await runChildCapped([FIND, at, "-mindepth", "1", "-maxdepth", "1", "(", "-type", "d", "-o", "-name", ".git", ")", "-print0"], {
+      maxBytes: 1024 * 1024, timeoutMs: PROBE_TIMEOUT_MS,
+    });
+    if (timedOut) return null;
+    const names = completeNulNames(bytes).map((p) => p.slice(p.lastIndexOf("/") + 1));
+    more = truncated;
+    isRepository = names.includes(".git");
+    folders = names;
+  }
+  const shown = folders.filter((n) => !n.startsWith(".")).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }));
+  return { folders: shown.slice(0, LISTED_FOLDERS), isRepository, more: more || shown.length > LISTED_FOLDERS };
 }

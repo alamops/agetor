@@ -235,7 +235,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(res.status).toBe(200);
     expect(res.json<{ tasks: unknown[] }>()).toEqual({ tasks: [] });
     // a write needs the idempotency key the test phone adds; a route with no remote policy is refused
-    const refused = await dev.phone.request("POST", "/tasks", {});
+    const refused = await dev.phone.request("POST", "/harnesses", {});
     expect(refused.status).toBe(403);
     expect(refused.json<{ code: string }>().code).toBe("not-remote");
   });

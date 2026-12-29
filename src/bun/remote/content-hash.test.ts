@@ -11,6 +11,8 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
     crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
+    crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
+    taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], steps: [] }),
     ...over,
   };
 }
@@ -24,6 +26,8 @@ const T: Record<string, ContentTarget> = {
   gate: { kind: "gate", taskId: "t1", stepId: "g", seq: 4 },
   resume: { kind: "fx-resume", taskId: "t1" },
   crewAction: { kind: "crew-action", taskId: "t1", crewId: "c1", actionId: "a1" },
+  crewOutside: { kind: "crew-outside", taskId: "lead1", crewId: "c1", outsideId: "o1" },
+  taskStart: { kind: "task-start", taskId: "t1" },
 };
 
 describe("content bytes and hashes", () => {
@@ -32,7 +36,7 @@ describe("content bytes and hashes", () => {
       const c = await buildContent(target, sources());
       expect(c, name).not.toBeNull();
       expect(c!.hash).toMatch(/^sha256:[0-9a-f]{64}$/);
-      expect(c!.taskId).toBe("t1");
+      expect(c!.taskId).toBe(target.taskId);
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", c!.bytes as BufferSource));
       expect(c!.hash).toBe("sha256:" + Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join(""));
     }
@@ -91,10 +95,18 @@ describe("content bytes and hashes", () => {
     expect(await buildContent({ ...(T.crewAction as Extract<ContentTarget, { kind: "crew-action" }>), taskId: "t2" }, sources())).toBeNull();
   });
 
+  test("the start of a held task covers all that runs", async () => {
+    const plain = await sources().taskStart("t1");
+    const base = await buildContent(T.taskStart!, sources());
+    for (const change of [{ prompt: "Delete it" }, { folders: ["/other"] }, { mode: "ask" }, { harness: "Codex" }, { steps: [{ name: "Do", agent: "Dev", instructions: "x" }] }]) {
+      expect((await buildContent(T.taskStart!, sources({ taskStart: async () => ({ ...plain!, ...change }) })))!.hash, JSON.stringify(change)).not.toBe(base!.hash);
+    }
+  });
+
   test("a target that no longer exists builds nothing", async () => {
     const gone: ContentSources = {
       plan: async () => null, claudePlan: async () => null, tmuxCard: async () => null, fxPermission: async () => null,
-      gate: async () => null, fxResume: async () => null, crewAction: async () => null,
+      gate: async () => null, fxResume: async () => null, crewAction: async () => null, crewOutside: async () => null, taskStart: async () => null,
     };
     for (const [name, target] of Object.entries(T)) expect(await buildContent(target, gone), name).toBeNull();
   });

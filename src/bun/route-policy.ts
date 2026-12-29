@@ -243,14 +243,16 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // token because the adapters `existsSync(dir)` it in-process.
   "/defaults": { GET: CLI },
   "/projects": {
-    GET: CLI,
-    POST: cli({ pathParams: BODY_PATH }),
+    GET: remote("observe"),
+    POST: remote("configure", "unlock", "normal", { pathParams: BODY_PATH }),
     DELETE: cli({ pathParamsExempt: EXEMPT_DB }),
   },
   "/projects/clone": { POST: cli({ pathParams: BODY_DEST }) },
   "/projects/clone/:cloneId": { DELETE: CLI },
+  // The folders inside one, for a phone that adds a folder: the native picker opens on the computer alone.
+  "/projects/browse": { GET: remote("configure", "none", "heavy", { pathParams: QUERY_PATH }) },
   "/projects/pick": { POST: app({ headless501: true }) },
-  "/projects/branches": { GET: cli({ pathParams: QUERY_PATH }) },
+  "/projects/branches": { GET: remote("operate", "none", "heavy", { pathParams: QUERY_PATH }) },
   // Only the webview's Select Projects dialog resolves a selection's git root;
   // no CLI or TUI caller exists, so it stays off the CLI token's surface.
   "/projects/repo-root": { GET: APP },
@@ -367,7 +369,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // Preferences, DB maintenance, app chrome and updates. `PUT /preferences/:key` is
   // `app+cli`; the `disclaimSpawnedAgents` = "false" value rule lives in the handler (D4).
   "/preferences": { GET: CLI },
-  "/preferences/:key": { PUT: CLI },
+  // A phone sets two of them (route-classes.ts).
+  "/preferences/:key": { PUT: remote("configure", "unlock") },
   "/db/stats": { GET: CLI },
   "/db/compact": { POST: CLI },
   "/db/retention/run": { POST: CLI },
@@ -389,6 +392,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     POST: cli({ pathParams: BODY_HOME_BIN }),
   },
   "/harness-discovery": { GET: CLI },
+  // What a task can be started with, put together for a phone (launch-options.ts).
+  "/launch-options": { GET: remote("observe", "none", "heavy") },
   // Harness account stacks (machine-local; the CLI manages them too). The body
   // names accounts, not paths, so there is no pathParams entry: for the CLI
   // token POST/PATCH probe every member's config root in the handler
@@ -413,7 +418,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/switch-account": { POST: remote("operate"), DELETE: CLI },
   "/harnesses/:id": {
     GET: CLI,
-    PATCH: cli({ pathParams: BODY_HOME_BIN }),
+    // A phone turns one on or off, renames it and sets its MCP switch. Its folder, program, variables and sign-in stay on the computer.
+    PATCH: remote("configure", "unlock", "normal", { pathParams: BODY_HOME_BIN }),
     DELETE: CLI,
   },
   "/saved-prompts": {
@@ -425,41 +431,42 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     DELETE: CLI,
   },
   "/agent-profiles": {
-    GET: CLI,
-    POST: CLI,
+    GET: remote("observe"),
+    POST: remote("configure", "unlock"),
   },
   "/agent-profiles/:id/duplicate": { POST: CLI },
   "/agent-profiles/:id": {
-    GET: CLI,
-    PATCH: CLI,
-    DELETE: CLI,
+    GET: remote("observe"),
+    PATCH: remote("configure", "unlock"),
+    DELETE: remote("configure", "unlock"),
   },
   "/pipelines": {
-    GET: CLI,
-    POST: CLI,
+    GET: remote("observe"),
+    POST: remote("configure", "unlock"),
   },
   "/pipelines/:id": {
-    GET: CLI,
-    PATCH: CLI,
-    DELETE: CLI,
+    GET: remote("observe"),
+    PATCH: remote("configure", "unlock"),
+    DELETE: remote("configure", "unlock"),
   },
   // v2 projects. A folder is only compared with the saved ones, never opened.
   "/crews": {
     // A phone gets a shorter row (`phoneProject`).
     GET: remote("observe"),
-    POST: cli({ pathParamsExempt: EXEMPT_CREW }),
+    POST: remote("configure", "unlock", "normal", { pathParamsExempt: EXEMPT_CREW }),
   },
   "/crews/:id": {
-    GET: CLI,
-    PATCH: cli({ pathParamsExempt: EXEMPT_CREW }),
-    DELETE: CLI,
+    // A phone gets `phoneProjectSetup`.
+    GET: remote("observe"),
+    PATCH: remote("configure", "unlock", "normal", { pathParamsExempt: EXEMPT_CREW }),
+    DELETE: remote("configure", "unlock"),
   },
-  "/crews/:id/notes/:noteId": { PUT: CLI, DELETE: CLI },
-  "/crews/:id/lead": { POST: CLI },
+  "/crews/:id/notes/:noteId": { PUT: remote("configure", "unlock"), DELETE: remote("configure", "unlock") },
+  "/crews/:id/lead": { POST: remote("respond", "unlock") },
   "/crews/:id/stop": { POST: remote("respond", "none", "stop") },
-  // An OK for text from outside is given in the app alone: an agent can run the command line.
-  "/crews/:id/trust": { POST: APP },
-  // The same for what waits for the user, except that a phone's OK is signed. The handler refuses the command line.
+  // An OK for text from outside is given in the app, or signed on a phone: an agent can run the command line, so the handler refuses it.
+  "/crews/:id/trust": { POST: remote("respond", "signed") },
+  // The same for what waits for the user.
   "/crews/:id/actions/:actionId": { POST: remote("respond", "signed") },
   "/crews/:id/messages": { POST: remote("respond", "unlock") },
   "/bundle/export": { POST: CLI },
@@ -488,17 +495,17 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // Tasks, runs and worktrees.
   "/tasks": {
     GET: remote("observe"),
-    POST: cli({ pathParams: [...BODY_WORKDIR, ...BODY_REPOSITORY_PATHS] }),
+    POST: remote("operate", "unlock", "normal", { pathParams: [...BODY_WORKDIR, ...BODY_REPOSITORY_PATHS] }),
   },
   "/tasks/:id": {
     GET: remote("observe"),
-    PATCH: cli({ pathParams: BODY_WORKDIR }),
-    DELETE: CLI,
+    PATCH: remote("operate", "unlock", "normal", { pathParams: BODY_WORKDIR }),
+    DELETE: remote("operate", "unlock"),
   },
-  "/tasks/:id/start": { POST: CLI },
-  "/tasks/:id/unqueue": { POST: CLI },
-  // Another project can allow its tasks more, so only the user moves one.
-  "/tasks/:id/project": { PUT: APP },
+  "/tasks/:id/start": { POST: remote("operate", "unlock") },
+  "/tasks/:id/unqueue": { POST: remote("respond") },
+  // Another project can allow its tasks more, so only the user moves one: the handler refuses the command line.
+  "/tasks/:id/project": { PUT: remote("configure", "unlock") },
   // Only the user has a task go on by itself, or not.
   "/tasks/:id/follow": { GET: CLI, PUT: APP },
   "/tasks/:id/claude-session/retry": { POST: CLI },
@@ -510,16 +517,16 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/opencode-sessions": { GET: CLI },
   "/opencode-sessions/recheck": { POST: CLI },
   "/opencode-sessions/import": { POST: cli({ pathParamsExempt: EXEMPT_OPENCODE_SESSION_IMPORT }) },
-  "/tasks/:id/archive": { POST: CLI },
-  "/tasks/:id/unarchive": { POST: CLI },
+  "/tasks/:id/archive": { POST: remote("operate", "unlock") },
+  "/tasks/:id/unarchive": { POST: remote("operate") },
   // `:name` is a repository's workspace name, never a path: no pathParams.
   "/tasks/:id/repositories/:name": { DELETE: CLI },
   "/tasks/:id/pipeline": { GET: remote("observe") },
-  "/tasks/:id/pipeline/advance": { POST: CLI },
+  "/tasks/:id/pipeline/advance": { POST: remote("operate", "unlock") },
   "/tasks/:id/pipeline/review": { POST: remote("respond", "signed") },
-  "/tasks/:id/pipeline/retry": { POST: CLI },
+  "/tasks/:id/pipeline/retry": { POST: remote("operate", "unlock") },
   "/tasks/:id/pipeline/cancel": { POST: remote("respond", "none", "stop") },
-  "/tasks/:id/pipeline/restart": { POST: CLI },
+  "/tasks/:id/pipeline/restart": { POST: remote("operate", "unlock") },
   // A pipeline step's own agent asking for helpers (MCP). GET and DELETE only
   // answer 405, behind the same token.
   "/mcp/pipeline/:stepTaskId": { POST: STEP, GET: STEP, DELETE: STEP },

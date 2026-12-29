@@ -25,6 +25,8 @@ const sources: ContentSources = {
   gate: async () => ({ handoffs: [], nextStepIds: gateNext, mode: "auto" }),
   fxResume: async () => null,
   crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
+  crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
+  taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], steps: [] }),
 };
 
 const PLAN: ContentTarget = { kind: "plan", taskId: "t1", planId: "p1" };

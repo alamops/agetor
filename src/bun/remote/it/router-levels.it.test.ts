@@ -78,7 +78,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 6: deny by default, and a level 
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("inv6: an app-only and a public route are never reachable from a device, whatever its level", async () => {
     const router = createRouter({ limiter: new RateLimiter(), idempotency: createIdempotency(), decisions: createDecisions(), audit: createAudit(), lookups: createLiveLookups() });
-    for (const [method, path] of [["POST", "/window/focus"], ["GET", "/health"], ["POST", "/app/force-quit"], ["GET", "/info"], ["POST", "/tasks"], ["POST", "/daemon/shutdown"]] as const) {
+    for (const [method, path] of [["POST", "/window/focus"], ["GET", "/health"], ["POST", "/app/force-quit"], ["GET", "/info"], ["POST", "/harnesses"], ["GET", "/preferences"], ["POST", "/daemon/shutdown"]] as const) {
       for (const level of ["observe", "configure"] as RemoteLevel[]) {
         const res = await router.invoke(principal(level), { method, path, query: null, body: method === "GET" ? null : {}, idem: method === "GET" ? null : "cd".repeat(16), decision: null });
         expect((await body(res)).code, `${method} ${path} @${level}`).toBe("not-remote");

@@ -277,7 +277,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
           "id", "title", "prompt", "column", "agent", "workdir", "taskType", "branch", "worktreePath", "prs", "agentProfile", "pipelineId", "pipelineRun",
           "pipelineParentId", "pipelineStepId", "helperOfTaskId", "crewId", "crewLeadOf", "crewReason", "crewHeld", "crewQueuedAt", "mode", "model", "effort", "backlog", "plans", "runId",
           "hasOpenableRun", "pendingInteractionCount", "todoProgress", "sentFiles", "fxRecovery", "checkoutBranch", "repositories", "unread", "createdAt", "updatedAt",
-          "archivedAt", "runningSubagents", "queuedInputs", "stalledSince", "phone",
+          "archivedAt", "runningSubagents", "queuedInputs", "stalledSince", "phone", "phoneHeld", "speed",
         ],
       },
       PhoneTaskFacts: { swift: "TaskFacts", fields: ["kind", "harness", "mode", "model", "runsWithoutAsking", "runsCommandLines", "planApproval"] },
@@ -308,6 +308,57 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
     types: { $root: { swift: "TaskRun", fields: ["id", "status", "startedAt", "endedAt"] } },
   },
   { file: "PhoneProject", types: { $root: { swift: "Project", fields: ["id", "name", "folders", "leadOff", "pausedAt", "autonomy", "updatedAt", "archivedAt", "actions", "outside"] }, "PhoneProject.actions": { swift: "ProjectAction", fields: ["id", "taskId", "kind", "title", "held", "createdAt"] } } },
+  { file: "Project", types: { $root: { swift: "KnownFolder", fields: ["path", "name"] } } },
+  {
+    file: "Pipeline",
+    types: {
+      $root: { swift: "SavedPipeline", fields: ["id", "name", "description", "purpose", "graph", "maxSteps", "taskCount", "updatedAt"] },
+      PipelineGraph: { swift: "PipelineSetup", fields: ["steps", "edges", "startStepId", "startWith"] },
+      PipelineStep: { swift: "StepSetup", fields: ["id", "name", "type", "instructions", "agentProfileId", "subagents", "browserOff", "transition", "join"] },
+      "PipelineStep.subagents": { swift: "StepHelpers", fields: ["profileIds", "cap"] },
+      PipelineEdge: { swift: "EdgeSetup", fields: ["id", "from", "to", "label"] },
+    },
+  },
+  {
+    file: "AgentProfile",
+    types: { $root: { swift: "SavedAgent", fields: ["id", "name", "harness", "model", "effort", "mode", "speed", "instructions", "purpose", "browserOff", "skills", "taskCount", "updatedAt"] } },
+  },
+  {
+    file: "PhoneProjectSetup",
+    types: {
+      $root: {
+        swift: "ProjectSetup",
+        fields: [
+          "id", "name", "instructions", "folders", "skills", "pipelines", "agents", "notes", "leadOff", "autonomy", "customPipelines", "maxParallel", "maxStarts", "maxRetries",
+          "maxAgents", "maxRounds", "quotaReserve", "git", "follow", "followChoices", "outside", "updatedAt", "archivedAt",
+        ],
+      },
+      "PhoneProjectSetup.folders": { swift: "ProjectFolder", fields: ["path", "base"] },
+      "PhoneProjectSetup.pipelines": { swift: "ProjectPipeline", fields: ["pipelineId", "purpose", "leadReviews"] },
+      "PhoneProjectSetup.agents": { swift: "ProjectAgent", fields: ["profileId", "purpose"] },
+      "PhoneProjectSetup.notes": { swift: "ProjectNote", fields: ["id", "text", "byLead", "updatedAt"] },
+      "PhoneProjectSetup.outside": { swift: "OutsideText", fields: ["id", "label", "url", "authors"] },
+      PhoneChoice: { swift: "Choice", fields: ["id", "label", "hint"] },
+      PhoneGitSwitch: { swift: "GitSwitch", fields: ["id", "label", "hint", "level", "levels"] },
+    },
+  },
+  {
+    file: "LaunchOptions",
+    types: {
+      $root: { swift: "LaunchOptions", fields: ["harnesses", "defaultHarness", "newProjectsHaveLead"] },
+      LaunchHarness: {
+        swift: "LaunchHarness",
+        fields: [
+          "id", "kind", "label", "builtIn", "enabled", "installed", "loggedIn", "version", "problem", "account", "stack", "profileMcpServers", "modes", "defaultMode", "models",
+          "defaultModel",
+        ],
+      },
+      LaunchMode: { swift: "LaunchMode", fields: ["id", "label", "hint", "runsWithoutAsking"] },
+      LaunchModel: { swift: "LaunchModel", fields: ["id", "label", "hint", "efforts", "defaultEffort", "speeds"] },
+      PhoneChoice: { swift: "Choice", fields: ["id", "label", "hint"] },
+    },
+  },
+  { file: "FolderListing", types: { $root: { swift: "FolderListing", fields: ["path", "parent", "isRepository", "folders", "more"] } } },
   {
     file: "TaskGitStatus",
     types: { $root: { swift: "GitStatus", fields: ["hasChanges", "ahead", "hasUpstream", "branch", "repositories"] }, TaskRepoGitStatus: { swift: "RepositoryGitStatus", fields: ["name", "hasChanges", "ahead", "hasUpstream", "branch"] } },
@@ -340,7 +391,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
 ];
 
 /** Names for enums the schemas leave unnamed, by `<Swift type>.<field>`. */
-const ENUM_NAMES: Record<string, string> = { "TaskPlan.status": "PlanStatus", "PipelineStepRecord.outcome": "StepOutcome", "PipelineStep.type": "StepType", "TaskFacts.planApproval": "PlanApproval" };
+const ENUM_NAMES: Record<string, string> = { "TaskPlan.status": "PlanStatus", "PipelineStepRecord.outcome": "StepOutcome", "PipelineStep.type": "StepType", "TaskFacts.planApproval": "PlanApproval", "StepSetup.type": "StepType" };
 
 /** Lists the app only shows. An item it cannot read is left out of these; anywhere else one bad item refuses the whole object. */
 const SHOWN_ONLY = new Set([
@@ -391,9 +442,10 @@ class RouteWriter {
   }
 
   private nested(name: string, member: string, owner: JsonSchema | undefined): JsonSchema {
-    const items = owner?.properties?.[member]?.items;
-    if (!items) throw new Error(`no array of objects at ${name}`);
-    return items;
+    const at = owner?.properties?.[member];
+    const found = at?.properties ? at : at?.items;
+    if (!found) throw new Error(`no object and no array of objects at ${name}`);
+    return found;
   }
 
   text(): string {
@@ -468,6 +520,8 @@ ${values.map((v) => `        case .${camel(v)}: ${quoted(v)}`).join("\n")}
           const item = this.value(s.additionalProperties, where, definitions, types, nestedKey);
           return { type: `[String: ${item.type}]`, read: `Lenient.map($0) { try ${item.read} }`, nullable };
         }
+        const inline = types[nestedKey];
+        if (s.properties && inline) return { type: inline.swift, read: `${inline.swift}(json: $0)`, nullable };
         if (s.properties && where.endsWith(".todoProgress")) return { type: "TodoCount", read: "TodoCount(json: $0)", nullable };
         throw new Error(`${where}: an object the generator does not read`);
       }

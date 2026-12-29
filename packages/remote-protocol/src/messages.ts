@@ -68,6 +68,8 @@ const TARGET: Spec = {
     gate: obj({ kind: { t: "lit", value: "gate" }, taskId: id(), stepId: id(), seq: int(0, 2 ** 31) }),
     "fx-resume": obj({ kind: { t: "lit", value: "fx-resume" }, taskId: id() }),
     "crew-action": obj({ kind: { t: "lit", value: "crew-action" }, taskId: id(), crewId: id(), actionId: id() }),
+    "crew-outside": obj({ kind: { t: "lit", value: "crew-outside" }, taskId: id(), crewId: id(), outsideId: id() }),
+    "task-start": obj({ kind: { t: "lit", value: "task-start" }, taskId: id() }),
   },
 };
 

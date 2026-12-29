@@ -2964,6 +2964,8 @@ export interface Task {
   stalledSince?: number | null;
   /** What a paired phone needs besides the row, added only to its own responses (docs/architecture/remote-gateway.md). */
   phone?: PhoneTaskFacts;
+  /** The same: why it waits for the user, in words. Its start is a signed decision then. Absent when nothing keeps it. */
+  phoneHeld?: string;
 }
 
 /** The facts of a task in words, and what the Mac asks of a phone for it, so that the phone has no copy of either table. */
@@ -7540,7 +7542,7 @@ export type AppEvent =
       type: "remote_action";
       taskId: string | null;
       deviceName: string;
-      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "terminal-attached" | "device-paired" | "device-revoked";
+      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "task-started" | "settings-changed" | "terminal-attached" | "device-paired" | "device-revoked";
       ts: number;
     }
   | {

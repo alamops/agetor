@@ -21,6 +21,7 @@ import { toHex } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
 import { sha256Hex } from "@agetor/remote-protocol/derive";
 import { levelAtLeast } from "@agetor/remote-protocol/levels";
+import { waitsForYes } from "../../shared/crew-lead.ts";
 import { planApprovalFlipsToAuto } from "../../shared/plan-approval.ts";
 import type { AppEvent } from "../../shared/types.ts";
 import { LAUNCHES_FROZEN_REASON } from "../launch-freeze.ts";
@@ -175,6 +176,7 @@ const REFUSAL_FOR_DECISION: Record<string, string> = {
 
 /** What a consent success is called in the app event stream. */
 function actionFor(c: Classified): Extract<AppEvent, { type: "remote_action" }>["action"] | null {
+  if (c.tell) return c.tell;
   if (c.class !== "consent" || !c.target) return null;
   switch (c.target.kind) {
     case "plan":
@@ -185,7 +187,10 @@ function actionFor(c: Classified): Extract<AppEvent, { type: "remote_action" }>[
     case "fx-permission":
     case "fx-resume":
     case "crew-action":
+    case "crew-outside":
       return "card-allowed";
+    case "task-start":
+      return "task-started";
     case "gate":
       return "gate-decided";
     default:
@@ -203,6 +208,10 @@ function describe(action: NonNullable<ReturnType<typeof actionFor>>): string {
       return "decided a review";
     case "auto-mode-approved":
       return "switched a task to auto mode";
+    case "task-started":
+      return "started a task that waited for you";
+    case "settings-changed":
+      return "changed your settings";
     default:
       return "acted";
   }
@@ -492,6 +501,14 @@ export function createLiveLookups(): RouterDeps["lookups"] {
     async crewActionTask(crewId, actionId) {
       const crew = await (await db()).crews.get(crewId);
       return crew?.actions.find((a) => a.id === actionId)?.taskId ?? null;
+    },
+    async crewOutsideTask(crewId, outsideId) {
+      const { crews, tasks } = await db();
+      return (await crews.get(crewId))?.outside.some((o) => o.id === outsideId) ? ((await tasks.leadOf(crewId))?.id ?? null) : null;
+    },
+    async taskWaitsForYes(taskId) {
+      const t = await (await db()).tasks.get(taskId);
+      return t !== null && waitsForYes(t) !== null;
     },
     async taskKind(taskId) {
       const t = await (await db()).tasks.get(taskId);

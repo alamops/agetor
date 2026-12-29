@@ -1,0 +1,101 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "harness": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "effort": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "mode": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "speed": {
+      "$ref": "#/definitions/Speed"
+    },
+    "fast": {
+      "type": "boolean"
+    },
+    "maxMode": {
+      "type": "boolean"
+    },
+    "opencodeServer": {
+      "$ref": "#/definitions/OpencodeServerMode"
+    },
+    "instructions": {
+      "type": "string"
+    },
+    "purpose": {
+      "type": "string"
+    },
+    "browserOff": {
+      "type": "boolean"
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "createdAt": {
+      "type": "number"
+    },
+    "updatedAt": {
+      "type": "number"
+    },
+    "taskCount": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "harness",
+    "model",
+    "effort",
+    "mode",
+    "speed",
+    "maxMode",
+    "opencodeServer",
+    "instructions",
+    "skills",
+    "createdAt",
+    "updatedAt"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "Speed": {
+      "type": "string",
+      "enum": [
+        "off",
+        "fast",
+        "ultrafast"
+      ]
+    },
+    "OpencodeServerMode": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "standalone"
+      ]
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/AgentProfile.json",
+  "title": "AgentProfile"
+}

@@ -18,7 +18,8 @@ import {
   harnessForCaller,
 } from "./antigravity-caller.ts";
 import { antigravitySignInClass } from "../shared/antigravity-gate.ts";
-import { callerProjectTree, gateCallerPath, probePaths } from "./caller-fs.ts";
+import { callerProjectTree, gateCallerPath, listFolders, probePaths } from "./caller-fs.ts";
+import { launchOptions } from "./launch-options.ts";
 import { openFileBytes, settleFileBytes } from "./core-file-read.ts";
 import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
@@ -371,6 +372,7 @@ import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profil
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
 import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests, phoneProject } from "../shared/crew.ts";
+import { phoneProjectSetup, type FolderListing } from "../shared/phone.ts";
 import { AGENT_BROWSER_PREF } from "../shared/browser-tools.ts";
 import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
@@ -2663,6 +2665,19 @@ export function startApiServer(
       // Opens a native folder picker and registers whatever the user chose.
       // Returns the newly-added project; returns `{ project: null }` on cancel
       // so the client can distinguish cancel from error.
+      // The folders in a folder, for a phone that looks for one to add. Without a path: the user's own.
+      "/projects/browse": {
+        GET: authed(async (req) => {
+          const asked = new URL(req.url).searchParams.get("path")?.trim() || homedir();
+          if (!path.isAbsolute(asked)) return json({ error: "path must be absolute" }, { status: 400, headers: corsHeaders(req) });
+          const dir = path.normalize(asked);
+          const found = await listFolders(dir, callerOf(req) ?? "cli");
+          if (!found) return json({ error: `this folder can't be opened: ${dir}` }, { status: 404, headers: corsHeaders(req) });
+          const parent = path.dirname(dir);
+          return json({ path: dir, parent: parent === dir ? null : parent, ...found } satisfies FolderListing, { headers: corsHeaders(req) });
+        }),
+      },
+
       "/projects/pick": {
         POST: authed(async (req) => {
           let startingFolder = homedir();
@@ -6423,7 +6438,7 @@ export function startApiServer(
         GET: authed(async (req) => {
           const crew = await crews.get(req.params.id);
           return crew
-            ? json(crew, { headers: corsHeaders(req) })
+            ? json(callerOf(req) === "device" ? phoneProjectSetup(crew) : crew, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }),
         PATCH: authed(async (req) => {
@@ -6500,9 +6515,11 @@ export function startApiServer(
         }),
       },
 
-      // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app.
+      // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app,
+      // or signed on a phone: any agent can run the command line.
       "/crews/:id/trust": {
         POST: authed(async (req) => {
+          if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const { ids = [], authors = [] } = ((await req.json().catch(() => null)) ?? {}) as { ids?: unknown; authors?: unknown };
           const isList = (list: unknown): list is string[] => Array.isArray(list) && list.every((s) => typeof s === "string");
           if (!isList(ids) || !isList(authors) || ids.length + authors.length === 0) {
@@ -6915,6 +6932,11 @@ export function startApiServer(
       "/agents": {
         GET: authed(async (req) =>
           json(await checkAllHarnesses(), { headers: corsHeaders(req) })),
+      },
+
+      // Every harness with its state, modes, models and efforts, put together for a phone's forms (launch-options.ts).
+      "/launch-options": {
+        GET: authed(async (req) => json(await launchOptions(), { headers: corsHeaders(req) })),
       },
 
       // Per-agent dynamic data discovered from the CLI: model list (and
@@ -7734,10 +7756,11 @@ export function startApiServer(
         }),
       },
 
-      // Move a task to another project (docs/architecture/crews.md#moving-a-task). Only in the app: an agent that can run the
-      // command line would pick the project whose settings allow it more.
+      // Move a task to another project (docs/architecture/crews.md#moving-a-task). Not from the command line: an agent that can run it
+      // would pick the project whose settings allow it more.
       "/tasks/:id/project": {
         PUT: authed(async (req) => {
+          if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const { crewId } = ((await req.json().catch(() => null)) ?? {}) as { crewId?: unknown };
           if (typeof crewId !== "string" || !crewId) return json({ error: "crewId must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
           if ((await tasks.get(req.params.id))?.crewLeadOf) return crewLeadRefusal(req);

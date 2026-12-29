@@ -25,6 +25,8 @@ const lookups = (over: Partial<ClassifyLookups> = {}): ClassifyLookups => ({
   previewInScope: async (_t, path) => path.startsWith("/work/"),
   planApprovalFlipsToAuto: async (id) => id === "tplan",
   crewActionTask: async (crewId, id) => (crewId === "c1" && id === "a1" ? "t1" : null),
+  crewOutsideTask: async (crewId, id) => (crewId === "c1" && id === "o1" ? "lead1" : null),
+  taskWaitsForYes: async (id) => id === "theld",
   taskKind: async (id) => (id === "t1" ? "claude-code" : null),
   ...over,
 });
@@ -211,5 +213,77 @@ describe("the folder-trust card (7.3: a phone answers only the card Agetor regis
     for (const mark of [false, undefined]) {
       for (const key of ["1", "2"]) expect(await answer(key, trustLookups(mark)), `${mark} ${key}`).toMatchObject({ class: "never", reason: "answer this on your Mac" });
     }
+  });
+});
+
+describe("managing from a phone", () => {
+  const p = (level: RemotePolicy["level"]) => POLICY({ level, stepUp: "unlock" });
+  const always = { class: "content", stepUp: "unlock", alsoUnlock: "always" };
+
+  test("a new task needs a project and the unlock window, and names nothing but itself", async () => {
+    const make = (body: unknown) => call("POST", "/tasks", {}, body, "", p("operate"));
+    expect(await make({ title: "a", prompt: "b", crewId: "c1", workdir: "/work/shop", agent: "codex" })).toMatchObject({ ...always, level: "operate" });
+    expect(await make({ title: "a", prompt: "b" })).toMatchObject({ class: "never" });
+    expect(await make({ title: "a", prompt: "b", crewId: " " })).toMatchObject({ class: "never" });
+    // Earlier tasks takes any folder.
+    expect(await make({ title: "a", prompt: "b", crewId: " earlier-tasks", workdir: "/etc" })).toMatchObject({ ...always, level: "configure" });
+    for (const extra of [{ references: [{ path: "/etc/passwd" }] }, { issueSnapshot: "x" }, { opencodeServer: "shared" }, { crewReason: "x" }]) {
+      expect(await make({ title: "a", prompt: "b", crewId: "c1", ...extra }), JSON.stringify(extra)).toMatchObject({ class: "never" });
+    }
+  });
+
+  test("changing, deleting, retrying and skipping need the window whatever the task's mode is; another folder is refused", async () => {
+    for (const [m, r] of [["PATCH", "/tasks/:id"], ["DELETE", "/tasks/:id"], ["POST", "/tasks/:id/pipeline/retry"], ["POST", "/tasks/:id/pipeline/advance"]] as const) {
+      expect(await call(m, r, { id: "t1" }, { title: "x" }, "", p("operate")), r).toMatchObject({ ...always, taskId: "t1" });
+    }
+    expect(await call("PATCH", "/tasks/:id", { id: "t1" }, { title: "x", workdir: "/etc" }, "", p("operate"))).toMatchObject({ class: "never" });
+  });
+
+  test("a start is signed when the task waits for the user, and needs the window otherwise", async () => {
+    for (const route of ["/tasks/:id/start", "/tasks/:id/pipeline/restart"]) {
+      expect(await call("POST", route, { id: "t1" }, null, "", p("operate"))).toMatchObject(always);
+      expect(await call("POST", route, { id: "theld" }, null, "", p("operate"))).toMatchObject({ class: "consent", stepUp: "signed", target: { kind: "task-start", taskId: "theld" } });
+    }
+  });
+
+  test("leaving the line removes; archiving needs the window only when work can be lost", async () => {
+    expect(await call("POST", "/tasks/:id/unqueue", { id: "t1" }, null, "", p("respond"))).toMatchObject({ class: "remove", stepUp: "none" });
+    expect(await call("POST", "/tasks/:id/archive", { id: "t1" }, null, "", p("operate"))).toMatchObject({ class: "action", stepUp: "none" });
+    for (const body of [{ force: true }, { stopRun: true }, { forceWorktree: true }]) expect(await call("POST", "/tasks/:id/archive", { id: "t1" }, body, "", p("operate"))).toMatchObject(always);
+  });
+
+  test("settings need the window, and the computer says that they changed", async () => {
+    for (const [m, r] of [
+      ["POST", "/projects"], ["POST", "/crews"], ["PATCH", "/crews/:id"], ["DELETE", "/crews/:id"], ["PUT", "/crews/:id/notes/:noteId"], ["DELETE", "/crews/:id/notes/:noteId"],
+      ["POST", "/agent-profiles"], ["PATCH", "/agent-profiles/:id"], ["DELETE", "/agent-profiles/:id"], ["POST", "/pipelines"], ["PATCH", "/pipelines/:id"], ["DELETE", "/pipelines/:id"],
+      ["PUT", "/tasks/:id/project"],
+    ] as const) {
+      expect(await call(m, r, { id: "x" }, {}, "", p("configure")), `${m} ${r}`).toMatchObject({ ...always, level: "configure", tell: "settings-changed" });
+    }
+  });
+
+  test("of a harness a phone changes three things, never its program, folder or variables; of the preferences two", async () => {
+    const patch = (body: unknown) => call("PATCH", "/harnesses/:id", { id: "codex" }, body, "", p("configure"));
+    expect(await patch({ enabled: false, label: "Work" })).toMatchObject(always);
+    expect(await patch({ profileMcpServers: false })).toMatchObject(always);
+    for (const body of [{ bin: "/tmp/x" }, { home: "/tmp" }, { env: { A: "b" } }, { enabled: true, env: {} }, { confirmMirrorDrop: true }]) expect(await patch(body), JSON.stringify(body)).toMatchObject({ class: "never" });
+    const set = (key: string) => call("PUT", "/preferences/:key", { key }, { value: "x" }, "", p("configure"));
+    expect(await set("defaultHarness")).toMatchObject(always);
+    expect(await set("newProjectOrchestrator")).toMatchObject(always);
+    for (const key of ["disclaimSpawnedAgents", "remoteAccess", "remoteDeviceExpiry", "agentBrowser", "theme", "__proto__"]) expect(await set(key), key).toMatchObject({ class: "never" });
+  });
+
+  test("opening an orchestrator's chat is an action; choosing who leads needs operate and the window", async () => {
+    const lead = (body: unknown) => call("POST", "/crews/:id/lead", { id: "c1" }, body, "", p("respond"));
+    expect(await lead(null)).toMatchObject({ class: "action", stepUp: "none", level: "respond" });
+    expect(await lead({})).toMatchObject({ class: "action", stepUp: "none" });
+    for (const body of [{ agent: "codex" }, { model: "opus" }, { effort: null }]) expect(await lead(body)).toMatchObject({ ...always, level: "operate" });
+  });
+
+  test("trust in a text from outside is signed for one text, and never for everything somebody writes", async () => {
+    const trust = (body: unknown) => call("POST", "/crews/:id/trust", { id: "c1" }, body);
+    expect(await trust({ ids: ["o1"] })).toMatchObject({ class: "consent", stepUp: "signed", target: { kind: "crew-outside", taskId: "lead1", crewId: "c1", outsideId: "o1" } });
+    expect(await trust({ ids: ["gone"] })).toMatchObject({ class: "never", reason: "gone" });
+    for (const body of [{ ids: ["o1", "o2"] }, { ids: [] }, { authors: ["github.com/x"] }, { ids: ["o1"], authors: [] }, null]) expect(await trust(body), JSON.stringify(body)).toMatchObject({ class: "never", reason: "answer this on your Mac" });
   });
 });

@@ -17,6 +17,8 @@
  *                  the decision and the comment are in the signed payload itself
  *   fx-resume      the task's recovery record
  *   crew-action    what an orchestrator (or a task, in Git) of a v2 project waits to do: the whole row, the project's name and the task's mode
+ *   crew-outside   a text from outside that its orchestrator read, and whose it is
+ *   task-start     a task an orchestrator prepared and that waits for the user: its words, what it runs with and on, and its steps
  */
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
@@ -40,6 +42,24 @@ export interface ContentSources {
   gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
   crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; mode: string | null } | null>;
+  crewOutside(crewId: string, outsideId: string): Promise<{ project: string; outside: unknown } | null>;
+  taskStart(taskId: string): Promise<TaskStart | null>;
+}
+
+export interface TaskStart {
+  project: string | null;
+  title: string;
+  prompt: string;
+  /** Why the orchestrator made it, and what keeps it from starting by itself, in words. */
+  why: string | null;
+  held: string;
+  harness: string | null;
+  model: string | null;
+  effort: string | null;
+  mode: string | null;
+  folders: string[];
+  /** Of a pipeline. */
+  steps: { name: string; agent: string | null; instructions: string }[];
 }
 
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
@@ -85,6 +105,14 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
       return a && a.action.taskId === target.taskId
         ? wrap(target.taskId, { kind: "crew-action", taskId: target.taskId, crewId: target.crewId, actionId: target.actionId, mode: a.mode, project: a.project, action: a.action })
         : null;
+    }
+    case "crew-outside": {
+      const o = await src.crewOutside(target.crewId, target.outsideId);
+      return o ? wrap(target.taskId, { ...target, project: o.project, outside: o.outside }) : null;
+    }
+    case "task-start": {
+      const t = await src.taskStart(target.taskId);
+      return t ? wrap(target.taskId, { ...target, ...t }) : null;
     }
   }
 }
@@ -156,6 +184,29 @@ export function createLiveContentSources(): ContentSources {
       const crew = await (await import("../db-async.ts")).crews.get(crewId);
       const action = crew?.actions.find((a) => a.id === actionId);
       return crew && action ? { project: crew.name, action, mode: await modeOf(action.taskId) } : null;
+    },
+    async crewOutside(crewId, outsideId) {
+      const crew = await (await import("../db-async.ts")).crews.get(crewId);
+      const outside = crew?.outside.find((o) => o.id === outsideId);
+      return crew && outside ? { project: crew.name, outside } : null;
+    },
+    async taskStart(taskId) {
+      const { crews, harnesses, pipelines, agentProfiles } = await import("../db-async.ts");
+      const { HELD_TEXT, waitsForYes } = await import("../../shared/crew-lead.ts");
+      const t = await (await tasks()).get(taskId);
+      const held = t ? waitsForYes(t) : null;
+      if (!t || !held) return null;
+      // A saved pipeline is read again when the task starts; steps of its own are on the task.
+      const graph = t.pipelineId ? (t.pipelineRun?.snapshot?.graph ?? (await pipelines.get(t.pipelineId))?.graph ?? null) : null;
+      const names = new Map((await agentProfiles.list()).map((p) => [p.id, p.name]));
+      return {
+        project: t.crewId ? ((await crews.get(t.crewId))?.name ?? null) : null,
+        title: t.title, prompt: t.prompt, why: t.crewReason ?? null, held: HELD_TEXT[held],
+        // A pipeline has no agent of its own.
+        ...(t.pipelineId ? { harness: null, model: null, effort: null, mode: null } : { harness: (await harnesses.getByIdOrKind(t.agent))?.label ?? t.agent, model: t.model, effort: t.effort, mode: await modeOf(taskId) }),
+        folders: t.repositories?.length ? t.repositories.map((r) => r.path) : [t.workdir],
+        steps: (graph?.steps ?? []).map((s) => ({ name: s.name, agent: s.agentProfileId ? (names.get(s.agentProfileId) ?? null) : null, instructions: s.instructions })),
+      };
     },
   };
 }
