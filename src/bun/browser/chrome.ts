@@ -6,7 +6,6 @@ import { readdir } from "node:fs/promises";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import path from "node:path";
 import { coreSpawn } from "../core-spawn.ts";
-import { descendantsOf, endVerified, isZombie, killOwnChild, type ProcInfo, systemProcessTable } from "../host/process-tree.ts";
 import { closeWindowsOfProcess } from "../windows-desktop.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
 import { findBrowser, type FoundBrowser, keepsDownloadsOut } from "./find.ts";
@@ -99,8 +98,6 @@ const NO_DOWNLOADS = { behavior: "deny", eventsEnabled: true };
 const START_MS = 20_000;
 /** One that was asked to close, or says nothing any more, and is still there after this long is ended. */
 const END_MS = 10_000;
-/** What its helpers get after it, to write down what they still have. */
-const HELPERS_MS = 1000;
 
 /**
  * Every Chrome that was started, also after it ended. When Bun 1.3 throws away a process, it closes the numbers of its pipes
@@ -120,31 +117,6 @@ function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
     pipe.on("error", () => {});
     return pipe;
   }) as [Socket, Socket];
-}
-
-const zzLog = (what: string): string[] => ["--enable-logging", "--v=0", "--vmodule=*cookie*=3,*os_crypt*=3,*sqlite*=3,*network_context*=2,*browser_process*=1,*shutdown*=2", `--log-file=/tmp/zzlog/${Date.now()}-${what}.log`];
-
-const isRunning = (proc: Bun.Subprocess): boolean => proc.exitCode === null && proc.signalCode === null;
-
-/** What a Chrome has started. Asked before it is told to close: afterwards nothing says any more whose they were. */
-async function helpersOf(proc: Bun.Subprocess): Promise<ProcInfo[]> {
-  if (process.platform === "win32" || process.env.ZZ_HELPERS === "0") return [];
-  const all = await systemProcessTable().list();
-  // Its number is its own as long as it runs.
-  return all === "lookup-failed" || !isRunning(proc) ? [] : descendantsOf(proc.pid, all);
-}
-
-/**
- * Wait until they are gone too, and end those that stay. The network process can outlive its Chrome, on a Mac for minutes, and keeps
- * the file of the cookies: what starts on the folder next, a window too, then finds no cookie and keeps none.
- */
-async function endHelpers(helpers: ProcInfo[]): Promise<void> {
-  for (const end = Date.now() + HELPERS_MS; helpers.length > 0; await Bun.sleep(50)) {
-    const all = await systemProcessTable().list();
-    if (all !== "lookup-failed") helpers = helpers.filter((h) => all.some((p) => p.pid === h.pid && p.start === h.start && !isZombie(p)));
-    if (Date.now() > end) break;
-  }
-  await Promise.all(helpers.map((h) => endVerified(h, { termWaitMs: 300, unverifiedWaitMs: 1000 })));
 }
 
 function foundBrowser(): FoundBrowser {
@@ -226,7 +198,7 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, ...zzLog("window"), "--enable-features=NetworkServiceInProcess2", "--new-window", url], {
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], {
     stdio: ["ignore", "ignore", "ignore"],
     cwd: profileDir,
     // Windows ends what a program started together with it: a window that is asked to close as Agetor quits has to finish that.
@@ -236,23 +208,20 @@ export function openChromeWindow(profileDir: string, url: string): ChromeWindow 
   let closing: ReturnType<typeof setTimeout> | null = null;
   let asking: ReturnType<typeof setInterval> | null = null;
   let forced = false;
-  let helpers: Promise<ProcInfo[]> = Promise.resolve([]);
   return {
-    ended: proc.exited.then(async (code) => {
+    ended: proc.exited.then((code) => {
       if (closing) clearTimeout(closing);
       if (asking) clearInterval(asking);
-      await endHelpers(await helpers);
       return !forced && (closing !== null || code === 0);
     }),
     close() {
       if (closing) return;
       closing = setTimeout(() => {
         forced = true;
-        killOwnChild(proc);
+        proc.kill(9);
       }, END_MS);
       closing.unref();
-      helpers = helpersOf(proc);
-      if (process.platform !== "win32") return void helpers.then(() => proc.kill("SIGTERM"));
+      if (process.platform !== "win32") return void proc.kill("SIGTERM");
       // A signal ends it at once there, before it wrote down its newest cookies. Its windows are asked to close instead, again while
       // it is there: one that just started has none yet.
       closeWindowsOfProcess(proc.pid);
@@ -269,7 +238,7 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
   let proc: Bun.Subprocess;
   try {
     proc = coreSpawn(
-      [found.bin, ...FLAGS, ...rootFlags(), ...zzLog("headless"), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
+      [found.bin, ...FLAGS, ...rootFlags(), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
       { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], cwd: profileDir },
     );
   } catch (e) {
@@ -332,12 +301,10 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
     conn.end();
     toChrome.destroy();
   })();
-  let helpers: Promise<ProcInfo[]> | null = null;
-  const ended = gone.then(() => proc.exited).then(async () => endHelpers((await helpers) ?? []));
+  const ended = gone.then(() => proc.exited).then(() => {});
   let lastWait: ReturnType<typeof setTimeout> | null = null;
   const endSoon = (): void => {
-    helpers ??= helpersOf(proc);
-    lastWait ??= setTimeout(() => killOwnChild(proc), END_MS);
+    lastWait ??= setTimeout(() => proc.kill(9), END_MS);
     lastWait.unref();
   };
   void gone.then(endSoon);
@@ -417,8 +384,8 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
     },
     close() {
       closing = true;
+      void send("Browser.close").catch(() => {});
       endSoon();
-      void helpers!.then(() => send("Browser.close")).catch(() => {});
     },
   };
 }
