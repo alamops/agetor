@@ -27,7 +27,7 @@ struct BoardView: View {
             if columns.isEmpty {
                 if filter.isEmpty {
                     NothingToShow(mac: place.mac) {
-                        ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text(place.canMakeTasks ? "Make one with the plus above." : "Create one in Agetor on your Mac."))
+                        ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text(place.canMakeTasks ? "Make one with the plus above." : "Create one in Agetor on your computer."))
                     }
                 } else {
                     ContentUnavailableView.search(text: filter)

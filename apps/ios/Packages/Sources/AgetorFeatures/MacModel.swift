@@ -302,11 +302,11 @@ extension MacModel {
         case .connected:
             if let latency { "Relayed · \(Int((latency / .milliseconds(1)).rounded())) ms" } else { "Relayed" }
         case .connecting: "Reconnecting"
-        case .macOffline(let since): "Mac offline since \(Self.time(since))"
-        case .unanswered: "Your Mac doesn't answer this phone"
-        case .updateMac: "Update Agetor on your Mac"
+        case .macOffline(let since): "Offline since \(Self.time(since))"
+        case .unanswered: "Your computer doesn't answer this phone"
+        case .updateMac: "Update Agetor on your computer"
         case .updateApp: "Update the app"
-        case .removed: "This Mac removed this phone"
+        case .removed: "This computer removed this phone"
         case .stopped: "Not connected"
         }
     }

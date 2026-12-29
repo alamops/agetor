@@ -223,7 +223,7 @@ public struct AppServices: Sendable {
         else {
             // iOS gives no secrets while the phone is locked. The Mac stays in the list, and is tried again when it is chosen.
             mac = nil
-            notice = "The keys for \(record.name) can't be read. Unlock your phone and try again, or forget this Mac and pair it again."
+            notice = "The keys for \(record.name) can't be read. Unlock your phone and try again, or forget this computer and pair it again."
             return
         }
         let reach = Reach()

@@ -22,7 +22,7 @@ struct TaskScreen: View {
             } else if place.mac.isConnected {
                 ProgressView()
             } else {
-                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your Mac is back."))
+                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your computer is back."))
             }
         }
         .navigationTitle(title)
@@ -216,7 +216,7 @@ private struct Composer: View {
                     .padding(.bottom, 1)
             }
             if let obstacle = model.obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary) }
-            else if !model.mac.isConnected { Text("You can write now, and send when your Mac is back.").font(.footnote).foregroundStyle(.secondary) }
+            else if !model.mac.isConnected { Text("You can write now, and send when your computer is back.").font(.footnote).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: 760)
         .padding(.horizontal)

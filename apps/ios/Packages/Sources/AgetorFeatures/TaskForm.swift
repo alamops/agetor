@@ -113,7 +113,7 @@ import Observation
         if words.isEmpty { return "Say what it should do." }
         guard task == nil else { return title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Give it a title." : nil }
         if project == nil { return projects.isEmpty ? "Make a project with a folder first." : "Choose a project." }
-        if setup?.id != project { return problem == nil ? "Reading the project from your Mac." : "The project could not be read." }
+        if setup?.id != project { return problem == nil ? "Reading the project from your computer." : "The project could not be read." }
         if folders.isEmpty { return "Choose a folder." }
         if runner == .account, launch == nil { return "No coding agent is turned on." }
         return nil

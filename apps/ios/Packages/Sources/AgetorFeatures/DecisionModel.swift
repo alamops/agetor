@@ -73,7 +73,7 @@ import Observation
 
     /// Why the yes can't be given from this phone, or nil.
     public var obstacle: String? {
-        if !mac.may(level) { return "This phone may only \(mac.may(.respond) ? "answer" : "watch"). Do this on your Mac." }
+        if !mac.may(level) { return "This phone may only \(mac.may(.respond) ? "answer" : "watch"). Do this on your computer." }
         return nil
     }
 

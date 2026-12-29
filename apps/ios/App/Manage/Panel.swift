@@ -300,7 +300,7 @@ struct LibraryGate<Content: View>: View {
                 AsyncButton { await mac.library.read() } label: { Text("Try again") }.buttonStyle(.bordered)
             }
         } else {
-            ProgressView("Reading from your Mac")
+            ProgressView("Reading from your computer")
         }
     }
 }

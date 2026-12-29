@@ -107,7 +107,7 @@ struct AgentEditor: View {
             } header: {
                 Text("Skills")
             } footer: {
-                Text("By the names that they have on your Mac.")
+                Text("By the names that they have on your computer.")
             }
             Section { Toggle("May use the browser", isOn: Binding { !form.browserOff } set: { form.browserOff = !$0 }) }
         }
@@ -149,7 +149,7 @@ struct AccountList: View {
                         }
                     } footer: {
                         Text(
-                            "\(options.harnesses.contains { !$0.builtIn } ? "Swipe to rename one that you added. " : "")Signing in, keys, programs, adding an account and account stacks stay on your Mac.")
+                            "\(options.harnesses.contains { !$0.builtIn } ? "Swipe to rename one that you added. " : "")Signing in, keys, programs, adding an account and account stacks stay on your computer.")
                     }
                     Section("New work") {
                         Picker(
@@ -237,7 +237,7 @@ struct ArchiveView: View {
         }
         .overlay {
             if tasks == nil, problem == nil {
-                ProgressView("Reading from your Mac")
+                ProgressView("Reading from your computer")
             } else if tasks?.isEmpty == true, projects.isEmpty {
                 ContentUnavailableView("Nothing is archived", systemImage: "archivebox")
             }

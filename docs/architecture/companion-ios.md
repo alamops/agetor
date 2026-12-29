@@ -61,6 +61,7 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 ## The screens
 
 - **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
+- **The words say "computer", the code says `Mac`.** A phone pairs with Agetor on macOS, Windows and Linux, and does not know which it is.
 - **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
 - **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
 - **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.

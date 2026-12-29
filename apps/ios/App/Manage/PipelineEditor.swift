@@ -32,7 +32,7 @@ struct PipelineEditor: View {
                     AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
                 }
             } else {
-                ProgressView("Reading from your Mac")
+                ProgressView("Reading from your computer")
             }
         }
         .modifier(

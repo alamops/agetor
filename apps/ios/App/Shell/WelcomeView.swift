@@ -17,11 +17,11 @@ struct WelcomeView: View {
                 Text("Agetor")
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
-                Text("See what the agents on your Mac need from you, and answer from your phone.")
+                Text("See what the agents on your computer need from you, and answer from your phone.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                 VStack(spacing: 12) {
-                    Button { isPairing = true } label: { Text("Pair a Mac").frame(maxWidth: .infinity) }
+                    Button { isPairing = true } label: { Text("Pair a computer").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent)
                     AsyncButton { await app.showDemo() } label: { Text("Try the demo").frame(maxWidth: .infinity) }
                         .buttonStyle(.bordered)

@@ -301,7 +301,7 @@ import Observation
         if task.isPipeline { return "Open a step to write to its agent." }
         if runs.isEmpty, task.runId == nil, task.crewLeadOf == nil { return canRun ? "Run this task first. You can save this as a draft." : "This task didn't run yet. You can save this as a draft." }
         if isCommand, !mac.may(.operate) {
-            return "A line that starts with ! or / runs as a command on your Mac. This phone may not send one."
+            return "A line that starts with ! or / runs as a command on your computer. This phone may not send one."
         }
         return nil
     }

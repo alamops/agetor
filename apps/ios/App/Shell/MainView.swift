@@ -83,7 +83,7 @@ struct MainView: View {
                     }
                 }
                 Divider()
-                Button("Pair another Mac", systemImage: "plus") { isPairing = true }
+                Button("Pair another computer", systemImage: "plus") { isPairing = true }
             } label: {
                 VStack(spacing: 0) {
                     HStack(spacing: 4) {
@@ -97,7 +97,7 @@ struct MainView: View {
                 .frame(maxWidth: 200)
             }
             .accessibilityLabel("\(place.mac.record.name), \(place.mac.badge)")
-            .accessibilityHint("Switches to another Mac")
+            .accessibilityHint("Switches to another computer")
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if place.canMakeTasks || place.canMakeProjects {

@@ -143,10 +143,10 @@ final class DemoTests: AppTestCase {
         app.buttons["New project"].tap()
         type("Newsletter", into: field(app, "Name"))
         app.buttons["Add a folder"].tap()
-        XCTAssertTrue(app.buttons["Look through the Mac"].waitForExistence(timeout: 20))
-        app.buttons["Look through the Mac"].tap()
+        XCTAssertTrue(app.buttons["Look through the computer"].waitForExistence(timeout: 20))
+        app.buttons["Look through the computer"].tap()
         XCTAssertTrue(app.buttons["newsletter"].waitForExistence(timeout: 20))
-        keep("23 folders of the Mac")
+        keep("23 folders of the computer")
         app.buttons["newsletter"].tap()
         let add = app.buttons["Add this repository"]
         XCTAssertTrue(add.waitForExistence(timeout: 20))

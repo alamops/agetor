@@ -45,21 +45,21 @@ public enum Problem: Error, Sendable, Equatable {
     /// Nil when there is nothing to tell.
     public var text: String? {
         switch self {
-        case .macOffline: "Your Mac is offline. Nothing was sent."
-        case .notConnected: "The connection to your Mac was lost. Try again."
-        case .timedOut: "Your Mac didn't answer in time."
-        case .changed: "This changed on your Mac."
+        case .macOffline: "Your computer is offline. Nothing was sent."
+        case .notConnected: "The connection to your computer was lost. Try again."
+        case .timedOut: "Your computer didn't answer in time."
+        case .changed: "This changed on your computer."
         case .cancelled: nil
         case .approval(let text): text
         case .unexpected: "Something went wrong. Try again."
         case .refused(let code, let message):
             switch code {
-            case "level": "This phone may not do that. Pair it again and choose a higher level on your Mac."
+            case "level": "This phone may not do that. Pair it again and choose a higher level on your computer."
             case "unlock": "Unlock first, then try again."
             case "rate-limited", "try-again": "That was a lot at once. Wait a moment, then try again."
-            case "not-remote", "not-remote-v1": "Do this on your Mac."
-            case "launches-frozen": "Agetor is restarting on your Mac. Try again in a moment."
-            default: message.isEmpty ? "Your Mac refused that." : "Your Mac refused that: \(message)"
+            case "not-remote", "not-remote-v1": "Do this on your computer."
+            case "launches-frozen": "Agetor is restarting on your computer. Try again in a moment."
+            default: message.isEmpty ? "Your computer refused that." : "Your computer refused that: \(message)"
             }
         }
     }

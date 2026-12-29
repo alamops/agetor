@@ -32,7 +32,7 @@ struct ProjectsView: View {
         .overlay {
             if projects.isEmpty, !place.canSetUp {
                 NothingToShow(mac: place.mac) {
-                    ContentUnavailableView("No projects yet", systemImage: "folder", description: Text("Create one in Agetor on your Mac."))
+                    ContentUnavailableView("No projects yet", systemImage: "folder", description: Text("Create one in Agetor on your computer."))
                 }
             }
         }

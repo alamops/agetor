@@ -16,7 +16,7 @@ struct InboxView: View {
             if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications) }
             if mac.historyChanged {
                 Section {
-                    Label("The activity log on your Mac isn't the one this phone knew. If you didn't reset Agetor there, check which phones it lists.", systemImage: "exclamationmark.shield")
+                    Label("The activity log on your computer isn't the one this phone knew. If you didn't reset Agetor there, check which phones it lists.", systemImage: "exclamationmark.shield")
                         .font(.footnote)
                 }
             }
@@ -37,12 +37,12 @@ struct InboxView: View {
             if !inbox.review.isEmpty { section("Ready for review", inbox.review) }
             if inbox.unreadable > 0 {
                 Section {
-                    Label("^[\(inbox.unreadable) more request](inflect: true) on your Mac that this version of the app can't show.", systemImage: "desktopcomputer")
+                    Label("^[\(inbox.unreadable) more request](inflect: true) on your computer that this version of the app can't show.", systemImage: "desktopcomputer")
                 }
                 .font(.footnote)
             }
             if let notifications = app.notifications, notifications.areOff, !app.isDemo {
-                Section { NotificationSwitch(notifications: notifications) } footer: { Text("You hear from your Mac only while this app is open.") }
+                Section { NotificationSwitch(notifications: notifications) } footer: { Text("You hear from your computer only while this app is open.") }
             }
         }
         .listStyle(.sidebar)
@@ -70,11 +70,11 @@ struct NothingToShow<Content: View>: View {
         if mac.isCurrent {
             content
         } else if mac.isConnected {
-            ProgressView("Reading from your Mac")
+            ProgressView("Reading from your computer")
         } else if mac.status == .connecting {
-            ProgressView("Connecting to your Mac")
+            ProgressView("Connecting to your computer")
         } else {
-            ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your Mac, and leave it awake."))
+            ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your computer, and leave it awake."))
         }
     }
 }
@@ -87,7 +87,7 @@ private struct NotificationOffer: View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
                 Label("Know when an agent needs you", systemImage: "bell.badge").font(.headline)
-                Text("Agetor can tell you when a task asks a question, waits for your approval or stops. Your Mac encrypts what it says, so only this phone can read it.")
+                Text("Agetor can tell you when a task asks a question, waits for your approval or stops. Your computer encrypts what it says, so only this phone can read it.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 ViewThatFits(in: .horizontal) {

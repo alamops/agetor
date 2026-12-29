@@ -18,7 +18,7 @@ struct DecisionSheet: View {
             Group {
                 switch model.phase {
                 case .gone:
-                    ContentUnavailableView("It's over", systemImage: "checkmark.circle", description: Text("This was answered or withdrawn on your Mac."))
+                    ContentUnavailableView("It's over", systemImage: "checkmark.circle", description: Text("This was answered or withdrawn on your computer."))
                 default:
                     if let content = model.content { shown(content, model) } else { loading(model) }
                 }

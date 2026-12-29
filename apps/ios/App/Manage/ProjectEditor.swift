@@ -36,7 +36,7 @@ struct ProjectEditor: View {
                     AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
                 }
             } else {
-                ProgressView("Reading from your Mac")
+                ProgressView("Reading from your computer")
             }
         }
         .modifier(
@@ -118,7 +118,7 @@ struct ProjectEditor: View {
             } header: {
                 Text("Skills")
             } footer: {
-                Text("By the names that they have on your Mac.")
+                Text("By the names that they have on your computer.")
             }
         }
     }
@@ -263,7 +263,7 @@ struct FolderList: View {
         let new = form.mac.library.folders.filter { folder in !form.setup.folders.contains { $0.path == folder.path } }
         List {
             if !new.isEmpty {
-                Section("On your Mac") {
+                Section("On your computer") {
                     ForEach(new, id: \.path) { folder in
                         Button {
                             form.setup.folders.append(ProjectFolder(path: folder.path))
@@ -276,7 +276,7 @@ struct FolderList: View {
                 }
             }
             if form.mac.offers("GET /projects/browse") {
-                NavigationLink(value: Panel.Step.browse(form, nil)) { Label("Look through the Mac", systemImage: "desktopcomputer") }
+                NavigationLink(value: Panel.Step.browse(form, nil)) { Label("Look through the computer", systemImage: "desktopcomputer") }
             }
         }
         .navigationTitle("Add a folder")
@@ -309,7 +309,7 @@ struct FolderBrowser: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle((listing?.path ?? path)?.folderName.oneLine ?? "Your Mac")
+        .navigationTitle((listing?.path ?? path)?.folderName.oneLine ?? "Your computer")
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 8) {
@@ -458,7 +458,7 @@ struct OutsideView: View {
                         AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
                     }
                 } else {
-                    ProgressView("Reading from your Mac")
+                    ProgressView("Reading from your computer")
                 }
             }
         }

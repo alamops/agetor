@@ -177,7 +177,7 @@ private struct PromptView: View {
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card) }.disabled(!canAct)
             }
             if !forTheMac.isEmpty {
-                Text("Only on your Mac").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Only on your computer").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 AgentBox { ForEach(forTheMac, id: \.key) { Text("• \($0.label.visible)").font(.footnote) } }
             }
         }
@@ -213,7 +213,7 @@ private struct PermissionView: View {
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason.wrappedValue) }
                     .disabled(!canAct)
             }
-            if card.allowance == nil || card.rejection == nil { Text("Do the rest on your Mac.").font(.footnote).foregroundStyle(.secondary) }
+            if card.allowance == nil || card.rejection == nil { Text("Do the rest on your computer.").font(.footnote).foregroundStyle(.secondary) }
         }
     }
 }

@@ -191,7 +191,7 @@ final class DemoMac: MacClient {
     private func write(task: String, _ line: String) {
         say(task, "user", line)
         change(task: task) { $0["column"] = "running" }
-        say(task, "assistant", "This is a demo, so no agent reads it. On your own Mac this message would reach the agent now.")
+        say(task, "assistant", "This is a demo, so no agent reads it. On your own computer this message would reach the agent now.")
     }
 
     private func make(_ body: JSONObject) -> JSONValue {
@@ -236,7 +236,7 @@ final class DemoMac: MacClient {
             }
             let prompt = state.withLock { $0.tasks[task]?["prompt"]?.stringValue ?? "" }
             say(task, "user", prompt)
-            say(task, "assistant", "This is a demo, so no agent works on it. On your own Mac one would start now.")
+            say(task, "assistant", "This is a demo, so no agent works on it. On your own computer one would start now.")
         case "archive": change(task: task) { $0["archivedAt"] = $0["updatedAt"] }
         case "unarchive": change(task: task) { $0["archivedAt"] = nil }
         case "project": change(task: task) { $0["crewId"] = body?["crewId"] ?? $0["crewId"] }
