@@ -1,12 +1,15 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CirclePause, GitPullRequest, MessageCircleQuestion, ShieldAlert, UserCheck } from "lucide-react";
 import { ExternalLink } from "@/components/kanban/md-components";
+import { InteractionCard } from "@/components/kanban/RunPanel";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { crewTasks, decideAction, leadDecides, openActions, trustOutside } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
+import { type TaskAsk, useTaskAsks } from "@/lib/task-asks";
+import { dismissPending } from "@/lib/toasts";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
 import { type GitAct, type GitCall, gitDetails } from "../../../shared/crew-git.ts";
@@ -24,6 +27,9 @@ interface Props {
   tasks: readonly Task[];
   /** Open the review of a task's pipeline. */
   onReview: (task: Task) => void;
+  /** Open a task where it asks something. */
+  onOpen: (task: Task) => void;
+  openTaskId: string | null;
 }
 
 const byKind = (crewId: string) => (a: CrewAction) =>
@@ -38,23 +44,28 @@ export function TaskHolds({ crew }: { crew: Crew }) {
 }
 
 const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto px-5 pt-3";
+/** With the card of a task in it: high enough for a question with its answers and its button. */
+const ASKS = "max-h-[60%] shrink-0 space-y-3 overflow-y-auto px-5 pt-3";
 
 /** Above the chat: what waits for the person, and why the orchestrator starts nothing by itself now. */
-export function LeadHolds({ crew, lead, tasks, onReview }: Props) {
+export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: Props) {
+  const own = useMemo(() => crewTasks(tasks, crew.id), [tasks, crew.id]);
+  const { asks, onResolved } = useTaskAsks(own, openTaskId);
   // A review handed over waits for the person only while the orchestrator can't decide.
-  const reviews = crewTasks(tasks, crew.id).flatMap((task) => {
+  const reviews = own.flatMap((task) => {
     if (task.archivedAt != null || leadDecides(crew, lead, task)) return [];
     return (task.pipelineRun?.humanSteps ?? []).filter((g) => !crew.actions.some((a) => a.kind === "review" && a.taskId === task.id && a.seq === g.seq)).map((gate) => ({ task, gate }));
   });
-  if (crew.pausedAt === null && crew.outside.length === 0 && crew.actions.length === 0 && reviews.length === 0) return null;
+  if (crew.pausedAt === null && crew.outside.length === 0 && crew.actions.length === 0 && reviews.length === 0 && asks.length === 0) return null;
   return (
-    <div className={HOLDS} data-testid="lead-holds">
+    <div className={asks.length > 0 ? ASKS : HOLDS} data-testid="lead-holds">
       {crew.pausedAt !== null && (
         <Notice tone="muted" role="status" icon={<CirclePause className="size-3.5" />} data-testid="lead-paused">
           You stopped everything. The orchestrator does nothing until you write to it.
         </Notice>
       )}
       {crew.outside.length > 0 && <Outside crew={crew} />}
+      {asks.map((ask, i) => <Ask key={ask.card.id} ask={ask} place={asks.length > 1 ? `${i + 1} of ${asks.length}` : ""} onResolved={onResolved} onOpen={() => onOpen(ask.task)} />)}
       {crew.actions.map(byKind(crew.id))}
       {reviews.map(({ task, gate }) => <Review key={`${task.id}:${gate.seq}`} task={task} gate={gate} onOpen={() => onReview(task)} />)}
     </div>
@@ -225,6 +236,21 @@ function Comments({ crewId, action, comments }: { crewId: string; action: CrewAc
         </div>
       </div>
     </Notice>
+  );
+}
+
+/** What the agent of a task asks, with the card its panel has. */
+function Ask({ ask: { card, task, step }, place, onResolved, onOpen }: { ask: TaskAsk; place: string; onResolved: (id: string) => void; onOpen: () => void }) {
+  // As when the task is opened: a toast from before this was on the screen has said it.
+  useEffect(() => dismissPending(task.id), [task.id]);
+  return (
+    <section aria-label={`“${task.title}” asks you`} data-testid="task-ask" data-task-ask={task.id}>
+      <div className="flex items-center justify-between gap-3 pb-1 text-xs">
+        <p className="min-w-0 font-medium [overflow-wrap:anywhere]">“{task.title}” waits for your answer{step && `, at its step ${step}`}{place && <span className="font-normal text-muted-foreground"> · {place}</span>}</p>
+        <Button size="sm" variant="ghost" className={BTN} onClick={onOpen} data-testid="task-ask-open">Open task</Button>
+      </div>
+      <InteractionCard req={card} onResolved={onResolved} apart />
+    </section>
   );
 }
 

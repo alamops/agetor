@@ -90,6 +90,7 @@ import { publishBackgroundStatus } from "@/lib/background";
 import { publishRemoteChanged, remoteActionToast } from "@/lib/remote-access-store";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import type { QuitRequestEvent } from "@/lib/quit-dialog";
+import { forgetCardDraft } from "@/lib/card-drafts";
 import { publishPipelineGlobalEvent } from "@/lib/pipeline-events";
 import { parseThemePreference } from "@/lib/theme";
 import { parsePullNumber } from "@/lib/pr-url";
@@ -1675,6 +1676,10 @@ function AppInner() {
         // task the tracker is keyed on the PARENT (via `target`), so several
         // steps' prompts on one pipeline still alert once per pipeline.
         const tracker = pendingInputRef.current;
+        // The chat of its project shows the card too (`LeadHolds`).
+        const chatOf = tasksRef.current.find((t) => t.id === shownLeadRef.current)?.crewLeadOf;
+        const shownInChat = chatOf != null && tasksRef.current.find((t) => t.id === target.taskId)?.crewId === chatOf;
+        const waiting = { ...target, isSelected: target.isSelected || shownInChat };
         if (ev.state === "pending") {
           if (tracker.add(target.taskId, ev.interactionId)) {
             // A step's question takes the parent's one toast slot. If the run
@@ -1697,16 +1702,17 @@ function AppInner() {
             notifyWaitingInput(
               stepParentId
                 ? {
-                    ...target,
+                    ...waiting,
                     onOpen: () => {
                       openPipelineAttention(stepParentId, { stepTaskId: ev.taskId });
                       void api.focusWindow();
                     },
                   }
-                : target,
+                : waiting,
             );
           }
         } else {
+          forgetCardDraft(ev.interactionId);
           // Every answered step counts, not just the pipeline's last answer:
           // with two steps asking, the first one answered still carries its
           // `step-blocked` block when the second is answered. Settling waits

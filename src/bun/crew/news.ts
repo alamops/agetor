@@ -255,7 +255,9 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     }
     case "question": {
       const req = asksOf(task).find((r) => r.id === news.payload.requestId);
-      return req ? say("asks the user something", { asksTheUser: clip(describeRequest(req), STEP_CHARS) }) : null;
+      if (!req) return null;
+      const told = say("asks the user something", { asksTheUser: clip(describeRequest(req), STEP_CHARS) });
+      return { ...told, details: `${told.details}\nThe user has this question with its answers in front of them, above this chat, and the answer goes to the task. Don't ask it again.` };
     }
     case "action": {
       const { action, error } = news.payload;

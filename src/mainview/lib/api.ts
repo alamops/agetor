@@ -176,6 +176,7 @@ import { ApiTransitError, fetchWithRecovery } from "./net-retry.ts";
 import { configureCoreBusy, noteCoreFrame, noteCoreHeartbeat, setCoreHeartbeatConnected, suspendCoreBusy, trackRequest } from "./core-busy.ts";
 import { CORE_HEARTBEAT_PARAM, isCoreHeartbeatFrame } from "../../shared/core-heartbeat.ts";
 import { opencodeSkipBody } from "./opencode-interactions.ts";
+import type { PendingInbox } from "../../shared/interactions-inbox.ts";
 import { openEventStream } from "./sse-fetch.ts";
 import { setProviderInfoFetcher } from "./provider-info-cache.ts";
 
@@ -2783,6 +2784,8 @@ export const api = {
     }),
   listPendingInteractions: (taskId: string) =>
     j<PendingInteraction[]>(`/tasks/${taskId}/interactions/pending`),
+  /** The cards of every task, each with the task the board shows it under. */
+  listPendingInbox: () => j<PendingInbox<PendingInteraction>>("/interactions/pending"),
   /** Re-parse a run's events from claude's on-disk JSONL session
    *  transcript. Use when the persisted `run_events` rows pre-date the
    *  structured-event refactor (the legacy mapper truncated tool inputs
