@@ -238,6 +238,7 @@ struct ProjectEditor: View {
             }
             if !form.isEarlierTasks {
                 Button("Delete the project…", systemImage: "trash", role: .destructive) { asksToDelete = true }
+                    .darkens(while: asksToDelete)
                     .confirmationDialog("Delete “\(form.setup.name.oneLine)”?", isPresented: $asksToDelete, titleVisibility: .visible) {
                         Button("Delete the project", role: .destructive) {
                             Task {

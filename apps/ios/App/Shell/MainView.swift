@@ -1,4 +1,5 @@
 import AgetorFeatures
+import AgetorModels
 import AgetorStore
 import SwiftUI
 
@@ -6,7 +7,7 @@ import SwiftUI
 struct MainView: View {
     let app: AppModel
     @Bindable var place: Place
-    @State private var showsSettings = false
+    @Binding var showsSettings: Bool
     @State private var isPairing = false
 
     var body: some View {
@@ -34,6 +35,8 @@ struct MainView: View {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
             }
+            .darkened()
+            .showsNotice(of: app)
         }
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
         .onChange(of: app.destination, initial: true) { arrive() }
@@ -74,6 +77,9 @@ struct MainView: View {
         }
     }
 
+    /// A task made while the board shows one project is for that project.
+    private var newTasksProject: Project.ID? { place.tab == .board ? place.shownProject.flatMap { place.mac.takesTasks($0) ? $0.id : nil } : nil }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             Menu {
@@ -102,7 +108,7 @@ struct MainView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             if place.canMakeTasks || place.canMakeProjects {
                 Menu("New", systemImage: "plus") {
-                    if place.canMakeTasks { Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: place.mac)) } }
+                    if place.canMakeTasks { Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: place.mac, project: newTasksProject)) } }
                     if place.canMakeProjects { Button("New project", systemImage: "folder.badge.plus") { place.panel = .project(ProjectForm(nil, on: place.mac)) } }
                 }
                 .disabled(!place.mac.isConnected)

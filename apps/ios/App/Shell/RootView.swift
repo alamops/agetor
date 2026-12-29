@@ -6,6 +6,8 @@ struct RootView: View {
     let start: Start
     /// Where the user is. It outlives the lock and a change of the window's size.
     @State private var place: Place?
+    @State private var showsSettings = false
+    @State private var backdrop = Backdrop()
 
     var body: some View {
         Group {
@@ -25,24 +27,25 @@ struct RootView: View {
                 CoverView()
             }
         }
-        .onChange(of: (start.app?.mac).map { ObjectIdentifier($0) }, initial: true) { place = (start.app?.mac).map { Place(mac: $0) } }
+        .onChange(of: (start.app?.mac).map { ObjectIdentifier($0) }, initial: true) {
+            place = (start.app?.mac).map { Place(mac: $0) }
+            if place == nil { showsSettings = false }
+        }
+        .environment(backdrop)
     }
 
     @ViewBuilder private func unlocked(_ app: AppModel) -> some View {
         Group {
             if let place {
-                MainView(app: app, place: place)
+                MainView(app: app, place: place, showsSettings: $showsSettings)
             } else if app.macs.isEmpty {
                 WelcomeView(app: app)
             } else {
                 NavigationStack { SettingsView(app: app) }
             }
         }
-        .alert(
-            app.notice ?? "", isPresented: Binding(get: { app.notice != nil }, set: { if !$0 { app.notice = nil } })
-        ) {
-            Button("OK") {}
-        }
+        .darkened()
+        .showsNotice(of: app, isInFront: !showsSettings)
     }
 }
 
@@ -61,6 +64,13 @@ private struct LockView: View {
         }
         .padding()
         .task { await app.unlock() }
-        .alert(app.notice ?? "", isPresented: Binding(get: { app.notice != nil }, set: { if !$0 { app.notice = nil } })) { Button("OK") {} }
+        .showsNotice(of: app)
+    }
+}
+
+extension View {
+    /// Tells what went wrong with the app itself. iOS shows nothing on a view that has a sheet over it, so then the sheet has to tell it.
+    func showsNotice(of app: AppModel, isInFront: Bool = true) -> some View {
+        alert(app.notice ?? "", isPresented: Binding { isInFront && app.notice != nil } set: { if !$0, isInFront { app.notice = nil } }) { Button("OK") {} }
     }
 }

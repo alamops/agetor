@@ -68,6 +68,7 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
+        .darkens(while: leaving != nil)
         .confirmationDialog(
             "Forget \(leaving?.name ?? "this computer")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible,
             presenting: leaving

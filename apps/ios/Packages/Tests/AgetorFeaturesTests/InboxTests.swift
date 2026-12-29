@@ -72,8 +72,9 @@ import Testing
         #expect(inbox.running.map(\.id) == ["t1"])
     }
 
-    @Test func theBoardIsFilteredByTitle() throws {
-        let rows = try tasks(row("a", ["title": "Café login"]), row("b", ["title": "Docs", "column": "done"]), row("c", ["column": "later"]))
+    @Test func theBoardIsFilteredByTitleAndProject() throws {
+        let rows = try tasks(row("a", ["title": "Café login"]), row("b", ["title": "Docs", "column": "done", "crewId": "p2"]), row("c", ["column": "later"]))
+        #expect(Board(rows.values, of: "p2").columns.flatMap(\.tasks).map(\.id) == ["b"] && Board(rows.values, of: "p2", filter: "cafe").columns.flatMap(\.tasks).isEmpty)
         #expect(Board(rows.values, filter: " cafe ").columns.flatMap(\.tasks).map(\.id) == ["a"])
         #expect(Board(rows.values).columns.map(\.title) == ["Backlog", "Ready", "Running", "Blocked", "Review", "Done", "Later"])
     }

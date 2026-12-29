@@ -89,6 +89,7 @@ struct TaskMenu: View {
         } label: {
             Label("Task actions", systemImage: "ellipsis.circle")
         }
+        .darkens(while: asks != nil)
         .confirmationDialog(asks?.question ?? "", isPresented: Binding { asks != nil } set: { if !$0 { asks = nil } }, titleVisibility: .visible, presenting: asks) { loss in
             Button(loss.verb, role: .destructive) {
                 Task {

@@ -88,6 +88,7 @@ struct PanelView: View {
         NavigationStack(path: $place.panelSteps) {
             root.navigationDestination(for: Panel.Step.self) { pushed($0) }
         }
+        .darkened()
         // On any screen of it: a swipe closes the whole panel.
         .interactiveDismissDisabled(panel.isUnsaved || place.panelSteps.contains(where: \.isUnsaved))
         .sheet(item: $place.panelDecision) { DecisionSheet(item: $0) }
@@ -138,6 +139,7 @@ struct EditorBar: ViewModifier {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden()
+            .darkens(while: asks)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isChanged ? "Cancel" : "Close") { if isChanged { asks = true } else { close() } }

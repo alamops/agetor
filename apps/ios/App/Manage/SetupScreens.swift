@@ -34,6 +34,7 @@ struct PipelineList: View {
         }
         .modifier(PanelBar(title: "Pipelines", place: place))
         .task { await library.read() }
+        .darkens(while: deleting != nil)
         .confirmationDialog("Delete “\(deleting?.name.oneLine ?? "")”?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) {
             pipeline in
             Button("Delete the pipeline", role: .destructive) {
@@ -75,6 +76,7 @@ struct AgentList: View {
         }
         .modifier(PanelBar(title: "Agents", place: place))
         .task { await library.read() }
+        .darkens(while: deleting != nil)
         .confirmationDialog("Delete “\(deleting?.name.oneLine ?? "")”?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } }, titleVisibility: .visible, presenting: deleting) {
             agent in
             Button("Delete the Agent", role: .destructive) {
@@ -169,6 +171,7 @@ struct AccountList: View {
         }
         .modifier(PanelBar(title: "Coding agents", place: place))
         .task { await library.read() }
+        .darkens(while: renaming != nil)
         .alert("Rename", isPresented: Binding { renaming != nil } set: { if !$0 { renaming = nil } }, presenting: renaming) { account in
             TextField("Name", text: $name)
             Button("Cancel", role: .cancel) {}

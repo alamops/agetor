@@ -97,6 +97,11 @@ final class ScreenTests: AppTestCase {
         let app = launch()
         show(app, list: "Projects")
         try await shoot(app, "38 projects", with: "Chat with the orchestrator")
+        let counts = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Tasks'"))
+        XCTAssertTrue(counts.firstMatch.waitForExistence(timeout: 20))
+        counts.element(boundBy: counts.count - 1).tap()
+        try await shoot(app, "85 tasks of a project", with: "Let people review products")
+        show(app, list: "Projects")
         let chat = app.buttons.matching(identifier: "Chat with the orchestrator")
         XCTAssertTrue(chat.firstMatch.waitForExistence(timeout: 20))
         // The blog comes first.

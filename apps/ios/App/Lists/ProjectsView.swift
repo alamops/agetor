@@ -6,13 +6,9 @@ import SwiftUI
 struct ProjectsView: View {
     let place: Place
 
-    private var projects: [Project] {
-        place.mac.projects.filter { $0.archivedAt == nil }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
     var body: some View {
         List {
-            ForEach(projects) { project in
+            ForEach(place.projects) { project in
                 Section {
                     ProjectRows(project: project, place: place)
                 } header: {
@@ -30,7 +26,7 @@ struct ProjectsView: View {
         }
         .listStyle(.insetGrouped)
         .overlay {
-            if projects.isEmpty, !place.canSetUp {
+            if place.projects.isEmpty, !place.canSetUp {
                 NothingToShow(mac: place.mac) {
                     ContentUnavailableView("No projects yet", systemImage: "folder", description: Text("Create one in Agetor on your computer."))
                 }
@@ -49,7 +45,14 @@ private struct ProjectRows: View {
         let mac = place.mac
         let tasks = mac.tasks.values.filter { $0.crewId == project.id && $0.isOnBoard }
         let running = tasks.count { $0.column == .running }
-        LabeledContent("Tasks", value: running > 0 ? "\(tasks.count), \(running) running" : "\(tasks.count)")
+        Button { place.showTasks(of: project) } label: {
+            HStack {
+                LabeledContent("Tasks", value: running > 0 ? "\(tasks.count), \(running) running" : "\(tasks.count)")
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+        }
+        .tint(.primary)
+        .accessibilityHint("Shows them on the board")
         if !project.leadOff { chat }
         if place.canMakeTasks, mac.takesTasks(project) {
             Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: mac, project: project.id)) }.disabled(!mac.isConnected)
