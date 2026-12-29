@@ -210,6 +210,8 @@ function describe(action: NonNullable<ReturnType<typeof actionFor>>): string {
       return "switched a task to auto mode";
     case "task-started":
       return "started a task that waited for you";
+    case "task-removed":
+      return "removed a task";
     case "settings-changed":
       return "changed your settings";
     default:

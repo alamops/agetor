@@ -66,7 +66,7 @@ export interface Classified {
   /** For a signed gate call: the decision and comment the request body must repeat exactly as signed. */
   bound?: { decision?: string; comment?: string | null };
   /** What the computer says when the call has worked, besides what it says of a consent. */
-  tell?: "settings-changed";
+  tell?: "settings-changed" | "task-removed";
   /** Why a `never` call was refused, or which rule raised the level. */
   reason?: string;
 }

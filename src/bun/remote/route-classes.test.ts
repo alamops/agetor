@@ -262,6 +262,22 @@ describe("managing from a phone", () => {
     }
   });
 
+  test("a project, an Agent and a pipeline take only the fields that are named", async () => {
+    const at = (route: string, body: unknown) => call("PATCH", route, { id: "x" }, body, "", p("configure"));
+    expect(await at("/crews/:id", { name: "Shop", maxParallel: 2, archived: true })).toMatchObject(always);
+    expect(await at("/agent-profiles/:id", { name: "Dev", harness: "codex", mode: "ask" })).toMatchObject(always);
+    expect(await at("/pipelines/:id", { name: "Ship", graph: {}, maxSteps: 5 })).toMatchObject(always);
+    for (const [route, body] of [
+      ["/crews/:id", { browserProfile: "work" }], ["/crews/:id", { devices: {} }], ["/crews/:id", { name: "Shop", trustedAuthors: [] }],
+      ["/agent-profiles/:id", { maxMode: true }], ["/pipelines/:id", { name: "Ship", other: 1 }],
+    ] as const) expect(await at(route, body), JSON.stringify(body)).toMatchObject({ class: "never" });
+  });
+
+  test("the computer hears of a task that goes away with its work", async () => {
+    expect(await call("DELETE", "/tasks/:id", { id: "t1" }, null, "", p("operate"))).toMatchObject({ ...always, tell: "task-removed" });
+    expect(await call("POST", "/tasks/:id/archive", { id: "t1" }, { forceWorktree: true }, "", p("operate"))).toMatchObject({ ...always, tell: "task-removed" });
+  });
+
   test("of a harness a phone changes three things, never its program, folder or variables; of the preferences two", async () => {
     const patch = (body: unknown) => call("PATCH", "/harnesses/:id", { id: "codex" }, body, "", p("configure"));
     expect(await patch({ enabled: false, label: "Work" })).toMatchObject(always);

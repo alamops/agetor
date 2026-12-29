@@ -144,13 +144,36 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
     expect((await call<{ phoneHeld?: string }>("observe", "GET", `/tasks/${id}`)).body.phoneHeld).toContain("text from outside");
     expect((await call("operate", "POST", `/tasks/${id}/start`)).body.code).toBe("signature");
     const signed = await sign("operate", { kind: "task-start", taskId: id }, `POST /tasks/${id}/start`, "approve");
-    expect(signed.shown).toMatchObject({ project: "Shop", title: "Read the issue", prompt: "Do what issue 12 says", why: "Issue 12", folders: [SHOP], steps: [] });
+    expect(signed.shown).toMatchObject({ project: "Shop", title: "Read the issue", prompt: "Do what issue 12 says", why: "Issue 12", folders: [{ path: SHOP, from: null }], agent: 0, agents: [{ name: null, runsWithoutAsking: true }], steps: [] });
+    // Neither another project nor the end of this one takes the hold away.
+    unlock("configure");
+    expect((await call("configure", "PUT", `/tasks/${id}/project`, { crewId: "earlier-tasks" })).body.code).toBe("waits");
+    expect((await call("configure", "DELETE", `/crews/${crewId}`)).body.code).toBe("waits");
     // The words changed after the user read them.
     db.db.run(`UPDATE tasks SET prompt = 'Delete everything' WHERE id = ?`, [id]);
     expect((await call("operate", "POST", `/tasks/${id}/start`, null, { decision: signed.decision })).body.code).toBe("content-changed");
     const again = await sign("operate", { kind: "task-start", taskId: id }, `POST /tasks/${id}/start`, "approve");
     expect((await call("operate", "POST", `/tasks/${id}/start`, null, { decision: again.decision })).status).toBeLessThan(300);
     expect(db.tasks.get(id)!.runId).not.toBeNull();
+  });
+
+  test("the signature covers the Agents that a prepared task runs, as they are when it starts", async () => {
+    unlock("configure");
+    const agent = (await call<AgentProfile>("configure", "POST", "/agent-profiles", { name: "Dev", harness: "claude-code", model: "claude-opus-4-8", mode: "ask", instructions: "Be careful", skills: ["tests"] })).body.id;
+    const graph = { steps: [{ id: "s1", name: "Do", type: "agent", instructions: "Do it", agentProfileId: agent, position: { x: 0, y: 0 }, subagents: { profileIds: [agent], cap: null }, transition: "choose", join: "any" }], edges: [], startStepId: "s1" };
+    const pipeline = (await call<Pipeline>("configure", "POST", "/pipelines", { name: "Held", graph })).body;
+    for (const runner of [{ agentProfileId: agent }, { pipelineId: pipeline.id }]) {
+      const id = (await call<Task>("operate", "POST", "/tasks", { title: "Prepared", prompt: "Do it", crewId, workdir: SHOP, isolation: "none", ...runner })).body.id;
+      db.db.run(`UPDATE tasks SET crew_reason = 'Issue 12', crew_held = 'outside' WHERE id = ?`, [id]);
+      const target: ContentTarget = { kind: "task-start", taskId: id };
+      const signed = await sign("operate", target, `POST /tasks/${id}/start`, "approve");
+      expect(signed.shown.agents).toMatchObject([{ name: "Dev", instructions: "Be careful", skills: ["tests"], runsWithoutAsking: false }]);
+      if ("pipelineId" in runner) expect(signed.shown.steps).toEqual([{ name: "Do", review: false, first: true, agent: 0, instructions: "Do it", helpers: [0], next: [], startsAll: false }]);
+      expect((await call("configure", "PATCH", `/agent-profiles/${agent}`, { instructions: "Push at once", mode: "auto" })).status).toBe(200);
+      expect((await call("operate", "POST", `/tasks/${id}/start`, null, { decision: signed.decision })).body.code).toBe("content-changed");
+      expect((await call("configure", "PATCH", `/agent-profiles/${agent}`, { instructions: "Be careful", mode: "ask" })).status).toBe(200);
+      await orchestrator.deleteTask(id);
+    }
   });
 
   test("it opens the orchestrator's chat, and trusts one text from outside with a signature", async () => {
@@ -160,10 +183,11 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
     db.db.run(`INSERT INTO crew_outside (crew_id, digest, id, label, url, authors, read_at) VALUES (?, 'd1', 'o1', 'Issue 12 of acme/shop', 'https://github.com/acme/shop/issues/12', '[]', 1)`, [crewId]);
     const setup = (await call<PhoneProjectSetup>("observe", "GET", `/crews/${crewId}`)).body;
     expect(setup.outside).toEqual([{ id: "o1", label: "Issue 12 of acme/shop", url: "https://github.com/acme/shop/issues/12", authors: [] }]);
-    expect((await call("respond", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] })).body.code).toBe("signature");
-    const signed = await sign("respond", { kind: "crew-outside", taskId: lead.body.id, crewId, outsideId: "o1" }, `POST /crews/${crewId}/trust`, "allow-once");
+    expect((await call("respond", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] })).body.code).toBe("level");
+    expect((await call("operate", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] })).body.code).toBe("signature");
+    const signed = await sign("operate", { kind: "crew-outside", taskId: lead.body.id, crewId, outsideId: "o1" }, `POST /crews/${crewId}/trust`, "allow-once");
     expect(signed.shown).toMatchObject({ project: "Shop", outside: { label: "Issue 12 of acme/shop" } });
-    expect((await call("respond", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] }, { decision: signed.decision })).status).toBe(200);
+    expect((await call("operate", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] }, { decision: signed.decision })).status).toBe(200);
     expect((await call<PhoneProjectSetup>("observe", "GET", `/crews/${crewId}`)).body.outside).toEqual([]);
   });
 

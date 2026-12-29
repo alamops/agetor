@@ -251,13 +251,15 @@ final class PairingController: NSObject, NSWindowDelegate {
         let alert = NSAlert()
         alert.messageText = "Let this phone change how Agetor is set up?"
         alert.informativeText = "It can add folders of this Mac to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only."
-        alert.addButton(withTitle: "Allow")
+        // Return goes back: pressed twice in the window before, it must not say yes.
         alert.addButton(withTitle: "Go Back")
+        alert.addButton(withTitle: "Allow").keyEquivalent = ""
         guard let w = window else { return }
         alert.beginSheetModal(for: w) { [weak self] answer in
-            // The window can expire under the sheet.
-            guard let self, self.window != nil, let p = self.pending else { return }
-            if answer == .alertFirstButtonReturn { self.sign(p, level: level) } else { self.finishing = false }
+            // The window can end under the sheet, and another phone can ask in a new one.
+            guard let self, self.window === w, let now = self.pending, now.request.handshakeHash == p.request.handshakeHash else { return }
+            if Int64(Date().timeIntervalSince1970 * 1000) >= self.expiresAt { return self.cancel(reason: "expired") }
+            if answer == .alertSecondButtonReturn { self.sign(p, level: level) } else { self.finishing = false }
         }
     }
 
@@ -293,7 +295,7 @@ final class PairingController: NSObject, NSWindowDelegate {
         ]
         let canonical = try Canonical.serialize(entry)
         try revocation.recordSigned(id: request.deviceId)
-        let signature = try keys.signRegistryEntry(Data(canonical.utf8), reason: "Add '\(request.name)' to Agetor")
+        let signature = try keys.signRegistryEntry(Data(canonical.utf8), reason: "Add '\(request.name)' to Agetor" + (level == "configure" ? " and let it change how Agetor is set up" : ""))
         return PairResult(level: level, entry: canonical, signature: signature)
     }
 

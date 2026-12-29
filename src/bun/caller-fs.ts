@@ -349,7 +349,7 @@ const KILL_GRACE_MS = 1_000;
 export async function runChildCapped(
   argv: string[],
   opts: { maxBytes: number; timeoutMs: number; cwd?: string; stdinData?: Uint8Array },
-): Promise<{ bytes: Uint8Array; truncated: boolean; timedOut: boolean }> {
+): Promise<{ bytes: Uint8Array; truncated: boolean; timedOut: boolean; exitCode: number | null }> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
     proc = coreSpawn(argv, {
@@ -363,7 +363,7 @@ export async function runChildCapped(
       stderr: "ignore",
     });
   } catch {
-    return { bytes: new Uint8Array(0), truncated: false, timedOut: false };
+    return { bytes: new Uint8Array(0), truncated: false, timedOut: false, exitCode: null };
   }
   const kill = (signal: NodeJS.Signals) => {
     try {
@@ -409,7 +409,7 @@ export async function runChildCapped(
     clearTimeout(termTimer);
     clearTimeout(killTimer);
   }
-  return { ...result, timedOut };
+  return { ...result, timedOut, exitCode: proc.exitCode };
 }
 
 /**
@@ -520,11 +520,13 @@ export async function listFolders(dir: string, caller: ApiCaller): Promise<{ fol
   } else {
     // The slash makes it list what a link to a folder holds.
     const at = dir.endsWith("/") ? dir : `${dir}/`;
-    const { bytes, truncated, timedOut } = await runChildCapped([FIND, at, "-mindepth", "1", "-maxdepth", "1", "(", "-type", "d", "-o", "-name", ".git", ")", "-print0"], {
+    const { bytes, truncated, timedOut, exitCode } = await runChildCapped([FIND, at, "-mindepth", "1", "-maxdepth", "1", "(", "-type", "d", "-o", "-name", ".git", ")", "-print0"], {
       maxBytes: 1024 * 1024, timeoutMs: PROBE_TIMEOUT_MS,
     });
     if (timedOut) return null;
     const names = completeNulNames(bytes).map((p) => p.slice(p.lastIndexOf("/") + 1));
+    // Nothing found, and find says why: the folder is not there, or can't be read.
+    if (names.length === 0 && exitCode !== 0) return null;
     more = truncated;
     isRepository = names.includes(".git");
     folders = names;

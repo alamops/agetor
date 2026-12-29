@@ -11,7 +11,7 @@ import { setServedRoutes, type ServedRoutes } from "./route-table.ts";
 import { openTaskEventStream, parseMaxBytesParam, type TaskEventStreamHandle } from "./task-event-stream.ts";
 import { buildPendingInbox, pendingCardsForTask, withPhoneAnswers } from "./pending-inbox.ts";
 import { setWebviewPresence } from "./presence.ts";
-import { applyRoutePolicy, callerOf, desktopOnlyResponse, isDbWorkerError, type ApiCaller } from "./route-policy.ts";
+import { applyRoutePolicy, callerOf, desktopOnlyResponse, deviceOf, isDbWorkerError, type ApiCaller } from "./route-policy.ts";
 import {
   antigravityEnvHoldsKey,
   envHasRedactedValue,
@@ -1511,6 +1511,14 @@ function crewLeadRefusal(req: Request): Response {
 function heldRefusal(req: Request, task: Task | null): Response | null {
   const held = task && callerOf(req) === "cli" ? waitsForYes(task) : null;
   return held && json({ error: `start it in the app: ${HELD_TEXT[held]}`, code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
+}
+
+/** What the command line may still change of a task that waits for the user: nothing that decides what runs. */
+const HELD_PATCH_FIELDS = new Set(["title", "column", "taskType"]);
+
+/** What holds a task doesn't go with it to another project. In the app the user sees the task they move; a phone signs what it starts. */
+function stillHeld(req: Request): Response {
+  return json({ error: "a task that the orchestrator prepared still waits for you: run it or delete it first", code: "waits" }, { status: 409, headers: corsHeaders(req) });
 }
 
 /** The harness, model and effort in a body to a project's orchestrator. */
@@ -6470,7 +6478,9 @@ export function startApiServer(
             return json({ error: `"${EARLIER_TASKS_NAME}" can't be deleted, because the tasks without a project are in it. You can archive it.`, code: "busy" }, { status: 409, headers: corsHeaders(req) });
           }
           // What holds a task goes with its project.
-          if (callerOf(req) === "cli" && (await tasks.list()).some((t) => t.crewId === req.params.id && waitsForYes(t))) return desktopOnlyResponse(req, corsHeaders);
+          if (callerOf(req) !== "app" && (await tasks.list()).some((t) => t.crewId === req.params.id && waitsForYes(t))) {
+            return callerOf(req) === "cli" ? desktopOnlyResponse(req, corsHeaders) : stillHeld(req);
+          }
           // Ending the orchestrator's session can take longer than the idle timeout.
           server.timeout(req, 0);
           const removed = await deleteCrew(req.params.id);
@@ -6936,7 +6946,7 @@ export function startApiServer(
 
       // Every harness with its state, modes, models and efforts, put together for a phone's forms (launch-options.ts).
       "/launch-options": {
-        GET: authed(async (req) => json(await launchOptions(), { headers: corsHeaders(req) })),
+        GET: authed(async (req) => json(await launchOptions(callerOf(req) !== "device" || deviceOf(req)?.level === "configure"), { headers: corsHeaders(req) })),
       },
 
       // Per-agent dynamic data discovered from the CLI: model list (and
@@ -7319,6 +7329,8 @@ export function startApiServer(
             );
           }
           if (before.crewLeadOf && Object.keys(patch).some((k) => !CREW_LEAD_PATCH_FIELDS.has(k))) return crewLeadRefusal(req);
+          // The user says yes to what they read, and the task may still wait in line then: an agent on the command line can't make it another one.
+          if (callerOf(req) === "cli" && waitsForYes(before) && Object.keys(patch).some((k) => !HELD_PATCH_FIELDS.has(k))) return desktopOnlyResponse(req, corsHeaders);
           // A pipeline step task's `column` is managed entirely by the
           // pipeline runner (D9, docs/plans/pipelines.md) — it flips as the
           // step's own run settles, and letting a direct PATCH drag it to a
@@ -7764,6 +7776,8 @@ export function startApiServer(
           const { crewId } = ((await req.json().catch(() => null)) ?? {}) as { crewId?: unknown };
           if (typeof crewId !== "string" || !crewId) return json({ error: "crewId must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
           if ((await tasks.get(req.params.id))?.crewLeadOf) return crewLeadRefusal(req);
+          const task = await tasks.get(req.params.id);
+          if (task && callerOf(req) === "device" && waitsForYes(task)) return stillHeld(req);
           const moved = await moveTaskToCrew(req.params.id, crewId);
           if (!moved.ok) return json({ error: moved.error, code: moved.code }, { status: moved.code === "not-found" ? 404 : 409, headers: corsHeaders(req) });
           return json({ task: moved.task, addedFolders: moved.addedFolders }, { headers: corsHeaders(req) });

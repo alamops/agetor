@@ -45,8 +45,8 @@ const sources: ContentSources = {
   gate: async () => ({ handoffs: [], nextStepIds: ["s2"], mode: "ask" }),
   fxResume: async () => null,
   crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
-  crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
-  taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], ownCopy: true, steps: [] }),
+  crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
+  taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [] }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
 };
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";

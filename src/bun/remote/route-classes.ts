@@ -80,6 +80,13 @@ const NEW_TASK_FIELDS = new Set([
   "agentProfileId", "pipelineId", "taskType",
 ]);
 const TASK_FIELDS = new Set(["title", "prompt", "promptTyped", "column", "agent", "model", "effort", "mode", "speed", "taskType"]);
+/** Not its browser profile and devices, nor the people whose texts it trusts. */
+const PROJECT_FIELDS = new Set([
+  "name", "instructions", "folders", "skills", "pipelines", "agents", "leadOff", "autonomy", "customPipelines", "maxParallel", "maxStarts", "maxRetries", "maxAgents",
+  "quotaReserve", "git", "follow", "maxRounds", "archived",
+]);
+const AGENT_FIELDS = new Set(["name", "purpose", "instructions", "skills", "browserOff", "harness", "model", "effort", "mode", "speed"]);
+const PIPELINE_FIELDS = new Set(["name", "description", "purpose", "graph", "maxSteps"]);
 /** Not `home`, `bin` or `env`: they say which program runs and hold keys. */
 const HARNESS_FIELDS = new Set(["enabled", "label", "profileMcpServers"]);
 const PHONE_PREFERENCES = new Set(["defaultHarness", NEW_PROJECT_LEAD_PREF]);
@@ -99,6 +106,9 @@ const gone = (policy: RemotePolicy): Classified => never(policy, "gone");
 const work = (policy: RemotePolicy, taskId?: string): Classified => base(policy, { class: "content", stepUp: "unlock", alsoUnlock: "always", taskId });
 /** Changes what Agetor is set to: the same, and the computer says that it happened. */
 const settings = (policy: RemotePolicy, taskId?: string): Classified => ({ ...work(policy, taskId), tell: "settings-changed" });
+/** The same for a body that may only name these fields. */
+const set = (policy: RemotePolicy, body: Record<string, unknown>, fields: ReadonlySet<string>): Classified =>
+  only(body, fields) ? settings(policy) : never(policy, ON_THE_COMPUTER);
 
 /** Raise a level, never lower it. */
 function raise(a: RemoteLevel, b: RemoteLevel): RemoteLevel {
@@ -224,6 +234,7 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     case "PATCH /tasks/:id":
       return only(body, TASK_FIELDS) ? work(policy, input.params.id) : never(policy, ON_THE_COMPUTER);
     case "DELETE /tasks/:id":
+      return { ...work(policy, input.params.id), tell: "task-removed" };
     case "POST /tasks/:id/pipeline/retry":
     case "POST /tasks/:id/pipeline/advance":
       return work(policy, input.params.id);
@@ -239,7 +250,7 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     case "POST /tasks/:id/archive":
       // Without these it refuses while there is work that would be lost.
       return body.forceWorktree === true || body.force === true || body.stopRun === true
-        ? work(policy, input.params.id)
+        ? { ...work(policy, input.params.id), tell: "task-removed" }
         : base(policy, { class: "action", stepUp: "none", taskId: input.params.id });
     case "POST /tasks/:id/unarchive":
       return base(policy, { class: "action", stepUp: "none", taskId: input.params.id });
@@ -247,26 +258,29 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     // ── settings ──────────────────────────────────────────────────────────────────────────────────────────────────
     case "PUT /tasks/:id/project":
       return settings(policy, input.params.id);
-    case "POST /projects":
     case "POST /crews":
     case "PATCH /crews/:id":
+      return set(policy, body, PROJECT_FIELDS);
+    case "POST /agent-profiles":
+    case "PATCH /agent-profiles/:id":
+      return set(policy, body, AGENT_FIELDS);
+    case "POST /pipelines":
+    case "PATCH /pipelines/:id":
+      return set(policy, body, PIPELINE_FIELDS);
+    case "PATCH /harnesses/:id":
+      return set(policy, body, HARNESS_FIELDS);
+    case "POST /projects":
     case "DELETE /crews/:id":
     case "PUT /crews/:id/notes/:noteId":
     case "DELETE /crews/:id/notes/:noteId":
-    case "POST /agent-profiles":
-    case "PATCH /agent-profiles/:id":
     case "DELETE /agent-profiles/:id":
-    case "POST /pipelines":
-    case "PATCH /pipelines/:id":
     case "DELETE /pipelines/:id":
       return settings(policy);
-    case "PATCH /harnesses/:id":
-      return only(body, HARNESS_FIELDS) ? settings(policy) : never(policy, ON_THE_COMPUTER);
     case "PUT /preferences/:key":
       return PHONE_PREFERENCES.has(input.params.key!) ? settings(policy) : never(policy, ON_THE_COMPUTER);
     case "POST /crews/:id/lead":
       // Opening the chat makes a hidden task that does nothing yet. Who leads decides what the messages after it can do.
-      return Object.keys(body).length === 0 ? base(policy, { class: "action", stepUp: "none" }) : { ...work(policy), level: raise(policy.level, "operate") };
+      return Object.keys(body).length === 0 ? base(policy, { class: "action", stepUp: "none" }) : { ...settings(policy), level: raise(policy.level, "operate") };
     case "POST /crews/:id/trust": {
       const ids = Array.isArray(body.ids) ? body.ids : [];
       // One text for each signature, and nobody's texts from now on.

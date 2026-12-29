@@ -166,6 +166,7 @@ const ACTION_TEXT_TOAST: Record<RemoteActionEvent["action"], (device: string) =>
   "gate-decided": (d) => `Review decided from ${d}`,
   "auto-mode-approved": (d) => `Auto mode approved from ${d}`,
   "task-started": (d) => `Task started from ${d}`,
+  "task-removed": (d) => `Task removed from ${d}`,
   "settings-changed": (d) => `Settings changed from ${d}`,
   "terminal-attached": (d) => `${d} attached to a terminal`,
   "device-paired": (d) => `${d} was paired`,

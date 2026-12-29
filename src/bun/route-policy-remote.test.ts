@@ -93,7 +93,7 @@ const V1_SET = [
   "POST /tasks/:id/pipeline/restart → operate/unlock/normal",
   "PUT /tasks/:id/project → configure/unlock/normal",
   "POST /crews/:id/lead → respond/unlock/normal",
-  "POST /crews/:id/trust → respond/signed/normal",
+  "POST /crews/:id/trust → operate/signed/normal",
   "POST /projects → configure/unlock/normal",
   "POST /crews → configure/unlock/normal",
   "PATCH /crews/:id → configure/unlock/normal",

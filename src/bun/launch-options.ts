@@ -12,13 +12,13 @@ import { runsWithoutAsking } from "./remote/autonomy.ts";
 
 const choice = (o: Pick<AgentOption, "id" | "label" | "hint">): PhoneChoice => ({ id: o.id, label: o.label, hint: o.hint ?? null });
 
-export function launchHarness(h: Harness, status: HarnessStatus | undefined, discovered: Parameters<typeof resolveDefaultModel>[1], stack: string | null): LaunchHarness {
+export function launchHarness(h: Harness, status: HarnessStatus | undefined, discovered: Parameters<typeof resolveDefaultModel>[1], stack: string | null, showAccount = false): LaunchHarness {
   const loggedIn = status?.loggedIn ?? null;
   const rows = buildModelOptions(h.kind, { discovered, loggedIn });
   return {
     id: h.id, kind: h.kind, label: h.label, builtIn: h.isBuiltin, enabled: h.enabled !== false,
     installed: status?.available ?? false, loggedIn, version: status?.version ?? null,
-    problem: status?.reason ?? null, account: status?.account?.email ?? null, stack,
+    problem: status?.reason ?? null, account: showAccount ? (status?.account?.email ?? null) : null, stack,
     profileMcpServers: h.kind === "fx" ? h.profileMcpServers !== false : null,
     modes: AGENT_OPTIONS[h.kind].modes.map((m) => ({ ...choice(m), runsWithoutAsking: runsWithoutAsking({ agent: h.kind, mode: m.id }) })),
     defaultMode: defaultModeForHarness(h),
@@ -34,14 +34,15 @@ export function launchHarness(h: Harness, status: HarnessStatus | undefined, dis
   };
 }
 
-export async function launchOptions(): Promise<LaunchOptions> {
+/** `showAccounts`: with the address that each account is signed in with, for whoever may set them up. */
+export async function launchOptions(showAccounts = false): Promise<LaunchOptions> {
   const [list, statuses, { byHarness }, stacks, chosen, lead] = await Promise.all([
     harnesses.list(), checkAllHarnesses(), getHarnessModelMap(), harnessStacks.list(), preferences.get("defaultHarness"), preferences.get(NEW_PROJECT_LEAD_PREF),
   ]);
   const usable = list.filter((h) => h.enabled !== false);
   return {
     harnesses: list.map((h) =>
-      launchHarness(h, statuses.find((s) => s.harnessId === h.id), byHarness[h.id] ?? [], stacks.find((s) => s.members.some((m) => m.harnessId === h.id))?.label ?? null)),
+      launchHarness(h, statuses.find((s) => s.harnessId === h.id), byHarness[h.id] ?? [], stacks.find((s) => s.members.some((m) => m.harnessId === h.id))?.label ?? null, showAccounts)),
     defaultHarness: (usable.find((h) => h.id === chosen) ?? usable.find((h) => h.id === "claude-code") ?? usable[0])?.id ?? null,
     newProjectsHaveLead: lead !== "off",
   };

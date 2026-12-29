@@ -212,6 +212,9 @@ test("the command line gets no project with more permissions, no accounts for ag
     [crew.id],
   );
   try {
+    // Nor may it become another task before the user's yes counts.
+    for (const body of [{ prompt: "p2" }, { mode: "bypass" }, { title: "T", agent: "codex" }]) expect((await call("PATCH", "/tasks/held", body, cliToken)).status, JSON.stringify(body)).toBe(403);
+    expect((await call("PATCH", "/tasks/held", { title: "T2" }, cliToken)).status).toBe(200);
     const refused = await call("DELETE", `/crews/${crew.id}`, undefined, cliToken);
     expect(refused.status).toBe(403);
     expect(await refused.json()).toMatchObject({ code: "desktop-only" });

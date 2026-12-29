@@ -465,7 +465,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/crews/:id/lead": { POST: remote("respond", "unlock") },
   "/crews/:id/stop": { POST: remote("respond", "none", "stop") },
   // An OK for text from outside is given in the app, or signed on a phone: an agent can run the command line, so the handler refuses it.
-  "/crews/:id/trust": { POST: remote("respond", "signed") },
+  "/crews/:id/trust": { POST: remote("operate", "signed") },
   // The same for what waits for the user.
   "/crews/:id/actions/:actionId": { POST: remote("respond", "signed") },
   "/crews/:id/messages": { POST: remote("respond", "unlock") },

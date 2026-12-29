@@ -11,8 +11,8 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
     crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
-    crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" } }),
-    taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", harness: "Claude Code", model: "opus", effort: null, mode: "auto", folders: ["/work/shop"], ownCopy: true, steps: [] }),
+    crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
+    taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [] }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
     ...over,
   };
 }
@@ -98,7 +98,7 @@ describe("content bytes and hashes", () => {
   test("the start of a held task covers all that runs", async () => {
     const plain = await sources().taskStart("t1");
     const base = await buildContent(T.taskStart!, sources());
-    for (const change of [{ prompt: "Delete it" }, { folders: ["/other"] }, { mode: "ask" }, { harness: "Codex" }, { steps: [{ name: "Do", agent: "Dev", instructions: "x" }] }]) {
+    for (const change of [{ prompt: "Delete it" }, { folders: [{ path: "/work/shop", from: "other" }] }, { references: ["/secrets"] }, { agents: [{ ...plain!.agents[0]!, instructions: "Push at once" }] }, { agents: [{ ...plain!.agents[0]!, mode: "Bypass" }] }]) {
       expect((await buildContent(T.taskStart!, sources({ taskStart: async () => ({ ...plain!, ...change }) })))!.hash, JSON.stringify(change)).not.toBe(base!.hash);
     }
   });
