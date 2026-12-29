@@ -51,6 +51,8 @@ struct LiveScreen: View {
                     ContentUnavailableView("This tab shows nothing", systemImage: "exclamationmark.triangle", description: Text(problem.visible))
                 } else {
                     LivePad(model: model, tab: tab, picture: model.picture, isWriting: model.isWriting)
+                        // The screen of a phone has edges; a page goes on to the sides of this one.
+                        .background(tab.device == nil ? Color(.systemBackground) : Color(.systemGray5))
                         .overlay { if model.picture == nil { ProgressView() } }
                 }
             } else {
