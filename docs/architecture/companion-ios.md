@@ -2,8 +2,6 @@
 
 The native app in `apps/ios/` that shows what the agents on a Mac need and answers them. It speaks the protocol of `packages/remote-protocol/` to the remote gateway ([remote-gateway.md](remote-gateway.md)), through a relay that sees only ciphertext. The wire contract is `docs/specs/remote-relay-contract.md`; the keys and what may be trusted are in [security.md](security.md#the-companion-keys-trust-and-the-fourteen-invariants).
 
-It is under construction: so far it has the libraries below and an app that shows its first screen.
-
 ## The project
 
 | Path | Holds |
@@ -60,22 +58,57 @@ It is under construction: so far it has the libraries below and an app that show
 - **A decision shows `DecisionContent` and nothing else** as the thing to approve: it is built from the bytes that are signed. What an agent wrote is set apart from what Agetor knows, and characters that hide or reorder text are made visible (`ReadableText`).
 - **Every refusal has words** in `Problem`. After a refused decision the content is loaded again, because its challenge is used up.
 
+## The screens
+
+- **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
+- **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
+- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
+- **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.
+- **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
+- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
+
+## Notifications
+
+The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
+
+- **The permission.** `Notifications` knows it. The inbox first says what notifications are for, because iOS asks only once; after a no it says that they are off. Without a gateway address the app asks for nothing.
+- **One registration for each Mac**, made while that Mac is connected. The Mac gets it first and the keychain after, so a registration that the phone holds is one that the Mac knows. `settle()` brings everything up to date and runs at every start, new token and new session: whatever failed is tried again there. A registration is renewed every week, which is also how the phone finds out that the gateway deleted it.
+- **Forgetting a Mac** removes its notifications from the list of iOS, then its registration. When the gateway can't be reached, the registration alone stays in the keychain until it can.
+- **The extension** has the push keys and nothing else. `ReceivedPush` tries each of them. If none opens the push, the general text stays.
+- **The app opens the sealed part again** when a notification is tapped or arrives, and never takes the extension's word for which Mac or task it is about. The Mac on screen gets no banners; when its lists are read, the notifications of tasks that don't wait any more go.
+- There is no App Group: the keychain group with the push keys is all that the app and the extension share.
+
 ## What the phone keeps
 
 - **Keys** (`Keyring`). Each paired Mac has three of its own, made at the pairing and saved only when it is complete. The two signing keys are made in the Secure Enclave (`EnclaveKeys`); the keychain holds what the Enclave wrapped, which works on this phone only. The approve key needs the faces or fingers that were set up at the pairing and has no passcode fallback; when they change it stops signing, which `MacRecord.canApprove` tells from what iOS says about them. `SoftwareKeys` is for tests, the demo and debug builds.
 - **Keychain** (`Keychain`). Every item names its access group: without one a new item goes into the first group of the entitlements. Items are this-device-only and open while the phone is unlocked; the push key alone opens from the first unlock on, because a notification has to be read on a locked phone.
 - **The database** (`Store`) has complete file protection, is in no backup, and overwrites what it deletes. It holds the paired Macs, the last inbox and board, unsent text, and what was read of the 20 tasks that were opened last, 50 MB at most.
 - **Starting clean.** iOS keeps keychain items when an app is deleted. When the database isn't there, everything in the keychain goes before anything else happens. The same when the database is damaged: without it nobody knows which Mac a key is for.
-- **Forgetting a Mac** is `Store.forget` and `Keyring.forget`; both must be called.
+- **Forgetting a Mac** is `Notifications.forget`, `Keyring.forget` and `Store.forget`, in this order; `AppModel` calls them.
+
+## Releasing
+
+`.github/workflows/release-companion.yml` runs for a tag `companion-v1.2.3` (the Release configuration) or `companion-v1.2.3-staging` (Staging, for internal testers only), builds the app and uploads it to TestFlight. The version is the tag's and the build number the run's. It refuses a build that holds a test seam, and one without a key for the address file. It takes the packages of others at exactly the versions in the project's `Package.resolved`; to change one, change `Packages/Package.swift`, let Xcode resolve it and commit the file.
+
+The tag must be on a commit of `main` or `v2`.
+
+- **`scripts/archive.sh`** archives without a certificate or an account, and checks that the build has no test seam and may not use plain HTTP. The archive is signed ad hoc, because the export takes the entitlements from it. It runs before the key is on the machine, and for every pull request.
+- **The export signs.** It uses the GitHub environment `companion-stores`, with a required reviewer: the secrets `APP_STORE_KEY_P8`, `APP_STORE_KEY_ID` and `APP_STORE_ISSUER_ID`, and the variable `APPLE_TEAM_ID`. Apple makes the certificate and the profiles for each build (cloud signing), so none is stored. From what others report, cloud signing for the App Store fails with "Cloud signing permission error" unless the key's role is Admin; Apple's documentation doesn't say so.
+- **`scripts/check-entitlements.sh`** then checks that the signed app kept its keychain groups and its notifications, before a second export uploads it.
+- **`KEYCHAIN_PREFIX`**, the team with a dot, stands in front of the keychain groups. Xcode's own `AppIdentifierPrefix` is empty in an archive without a profile, and the names in the Info.plist are fixed there.
+
+A new version of the app goes from TestFlight to the App Store by hand. To take one back, pause its phased release and ship a fix.
 
 ## Checks
 
-`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, a Release build for a device (unsigned), and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
+`.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, the archive of a release and its checks, and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
 
 **Against a real core.** `CoreTests` are off unless `src/bun/remote/it/companion-host.ts` starts them. It runs the headless core with fake agents and the local test relay, plays the Mac's pairing window, and gives the tests two paired phones:
 
 ```bash
 bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter CoreTests
 ```
+
+The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 
 Without a Mac, the libraries also build with the Swift toolchain on Linux when `CryptoKit` is replaced by `Crypto` from Apple's `swift-crypto`, which has the same interface. That is a quick check while writing, not a supported platform.

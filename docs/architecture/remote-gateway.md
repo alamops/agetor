@@ -32,11 +32,12 @@ key helper (Swift app) ── core key + Secure Enclave registry key + the nativ
 | `phone-task.ts` | what a task is and asks for, in the words a phone shows | |
 | `subscriptions.ts`, `projection.ts` | task and board streams to a phone, projected forms, 4 MB backpressure | |
 | `push.ts` | sealed pushes through the notification policy | |
-| `pairing.ts` | the pairing window's core half | 2 |
+| `pairing.ts` | the pairing window's core half. With 5 devices paired (`MAX_DEVICES`) no window opens until one is revoked. The QR code (`packages/remote-protocol/src/qr.ts`, format 2) holds the Mac's name, which the phone shows before it pairs | 2 |
 | `relay-link.ts`, `relay-pacer.ts` | one WebSocket per mailbox group, opened at `<relay>/v1/<mailbox id>` (`relaySocketUrl`; the relay itself is [relay.md](relay.md)), pacing | |
 | `relay-links.ts` | the relays the core is on: the one in use and, for a while after a move, the one before | |
 | `relay-config.ts`, `address-keys.ts` | [the addresses](#the-addresses) of the relay and the push gateway | |
 | `key-helper-api.ts`, `key-helper.ts`, `key-helper-fake.ts` | the helper client, the fake under a seam | 10 |
+| `src/shared/device-expiry.ts`, `registry.expireStale` | how long a phone that isn't used stays paired: the `remoteDeviceExpiry` preference, 60 days until the owner picks another time or never in Settings. Checked once a day. The CLI token can't write it, because an agent can read that token | 2 |
 | `remote-status.ts` | what the HTTP control routes answer | |
 
 ## The addresses

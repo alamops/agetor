@@ -1,0 +1,87 @@
+# Builds the iPhone and iPad app and uploads it to TestFlight (docs/architecture/companion-ios.md, "Releasing").
+#
+#   git tag companion-v1.0.0-staging && git push origin companion-v1.0.0-staging   # internal testers, against the staging relay
+#   git tag companion-v1.0.0 && git push origin companion-v1.0.0                   # the build that goes to the App Store
+#
+# From TestFlight on, the way to the App Store is in App Store Connect and by hand.
+name: Release Companion
+
+on:
+  push:
+    tags:
+      - "companion-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-companion
+  cancel-in-progress: false
+
+jobs:
+  testflight:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # Asks its reviewer before the job sees a secret.
+    environment: companion-stores
+    env:
+      TAG: ${{ github.ref_name }}
+      # Never the same twice, as App Store Connect wants it.
+      BUILD: ${{ github.run_number }}.${{ github.run_attempt }}
+      TEAM: ${{ vars.APPLE_TEAM_ID }}
+      KEY_ID: ${{ secrets.APP_STORE_KEY_ID }}
+      ISSUER_ID: ${{ secrets.APP_STORE_ISSUER_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Read the tag
+        run: |
+          [[ "$TAG" =~ ^companion-v([0-9]+\.[0-9]+\.[0-9]+)(-staging)?$ ]] || { echo "::error::$TAG is not companion-v1.2.3 or companion-v1.2.3-staging"; exit 1; }
+          echo "VERSION=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
+          if [ -n "${BASH_REMATCH[2]}" ]; then
+            echo "CONFIGURATION=Staging" >> "$GITHUB_ENV"
+            echo "INTERNAL=true" >> "$GITHUB_ENV"
+          else
+            echo "CONFIGURATION=Release" >> "$GITHUB_ENV"
+            echo "INTERNAL=false" >> "$GITHUB_ENV"
+          fi
+          # Anyone who may push a tag could put one on any commit.
+          git merge-base --is-ancestor HEAD origin/main || git merge-base --is-ancestor HEAD origin/v2 \
+            || { echo "::error::$TAG is on a commit that is in neither main nor v2"; exit 1; }
+          [ -n "$TEAM" ] || { echo "::error::The environment has no variable APPLE_TEAM_ID"; exit 1; }
+          # Without one the app takes no address file, and reaches no relay.
+          if grep -q 'publicKeys: \[Bytes\] = \[\]' apps/ios/App/Services.swift; then
+            echo "::error::AddressKeys in apps/ios/App/Services.swift has no key yet"
+            exit 1
+          fi
+
+      # All code that is not Apple's runs here, before the key is on the machine.
+      - name: Archive and check
+        run: apps/ios/scripts/archive.sh "$CONFIGURATION" "$TEAM" "$VERSION" "$BUILD" "$RUNNER_TEMP"
+
+      # Apple makes the certificate and the profiles, so none is stored.
+      - name: Sign, check and upload
+        env:
+          KEY: ${{ secrets.APP_STORE_KEY_P8 }}
+        run: |
+          umask 077
+          trap 'rm -f "$RUNNER_TEMP/key.p8"' EXIT
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key.p8"
+          unset KEY
+          options="$RUNNER_TEMP/options.plist"
+          /usr/libexec/PlistBuddy -c 'Add :method string app-store-connect' -c 'Add :destination string export' -c "Add :teamID string $TEAM" \
+            -c 'Add :signingStyle string automatic' -c 'Add :manageAppVersionAndBuildNumber bool false' \
+            -c "Add :testFlightInternalTestingOnly bool $INTERNAL" "$options"
+          export_archive() {
+            xcodebuild -exportArchive -archivePath "$RUNNER_TEMP/AgetorCompanion.xcarchive" -exportPath "$1" -exportOptionsPlist "$options" \
+              -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+          }
+          export_archive "$RUNNER_TEMP/signed"
+          unzip -q "$RUNNER_TEMP"/signed/*.ipa -d "$RUNNER_TEMP/ipa"
+          apps/ios/scripts/check-entitlements.sh "$RUNNER_TEMP/ipa/Payload/AgetorCompanion.app" "$TEAM"
+          # The upload signs once more, in the same way, and leaves nothing to look at.
+          /usr/libexec/PlistBuddy -c 'Set :destination upload' "$options"
+          export_archive "$RUNNER_TEMP/uploaded"

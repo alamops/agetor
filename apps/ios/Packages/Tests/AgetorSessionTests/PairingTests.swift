@@ -16,9 +16,9 @@ import Testing
         let secret = Bytes.random(32)
         await mac.waitForPairing(secret)
         let code: JSONValue = [
-            "fmt": 1, "corePub": .string((core ?? mac.publicKey).hex), "relayUrl": "wss://relay.example.test",
+            "fmt": 2, "corePub": .string((core ?? mac.publicKey).hex), "relayUrl": "wss://relay.example.test",
             "mailbox": .string(Derive.mailboxId(key: Derive.pairingMailboxKey(pairingSecret: secret)).hex), "pairingSecret": .string(secret.hex),
-            "expiresAt": JSONValue(Int64((Date().timeIntervalSince1970 + secondsLeft) * 1000)),
+            "expiresAt": JSONValue(Int64((Date().timeIntervalSince1970 + secondsLeft) * 1000)), "macName": "Studio",
         ]
         return Pairing(
             invitation: try PairingInvitation(scanned: try code.canonicalBytes().base64url), name: "iPhone", appVersion: "1.0",

@@ -19,6 +19,7 @@ import { canonicalize } from "@agetor/remote-protocol/canonical-json";
 import { PAIRING_TTL_MS } from "@agetor/remote-protocol/constants";
 import { mailboxId, pairingMailboxKey, sasCode } from "@agetor/remote-protocol/derive";
 import { signEs256 } from "@agetor/remote-protocol/es256";
+import { cleanDeviceName } from "@agetor/remote-protocol/messages";
 import { isRemoteLevel, type RemoteLevel } from "@agetor/remote-protocol/levels";
 import { encodeQr } from "@agetor/remote-protocol/qr";
 import {
@@ -193,12 +194,13 @@ export class FakeKeyHelper implements KeyHelper {
     const secret = randomBytes(32);
     const corePub = x25519.getPublicKey(this.corePriv);
     const qr = encodeQr({
-      fmt: 1,
+      fmt: 2,
       corePub: toHex(corePub),
       relayUrl: args.relayUrl,
       mailbox: toHex(mailboxId(pairingMailboxKey(secret))),
       pairingSecret: toHex(secret),
       expiresAt: args.expiresAt,
+      macName: cleanDeviceName(args.macName) || "Mac",
     });
     control = freshControl();
     const win: Window = { secret, expiresAt: args.expiresAt, timer: setTimeout(() => this.expire(), Math.max(1, args.expiresAt - now)) };

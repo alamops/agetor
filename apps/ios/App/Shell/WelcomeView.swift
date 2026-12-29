@@ -1,7 +1,11 @@
+import AgetorFeatures
 import SwiftUI
 
 /// What the app shows until a Mac is paired.
 struct WelcomeView: View {
+    let app: AppModel
+    @State private var isPairing = false
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -16,13 +20,21 @@ struct WelcomeView: View {
                 Text("See what the agents on your Mac need from you, and answer from your phone.")
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                VStack(spacing: 12) {
+                    Button { isPairing = true } label: { Text("Pair a Mac").frame(maxWidth: .infinity) }
+                        .buttonStyle(.borderedProminent)
+                    AsyncButton { await app.showDemo() } label: { Text("Try the demo").frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                }
+                .controlSize(.large)
+                .frame(maxWidth: 320)
+                .padding(.top, 16)
             }
             .frame(maxWidth: 480)
             .padding(24)
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.center)
+        .sheet(isPresented: $isPairing) { PairingView(app: app) }
     }
 }
-
-#Preview { WelcomeView() }

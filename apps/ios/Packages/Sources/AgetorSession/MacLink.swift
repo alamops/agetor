@@ -296,10 +296,14 @@ public actor MacLink {
 
     private func resubscribe(_ name: String?) {
         guard let session = opened else { return }
+        // It fails only with the session, and the next one subscribes again.
         Task {
-            guard let name else { return try await session.subscribeToChanges(as: Self.changes) }
+            guard let name else {
+                try? await session.subscribeToChanges(as: Self.changes)
+                return
+            }
             guard let subscription = subscriptions[name] else { return }
-            try await session.subscribe(task: subscription.task, as: name, after: subscription.after, maxBytes: subscription.maxBytes)
+            try? await session.subscribe(task: subscription.task, as: name, after: subscription.after, maxBytes: subscription.maxBytes)
         }
     }
 
@@ -413,7 +417,7 @@ public actor MacLink {
 
     private func unfollow(_ name: String) {
         guard subscriptions.removeValue(forKey: name) != nil, let opened else { return }
-        Task { try await opened.unsubscribe(name) }
+        Task { try? await opened.unsubscribe(name) }
     }
 
     // MARK: Decisions

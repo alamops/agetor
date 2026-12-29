@@ -32,8 +32,10 @@ func cleanDeviceName(_ s: String) -> String {
         let isInvisible = (v >= 0x200B && v <= 0x200F) || (v >= 0x202A && v <= 0x202E) || (v >= 0x2060 && v <= 0x2064) || (v >= 0x2066 && v <= 0x2069) || v == 0xFEFF || v == 0x00AD
         if !isControl && !isInvisible { out.unicodeScalars.append(u) }
     }
-    let trimmed = out.trimmingCharacters(in: .whitespaces)
-    return String(trimmed.prefix(40))
+    var trimmed = out.trimmingCharacters(in: .whitespaces)
+    // Counted as the phone counts (UTF-16), and never cut inside a character.
+    while trimmed.utf16.count > 40 { trimmed.removeLast() }
+    return trimmed.trimmingCharacters(in: .whitespaces)
 }
 
 struct PairRequest {
@@ -107,13 +109,15 @@ final class PairingController: NSObject, NSWindowDelegate {
         let status = secret.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard status == errSecSuccess else { throw HelperError("internal", "no randomness") }
         let mailbox = Derive.mailboxId(Derive.pairingMailboxKey(secret))
+        let name = cleanDeviceName(macName)
         let payload: [String: Any] = [
-            "fmt": 1,
+            "fmt": 2,
             "corePub": Hex.encode(corePub),
             "relayUrl": relayUrl,
             "mailbox": Hex.encode(mailbox),
             "pairingSecret": Hex.encode(secret),
             "expiresAt": expiresAt,
+            "macName": name.isEmpty ? "Mac" : name,
         ]
         let qr: String
         do { qr = Base64URL.encode(Data(try Canonical.serialize(payload).utf8)) } catch { throw HelperError("internal", "could not encode the QR payload") }

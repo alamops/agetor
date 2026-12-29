@@ -26,6 +26,8 @@ import Observation
     public private(set) var hint: String?
     public var name: String
     public private(set) var expiresAt = Date.distantPast
+    /// What the code calls the Mac.
+    public private(set) var macName = ""
 
     @ObservationIgnored private let services: AppServices
     @ObservationIgnored private var invitation: PairingInvitation?
@@ -54,11 +56,17 @@ import Observation
         }
         self.invitation = invitation
         self.expiresAt = expiresAt
+        macName = invitation.macName.oneLine
         hint = nil
         phase = .naming
     }
 
-    private var trimmedName: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(Self.maximumName)) }
+    /// The Mac counts UTF-16 units, of which an emoji takes several.
+    var trimmedName: String {
+        var trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.utf16.count > Self.maximumName { trimmed.removeLast() }
+        return trimmed
+    }
     public var canPair: Bool { phase == .naming && !trimmedName.isEmpty }
 
     public func pair() {
@@ -78,7 +86,7 @@ import Observation
                         pushPublicKey: keys.pushPublicKey), addresses: services.addresses, dialer: services.dialer, timing: services.timing)
                 let result = try await pairing.run { [weak self] code in await self?.show(code) }
                 let record = MacRecord(
-                    deviceId: result.deviceId, name: "Mac", corePublicKey: invitation.corePublicKey, level: result.level, enrollment: enrollment)
+                    deviceId: result.deviceId, name: invitation.macName, corePublicKey: invitation.corePublicKey, level: result.level, enrollment: enrollment)
                 try keyring.save(keys, linkSecret: result.linkSecret, of: record.id)
                 do { try await services.store.save(record) } catch {
                     try? keyring.forget(record.id)

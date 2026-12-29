@@ -16,7 +16,7 @@ export const MAC_NAME_MAX = 40;
 export function macNameProblem(raw: string): string | null {
   const t = raw.trim();
   if (t.length === 0) return "Give this Mac a name.";
-  if (Array.from(t).length > MAC_NAME_MAX) return `At most ${MAC_NAME_MAX} characters.`;
+  if (t.length > MAC_NAME_MAX) return `At most ${MAC_NAME_MAX} characters.`;
   // Control and invisible characters are removed by the core; a name made only of them would end up empty.
   if (t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁠-⁤⁦-⁩﻿­]/g, "").trim().length === 0) return "Give this Mac a name.";
   return null;
@@ -82,7 +82,7 @@ const ACTION_TEXT: Record<string, string> = {
   "terminal-detach": "Terminal detached",
   unlock: "Unlocked",
   replayed: "Repeat answered from the stored result",
-  expire: "Phone expired after 60 days",
+  expire: "Phone removed because it was not used",
   route: "Request",
   "relay-moved": "The relay has a new address",
   anchor: "Older entries trimmed",

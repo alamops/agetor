@@ -1,0 +1,170 @@
+import AgetorFeatures
+import AgetorModels
+import SwiftUI
+
+/// What the user is about to approve: the Mac's own words for it, all of it, and one button that takes Face ID.
+struct DecisionSheet: View {
+    struct Item: Identifiable {
+        let model: DecisionModel
+        nonisolated var id: ObjectIdentifier { ObjectIdentifier(model) }
+    }
+
+    let item: Item
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let model = item.model
+        NavigationStack {
+            Group {
+                switch model.phase {
+                case .gone:
+                    ContentUnavailableView("It's over", systemImage: "checkmark.circle", description: Text("This was answered or withdrawn on your Mac."))
+                default:
+                    if let content = model.content { shown(content, model) } else { loading(model) }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.keyboardShortcut(.cancelAction) } }
+        }
+        .task { if model.content == nil { await model.load() } }
+        .onChange(of: model.phase) { if model.phase == .done { dismiss() } }
+        .interactiveDismissDisabled(model.phase == .sending)
+    }
+
+    private var title: String {
+        switch item.model.subject {
+        case .approval(let approval):
+            switch approval.kind {
+            case .claudePlan, .plan, .editedPlan: "Plan"
+            case .resume: "Go on"
+            default: "Permission"
+            }
+        case .gate: "Review"
+        }
+    }
+
+    @ViewBuilder private func loading(_ model: DecisionModel) -> some View {
+        if let problem = model.problem {
+            ContentUnavailableView {
+                Label("It can't be shown", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(problem.text ?? "")
+            } actions: {
+                AsyncButton { await model.load() } label: { Text("Try again") }.buttonStyle(.bordered)
+            }
+        } else {
+            ProgressView()
+        }
+    }
+
+    private func shown(_ content: DecisionContent, _ model: DecisionModel) -> some View {
+        // Not over the text: what is behind the buttons was not seen.
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if let task = model.task {
+                        Text(task.title.oneLine).font(.headline)
+                        FactsView(task: task, mac: model.mac, mode: content.mode)
+                    } else if let mode = content.mode {
+                        LabeledContent("Mode", value: mode.visible)
+                    }
+                    ContentView(content: content)
+                    // Reached is the end when this line is on screen, which it is at once when everything fits.
+                    Color.clear.frame(height: 1)
+                        .onGeometryChange(for: Bool.self) { proxy in
+                            proxy.frame(in: .scrollView).maxY <= (proxy.bounds(of: .scrollView)?.height ?? 0) + 8
+                        } action: { if $0 { model.hasSeenEnd = true } }
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+                .padding()
+                .frame(maxWidth: .infinity)
+            }
+            // Other content is read anew, from its start.
+            .id(content.bytes)
+            actions(model)
+        }
+    }
+
+    @ViewBuilder private func actions(_ model: DecisionModel) -> some View {
+        VStack(spacing: 10) {
+            ProblemText(problem: model.problem)
+            if let obstacle = model.obstacle {
+                Text(obstacle).font(.footnote).foregroundStyle(.secondary)
+            } else if !model.hasSeenEnd {
+                Label("Read to the end first", systemImage: "arrow.down").font(.footnote).foregroundStyle(.secondary)
+            }
+            switch model.subject {
+            case .approval(let approval):
+                AsyncButton { await model.approve() } label: { Label(approval.verb.visible, systemImage: "faceid").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.mayApprove)
+            case .gate:
+                TextField("A comment, or what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                HStack {
+                    AsyncButton { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
+                        .buttonStyle(.bordered)
+                        .disabled(model.phase != .ready || model.obstacle != nil)
+                    AsyncButton { await model.review(accept: true) } label: {
+                        Label("Accept", systemImage: "faceid").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.mayApprove)
+                }
+            }
+        }
+        .controlSize(.large)
+        .padding()
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+}
+
+/// The content that the signature covers, and nothing else.
+private struct ContentView: View {
+    let content: DecisionContent
+
+    var body: some View {
+        switch content.body {
+        case .plan(let name, let text):
+            AgentBox {
+                if let name { Text(name).font(.headline) }
+                MarkdownView(MarkdownText(approving: text))
+            }
+        case .prompt(let question, let choices):
+            AgentBox { CodeText(question) }
+            options(choices)
+        case .permission(let title, let details, let choices):
+            AgentBox {
+                if let title { Text(title).font(.body.weight(.medium)) }
+                CodeText(details)
+            }
+            options(choices)
+        case .gate(let work, let next):
+            ForEach(Array(work.enumerated()), id: \.offset) { item in
+                let work = item.element
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("From \(work.step)").font(.headline)
+                    if let handoff = work.handoff {
+                        AgentBox { HandoffView(handoff: handoff) }
+                    } else {
+                        Label("This step handed nothing on.", systemImage: "exclamationmark.triangle").font(.callout)
+                    }
+                    if let comment = work.comment { Text("Your comment: \(comment)").font(.callout) }
+                }
+            }
+            Text(next.isEmpty ? "Accepting it ends the pipeline." : "Accepting it starts \(next.joined(separator: ", ")).").font(.callout)
+        case .facts(let text):
+            AgentBox { CodeText(text) }
+        }
+    }
+
+    @ViewBuilder private func options(_ choices: [String]) -> some View {
+        if choices.count > 1 {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("What it offers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                AgentBox { ForEach(Array(choices.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) } }
+            }
+        }
+    }
+}

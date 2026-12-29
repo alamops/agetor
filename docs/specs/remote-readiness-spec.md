@@ -129,7 +129,7 @@ A phone is added only by a window the key helper draws itself, with a code read 
 The highlighted step is the one an agent on the Mac cannot do for you: it never sees the phone's code, and it cannot pass Touch ID.
 
 1. You choose **Agetor › Remote Access › Pair a Phone…** (or the button in Settings, which only asks the app to open the window). If remote access is off, the existing Remote Access box turns it on first.
-2. The key helper opens its own window. It creates the pairing secret, reads the core's public key from its own keychain item, and draws a QR code holding: format version, core public key, relay URL, pairing mailbox, pairing secret, expiry (120 s). A release build of the phone app refuses a QR whose relay URL is not in its signed relay config, after fetching a fresh copy; only debug builds also accept the local test relay. The window says: *Only continue if you chose Pair a Phone from Agetor's menu.*
+2. The key helper opens its own window. It creates the pairing secret, reads the core's public key from its own keychain item, and draws a QR code holding: format version, core public key, relay URL, pairing mailbox, pairing secret, expiry (120 s) and the Mac's name. With 5 devices paired the window does not open and asks to revoke one first. A release build of the phone app refuses a QR whose relay URL is not in its signed relay config, after fetching a fresh copy; only debug builds also accept the local test relay. The window says: *Only continue if you chose Pair a Phone from Agetor's menu.*
 3. The core opens the relay link for that pairing mailbox only while the window is open.
 4. The phone scans and runs the `NKpsk0` handshake through the relay. Its first message carries its name (40 characters at most), platform, app version and its session, approve and push public keys. The session and approve keys each sign the handshake hash.
 5. The core checks both signatures and hands the hash, keys and name to the helper.
@@ -176,7 +176,7 @@ Devices live in a new SQLite table, but a row is only trusted with a valid regis
 
 - **Checked on every load and every session.** A row whose signature fails, or that names a revoked id, is ignored, shown as "not trusted" in Settings, and audited.
 - **Revocation is one-way.** Revoking (Settings, CLI, the device itself, or Revoke all) needs no Touch ID: it only removes authority. The key helper records the id in a list kept in its own keychain item and has no command to remove an entry, so replaying an old signed row cannot bring a device back. A revoked device returns only by pairing again.
-- **Unused devices expire.** A device not seen for 60 days is revoked the same way.
+- **Unused devices expire.** A device not seen for 60 days is revoked the same way. The owner can pick another time in Settings, or never.
 - **Agents can delete rows.** That only revokes; it is accepted.
 
 ## Remote router and route policy
@@ -402,7 +402,7 @@ Two spikes gate the work; the rest are decisions for later specs.
 - **W1, schemas to native models (gates R1).** Generate JSON Schema from the `src/shared` types the v1 routes return, then Swift `Codable` and Kotlin serialization models from it (for example with quicktype), and check the output compiles and needs no hand edits.
 - **Open: the relay's delivery guarantees** on Cloudflare Durable Objects (order per mailbox, at-least-once) belong to the relay spec; the core already tolerates redelivery through idempotency and fresh handshakes.
 - **Decided: Agetor runs the only relay.** On Durable Objects at workers.dev addresses, picked by a signed config on agetor.dev that Agetor can switch without an app or Mac update. No self-host image and no setting to use another relay (owner, 25 Nov); details in the relay spec.
-- **Open: the 60-day expiry** might become a setting once people use the app.
+- **Decided: the expiry of unused devices is a setting**, 60 days unless the owner chooses otherwise (`src/shared/device-expiry.ts`).
 
 ## Decisions already made
 

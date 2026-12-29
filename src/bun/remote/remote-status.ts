@@ -8,12 +8,13 @@
  */
 import type { RemoteDeviceDto, RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
 import type { RemoteAccessStatus } from "../../shared/types.ts";
+import { DEFAULT_DEVICE_EXPIRY } from "../../shared/device-expiry.ts";
 import { COMPANION_ENABLED } from "../../shared/build-flags.ts";
 import { getRemoteAccess } from "../background.ts";
 import { createAudit, type Audit } from "./audit.ts";
 import { currentGateway } from "./gateway.ts";
 import { macName } from "./mac-name.ts";
-import { createRegistry, type Registry } from "./registry.ts";
+import { createRegistry, deviceExpiry, type Registry } from "./registry.ts";
 
 export const DEVICE_ID_RE = /^[0-9a-f]{32}$/;
 
@@ -28,7 +29,7 @@ export function resetRemoteStatusForTests(): void {
   fallbackAudit = null;
 }
 
-const EMPTY: Omit<RemoteAccessStatus, "enabled" | "preview" | "macName"> = {
+const EMPTY: Omit<RemoteAccessStatus, "enabled" | "preview" | "macName" | "deviceExpiry"> = {
   companion: false,
   relay: { url: null, state: "off" },
   devices: { trusted: 0, untrusted: 0 },
@@ -39,7 +40,7 @@ const EMPTY: Omit<RemoteAccessStatus, "enabled" | "preview" | "macName"> = {
 export async function buildRemoteAccessStatus(): Promise<RemoteAccessStatus> {
   const sw = await getRemoteAccess();
   const name = await macName().catch(() => "Mac");
-  if (!COMPANION_ENABLED) return { ...sw, ...EMPTY, macName: name };
+  if (!COMPANION_ENABLED) return { ...sw, ...EMPTY, macName: name, deviceExpiry: DEFAULT_DEVICE_EXPIRY };
   const gw = currentGateway();
   const g = gw?.status();
   let devices = { trusted: 0, untrusted: 0 };
@@ -56,6 +57,7 @@ export async function buildRemoteAccessStatus(): Promise<RemoteAccessStatus> {
     devices,
     bindWarning: g?.bindWarning ?? null,
     macName: name,
+    deviceExpiry: await deviceExpiry().catch(() => DEFAULT_DEVICE_EXPIRY),
     auditHead: (await audit().head().catch(() => null)) ?? null,
   };
 }

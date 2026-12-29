@@ -1,0 +1,117 @@
+import AgetorCrypto
+import AgetorFeatures
+import AgetorModels
+import AgetorSession
+import AgetorStore
+import SwiftUI
+
+/// The paired Macs, the lock, and the versions that a question about a problem needs.
+struct SettingsView: View {
+    let app: AppModel
+    @State private var isPairing = false
+    @State private var leaving: MacRecord?
+    @State private var addressVersion: Int64?
+
+    var body: some View {
+        List {
+            if app.isDemo {
+                Section {
+                    AsyncButton { await app.leaveDemo() } label: { Label("Leave the demo", systemImage: "theatermasks") }
+                } footer: {
+                    Text("Nothing in the demo is real.")
+                }
+            }
+            Section("Macs") {
+                ForEach(app.macs) { mac in
+                    MacRow(record: mac, app: app)
+                        .swipeActions { Button("Forget", role: .destructive) { leaving = mac } }
+                        .contextMenu { Button("Forget this Mac", systemImage: "trash", role: .destructive) { leaving = mac } }
+                }
+                Button("Pair a Mac", systemImage: "plus") { isPairing = true }
+            }
+            if let mac = app.mac, !app.isDemo {
+                Section {
+                    LabeledContent("This phone can", value: mac.record.level.words)
+                    if app.canApprove(with: mac.record) {
+                        LabeledContent("Approving", value: "Ready")
+                    } else {
+                        Label("Pair again to approve from this phone. Its faces or fingers changed.", systemImage: "exclamationmark.triangle").font(.callout)
+                    }
+                    Button("Forget this Mac", role: .destructive) { leaving = mac.record }
+                } header: {
+                    Text(mac.record.name)
+                } footer: {
+                    Text("What this phone can do is changed on your Mac, under Remote Access.")
+                }
+            }
+            Section {
+                Toggle("Lock the app", isOn: Binding(get: { app.locksItself }, set: { on in Task { await app.setLock(on) } }))
+                    .disabled(!app.canLock && !app.locksItself)
+            } footer: {
+                Text("Asks for Face ID or Touch ID when you open Agetor, and after more than a minute away. A passcode doesn't open it.")
+            }
+            if let notifications = app.notifications, notifications.permission != nil {
+                Section {
+                    if notifications.permission == .allowed {
+                        LabeledContent("Notifications", value: "On")
+                    } else {
+                        NotificationSwitch(notifications: notifications)
+                    }
+                }
+            }
+            Section("Versions") {
+                LabeledContent("App", value: app.services.version)
+                LabeledContent("Protocol", value: "\(ProtocolConstants.version)")
+                LabeledContent("Addresses", value: addressVersion.map { "\($0)" } ?? "None yet")
+            }
+        }
+        .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $isPairing) { PairingView(app: app) }
+        .confirmationDialog(
+            "Forget \(leaving?.name ?? "this Mac")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible,
+            presenting: leaving
+        ) { mac in
+            Button("Forget", role: .destructive) { Task { await app.forget(mac.id) } }
+        } message: { _ in
+            Text("Its keys and everything read from it are deleted from this phone. To use it again, pair it again.")
+        }
+        .task { addressVersion = await app.services.addresses.signed?.version }
+    }
+}
+
+private struct MacRow: View {
+    let record: MacRecord
+    let app: AppModel
+
+    private var state: String {
+        if let mac = app.mac, mac.id == record.id { return mac.badge }
+        return "Last seen \(record.lastSeen.formatted(.relative(presentation: .named)))"
+    }
+
+    var body: some View {
+        AsyncButton { await app.select(record.id) } label: {
+            HStack {
+                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(record.name.visible).foregroundStyle(Color.primary)
+                    Text(state).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if app.mac?.id == record.id { Image(systemName: "checkmark").accessibilityLabel("On screen") }
+            }
+        }
+    }
+}
+
+extension RemoteLevel {
+    /// After "This phone can".
+    var words: String {
+        switch self {
+        case .observe: "watch"
+        case .respond: "watch and answer"
+        case .operate: "answer and run commands"
+        case .configure: "do everything"
+        }
+    }
+}

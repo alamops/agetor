@@ -1,0 +1,67 @@
+import AgetorCrypto
+import AgetorFeatures
+import AgetorSession
+import AgetorStore
+import Foundation
+
+/// What the app is built on, on a phone.
+enum Services {
+    static func live() throws -> AppServices {
+        let folder = URL.applicationSupportDirectory.appending(path: "Agetor", directoryHint: .isDirectory)
+        let secrets = Keychain(privateGroup: try value("AgetorKeychainGroup"), pushGroup: try value("AgetorPushKeychainGroup"))
+        let version = (try? value("CFBundleShortVersionString")) ?? ""
+        #if DEBUG
+            if let seam = Seam() { return try seam.services(folder: folder, version: version) }
+        #endif
+        return AppServices(
+            store: try Store(folder: folder, secrets: secrets), keyring: Keyring(secrets: secrets, maker: EnclaveKeys()),
+            addresses: Addresses(source: source, storage: AddressFile(folder: folder)),
+            biometrics: AppServices.Biometrics(
+                isReady: { Biometry.isReady }, enrollment: { Biometry.enrollment }, confirm: { try await Biometry.confirm(reason: $0) }), version: version,
+            notifications: SystemNotifications())
+    }
+
+    /// The signed file that names the relay and the push gateway, and the keys that may sign it.
+    private static var source: Addresses.Source {
+        #if STAGING || DEBUG
+            let name = "agetor-remote-staging.json"
+        #else
+            let name = "agetor-remote.json"
+        #endif
+        return Addresses.Source(
+            file: URL(string: "https://www.agetor.dev/.well-known/\(name)")!, publicKeys: AddressKeys.publicKeys, builtInRelay: nil, builtInPush: nil)
+    }
+
+    private struct Missing: Error { let key: String }
+
+    private static func value(_ key: String) throws -> String {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String, !value.isEmpty else { throw Missing(key: key) }
+        return value
+    }
+
+    /// What a test asked for with the start of the app.
+    @MainActor static func finishStart(_ app: AppModel?) async {
+        #if DEBUG
+            guard let app else { return }
+            do { try await Seam.pair(app) } catch { fatalError("-device: \(error)") }
+            if ProcessInfo.processInfo.arguments.contains("-demo"), app.mac == nil { await app.showDemo() }
+        #endif
+    }
+}
+
+/// The public halves of the keys that sign the address file. Until there are any, the app accepts no file, and has no relay.
+enum AddressKeys {
+    static let publicKeys: [Bytes] = []
+}
+
+private struct AddressFile: AddressStorage {
+    let folder: URL
+    private var file: URL { folder.appending(path: "addresses.json") }
+
+    func load() throws -> Bytes? {
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        return Bytes(try Data(contentsOf: file))
+    }
+
+    func save(_ bytes: Bytes) throws { try Data(bytes).write(to: file, options: [.atomic, .completeFileProtection]) }
+}

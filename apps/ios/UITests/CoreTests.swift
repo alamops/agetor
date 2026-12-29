@@ -1,0 +1,96 @@
+import XCTest
+
+/// The app against a real Agetor core, over a relay. They run when `src/bun/remote/it/companion-host.ts` starts them.
+final class CoreTests: AppTestCase {
+    private struct Info: Decodable {
+        struct Device: Decodable { let id, level, linkSecret, sessionSecret, approveSecret: String }
+        let relay, api, token, workdir, corePub: String
+        let devices: [Device]
+    }
+    private struct Code: Decodable { let qr: String }
+    private struct Created: Decodable { let id: String }
+
+    private var host: URL!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        guard let address = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"] else { throw XCTSkip("companion-host.ts starts these") }
+        host = try XCTUnwrap(URL(string: address))
+    }
+
+    @discardableResult
+    private static func ask(_ method: String, _ url: URL, _ body: [String: String]? = nil, token: String? = nil) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
+        return data
+    }
+
+    /// From the code on the Mac to a paired Mac on the phone.
+    @MainActor func testPairing() async throws {
+        let qr = try JSONDecoder().decode(Code.self, from: try await Self.ask("POST", host.appending(path: "pair"))).qr
+        let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
+        XCTAssertFalse(info.relay.isEmpty)
+        let app = XCUIApplication()
+        // The code names the relay that this pairing uses, and the app takes no other.
+        app.launchArguments = ["-relay", try Self.relay(in: qr), "-pairing-code", qr]
+        app.launch()
+        app.buttons["Pair a Mac"].tap()
+        let pair = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pair with '")).firstMatch
+        XCTAssertTrue(pair.waitForExistence(timeout: 30))
+        keep("20 which Mac")
+        pair.tap()
+        let digits = app.staticTexts.matching(NSPredicate(format: "label MATCHES '[0-9]( [0-9]){5}'")).firstMatch
+        XCTAssertTrue(digits.waitForExistence(timeout: 30))
+        keep("21 code")
+        try await Self.ask("POST", host.appending(path: "type"), ["code": digits.label.replacingOccurrences(of: " ", with: ""), "level": "operate"])
+        XCTAssertTrue(app.staticTexts["Paired"].waitForExistence(timeout: 30))
+        app.buttons["Go to the inbox"].tap()
+        XCTAssertTrue(app.segmentedControls.buttons["Board"].waitForExistence(timeout: 30))
+        keep("22 paired")
+    }
+
+    /// Base64url of JSON.
+    private static func relay(in qr: String) throws -> String {
+        struct Payload: Decodable { let relayUrl: String }
+        var text = qr.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+        return try JSONDecoder().decode(Payload.self, from: try XCTUnwrap(Data(base64Encoded: text))).relayUrl
+    }
+
+    /// A question that a task on the Mac asks is answered on the phone, and the Mac goes on with it.
+    @MainActor func testAQuestionFromARealTask() async throws {
+        let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
+        let api = try XCTUnwrap(URL(string: info.api))
+        let task = [
+            "title": "Pick a color", "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
+        ]
+        let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
+        try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
+
+        let device = info.devices[0]
+        let paired = [
+            "id": device.id, "level": device.level, "linkSecret": device.linkSecret, "sessionSecret": device.sessionSecret, "approveSecret": device.approveSecret,
+            "corePub": info.corePub,
+        ]
+        let app = XCUIApplication()
+        app.launchArguments = ["-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
+        app.launch()
+        let row = app.staticTexts["Pick a color"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60))
+        keep("23 inbox of a real Mac")
+        row.tap()
+        let green = app.buttons.containing(.staticText, identifier: "Green").firstMatch
+        XCTAssertTrue(green.waitForExistence(timeout: 30))
+        green.tap()
+        app.buttons["Send the answer"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'ask answer'")).firstMatch.waitForExistence(timeout: 30))
+        keep("24 answered")
+    }
+}

@@ -63,17 +63,21 @@ const gateway = await startRemoteGateway({
 
 // ── what a test may ask for ──────────────────────────────────────────────────────────────────────────────────────────────
 
+/** The tests skip themselves when they are not told where the core is, and that must not look like a success. */
+let wasAsked = false;
 const control = Bun.serve({
   port: 0,
   hostname: "127.0.0.1",
   routes: {
-    "/": () =>
-      Response.json({
+    "/": () => {
+      wasAsked = true;
+      return Response.json({
         relay: core.relay.url, api: `http://127.0.0.1:${core.port}`, token: core.token, workdir: core.dataDir, corePub: toHex(core.corePub),
         devices: core.devices.map((d) => ({
           id: d.id, level: d.level, linkSecret: toHex(d.linkSecret), sessionSecret: toHex(d.phone.sessionSecret), approveSecret: toHex(d.phone.approveSecret),
         })),
-      }),
+      });
+    },
     /** Open the pairing window; answers with what its QR code holds. */
     "/pair": {
       POST: async () => {
@@ -110,11 +114,15 @@ const control = Bun.serve({
   },
 });
 
-const child = coreSpawn(command, { stdio: ["inherit", "inherit", "inherit"], env: { ...process.env, NODE_ENV: undefined, AGETOR_TEST_CORE: `http://127.0.0.1:${control.port}` } });
+const address = `http://127.0.0.1:${control.port}`;
+// `xcodebuild` hands a variable on to the tests that it runs in a simulator when its name starts like the second one.
+const env = { ...process.env, NODE_ENV: undefined, AGETOR_TEST_CORE: address, TEST_RUNNER_AGETOR_TEST_CORE: address };
+const child = coreSpawn(command, { stdio: ["inherit", "inherit", "inherit"], env });
 const code = await child.exited;
 await control.stop(true);
 await gateway.stop();
 pairingRelay.stop();
 await core.stop();
 rmSync(scratch, { recursive: true, force: true });
-process.exit(code);
+if (code === 0 && !wasAsked) console.error("companion-host: no test asked for the core");
+process.exit(code === 0 && !wasAsked ? 1 : code);

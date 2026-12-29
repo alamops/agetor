@@ -3,6 +3,7 @@ import type {
   BackgroundUnavailableReason,
   RemoteAccessSwitch,
 } from "../shared/types.ts";
+import { MAX_DEVICES } from "./remote/pairing.ts";
 
 /**
  * The native "Remote Access…" box (docs/plans/always-on-host.md §3.6, grill
@@ -114,6 +115,7 @@ export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "nee
     const code = (err as { code?: string } | null)?.code;
     const detail =
       code === "relay-not-configured" ? "Agetor knows no relay yet, so a phone cannot connect. It gets the address from agetor.dev: check that this Mac is online, then try again."
+      : code === "too-many-devices" ? `${MAX_DEVICES} devices are paired with this Mac, and that is the most it takes. Revoke one in Settings › Remote access first.`
       : code === "no-secure-enclave" || code === "keychain-unavailable" ? "This Mac cannot keep the pairing keys safe (Secure Enclave or keychain unavailable), so pairing is refused."
       : code === "helper-missing" || code === "helper-crashed" ? "The pairing helper could not start. Reinstall Agetor and try again."
       : err instanceof Error ? err.message : "Something went wrong.";

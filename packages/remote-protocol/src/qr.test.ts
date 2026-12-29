@@ -7,8 +7,8 @@ import { decodeQr, encodeQr, type QrPayload } from "./qr.ts";
 import vectors from "../vectors/agetor-qr.json";
 
 const cases: QrPayload[] = [
-  { fmt: 1, corePub: "ab".repeat(32), relayUrl: "wss://relay.example.test/v1", mailbox: "cd".repeat(16), pairingSecret: "ef".repeat(32), expiresAt: 1795560120000 },
-  { fmt: 1, corePub: "00".repeat(32), relayUrl: "ws://127.0.0.1:8787", mailbox: "11".repeat(16), pairingSecret: "22".repeat(32), expiresAt: 1 },
+  { fmt: 2, corePub: "ab".repeat(32), relayUrl: "wss://relay.example.test/v1", mailbox: "cd".repeat(16), pairingSecret: "ef".repeat(32), expiresAt: 1795560120000, macName: "Studio" },
+  { fmt: 2, corePub: "00".repeat(32), relayUrl: "ws://127.0.0.1:8787", mailbox: "11".repeat(16), pairingSecret: "22".repeat(32), expiresAt: 1, macName: "Ana’s 💻 \"Büro\"" },
 ];
 
 if (process.env.UPDATE_VECTORS === "1") {
@@ -40,13 +40,15 @@ describe("pairing QR", () => {
     expect(() => decodeQr("!!!")).toThrow(ParseError);
     expect(() => decodeQr("a".repeat(2000))).toThrow(ParseError);
     expect(() => decodeQr(enc({ ...good, extra: 1 }))).toThrow(ParseError);
-    expect(() => decodeQr(enc({ ...good, fmt: 2 }))).toThrow(ParseError);
+    expect(() => decodeQr(enc({ ...good, fmt: 1 }))).toThrow(ParseError);
     expect(() => decodeQr(enc({ ...good, relayUrl: "https://example.test" }))).toThrow(ParseError);
     expect(() => decodeQr(enc({ ...good, corePub: "AB".repeat(32) }))).toThrow(ParseError);
     expect(() => decodeQr(enc({ ...good, mailbox: "cd".repeat(8) }))).toThrow(ParseError);
+    expect(() => decodeQr(enc({ ...good, macName: "" }))).toThrow(ParseError);
+    expect(() => decodeQr(enc({ ...good, macName: "a".repeat(41) }))).toThrow(ParseError);
     const { expiresAt, ...missing } = good;
     expect(expiresAt).toBeGreaterThan(0);
     expect(() => decodeQr(enc(missing))).toThrow(ParseError);
-    expect(() => decodeQr(toBase64Url(utf8('{"fmt":1,"fmt":1}')))).toThrow(ParseError);
+    expect(() => decodeQr(toBase64Url(utf8('{"fmt":2,"fmt":2}')))).toThrow(ParseError);
   });
 });

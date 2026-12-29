@@ -62,7 +62,7 @@ export interface SessionManagerDeps {
   decisions: { endSession(sessionId: string): void };
   macName: () => Promise<string>;
   routes: (level: RemoteLevel) => Array<{ method: string; route: string; policy: RemotePolicy }>;
-  /** Record that a device was seen (the 60-day expiry reads it). */
+  /** Record that a device was seen (the expiry of unused devices reads it). */
   touch?: (deviceId: string, ts: number) => Promise<void> | void;
   /** A session became active: the gateway attaches per-session state (subscriptions) here. */
   onOpen?: (channel: PhoneChannel) => void;

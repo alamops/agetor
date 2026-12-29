@@ -16,9 +16,6 @@ public struct MacRecord: Sendable, Equatable, Identifiable {
     public var auditHead: AuditHead?
     /// `Biometry.enrollment` at the pairing.
     public let enrollment: Bytes?
-    /// The token that the push gateway has for this Mac, and since when.
-    public var pushToken: Bytes?
-    public var pushTokenAt: Date?
 
     public init(
         deviceId: Bytes, name: String, corePublicKey: Bytes, level: RemoteLevel, pairedAt: Date = .now, enrollment: Bytes?
@@ -33,7 +30,7 @@ public struct MacRecord: Sendable, Equatable, Identifiable {
     }
 
     fileprivate init?(row: [SQLValue]) {
-        guard row.count == 11, let id = row[0].text, let name = row[1].text, let key = row[2].blob, let level = row[3].text.flatMap(RemoteLevel.init),
+        guard row.count == 9, let id = row[0].text, let name = row[1].text, let key = row[2].blob, let level = row[3].text.flatMap(RemoteLevel.init),
             let pairedAt = row[4].date, let lastSeen = row[5].date
         else { return nil }
         self.id = id
@@ -44,8 +41,6 @@ public struct MacRecord: Sendable, Equatable, Identifiable {
         self.lastSeen = lastSeen
         if let seq = row[6].integer, let hash = row[7].blob { auditHead = AuditHead(seq: seq, hash: hash) }
         enrollment = row[8].blob
-        pushToken = row[9].blob
-        pushTokenAt = row[10].date
     }
 
     /// Whether the approve key still signs, by what iOS says about the faces or fingers now (`Biometry.enrollment`).
@@ -170,7 +165,7 @@ public actor Store {
     // MARK: Macs
 
     private static let columns =
-        "id, name, core_public_key, level, paired_at, last_seen, audit_seq, audit_hash, enrollment, push_token, push_token_at"
+        "id, name, core_public_key, level, paired_at, last_seen, audit_seq, audit_hash, enrollment"
 
     public func macs() throws -> [MacRecord] {
         try database.run("SELECT \(Self.columns) FROM mac ORDER BY paired_at, id").compactMap(MacRecord.init(row:))
@@ -179,10 +174,21 @@ public actor Store {
     public func save(_ mac: MacRecord) throws {
         let updated = Self.columns.split(separator: ", ").dropFirst().map { "\($0) = excluded.\($0)" }.joined(separator: ", ")
         try database.run(
-            "INSERT INTO mac (\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \(updated)",
+            "INSERT INTO mac (\(Self.columns)) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET \(updated)",
             .text(mac.id), .text(mac.name), .blob(mac.corePublicKey), .text(mac.level.rawValue), .date(mac.pairedAt), .date(mac.lastSeen),
-            mac.auditHead.map { .integer($0.seq) } ?? .null, .blob(mac.auditHead?.hash), .blob(mac.enrollment), .blob(mac.pushToken),
-            .date(mac.pushTokenAt))
+            mac.auditHead.map { .integer($0.seq) } ?? .null, .blob(mac.auditHead?.hash), .blob(mac.enrollment))
+    }
+
+    /// The token that the push gateway has for this Mac, and since when.
+    public func pushed(of mac: String) throws -> (token: Bytes, at: Date)? {
+        guard let row = try database.run("SELECT push_token, push_token_at FROM mac WHERE id = ?", .text(mac)).first, let token = row[0].blob,
+            let at = row[1].date
+        else { return nil }
+        return (token, at)
+    }
+
+    public func setPushed(_ token: Bytes, of mac: String, at now: Date = .now) throws {
+        try database.run("UPDATE mac SET push_token = ?, push_token_at = ? WHERE id = ?", .blob(token), .date(now), .text(mac))
     }
 
     /// Deletes the Mac and all that was read from it. Its keys are the `Keyring`'s to forget.

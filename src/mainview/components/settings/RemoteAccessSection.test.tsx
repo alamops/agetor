@@ -9,7 +9,7 @@ import { RemoteAccessView, type RemoteAccessViewProps } from "./RemoteAccessSect
 const NOW = 1_800_000_000_000;
 const status = (over: Partial<RemoteAccessStatus> = {}): RemoteAccessStatus => ({
   enabled: true, preview: true, companion: true, relay: { url: "wss://relay.example/ws", state: "up" }, devices: { trusted: 1, untrusted: 1 }, bindWarning: null,
-  macName: "Ana's Mac", auditHead: null, ...over,
+  macName: "Ana's Mac", deviceExpiry: "60", auditHead: null, ...over,
 });
 const dev = (over: Partial<RemoteDeviceDto> = {}): RemoteDeviceDto => ({
   id: "ab".repeat(16), name: "Ana's iPhone", platform: "ios", appVersion: "1", level: "operate", trust: "trusted", enrolledAt: NOW - 1000, lastSeenAt: NOW - 120_000, pushRegistered: true, online: true, ...over,
@@ -22,7 +22,7 @@ function view(over: Partial<RemoteAccessViewProps> = {}): string {
   return renderToStaticMarkup(
     <RemoteAccessView
       status={status()} devices={[dev(), dev({ id: "cd".repeat(16), name: "Forged", trust: "bad-signature", online: false, lastSeenAt: null })]} log={{ rows: [logRow(2), logRow(1, { action: "pair", route: null })], chain: { ok: true, firstBadSeq: null }, nextBeforeSeq: null }}
-      nameDraft="Ana's Mac" busy={false} error={null} now={NOW} onNameChange={() => {}} onNameSave={() => {}} onRevoke={() => {}} onRevokeAll={() => {}} onMoreLog={() => {}}
+      nameDraft="Ana's Mac" busy={false} error={null} now={NOW} onNameChange={() => {}} onNameSave={() => {}} onExpiry={() => {}} onRevoke={() => {}} onRevokeAll={() => {}} onMoreLog={() => {}}
       {...over}
     />,
   );
@@ -43,6 +43,12 @@ describe("the Remote access view", () => {
     expect(html).toContain('data-testid="remote-device-not-trusted"');
     expect(html).toContain("Not trusted: its entry does not verify, so Agetor ignores it");
     expect(html).toContain("Never connected");
+  });
+
+  test("the expiry shows what is chosen, and never is a choice", () => {
+    const html = view({ status: status({ deviceExpiry: "never" }) });
+    expect(html).toContain('<option value="never" selected="">Never remove it</option>');
+    expect(html).toContain('<option value="30">30 days</option>');
   });
 
   test("a name that looks like markup is escaped, not rendered", () => {

@@ -5,3 +5,4 @@ SWIFT_COMPILATION_MODE = wholemodule
 DEBUG_INFORMATION_FORMAT = dwarf-with-dsym
 VALIDATE_PRODUCT = YES
 APS_ENVIRONMENT = production
+APP_INFO_PLIST = Config/App-Info.plist

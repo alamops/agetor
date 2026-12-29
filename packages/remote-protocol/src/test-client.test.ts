@@ -117,7 +117,7 @@ describe("pairing", () => {
     const pairingSecret = randomBytes(32);
     const pkey = pairingMailboxKey(pairingSecret);
     await core.join(relay.url, [pkey]);
-    const qr = encodeQr({ fmt: 1, corePub: toHex(core.corePub), relayUrl: relay.url, mailbox: toHex(mailboxId(pkey)), pairingSecret: toHex(pairingSecret), expiresAt: Date.now() + 120_000 });
+    const qr = encodeQr({ fmt: 2, corePub: toHex(core.corePub), relayUrl: relay.url, mailbox: toHex(mailboxId(pkey)), pairingSecret: toHex(pairingSecret), expiresAt: Date.now() + 120_000, macName: "Studio" });
 
     const phone = new TestPhone({ relayUrl: relay.url });
     const handle = phone.pair({ qr, name: "Ana's iPhone", platform: "ios", appVersion: "1.2.3" });
@@ -149,7 +149,7 @@ describe("pairing", () => {
     const pairingSecret = randomBytes(32);
     const pkey = pairingMailboxKey(pairingSecret);
     await core.join(relay.url, [pkey]);
-    const qr = encodeQr({ fmt: 1, corePub: toHex(core.corePub), relayUrl: relay.url, mailbox: toHex(mailboxId(pkey)), pairingSecret: toHex(pairingSecret), expiresAt: Date.now() + 120_000 });
+    const qr = encodeQr({ fmt: 2, corePub: toHex(core.corePub), relayUrl: relay.url, mailbox: toHex(mailboxId(pkey)), pairingSecret: toHex(pairingSecret), expiresAt: Date.now() + 120_000, macName: "Studio" });
     const phone = new TestPhone({ relayUrl: relay.url, timeoutMs: 1500 });
     const handle = phone.pair({ qr, name: "x" });
     await expect(nkResponder(core, "NKpsk0", randomBytes(32))).rejects.toThrow();

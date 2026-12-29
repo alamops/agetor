@@ -1,3 +1,4 @@
+import type { DeviceExpiry } from "./device-expiry.ts";
 import type { PageCommentPlace } from "./page-comment.ts";
 import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
@@ -7463,6 +7464,8 @@ export interface RemoteAccessStatus extends RemoteAccessSwitch {
   bindWarning: string | null;
   /** The Mac's name as phones show it. */
   macName: string;
+  /** How long a phone that isn't used stays paired. */
+  deviceExpiry: DeviceExpiry;
   auditHead: { seq: number; hash: string } | null;
 }
 

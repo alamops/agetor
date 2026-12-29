@@ -1,3 +1,4 @@
+import AgetorModels
 import Foundation
 import Markdown
 import Synchronization
@@ -54,7 +55,7 @@ public struct MarkdownText: Sendable, Equatable {
     /// Text that the user signs: as it was written when the layout would leave a part of it out.
     public init(approving text: String) {
         let layout = MarkdownText(text)
-        self = layout.shows(text.visible) ? layout : MarkdownText(blocks: [.code(text.visible, language: nil)])
+        self = layout.shows(text.visible) && layout.blocks.allSatisfy({ Self.fits($0, within: 5) }) ? layout : MarkdownText(blocks: [.code(text.visible, language: nil)])
     }
 
     private init(blocks: [Block]) { self.blocks = blocks }

@@ -46,6 +46,8 @@ import Observation
     /// Counts openings and closings: `open` waits a few times, and the user can be gone by then.
     @ObservationIgnored private var visit = 0
     @ObservationIgnored private var isOpen = false
+    /// How many screens show it: a task can be on top of itself. A closing can come before its opening, which starts a moment later.
+    @ObservationIgnored private var screens = 0
     /// What was sent without an answer. Sent again within the ten minutes in which the Mac knows it, it is done once.
     @ObservationIgnored private var unanswered: (request: Request, words: String, at: Date)?
     /// The saved draft that the text came from: it is deleted when the text is sent.
@@ -74,7 +76,8 @@ import Observation
     // MARK: On and off screen
 
     public func open() async {
-        guard !isOpen else { return }
+        screens += 1
+        guard screens == 1, !isOpen else { return }
         isOpen = true
         visit += 1
         let visit = visit
@@ -98,7 +101,8 @@ import Observation
     }
 
     public func close() {
-        guard isOpen else { return }
+        screens -= 1
+        guard screens == 0, isOpen else { return }
         isOpen = false
         visit += 1
         following?.cancel()
@@ -181,22 +185,31 @@ import Observation
         }
     }
 
-    /// Reads the page before the first event, when the user scrolls up to it.
+    /// Reads what came before, when the user scrolls up to it: page by page until there is something new to see. A page can hold only what
+    /// is not shown, such as the work of subagents.
     public func readOlder() async {
-        guard hasOlder, !isReadingOlder, let first = events.first?.event.id else { return }
+        guard hasOlder, !isReadingOlder, mac.isConnected else { return }
         isReadingOlder = true
         defer { isReadingOlder = false }
+        let first = transcript.rows.first?.id
+        while hasOlder, transcript.rows.first?.id == first, await readPage() {}
+    }
+
+    private func readPage() async -> Bool {
+        guard let first = events.first?.event.id else { return false }
         do {
             let response = try await mac.client.call(.get("/tasks/\(id)/events/page", query: "beforeId=\(first)&maxBytes=\(Self.pageBytes)"))
             let page = try EventPage(json: try response.json())
             // The history was replaced while this was on its way.
-            guard events.first?.event.id == first else { return }
+            guard events.first?.event.id == first else { return false }
             events = page.events + events
             transcript = Transcript(events)
-            hasOlder = page.hasMore
+            hasOlder = page.hasMore && !page.events.isEmpty
             keep(page.events, replacing: false)
+            return true
         } catch {
-            problem = Problem(error)
+            if !Task.isCancelled { problem = Problem(error) }
+            return false
         }
     }
 

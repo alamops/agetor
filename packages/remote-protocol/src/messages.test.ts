@@ -205,9 +205,9 @@ describe("cleanDeviceName", () => {
     expect(cleanDeviceName("A\u{E0041}na")).toBe("Ana");
     expect(cleanDeviceName("  a \t\n b  ")).toBe("a b");
   });
-  test("caps at 40 characters by code point, never splitting an emoji", () => {
-    const long = cleanDeviceName("😀".repeat(60));
-    expect(Array.from(long).length).toBe(40);
+  test("caps at 40 UTF-16 units, as the messages that carry it do, never splitting an emoji", () => {
+    expect(cleanDeviceName("😀".repeat(60))).toBe("😀".repeat(20));
+    expect(cleanDeviceName("x" + "😀".repeat(60))).toBe("x" + "😀".repeat(19));
     expect(cleanDeviceName("x".repeat(100)).length).toBe(40);
   });
   test("an all-invisible name cleans to empty", () => {

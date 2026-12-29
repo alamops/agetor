@@ -1,0 +1,247 @@
+import AgetorFeatures
+import AgetorModels
+import SwiftUI
+import UIKit
+
+/// One task: what Agetor knows of it, its history, what it asks, and the field to write to it.
+struct TaskScreen: View {
+    let place: Place
+    let id: String
+    @State private var showsDetails = false
+    @Environment(\.scenePhase) private var phase
+
+    private var model: TaskModel { place.model(id) }
+
+    var body: some View {
+        let model = model
+        Group {
+            if model.isGone {
+                ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted on your Mac."))
+            } else if let task = model.task {
+                if task.isPipeline { PipelineScreen(place: place, model: model, task: task) } else { ChatScreen(place: place, model: model, task: task) }
+            } else if place.mac.isConnected {
+                ProgressView()
+            } else {
+                ContentUnavailableView(place.mac.badge, systemImage: "moon.zzz", description: Text("This task shows when your Mac is back."))
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if model.canStop { StopButton(model: model) }
+                Button("Details", systemImage: "info.circle") { showsDetails = true }.disabled(model.task == nil)
+            }
+        }
+        .sheet(isPresented: $showsDetails) { TaskDetails(model: model) }
+        .onAppear { Task { await model.open() } }
+        .onDisappear { model.close() }
+    }
+
+    private var title: String {
+        guard let task = model.task else { return "Task" }
+        if let lead = task.crewLeadOf, let project = place.mac.projects.first(where: { $0.id == lead }) { return project.name.visible }
+        return task.title.visible
+    }
+}
+
+private struct StopButton: View {
+    let model: TaskModel
+
+    var body: some View {
+        AsyncButton { await model.stop() } label: { Label("Stop", systemImage: "stop.fill") }
+            .tint(.red)
+    }
+}
+
+/// The history with what the task asks at its end, and the field to write in.
+private struct ChatScreen: View {
+    let place: Place
+    let model: TaskModel
+    let task: BoardTask
+    @State private var position: Transcript.Row.ID?
+    @State private var isAtEnd = true
+
+    /// What the reading of older history starts again for.
+    private struct Older: Equatable {
+        let first: Transcript.Row.ID?
+        let isConnected: Bool
+    }
+
+    private static let end = Transcript.Row.ID(event: .max, part: 0)
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                if model.hasOlder {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .task(id: Older(first: model.transcript.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
+                }
+                ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
+                VStack(alignment: .leading, spacing: 14) { waiting }
+                    .id(Self.end)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.frame(in: .scrollView).minY < (proxy.bounds(of: .scrollView)?.height ?? 0) + 60
+                    } action: { isAtEnd = $0 }
+            }
+            .scrollTargetLayout()
+            .frame(maxWidth: 760)
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .scrollPosition(id: $position, anchor: .bottom)
+        .defaultScrollAnchor(.bottom)
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .overlay(alignment: .bottomTrailing) {
+            if !isAtEnd {
+                Button("Jump to the latest", systemImage: "arrow.down") { withAnimation { position = Self.end } }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.circle)
+                    .padding()
+            }
+        }
+        .onAppear { position = place.positions[model.id] ?? Self.end }
+        .onChange(of: position) { place.positions[model.id] = position }
+        // Whoever reads further up stays there.
+        .onChange(of: model.transcript.lastId) { if isAtEnd { position = Self.end } }
+        .onChange(of: model.cards.map(\.id)) { if isAtEnd { position = Self.end } }
+    }
+
+    @ViewBuilder private var waiting: some View {
+        if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
+        ForEach(model.cards, id: \.id) { CardView(card: $0, place: place) }
+        if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
+        if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
+        ForEach(task.queuedInputs?.filter { !$0.hidden } ?? []) { input in
+            Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
+        }
+    }
+}
+
+/// The facts that decide how careful to be, always on screen.
+private struct Header: View {
+    let task: BoardTask
+    let model: TaskModel
+
+    private var agent: String {
+        let harness = task.phone?.harness ?? task.agent
+        return [harness, task.phone?.model ?? task.model, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                if let status = model.status { StatusLabel(status: status) }
+                Spacer()
+                UnlockChip(mac: model.mac)
+            }
+            Text(agent.visible).font(.caption).foregroundStyle(.secondary)
+            if task.phone?.runsWithoutAsking == true {
+                Label("Acts without asking you", systemImage: "bolt.fill").font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
+private struct TodoView: View {
+    let todo: Transcript.Todo
+    @State private var isOpen = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isOpen) {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(todo.items.enumerated()), id: \.offset) { item in
+                    Label {
+                        Text(item.element.text.visible).strikethrough(item.element.status == .completed)
+                    } icon: {
+                        switch item.element.status {
+                        case .completed: Image(systemName: "checkmark.circle").accessibilityLabel("Done")
+                        case .inProgress: Image(systemName: "circle.lefthalf.filled").accessibilityLabel("In progress")
+                        case .pending: Image(systemName: "circle").accessibilityLabel("Open")
+                        }
+                    }
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 6)
+        } label: {
+            Label("\(todo.items.count { $0.status == .completed }) of \(todo.items.count) steps done", systemImage: "checklist").font(.callout)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+    }
+}
+
+private struct Composer: View {
+    @Bindable var model: TaskModel
+    @FocusState private var isWriting: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ProblemText(problem: model.problem)
+            if let drafts = model.task?.backlog, !drafts.isEmpty { Drafts(drafts: drafts, model: model) }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Write to the agent", text: $model.text, axis: .vertical)
+                    .lineLimit(1...8)
+                    .focused($isWriting)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
+                Menu {
+                    AsyncButton { await model.saveDraft() } label: { Label("Save as a draft", systemImage: "tray.and.arrow.down") }
+                        .disabled(!model.canSaveDraft)
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.title2)
+                }
+                .accessibilityLabel("More")
+                .padding(.bottom, 4)
+                AsyncButton { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                    .accessibilityLabel("Send")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(!model.canSend)
+                    .padding(.bottom, 1)
+            }
+            if let obstacle = model.obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary) }
+            else if !model.mac.isConnected { Text("You can write now, and send when your Mac is back.").font(.footnote).foregroundStyle(.secondary) }
+        }
+        .frame(maxWidth: 760)
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .onKeyPress(.escape) {
+            isWriting = false
+            return .handled
+        }
+    }
+}
+
+/// What the user saved for later, here or on the Mac.
+private struct Drafts: View {
+    let drafts: [SavedDraft]
+    let model: TaskModel
+
+    var body: some View {
+        Menu {
+            ForEach(drafts) { draft in
+                Menu(draft.text.oneLine) {
+                    Button("Put it in the field", systemImage: "square.and.pencil") { model.use(draft) }
+                    Button("Delete", systemImage: "trash", role: .destructive) { Task { await model.delete(draft) } }
+                }
+            }
+        } label: {
+            Label("^[\(drafts.count) saved draft](inflect: true)", systemImage: "tray").font(.footnote)
+        }
+    }
+}

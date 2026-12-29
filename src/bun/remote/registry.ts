@@ -16,6 +16,7 @@
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalize } from "@agetor/remote-protocol/canonical-json";
 import { verifyEs256 } from "@agetor/remote-protocol/es256";
+import { DEFAULT_DEVICE_EXPIRY, DEVICE_EXPIRY_PREF, deviceExpiryMs, isDeviceExpiry, type DeviceExpiry } from "../../shared/device-expiry.ts";
 import type { RemoteDeviceRow } from "../../shared/remote-types.ts";
 import type { Audit } from "./audit.ts";
 import { getKeyHelper, type KeyHelper } from "./key-helper-api.ts";
@@ -46,7 +47,12 @@ export function createDbRegistryStore(): RegistryStore {
   };
 }
 
-export const EXPIRY_MS = 60 * 24 * 60 * 60 * 1000;
+/** How long a phone that isn't used stays paired, as the owner chose it in Settings. */
+export async function deviceExpiry(): Promise<DeviceExpiry> {
+  const { preferences } = await import("../db-async.ts");
+  const stored = await preferences.get(DEVICE_EXPIRY_PREF);
+  return isDeviceExpiry(stored) ? stored : DEFAULT_DEVICE_EXPIRY;
+}
 
 /** The canonical JSON the registry key signs for a device entry. */
 export function registryEntryJson(r: Pick<RemoteDeviceRow, "id" | "name" | "platform" | "sessionPub" | "approvePub" | "pushPub" | "level" | "enrolledAt">): string {
@@ -67,6 +73,7 @@ export interface RegistryDeps {
   store?: RegistryStore;
   audit?: Pick<Audit, "event">;
   now?: () => number;
+  expiry?: () => Promise<DeviceExpiry>;
   /** Told for every id that loses trust (revoke, revoke all, expiry): the gateway ends that device's sessions. */
   notify?: (n: { deviceId: string; deviceName: string; title: string; body: string }) => void;
 }
@@ -79,7 +86,7 @@ export interface Registry {
   revoke(id: string, reason?: string): Promise<void>;
   /** The helper revokes everything it signed and replaces the core key; every phone must pair again. Returns the new core public key. */
   revokeAll(): Promise<Uint8Array>;
-  /** Revoke devices unused for 60 days. Returns the ids. */
+  /** Revoke devices that were not used for as long as Settings says. Returns the ids. */
   expireStale(now?: number): Promise<string[]>;
   /** Called with a device id after it loses trust. Returns an unsubscribe function. */
   onRevoked(fn: (deviceId: string, reason: string) => void): () => void;
@@ -91,6 +98,7 @@ export function createRegistry(deps: RegistryDeps = {}): Registry {
   const helper = deps.helper ?? getKeyHelper;
   const store = deps.store ?? createDbRegistryStore();
   const now = deps.now ?? Date.now;
+  const expiry = deps.expiry ?? deviceExpiry;
   const revokedFns = new Set<(id: string, reason: string) => void>();
   const keyFns = new Set<() => void>();
   const auditedUntrusted = new Set<string>();
@@ -191,8 +199,9 @@ export function createRegistry(deps: RegistryDeps = {}): Registry {
       return result.corePub;
     },
     async expireStale(at = now()) {
+      const limit = deviceExpiryMs(await expiry());
       const { trusted } = await trustedDevices();
-      const stale = trusted.filter((r) => at - (r.lastSeenAt ?? r.enrolledAt) > EXPIRY_MS).map((r) => r.id);
+      const stale = trusted.filter((r) => at - (r.lastSeenAt ?? r.enrolledAt) > limit).map((r) => r.id);
       for (const id of stale) await revoke(id, "expired");
       return stale;
     },
