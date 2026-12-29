@@ -119,7 +119,8 @@ final class DemoTests: AppTestCase {
         app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Browser and devices"].waitForExistence(timeout: 20))
         app.buttons["Browser and devices"].tap()
-        let page = app.images["Picture of Shop: red shoes"]
+        // It takes the keyboard, so to the tests it is a text view.
+        let page = app.textViews["Picture of Shop: red shoes"]
         XCTAssertTrue(page.waitForExistence(timeout: 20))
         keep("30 browser")
         // The field of the search.
@@ -132,7 +133,7 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(device.waitForExistence(timeout: 20))
         keep("32 tabs")
         device.tap()
-        XCTAssertTrue(app.images["Picture of iPhone 17 Pro"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.textViews["Picture of iPhone 17 Pro"].waitForExistence(timeout: 20))
         keep("33 simulator")
         app.buttons["Close"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Task actions"].waitForExistence(timeout: 20))
