@@ -135,9 +135,9 @@ const defaultApplyDeps: ApplyUpdateDeps = {
   prepareBackground: () => prepareBackgroundForUpdate(defaultUpdateBackgroundDeps(dataDir)),
   restoreBackground: () => {
     const deps = defaultUpdateBackgroundDeps(dataDir);
-    // Windows: start the supervisor the update stopped (it reads the marker). Elsewhere nothing was stopped; the marker only
+    // Windows and Linux: start the supervisor the update stopped (it reads the marker). Elsewhere nothing was stopped; the marker only
     // told the supervisor a quit was an update, and it must not outlive a quit that never came.
-    if (deps.isWindows) resumeBackgroundAfterUpdate(deps);
+    if (deps.usesStartupEntry) resumeBackgroundAfterUpdate(deps);
     else deps.takeHandbackMarker(UPDATE_RESUME_MAX_AGE_MS, dataDir);
   },
   armForceQuit: () => { armForceQuit({ completely: false, tasks: "keep" }); },
@@ -151,13 +151,13 @@ const defaultApplyDeps: ApplyUpdateDeps = {
  * A successful `Updater.applyUpdate()` ends by logging `complete` and calling `quit()`. A failed one (no staged update, a bad
  * archive, the replace failing) logs `error` or stops part way and RESOLVES, so a try/catch never sees it. What is observable is
  * that log: unless this call's last entry is `complete`, the update did not start, and the force-quit flag armed for its quit is
- * taken back (otherwise the user's next, ordinary Cmd+Q skips the dialog and, on Windows, the background core the update
+ * taken back (otherwise the user's next, ordinary Cmd+Q skips the dialog and, on Windows and Linux, the background core the update
  * stopped stays stopped). The status becomes `error`, which the next check turns back into `ready` or a new download.
  */
 export async function applyUpdate(deps: ApplyUpdateDeps = defaultApplyDeps): Promise<void> {
   // An update never asks about tasks and never stops them: the agents live in their hosts. What it does about the background
   // supervisor: on macOS it tells it this quit is an update (D8), so it takes the port back and waits for the relaunch instead of
-  // reading the app's disappearance as a crash; on Windows the supervisor (a `bun.exe`, which the updater waits for with no end)
+  // reading the app's disappearance as a crash; on Windows and Linux the supervisor (on Windows a `bun.exe`, which the updater waits for with no end)
   // and its core are stopped first, and the new app starts them again (P6, update-background.ts). Never blocks the update for
   // more than the bounded wait.
   try {

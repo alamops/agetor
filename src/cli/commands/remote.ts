@@ -60,7 +60,7 @@ function ago(ts: number | null): string {
 function printStatus(s: RemoteAccessStatus): void {
   out(`Remote access (preview): ${s.enabled ? c.green("on") : c.gray("off")}`);
   if (!s.companion) return;
-  out(`Mac name: ${escapeControlChars(s.macName)}`);
+  out(`Computer name: ${escapeControlChars(s.macName)}`);
   out(`Relay: ${s.relay.url ? escapeControlChars(s.relay.url) : "none configured"} (${s.relay.state})`);
   out(`Devices: ${s.devices.trusted} trusted${s.devices.untrusted > 0 ? `, ${s.devices.untrusted} not trusted` : ""}`);
   if (s.bindWarning) out(c.yellow(escapeFreeText(s.bindWarning)));
@@ -124,7 +124,7 @@ export async function cmdRemote(args: string[], flags: Flags): Promise<void> {
     const client = await getClient(flags);
     await remoteCall(() => client.revokeAllRemoteDevices());
     if (flags.json) return printJson({ ok: true });
-    return out("Revoked every phone and replaced this Mac's key. Every phone must pair again.");
+    return out("Revoked every phone and replaced this computer's key. Every phone must pair again.");
   }
 
   // log [--limit N]

@@ -1,10 +1,12 @@
 /**
  * The key helper as the gateway sees it (docs/plans/remote-readiness.md §3.3, spec "Keys and cryptography", grill D2, D3, D4).
  *
- * The helper is a signed Swift `.app` (native/keyhelper/) and the only process that can use the core session key (X25519, in its
- * data-protection keychain item) and the registry key (P-256, in the Secure Enclave). Bun asks it for exactly one Diffie-Hellman
- * per handshake, for the registry public key and revocation list, for revoke, and to run the native pairing window. There is no
- * login-keychain fallback: without the helper, a Secure Enclave or the keychain item, the gateway refuses to pair.
+ * On the Mac the helper is a signed Swift `.app` (native/keyhelper/) and the only process that can use the core session key (X25519, in its
+ * data-protection keychain item) and the registry key (P-256, in the Secure Enclave). On Windows and Linux it is one Rust program
+ * (native/keyhelper-pc/): the registry key is in Windows Hello, or under the owner's pairing password; what that protects and what not is in
+ * docs/architecture/security.md. Bun asks it for exactly one Diffie-Hellman per handshake, for the registry public key and revocation list,
+ * for revoke, and to run the native pairing window. There is no weaker fallback on any system: without the helper, or without what it needs
+ * from the system, the gateway refuses to pair.
  *
  * `getKeyHelper()` returns the real client, or, only outside a release build and only under a test seam, the fake. The seam is
  * compiled out of release bundles (docs/architecture/testing-seams.md, `src/shared/build-flags.ts`).
@@ -18,6 +20,10 @@ export type KeyHelperErrorCode =
   | "timeout"
   | "no-secure-enclave"
   | "keychain-unavailable"
+  /** Windows: Windows Hello is not set up. */
+  | "no-user-verification"
+  /** Linux and Windows: there is no screen to draw the window on, or no GTK. */
+  | "no-display"
   | "wrong-code"
   | "expired"
   | "cancelled"
@@ -40,13 +46,25 @@ export class KeyHelperError extends Error {
   }
 }
 
+/** Where the registry key is, which is also how the owner proves that they are there. */
+export type KeyStore = "secure-enclave" | "windows-hello" | "password";
+
+/** The registry key's algorithm: ES256 on the Mac and Linux, RS256 (PKCS #1 v1.5) on Windows, because Windows Hello makes only RSA keys. */
+export type RegistryAlg = "ES256" | "RS256";
+
+export interface RegistryKey {
+  alg: RegistryAlg;
+  /** ES256: P-256 uncompressed, 65 bytes. RS256: the SubjectPublicKeyInfo, DER. */
+  pub: Uint8Array;
+}
+
 export interface KeyHelperStatus {
   version: string;
-  secureEnclave: true;
+  keyStore: KeyStore;
   /** The core session key's public half (X25519, 32 bytes). Part of the QR code and the Noise prologue's core id. */
   corePub: Uint8Array;
-  /** The registry key's public half (P-256 uncompressed, 65 bytes). Verifies every device entry's signature. */
-  registryPub: Uint8Array;
+  /** The registry key's public half, which verifies every device entry's signature. Null on Windows and Linux until the first phone is paired. */
+  registry: RegistryKey | null;
 }
 
 export interface PairBeginArgs {
@@ -81,7 +99,7 @@ export interface PairCompleteResult {
   level: RemoteLevel;
   /** The canonical JSON the registry key signed. The core re-derives it and compares before storing. */
   entry: string;
-  /** Raw ES256 `r‖s`, 64 bytes. */
+  /** By the registry key: raw ES256 `r‖s` (64 bytes), or RS256. */
   sig: Uint8Array;
 }
 

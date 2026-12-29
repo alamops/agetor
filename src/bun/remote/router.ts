@@ -303,7 +303,7 @@ export function createRouter(deps: RouterDeps): Router {
         }
         return errorResult(404, "gone", "what you are answering no longer exists");
       }
-      return refuse(403, "not-remote-v1", cls.reason ?? "answer this on your Mac");
+      return refuse(403, "not-remote-v1", cls.reason ?? "answer this on your computer");
     }
     if (!levelAtLeast(principal.level, cls.level)) {
       return refuse(403, "level", "this call needs a higher device level", { required: cls.level, level: principal.level });

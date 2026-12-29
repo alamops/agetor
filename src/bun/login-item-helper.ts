@@ -159,15 +159,15 @@ export function loginItemHelper(
 ): LoginItemHelper | null {
   if (process.env.AGETOR_FAKE_LOGIN_ITEM === "1") return fakeHelper(dataDir);
   // An explicit helper override wins on every platform (tests, debugging, a
-  // future alternative host). On Windows it is checked before the built-in
-  // Startup-folder implementation.
+  // future alternative host). On Windows and Linux it is checked before the
+  // built-in startup entry.
   if (process.env.AGETOR_LOGIN_ITEM_HELPER) {
     const overridden = resolveLoginItemHelperPath();
     return overridden ? realHelper(overridden) : null;
   }
-  // Windows has no SMAppService; the same contract is backed by a Startup
-  // folder command that runs the cross-platform login-daemon supervisor.
-  if (IS_WINDOWS) return windowsLoginItemHelper(dataDir ?? resolveDataDir());
+  // Windows and Linux have no SMAppService; the same contract is backed by an
+  // entry that starts at login and runs the login-daemon supervisor.
+  if (STARTUP_PLATFORM) return startupLoginItemHelper(dataDir ?? resolveDataDir(), STARTUP_PLATFORM);
   // `forCli`: the CLI is not inside the app bundle, so it also looks for the
   // installed app's helper (resolveLoginItemHelperPath).
   const bin = resolveLoginItemHelperPath({ forCli: opts.forCli });
@@ -317,65 +317,100 @@ function realHelper(bin: string): LoginItemHelper {
 }
 
 // ---------------------------------------------------------------------------
-// Windows: a Startup-folder command that runs the same login-daemon supervisor
-// that launchd runs on macOS. It carries the data dir, API port, core entry and
+// Windows and Linux: an entry that starts at login and runs the same login-daemon supervisor that launchd runs on macOS: a command in the
+// Startup folder on Windows, an XDG autostart entry on Linux. It carries the data dir, API port, core entry and
 // `AGETOR_LAUNCHED_BY=login-item`, so the supervisor/core code is unchanged.
 
-function windowsStartupCmd(): string {
-  const appData = process.env.APPDATA || path.join(homedir(), "AppData", "Roaming");
-  return path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Agetor.cmd");
+type StartupPlatform = "win32" | "linux";
+
+const STARTUP_PLATFORM: StartupPlatform | null = IS_WINDOWS ? "win32" : process.platform === "linux" ? "linux" : null;
+
+/** Whether the background option is an entry that starts at login (Windows, Linux) and not a job macOS keeps running. */
+export const USES_STARTUP_ENTRY = STARTUP_PLATFORM !== null;
+
+function startupEntryFile(platform: StartupPlatform): string {
+  if (platform === "win32") {
+    const appData = process.env.APPDATA || path.join(homedir(), "AppData", "Roaming");
+    return path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "Agetor.cmd");
+  }
+  const config = process.env.XDG_CONFIG_HOME;
+  return path.join(config && path.isAbsolute(config) ? config : path.join(homedir(), ".config"), "autostart", "sh.alamops.agetor.desktop");
 }
 
-function windowsInstallRoot(): string {
-  // Packaged layout: <root>\bin\bun.exe.
-  return path.resolve(path.dirname(process.execPath), "..");
-}
-
-function windowsHelperPaths() {
-  const root = windowsInstallRoot();
+function startupPaths() {
+  // Packaged layout: <root>/bin/bun.
+  const root = path.resolve(path.dirname(process.execPath), "..");
   return {
     root,
     bun: process.execPath,
     loginDaemon: path.join(root, "Resources", "app", "daemon", "login-daemon.js"),
     coreEntry: path.join(root, "Resources", "app", "daemon", "headless.js"),
-    startupCmd: windowsStartupCmd(),
   };
 }
 
-/** Quote a value for `set "NAME=value"` in a .cmd file. `%` is the only
- *  character cmd expands inside the quotes, so double it. */
-function cmdSet(name: string, value: string): string {
-  return `set "${name}=${value.replace(/%/g, "%%")}"`;
+/** What the supervisor needs to know, the same at login and when the option is switched on. */
+function supervisorEnv(dataDir: string, coreEntry: string): Record<string, string> {
+  const port = process.env.AGETOR_API_PORT ?? ((readBundleChannel() ?? "dev") === "stable" ? "4317" : "4318");
+  return { AGETOR_DATA_DIR: dataDir, AGETOR_API_PORT: port, AGETOR_LAUNCHED_BY: "login-item", AGETOR_LOGIN_DAEMON_CORE: coreEntry };
 }
 
-/** True when the Windows Startup entry that runs the supervisor exists (the background option is on). */
-export function windowsStartupEntryExists(): boolean {
-  return IS_WINDOWS && existsSync(windowsStartupCmd());
+/** One argument of a desktop entry's Exec line, quoted by the specification's rules: first the quoting of the argument, then the escape
+ *  of the backslash that every string value has. `%` starts a field code, so it is doubled. */
+function execArg(value: string): string {
+  if (/[\r\n\0]/.test(value)) throw new Error("a path with a line break can't be started at login");
+  return `"${value.replace(/["`$\\]/g, "\\$&").replace(/\\/g, "\\\\").replace(/%/g, "%%")}"`;
+}
+
+/** The text of the entry. Exported for the tests, which read both kinds on any system. */
+export function startupEntryText(platform: StartupPlatform, bun: string, loginDaemon: string, env: Record<string, string>): string {
+  if (platform === "win32") {
+    // `%` is the only character cmd expands inside the quotes, so it is doubled.
+    const quote = (v: string) => `"${v.replace(/%/g, "%%")}"`;
+    return ["@echo off", ...Object.entries(env).map(([k, v]) => `set ${quote(`${k}=${v}`)}`), `${quote(bun)} ${quote(loginDaemon)}`, ""].join("\r\n");
+  }
+  const exec = ["/usr/bin/env", ...Object.entries(env).map(([k, v]) => `${k}=${v}`), bun, loginDaemon].map(execArg).join(" ");
+  return [
+    "[Desktop Entry]", "Type=Application", "Name=Agetor (background)", "Comment=Keeps Agetor running when its window is closed", `Exec=${exec}`,
+    "Terminal=false", "NoDisplay=true", "X-GNOME-Autostart-enabled=true", "",
+  ].join("\n");
+}
+
+/** A desktop's own startup settings switch an entry off inside the file and leave it there. */
+function entryRegistration(platform: StartupPlatform, file: string): BackgroundRegistration {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return "notRegistered";
+  }
+  const off = platform === "linux" && /^(Hidden\s*=\s*true|X-GNOME-Autostart-enabled\s*=\s*false)\s*$/im.test(text);
+  return off ? "requiresApproval" : "enabled";
+}
+
+/** True when the entry that runs the supervisor exists and is on (the background option is on). */
+export function startupEntryExists(): boolean {
+  return STARTUP_PLATFORM !== null && entryRegistration(STARTUP_PLATFORM, startupEntryFile(STARTUP_PLATFORM)) === "enabled";
 }
 
 /**
- * Start the Windows supervisor (a `bun.exe` running the login daemon) the way the Startup command would. Used when the
- * background option is switched on, and by the new app after an update that stopped the old supervisor (P6: while a
- * `bun.exe` of the old install runs, Electrobun's updater waits for it with no end). Never throws; false when the process
- * could not be started (the next login runs the Startup command, and the status reads `stopped` until then).
+ * Start the supervisor (a Bun running the login daemon) the way the entry would at login. Used when the background option is
+ * switched on, and by the new app after an update that stopped the old supervisor (P6: on Windows Electrobun's updater waits with no
+ * end while a `bun.exe` of the old install runs). Never throws; false when the process could not be started (the next login runs the
+ * entry, and the status reads `stopped` until then).
  */
-export function startWindowsSupervisor(dataDir: string): boolean {
-  const paths = windowsHelperPaths();
-  const channel = readBundleChannel() ?? "dev";
-  const port = process.env.AGETOR_API_PORT ?? (channel === "stable" ? "4317" : "4318");
+export function startSupervisor(dataDir: string): boolean {
+  const paths = startupPaths();
   try {
     const proc = coreSpawn([paths.bun, paths.loginDaemon], {
       stdin: "ignore",
       stdout: "ignore",
       stderr: "ignore",
       detached: true,
-      env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
+      env: { ...process.env, ...supervisorEnv(dataDir, paths.coreEntry) },
     });
     proc.unref();
     return true;
   } catch {
-    // Registration still succeeds: the next login runs the command. The
-    // status probe reports `stopped` until it does.
     return false;
   }
 }
@@ -387,7 +422,7 @@ export function startWindowsSupervisor(dataDir: string): boolean {
  * them (an earlier build wrote it), a recycled pid, or a lookup that fails signals nothing: the stop request the
  * caller wrote is then the only thing that ends the supervisor, at its next tick. Never waits for an
  * unverified process: it is checked once. The supervisor is ended ALONE (`alone`): its core and the agent hosts that core
- * launched are its descendants on Windows, and turning the background setting off must not end work an agent is doing.
+ * launched can be its descendants, and turning the background setting off must not end work an agent is doing.
  */
 export async function endRecordedSupervisor(
   dataDir: string,
@@ -402,49 +437,31 @@ export async function endRecordedSupervisor(
   );
 }
 
-function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
-  const paths = windowsHelperPaths();
-  const channel = readBundleChannel() ?? "dev";
-  const port = process.env.AGETOR_API_PORT ?? (channel === "stable" ? "4317" : "4318");
-
-  const info = (): HelperInfo => ({
-    bundlePath: paths.root,
-    bundleId: "sh.alamops.agetor",
-    channel,
-    label: "Agetor",
-    plist: paths.startupCmd,
-    // Windows has no Developer ID/notarization gate; the Startup command is
-    // user-writable, like the app itself.
-    signed: true,
-    teamId: null,
-    location: "applications",
-  });
-
-  const spawnSupervisor = (): void => {
-    startWindowsSupervisor(dataDir);
-  };
+/** The helper for Windows and Linux. Exported for the tests, with the folder's file and the start of the supervisor as seams. */
+export function startupLoginItemHelper(
+  dataDir: string,
+  platform: StartupPlatform,
+  start: (dataDir: string) => boolean = startSupervisor,
+): LoginItemHelper {
+  const paths = startupPaths();
+  const file = startupEntryFile(platform);
 
   const register = (): HelperResult => {
-    mkdirSync(path.dirname(paths.startupCmd), { recursive: true });
-    const body = [
-      "@echo off",
-      cmdSet("AGETOR_DATA_DIR", dataDir),
-      cmdSet("AGETOR_API_PORT", port),
-      cmdSet("AGETOR_LAUNCHED_BY", "login-item"),
-      cmdSet("AGETOR_LOGIN_DAEMON_CORE", paths.coreEntry),
-      `"${paths.bun.replace(/%/g, "%%")}" "${paths.loginDaemon.replace(/%/g, "%%")}"`,
-      "",
-    ].join("\r\n");
-    writeFileSync(paths.startupCmd, body, "utf8");
-    spawnSupervisor();
+    try {
+      const text = startupEntryText(platform, paths.bun, paths.loginDaemon, supervisorEnv(dataDir, paths.coreEntry));
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, text, "utf8");
+    } catch (e) {
+      return { ok: false, registration: entryRegistration(platform, file), error: { domain: "startup-entry", code: 1, message: (e as Error).message } };
+    }
+    start(dataDir);
     return { ok: true, registration: "enabled" };
   };
 
   const unregister = async (): Promise<HelperResult> => {
-    try { unlinkSync(paths.startupCmd); } catch { /* already absent */ }
-    // Removing the Startup entry only affects the next login; stop a supervisor
-    // already running under this user now (the Windows counterpart of launchd
-    // tearing the job down).
+    try { unlinkSync(file); } catch { /* already absent */ }
+    // Removing the entry only affects the next login; stop a supervisor already running under this user now (the counterpart of
+    // launchd tearing the job down).
     try {
       requestSupervisorStop(dataDir);
       await endRecordedSupervisor(dataDir);
@@ -455,10 +472,20 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   };
 
   return {
-    async info() { return info(); },
-    async status() {
-      return existsSync(paths.startupCmd) ? "enabled" : "notRegistered";
+    async info() {
+      return {
+        bundlePath: paths.root,
+        bundleId: "sh.alamops.agetor",
+        channel: readBundleChannel() ?? "dev",
+        label: "Agetor",
+        plist: file,
+        // No Developer ID/notarization gate here; the entry is user-writable, like the app itself.
+        signed: true,
+        teamId: null,
+        location: "applications",
+      };
     },
+    async status() { return entryRegistration(platform, file); },
     async register() { return register(); },
     async unregister() { return unregister(); },
     async reregister() {
@@ -466,30 +493,13 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
       return register();
     },
     async openSettings() {
+      const open = platform === "win32" ? ["cmd.exe", "/d", "/c", "start", "", "ms-settings:startupapps"] : ["xdg-open", path.dirname(file)];
       try {
-        coreSpawn(["cmd.exe", "/d", "/c", "start", "", "ms-settings:startupapps"], {
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        });
+        coreSpawn(open, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       } catch {
         /* Settings unavailable: the caller surfaces nothing else */
       }
     },
-  };
-}
-
-function childEnvForWindowsSupervisor(
-  dataDir: string,
-  coreEntry: string,
-  port: string,
-): Record<string, string | undefined> {
-  return {
-    ...process.env,
-    AGETOR_DATA_DIR: dataDir,
-    AGETOR_API_PORT: port,
-    AGETOR_LAUNCHED_BY: "login-item",
-    AGETOR_LOGIN_DAEMON_CORE: coreEntry,
   };
 }
 

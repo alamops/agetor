@@ -1,5 +1,5 @@
 /**
- * The Mac's name as the phone shows it (grill D16): the `remoteMacName` preference, else the computer name (`scutil --get ComputerName`),
+ * The computer's name as the phone shows it ("Mac" in code, from when only a Mac could pair; grill D16): the `remoteMacName` preference, else on a Mac the computer name (`scutil --get ComputerName`),
  * else the hostname, cleaned of control and invisible characters and capped at 40. It goes in the `hello` and Settings edits it.
  */
 import os from "node:os";
@@ -15,6 +15,7 @@ export interface MacNameDeps {
 }
 
 function scutilComputerName(): string | null {
+  if (process.platform !== "darwin") return null;
   try {
     const r = coreSpawnSync("/usr/sbin/scutil", ["--get", "ComputerName"], { encoding: "utf8", timeout: 2000 });
     return r.status === 0 ? String(r.stdout).trim() : null;
@@ -28,7 +29,7 @@ async function defaultPreference(): Promise<string | null> {
   return (await preferences.get(MAC_NAME_PREF)) ?? null;
 }
 
-/** The cleaned name, never empty ("Mac" at worst). */
+/** The cleaned name, never empty ("Mac" or "Computer" at worst). */
 export async function macName(deps: MacNameDeps = {}): Promise<string> {
   const candidates: Array<string | null | undefined> = [];
   try {
@@ -42,7 +43,7 @@ export async function macName(deps: MacNameDeps = {}): Promise<string> {
     const cleaned = c ? cleanDeviceName(c) : "";
     if (cleaned) return cleaned;
   }
-  return "Mac";
+  return process.platform === "darwin" ? "Mac" : "Computer";
 }
 
 /**

@@ -948,7 +948,7 @@ export const USAGE: Record<string, string> = {
   relay, the paired phones and any warning; off turns it off. devices lists the
   paired phones (and any row that is not trusted, with why); revoke <device>
   (an id prefix of 4+ characters, or an exact name) ends one phone's access
-  within a second; revoke-all --yes revokes every phone and replaces this Mac's
+  within a second; revoke-all --yes revokes every phone and replaces this computer's
   key, so each phone must pair again; log prints the hash-chained audit log,
   newest first.
 

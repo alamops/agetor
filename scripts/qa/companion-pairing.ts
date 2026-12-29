@@ -1,13 +1,15 @@
 #!/usr/bin/env bun
-// Pairs a pretend phone with the REAL key helper (docs/plans/remote-readiness-k1.md, steps 3 and 4).
+// Pairs a pretend phone with the REAL key helper (docs/plans/remote-readiness-k1.md, steps 3 and 4), on macOS, Windows or Linux.
 //
-//   bun scripts/qa/companion-pairing.ts        (the helper must be built with its profile: bun scripts/build-keyhelper.ts)
+//   bun scripts/qa/companion-pairing.ts              (build the helper first: bun scripts/build-keyhelper.ts, on a Mac with its profile)
+//   bun scripts/qa/companion-pairing.ts --xdotool    (Linux on X11: xdotool is the owner. CI runs it with a throwaway HOME and keyring)
 //
 // One process holds everything but the helper: the local test relay, Agetor's API and its Companion gateway in app mode, and the headless
-// phone. The helper is the signed one in vendor/keyhelper: its window, a typed code, a level and Touch ID are the owner's part. The phone
-// takes the text of the QR code from the helper's answer, because it has no camera. Nothing leaves this Mac.
+// phone. The helper is the one in vendor/keyhelper: its window, a typed code, a level and Touch ID (Windows Hello on Windows, the pairing
+// password on Linux) are the owner's part. The phone takes the text of the QR code from the helper's answer, because it has no camera.
+// Nothing leaves this computer.
 //
-// It works on a temporary data folder, deleted at the end, so neither ~/.agetor nor ~/.agetor-dev is touched. The keys in the keychain are
+// It works on a temporary data folder, deleted at the end, so neither ~/.agetor nor ~/.agetor-dev is touched. The keys are
 // the helper's usual ones; the phone paired here is always revoked. It never calls Revoke all, which would unpair every real phone.
 //
 // Exit codes: 0 every check passed, 1 a check failed, 2 it could not start.
@@ -176,12 +178,41 @@ async function pressEnter(): Promise<void> {
   rl.close();
 }
 
+const CONFIRM: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "press Add phone and use Touch ID",
+  win32: "press Add phone and use Windows Hello",
+  linux: "type your pairing password (choose one with the first phone) and press Add phone",
+};
+
+/** Types what the owner would, in the pairing window. Never blocks: the relay and the phone run on this thread too. */
+async function typeWithXdotool(code: string): Promise<void> {
+  const password = "correct-horse-battery"; // no space: with one password field the second time lands on Cancel, which a space would press
+  const xdotool = async (...args: string[]): Promise<string> => {
+    const p = Bun.spawn(["xdotool", ...args], { stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    if ((await p.exited) !== 0) throw new Error(`xdotool ${args[0]} failed: ${err || p.signalCode}`);
+    return out.trim();
+  };
+  await Bun.sleep(1000); // the form comes a moment after the code
+  const window = (await xdotool("search", "--onlyvisible", "--name", "^Pair a Phone$")).split("\n")[0]!;
+  await xdotool("windowfocus", window); // so that nothing is typed anywhere else
+  await xdotool("type", code);
+  await xdotool("key", "Tab", "Tab");
+  await xdotool("type", password);
+  await xdotool("key", "Tab");
+  await xdotool("type", password);
+  await xdotool("key", "shift+Tab", "Return");
+}
+
 async function main(): Promise<number> {
-  if (process.platform !== "darwin") {
-    console.error("This check needs a Mac: it uses the real key helper and Touch ID.");
+  const xdotool = process.argv.includes("--xdotool");
+  const confirm = CONFIRM[process.platform];
+  if (!confirm) {
+    console.error("This check needs macOS, Windows or Linux.");
     return 2;
   }
-  const exe = path.resolve(import.meta.dir, "../../vendor/keyhelper/AgetorKeyHelper.app/Contents/MacOS/keyhelper");
+  const { keyHelperRelPath } = await import("../../src/bun/remote/key-helper.ts");
+  const exe = path.resolve(import.meta.dir, "../../vendor/keyhelper", keyHelperRelPath());
   if (!existsSync(exe)) {
     console.error("The key helper is not built. Run: bun scripts/build-keyhelper.ts");
     return 2;
@@ -199,8 +230,11 @@ async function main(): Promise<number> {
     console.log("Opening the pairing window. You have two minutes.\n");
     const checks = await runPairingCheck({
       helper: createRealKeyHelper(),
-      onCode: (code) => console.log(`The pretend phone shows this code:  ${code}\n\nIn the window: type it, leave the level on Respond, press Add phone and use Touch ID.\n`),
-      beforeRevoke: pressEnter,
+      onCode: (code) => {
+        if (xdotool) return void typeWithXdotool(code).catch((e) => console.error(e));
+        console.log(`The pretend phone shows this code:  ${code}\n\nIn the window: type it, leave the level on Respond, ${confirm}.\n`);
+      },
+      beforeRevoke: xdotool ? async () => undefined : pressEnter,
       onCheck: (c) => console.log(`${c.ok ? "ok    " : "FAILED"}  ${c.name}: ${c.detail}`),
     });
     const passed = checks.every((c) => c.ok);

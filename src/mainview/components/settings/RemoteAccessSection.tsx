@@ -18,6 +18,7 @@ import {
   subscribeRemoteChanged,
   subscribeRemoteSwitch,
 } from "@/lib/remote-access-store";
+import { companionMenu } from "@/lib/companion-menu";
 import { subscribeBackgroundStatus } from "@/lib/background";
 
 const POLL_MS = 10_000;
@@ -57,7 +58,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
           data-enabled={p.status.enabled ? "true" : "false"}
           className="text-2xs text-muted-foreground"
         >
-          {p.status.enabled ? "On. Phones you paired can reach this Mac." : "Off. Turn it on from Agetor › Remote Access…"}
+          {p.status.enabled ? "On. Phones you paired can reach this computer." : `Off. Turn it on from ${companionMenu("Remote Access…")}`}
         </div>
         <div data-testid="remote-access-relay" className="text-2xs text-muted-foreground">
           {p.status.relay.url ? `Relay: ${p.status.relay.url} (${p.status.relay.state})` : "No relay configured"}
@@ -70,7 +71,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
       </div>
 
       <Field controlId="remote-mac-name">
-        <FieldLabel>This Mac's name</FieldLabel>
+        <FieldLabel>This computer's name</FieldLabel>
         <div className="flex items-center gap-2">
           <Input
             id="remote-mac-name"
@@ -84,14 +85,14 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
             Save
           </Button>
         </div>
-        <FieldDescription>{nameProblem ?? "Phones show this name for your Mac."}</FieldDescription>
+        <FieldDescription>{nameProblem ?? "Phones show this name for your computer."}</FieldDescription>
       </Field>
 
       <div className="space-y-1">
         <div className="text-xs text-muted-foreground">Paired phones</div>
         {rows.length === 0 ? (
           <p data-testid="remote-devices-empty" className="text-2xs text-muted-foreground">
-            No phones are paired. Pair a phone from the menu bar: Agetor › Pair a Phone…
+            No phones are paired. Pair a phone from {companionMenu("Pair a Phone…")}
           </p>
         ) : (
           <ul className="space-y-1" data-testid="remote-devices">
@@ -164,7 +165,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
                 return (
                   <li key={r.seq} data-testid={`remote-log-row-${r.seq}`} className="text-2xs text-muted-foreground">
                     <span className="text-foreground">{v.text}</span> · {v.when}
-                    {v.outcomeUnknown && <span className="text-warning" data-testid="remote-log-unknown"> · outcome unknown (the Mac stopped before it finished)</span>}
+                    {v.outcomeUnknown && <span className="text-warning" data-testid="remote-log-unknown"> · outcome unknown (the computer stopped before it finished)</span>}
                   </li>
                 );
               })}
@@ -179,7 +180,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
       </div>
 
       <p data-testid="remote-pair-hint" className="text-2xs text-muted-foreground">
-        Pair a phone from the menu bar: Agetor › Pair a Phone…. Pairing happens in a native window, never from here.
+        Pair a phone from {companionMenu("Pair a Phone…")}. Pairing happens in a native window, never from here.
       </p>
       {p.error && (
         <p data-testid="remote-access-error" className="text-2xs text-danger" role="alert">
@@ -320,7 +321,7 @@ export function RemoteAccessSection() {
         void (async () => {
           const ok = await confirm({
             title: "Revoke all phones?",
-            description: "Every phone loses access at once and this Mac's key is replaced, so each phone has to be paired again.",
+            description: "Every phone loses access at once and this computer's key is replaced, so each phone has to be paired again.",
             confirmLabel: "Revoke all",
             cancelLabel: "Keep",
             variant: "destructive",

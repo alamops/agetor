@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { APP_MENU_ACTIONS, type AppEvent, type AppMenuAction } from "../shared/types.ts";
-import { buildAppMenu, deliverMenuAction, menuActionFromClick, type DeliverMenuActionDeps, type MenuItem } from "./app-menu.ts";
+import { buildAppMenu, buildTrayMenu, deliverMenuAction, menuActionFromClick, type DeliverMenuActionDeps, type MenuItem } from "./app-menu.ts";
 
 type Submenu = { label: string; submenu: MenuItem[] };
 function menu(label: string, opts: { companion?: boolean } = { companion: false }): MenuItem[] {
@@ -78,6 +78,14 @@ describe("buildAppMenu", () => {
     const ids = buildAppMenu().flatMap((m) => ("submenu" in m && m.submenu ? m.submenu : []))
       .flatMap((i) => ("action" in i && i.action?.startsWith("webview:") ? [i.action] : []));
     expect(ids.map((a) => menuActionFromClick(a)).sort()).toEqual([...APP_MENU_ACTIONS].sort());
+  });
+});
+
+describe("buildTrayMenu (Windows and Linux)", () => {
+  const actions = (companion: boolean) => buildTrayMenu({ companion }).flatMap((i) => (i.type === "normal" ? [i.action] : []));
+  test("the Companion's items are there only in a build that ships it", () => {
+    expect(actions(false)).toEqual(["open", "quit"]);
+    expect(actions(true)).toEqual(["open", "remote-access", "pair-phone", "quit"]);
   });
 });
 

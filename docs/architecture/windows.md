@@ -218,12 +218,15 @@ multiplexer on Windows any more. What differs on Windows:
   `SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)` while the app
   is open or while tasks run; see [keep-awake.md](keep-awake.md).
 - **Companion / remote access.** Official release builds compile the Companion
-  dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`), so the
-  macOS-only Secure Enclave key helper is not a dependency of the Windows
-  release. A future Windows Companion build needs a DPAPI/CNG-backed key
-  helper; the phone protocol and router are platform-neutral.
-  Owner decision 2026-12-08: keep the Companion dark in the Windows release;
-  a lit Windows Companion is a separate, security-reviewed project.
+  dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`).
+  Pairing works in a build that has it on: the key helper is
+  `Resources\app\bin\agetor-keyhelper.exe`, its registry key is in Windows
+  Hello, and "Remote Access…" and "Pair a Phone…" are in the tray menu
+  ([keyhelper-pc.md](keyhelper-pc.md)).
+  Owner decision 2026-12-08: the Windows release stays dark until its own
+  security review; the findings are in
+  [keyhelper-pc.md](keyhelper-pc.md#what-it-does-not-protect), and turning it on
+  is still the owner's decision.
 - **Harness stacks.** Login evidence falls back to credential files instead of
   the macOS Keychain; the config mirror, backup and swap paths are
   cross-platform.

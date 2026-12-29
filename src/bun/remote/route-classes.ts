@@ -67,7 +67,7 @@ export function isDirectCommandLine(line: string): boolean {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
-const NEVER_REASON = "answer this on your Mac";
+const NEVER_REASON = "answer this on your computer";
 
 function base(policy: RemotePolicy, over: Partial<Classified> & Pick<Classified, "class">): Classified {
   return { level: policy.level, stepUp: policy.stepUp, rate: policy.rate, ...over };
@@ -111,14 +111,14 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     case "POST /runs/:id/input": {
       const taskId = await lookups.runTask(input.params.id!);
       if (!taskId) return gone(policy);
-      // A `!` or `/` line on a Claude task runs a command on the Mac whatever the task's mode: operate level and the unlock window, always.
+      // A `!` or `/` line on a Claude task runs a command on the computer whatever the task's mode: operate level and the unlock window, always.
       // An unknown kind counts as one (fail closed).
       const line = typeof body.line === "string" ? body.line : "";
       if (isDirectCommandLine(line)) {
         const kind = await lookups.taskKind(taskId);
         if (kind === null || DIRECT_COMMAND_KINDS.has(kind)) {
           return base(policy, {
-            class: "content", stepUp: "unlock", alsoUnlock: "always", level: raise(policy.level, "operate"), taskId, reason: "a '!' or '/' line runs a command on the Mac",
+            class: "content", stepUp: "unlock", alsoUnlock: "always", level: raise(policy.level, "operate"), taskId, reason: "a '!' or '/' line runs a command on the computer",
           });
         }
       }
@@ -138,7 +138,7 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
 
     case "POST /crews/:id/messages":
       // The orchestrator asks before it uses a tool, but the tasks it starts don't: its message always needs the window.
-      if (body.agent !== undefined || body.model !== undefined || body.effort !== undefined) return never(policy, "choose who leads the project on your Mac");
+      if (body.agent !== undefined || body.model !== undefined || body.effort !== undefined) return never(policy, "choose who leads the project on your computer");
       return base(policy, { class: "content", stepUp: "unlock", alsoUnlock: "always" });
 
     case "PATCH /tasks/:id/plans/:planId": {
