@@ -17,6 +17,8 @@
  *                  the decision and the comment are in the signed payload itself
  *   fx-resume      the task's recovery record
  *   crew-action    what an orchestrator (or a task, in Git) of a v2 project waits to do: the whole row, the project's name and the task's mode
+ *   crew-outside   a text from outside that its orchestrator read, and whose it is
+ *   task-start     a task an orchestrator prepared and that waits for the user: its words, what it runs with and on, and its steps
  */
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
@@ -40,6 +42,65 @@ export interface ContentSources {
   gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
   crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; mode: string | null } | null>;
+  crewOutside(crewId: string, outsideId: string): Promise<{ project: string; outside: unknown; starts: string[] } | null>;
+  taskStart(taskId: string): Promise<TaskStart | null>;
+}
+
+export interface TaskStart {
+  project: string | null;
+  title: string;
+  prompt: string;
+  /** Why the orchestrator made it, and what keeps it from starting by itself, in words. */
+  why: string | null;
+  held: string;
+  /** The files and folders named beside the prompt, and the issue it is about. */
+  references: string[];
+  issue: string | null;
+  /** Who works on it, by its place in `agents`. Null for a pipeline, whose steps say it. */
+  agent: number | null;
+  agents: StartAgent[];
+  /** Each folder with the branch or commit it starts from. */
+  folders: { path: string; from: string | null }[];
+  /** It gets a branch and a copy of the code, and doesn't work in the folders themselves. */
+  ownCopy: boolean;
+  /** Of a pipeline, with how many runs of a step it may take in all. */
+  steps: StartStep[];
+  maxSteps: number | null;
+}
+
+/** One agent as it would be launched: an Agent of the user's, or the task's own choice without a name. */
+export interface StartAgent {
+  name: string | null;
+  harness: string;
+  model: string | null;
+  effort: string | null;
+  speed: string;
+  maxMode: boolean;
+  mode: string | null;
+  /** Whether it acts without asking in that mode. */
+  runsWithoutAsking: boolean;
+  instructions: string;
+  skills: string[];
+  browser: boolean;
+}
+
+export interface StartStep {
+  name: string;
+  /** The user reviews here, and no agent runs. */
+  review: boolean;
+  /** Whether it is one of the first. */
+  first: boolean;
+  agent: number | null;
+  instructions: string;
+  /** Whom it may give work to, null for an Agent that is gone, and how many of them at once. */
+  helpers: (number | null)[];
+  helperCap: number | null;
+  /** Whether it waits for all the steps before it. */
+  waitsForAll: boolean;
+  browser: boolean;
+  /** The steps it leads to, and whether all of them start. */
+  next: { step: string; label: string }[];
+  startsAll: boolean;
 }
 
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
@@ -85,6 +146,14 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
       return a && a.action.taskId === target.taskId
         ? wrap(target.taskId, { kind: "crew-action", taskId: target.taskId, crewId: target.crewId, actionId: target.actionId, mode: a.mode, project: a.project, action: a.action })
         : null;
+    }
+    case "crew-outside": {
+      const o = await src.crewOutside(target.crewId, target.outsideId);
+      return o ? wrap(target.taskId, { ...target, project: o.project, outside: o.outside, starts: o.starts }) : null;
+    }
+    case "task-start": {
+      const t = await src.taskStart(target.taskId);
+      return t ? wrap(target.taskId, { ...target, ...t }) : null;
     }
   }
 }
@@ -157,6 +226,89 @@ export function createLiveContentSources(): ContentSources {
       const action = crew?.actions.find((a) => a.id === actionId);
       return crew && action ? { project: crew.name, action, mode: await modeOf(action.taskId) } : null;
     },
+    async crewOutside(crewId, outsideId) {
+      const crew = await (await import("../db-async.ts")).crews.get(crewId);
+      const outside = crew?.outside.find((o) => o.id === outsideId);
+      if (!crew || !outside) return null;
+      // With nothing else to trust, what it held goes on by itself (`trustOutside`), so the user signs for that too.
+      const last = crew.outside.every((o) => o.id === outsideId);
+      const runs = last && crew.autonomy === "run";
+      const held = runs ? await (await import("../db-async.ts")).op("crew.heldTasks", [crewId, ["outside"]]) : [];
+      const all = await tasks();
+      const waiting = (await Promise.all(held.map((id) => all.get(id)))).flatMap((t) => (t ? [t.title] : []));
+      const { gitDetails, gitWants } = await import("../../shared/crew-git.ts");
+      // What is for Git goes by its own permission, also where the user starts every task.
+      const actions = crew.actions.filter((a) => a.held === "outside" && a.kind !== "comment" && (a.git ? last : runs)).map((a) =>
+        [a.git ? gitWants(a.git) : `${a.kind}: ${a.title}`, ...(a.git ? gitDetails(a.git) : []), ...(a.text ? [a.text] : [])].join("\n"));
+      return { project: crew.name, outside, starts: [...waiting, ...actions] };
+    },
+    async taskStart(taskId) {
+      const { crews, pipelines, agentProfiles } = await import("../db-async.ts");
+      const { HELD_TEXT, waitsForYes } = await import("../../shared/crew-lead.ts");
+      const { resolveStartSteps } = await import("../../shared/pipeline.ts");
+      const { effectiveAgentProfile } = await import("../orchestrator.ts");
+      const t = await (await tasks()).get(taskId);
+      const held = t ? waitsForYes(t) : null;
+      if (!t || !held) return null;
+      const agents: StartAgent[] = [];
+      const add = async (who: Omit<StartAgent, "runsWithoutAsking">): Promise<number> => agents.push(await asLaunched(who)) - 1;
+
+      // A saved pipeline, and an Agent, are read again when the task starts; steps of its own are on the task.
+      const saved = t.pipelineId ? await pipelines.get(t.pipelineId) : null;
+      const snapshot = t.pipelineRun?.snapshot ?? null;
+      const graph = t.pipelineId ? (snapshot?.graph ?? saved?.graph ?? null) : null;
+      const places = new Map<string, number | null>();
+      const profile = async (id: string): Promise<number | null> => {
+        const known = places.get(id);
+        if (known !== undefined) return known;
+        const p = snapshot?.profiles[id] ?? (await agentProfiles.get(id));
+        const place = p ? await add({ ...p, browser: !p.browserOff }) : null;
+        places.set(id, place);
+        return place;
+      };
+      const steps: StartStep[] = [];
+      const nameOf = new Map((graph?.steps ?? []).map((s) => [s.id, s.name]));
+      const first = new Set(graph ? resolveStartSteps(graph).map((s) => s.id) : []);
+      for (const s of graph?.steps ?? []) {
+        const helpers: (number | null)[] = [];
+        for (const id of s.subagents.profileIds) helpers.push(await profile(id));
+        steps.push({
+          name: s.name, review: s.type === "human", first: first.has(s.id), agent: s.agentProfileId ? await profile(s.agentProfileId) : null, instructions: s.instructions,
+          helpers, helperCap: s.subagents.cap, waitsForAll: s.join === "all", browser: !s.browserOff,
+          next: graph!.edges.filter((e) => e.from === s.id).map((e) => ({ step: nameOf.get(e.to) ?? e.to, label: e.label })), startsAll: s.transition === "all",
+        });
+      }
+      let agent: number | null = null;
+      if (!t.pipelineId) {
+        const own = await effectiveAgentProfile(t);
+        agent = await add(own ? { ...own.profile, browser: !own.profile.browserOff } : { name: null, harness: t.agent, model: t.model, effort: t.effort, speed: t.speed, maxMode: t.maxMode, mode: t.mode, instructions: "", skills: [], browser: true });
+      }
+      const from = (r: { baseBranch?: string | null; baseRef: string | null; branch: string | null; branchSource: "created" | "existing" }): string | null =>
+        r.branchSource === "existing" && r.branch ? r.branch : [r.baseBranch, r.baseRef].filter(Boolean).join(" at ") || null;
+      return {
+        project: t.crewId ? ((await crews.get(t.crewId))?.name ?? null) : null,
+        title: t.title, prompt: t.prompt, why: t.crewReason ?? null, held: HELD_TEXT[held],
+        references: t.references.map((r) => r.path), issue: t.issueUrl ?? null, agent, agents,
+        folders: (t.repositories?.length ? t.repositories : [{ ...t, path: t.workdir }]).map((r) => ({ path: r.path, from: from(r) })),
+        ownCopy: t.isolation === "worktree", steps, maxSteps: t.pipelineId ? (snapshot?.maxSteps ?? saved?.maxSteps ?? null) : null,
+      };
+    },
+  };
+}
+
+/** One agent with its account, mode and the rest in words, as a launch would resolve them now. */
+async function asLaunched(who: Omit<StartAgent, "runsWithoutAsking">): Promise<StartAgent> {
+  const { harnesses } = await import("../db-async.ts");
+  const { effectiveMode, runsWithoutAsking } = await import("./autonomy.ts");
+  const { AGENT_OPTIONS } = await import("../../shared/types.ts");
+  const harness = await harnesses.getByIdOrKind(who.harness);
+  const mode = effectiveMode({ agent: harness?.kind ?? who.harness, mode: who.mode }, harness);
+  return {
+    name: who.name, harness: harness?.label ?? who.harness, model: who.model, effort: who.effort, speed: who.speed, maxMode: who.maxMode,
+    mode: (harness ? AGENT_OPTIONS[harness.kind].modes.find((m) => m.id === mode)?.label : null) ?? mode,
+    // A mode or an account that nobody knows counts as one that doesn't ask.
+    runsWithoutAsking: runsWithoutAsking({ agent: harness?.kind ?? who.harness, mode: mode ?? who.mode }),
+    instructions: who.instructions, skills: who.skills, browser: who.browser,
   };
 }
 

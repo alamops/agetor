@@ -11,14 +11,15 @@ import { setServedRoutes, type ServedRoutes } from "./route-table.ts";
 import { openTaskEventStream, parseMaxBytesParam, type TaskEventStreamHandle } from "./task-event-stream.ts";
 import { buildPendingInbox, pendingCardsForTask, withPhoneAnswers } from "./pending-inbox.ts";
 import { setWebviewPresence } from "./presence.ts";
-import { applyRoutePolicy, callerOf, desktopOnlyResponse, isDbWorkerError, type ApiCaller } from "./route-policy.ts";
+import { applyRoutePolicy, callerOf, desktopOnlyResponse, deviceOf, isDbWorkerError, type ApiCaller } from "./route-policy.ts";
 import {
   antigravityEnvHoldsKey,
   envHasRedactedValue,
   harnessForCaller,
 } from "./antigravity-caller.ts";
 import { antigravitySignInClass } from "../shared/antigravity-gate.ts";
-import { callerProjectTree, gateCallerPath, probePaths } from "./caller-fs.ts";
+import { callerProjectTree, gateCallerPath, listFolders, probePaths } from "./caller-fs.ts";
+import { launchOptions } from "./launch-options.ts";
 import { openFileBytes, settleFileBytes } from "./core-file-read.ts";
 import { PROJECT_CAPABILITY_PATHSPECS } from "./ref-tree.ts";
 import { taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
@@ -371,6 +372,7 @@ import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profil
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
 import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests, phoneProject } from "../shared/crew.ts";
+import { phoneProjectSetup, type FolderListing } from "../shared/phone.ts";
 import { AGENT_BROWSER_PREF } from "../shared/browser-tools.ts";
 import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
@@ -1509,6 +1511,14 @@ function crewLeadRefusal(req: Request): Response {
 function heldRefusal(req: Request, task: Task | null): Response | null {
   const held = task && callerOf(req) === "cli" ? waitsForYes(task) : null;
   return held && json({ error: `start it in the app: ${HELD_TEXT[held]}`, code: "desktop-only" }, { status: 403, headers: corsHeaders(req) });
+}
+
+/** What the command line may still change of a task that waits for the user: nothing that decides what runs. */
+const HELD_PATCH_FIELDS = new Set(["title", "column", "taskType"]);
+
+/** What holds a task doesn't go with it to another project. In the app the user sees the task they move; a phone signs what it starts. */
+function stillHeld(req: Request): Response {
+  return json({ error: "a task that the orchestrator prepared still waits for you: run it or delete it first", code: "waits" }, { status: 409, headers: corsHeaders(req) });
 }
 
 /** The harness, model and effort in a body to a project's orchestrator. */
@@ -2663,6 +2673,19 @@ export function startApiServer(
       // Opens a native folder picker and registers whatever the user chose.
       // Returns the newly-added project; returns `{ project: null }` on cancel
       // so the client can distinguish cancel from error.
+      // The folders in a folder, for a phone that looks for one to add. Without a path: the user's own.
+      "/projects/browse": {
+        GET: authed(async (req) => {
+          const asked = new URL(req.url).searchParams.get("path")?.trim() || homedir();
+          if (!path.isAbsolute(asked)) return json({ error: "path must be absolute" }, { status: 400, headers: corsHeaders(req) });
+          const dir = path.normalize(asked);
+          const found = await listFolders(dir, callerOf(req) ?? "cli");
+          if (!found) return json({ error: `this folder can't be opened: ${dir}` }, { status: 404, headers: corsHeaders(req) });
+          const parent = path.dirname(dir);
+          return json({ path: dir, parent: parent === dir ? null : parent, ...found } satisfies FolderListing, { headers: corsHeaders(req) });
+        }),
+      },
+
       "/projects/pick": {
         POST: authed(async (req) => {
           let startingFolder = homedir();
@@ -6423,7 +6446,7 @@ export function startApiServer(
         GET: authed(async (req) => {
           const crew = await crews.get(req.params.id);
           return crew
-            ? json(crew, { headers: corsHeaders(req) })
+            ? json(callerOf(req) === "device" ? phoneProjectSetup(crew) : crew, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }),
         PATCH: authed(async (req) => {
@@ -6455,7 +6478,9 @@ export function startApiServer(
             return json({ error: `"${EARLIER_TASKS_NAME}" can't be deleted, because the tasks without a project are in it. You can archive it.`, code: "busy" }, { status: 409, headers: corsHeaders(req) });
           }
           // What holds a task goes with its project.
-          if (callerOf(req) === "cli" && (await tasks.list()).some((t) => t.crewId === req.params.id && waitsForYes(t))) return desktopOnlyResponse(req, corsHeaders);
+          if (callerOf(req) !== "app" && (await tasks.list()).some((t) => t.crewId === req.params.id && waitsForYes(t))) {
+            return callerOf(req) === "cli" ? desktopOnlyResponse(req, corsHeaders) : stillHeld(req);
+          }
           // Ending the orchestrator's session can take longer than the idle timeout.
           server.timeout(req, 0);
           const removed = await deleteCrew(req.params.id);
@@ -6500,9 +6525,11 @@ export function startApiServer(
         }),
       },
 
-      // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app.
+      // The user trusts texts from outside that its orchestrator read (docs/architecture/crew-lead.md). Only in the app,
+      // or signed on a phone: any agent can run the command line.
       "/crews/:id/trust": {
         POST: authed(async (req) => {
+          if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const { ids = [], authors = [] } = ((await req.json().catch(() => null)) ?? {}) as { ids?: unknown; authors?: unknown };
           const isList = (list: unknown): list is string[] => Array.isArray(list) && list.every((s) => typeof s === "string");
           if (!isList(ids) || !isList(authors) || ids.length + authors.length === 0) {
@@ -6917,6 +6944,11 @@ export function startApiServer(
           json(await checkAllHarnesses(), { headers: corsHeaders(req) })),
       },
 
+      // Every harness with its state, modes, models and efforts, put together for a phone's forms (launch-options.ts).
+      "/launch-options": {
+        GET: authed(async (req) => json(await launchOptions(callerOf(req) !== "device" || deviceOf(req)?.level === "configure"), { headers: corsHeaders(req) })),
+      },
+
       // Per-agent dynamic data discovered from the CLI: model list (and
       // anything else we learn to probe later). Cached in-memory and refreshed
       // on demand via POST.
@@ -7297,6 +7329,12 @@ export function startApiServer(
             );
           }
           if (before.crewLeadOf && Object.keys(patch).some((k) => !CREW_LEAD_PATCH_FIELDS.has(k))) return crewLeadRefusal(req);
+          // The user says yes to what they read, and the task may still wait in line then: an agent on the command line can't make it another one.
+          // A phone may, as long as nobody said yes: what it signs is read after that.
+          if (waitsForYes(before) && Object.keys(patch).some((k) => !HELD_PATCH_FIELDS.has(k))) {
+            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+            if (callerOf(req) === "device" && before.crewQueuedAt != null) return json({ error: "it waits in line as you approved it: take it out of the line first", code: "waits" }, { status: 409, headers: corsHeaders(req) });
+          }
           // A pipeline step task's `column` is managed entirely by the
           // pipeline runner (D9, docs/plans/pipelines.md) — it flips as the
           // step's own run settles, and letting a direct PATCH drag it to a
@@ -7734,13 +7772,16 @@ export function startApiServer(
         }),
       },
 
-      // Move a task to another project (docs/architecture/crews.md#moving-a-task). Only in the app: an agent that can run the
-      // command line would pick the project whose settings allow it more.
+      // Move a task to another project (docs/architecture/crews.md#moving-a-task). Not from the command line: an agent that can run it
+      // would pick the project whose settings allow it more.
       "/tasks/:id/project": {
         PUT: authed(async (req) => {
+          if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const { crewId } = ((await req.json().catch(() => null)) ?? {}) as { crewId?: unknown };
           if (typeof crewId !== "string" || !crewId) return json({ error: "crewId must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
           if ((await tasks.get(req.params.id))?.crewLeadOf) return crewLeadRefusal(req);
+          const task = await tasks.get(req.params.id);
+          if (task && callerOf(req) === "device" && waitsForYes(task)) return stillHeld(req);
           const moved = await moveTaskToCrew(req.params.id, crewId);
           if (!moved.ok) return json({ error: moved.error, code: moved.code }, { status: moved.code === "not-found" ? 404 : 409, headers: corsHeaders(req) });
           return json({ task: moved.task, addedFolders: moved.addedFolders }, { headers: corsHeaders(req) });
@@ -7989,6 +8030,8 @@ export function startApiServer(
       "/tasks/:id/repositories/:name": {
         DELETE: authed(async (req) => {
           server.timeout(req, 0);
+          const task = await tasks.get(req.params.id);
+          if (callerOf(req) === "cli" && task && waitsForYes(task)) return desktopOnlyResponse(req, corsHeaders);
           const result = await removeTaskRepository(req.params.id, req.params.name);
           if ("task" in result) return json({ task: await withRunningSubagents(result.task) }, { headers: corsHeaders(req) });
           return result.status === 404
@@ -9537,6 +9580,7 @@ export function startApiServer(
           if (task.archivedAt != null) {
             return json({ error: "task is archived" }, { status: 409, headers: corsHeaders(req) });
           }
+          if (callerOf(req) === "cli" && waitsForYes(task)) return desktopOnlyResponse(req, corsHeaders);
           const updated = await tasks.setAgentProfile(req.params.id, null, null);
           return updated
             ? json(await withRunningSubagents(updated), { headers: corsHeaders(req) })

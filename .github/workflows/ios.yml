@@ -38,7 +38,8 @@ jobs:
       - name: Test the session code against a real core
         run: |
           bun install --frozen-lockfile
-          bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --skip-build --filter CoreTests
+          bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --skip-build --filter AgetorSessionTests.CoreTests
+          bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --skip-build --filter ManageCoreTests
 
   release-build:
     name: Release build for a device

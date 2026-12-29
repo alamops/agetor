@@ -1,0 +1,322 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "instructions": {
+      "type": "string"
+    },
+    "folders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "base": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "base"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pipelines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "pipelineId": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leadReviews": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pipelineId",
+          "purpose",
+          "leadReviews"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "profileId": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "profileId",
+          "purpose"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "byLead": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "byLead",
+          "updatedAt"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "leadOff": {
+      "type": "boolean"
+    },
+    "autonomy": {
+      "$ref": "#/definitions/CrewAutonomy"
+    },
+    "customPipelines": {
+      "$ref": "#/definitions/CrewCustomPipelines"
+    },
+    "maxParallel": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "maxStarts": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "maxRetries": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "maxAgents": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "maxRounds": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "quotaReserve": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "git": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PhoneGitSwitch"
+      }
+    },
+    "follow": {
+      "type": "string"
+    },
+    "followChoices": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/PhoneChoice"
+      }
+    },
+    "outside": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "url",
+          "authors"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "updatedAt": {
+      "type": "number"
+    },
+    "archivedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "instructions",
+    "folders",
+    "skills",
+    "pipelines",
+    "agents",
+    "notes",
+    "leadOff",
+    "autonomy",
+    "customPipelines",
+    "maxParallel",
+    "maxStarts",
+    "maxRetries",
+    "maxAgents",
+    "maxRounds",
+    "quotaReserve",
+    "git",
+    "follow",
+    "followChoices",
+    "outside",
+    "updatedAt",
+    "archivedAt"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "CrewAutonomy": {
+      "type": "string",
+      "enum": [
+        "run",
+        "propose"
+      ]
+    },
+    "CrewCustomPipelines": {
+      "type": "string",
+      "enum": [
+        "off",
+        "ask",
+        "allowed"
+      ]
+    },
+    "PhoneGitSwitch": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "type": "string"
+        },
+        "levels": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PhoneChoice"
+          }
+        }
+      },
+      "required": [
+        "hint",
+        "id",
+        "label",
+        "level",
+        "levels"
+      ],
+      "additionalProperties": false
+    },
+    "PhoneChoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "hint"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/PhoneProjectSetup.json",
+  "title": "PhoneProjectSetup"
+}

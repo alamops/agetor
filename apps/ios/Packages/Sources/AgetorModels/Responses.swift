@@ -242,3 +242,19 @@ public enum GlobalEvent: Sendable, Equatable {
         }
     }
 }
+
+/// Lists of what a Mac has set up. One item that can't be read is left out of them.
+extension KnownFolder {
+    /// `GET /projects`
+    public static func list(json: JSONValue) throws -> [KnownFolder] { try Lenient.readable(json) { try KnownFolder(json: $0) } }
+}
+
+extension SavedPipeline {
+    /// `GET /pipelines`
+    public static func list(json: JSONValue) throws -> [SavedPipeline] { try Lenient.readable(json) { try SavedPipeline(json: $0) } }
+}
+
+extension SavedAgent {
+    /// `GET /agent-profiles`
+    public static func list(json: JSONValue) throws -> [SavedAgent] { try Lenient.readable(json) { try SavedAgent(json: $0) } }
+}

@@ -29,7 +29,7 @@ import Observation
         }
     }
     public private(set) var isSending = false
-    public private(set) var problem: Problem?
+    public internal(set) var problem: Problem?
     /// The task is not on the Mac any more.
     public private(set) var isGone = false
 
@@ -48,10 +48,11 @@ import Observation
     @ObservationIgnored private var isOpen = false
     /// How many screens show it: a task can be on top of itself. A closing can come before its opening, which starts a moment later.
     @ObservationIgnored private var screens = 0
-    /// What was sent without an answer. Sent again within the ten minutes in which the Mac knows it, it is done once.
-    @ObservationIgnored private var unanswered: (request: Request, words: String, at: Date)?
+    @ObservationIgnored private var once = Once()
     /// The saved draft that the text came from: it is deleted when the text is sent.
     @ObservationIgnored private var draft: String?
+    /// The user deleted it here.
+    public internal(set) var isDeleted = false
 
     private static let pageBytes: Int64 = 256 * 1024
 
@@ -298,9 +299,9 @@ import Observation
         if !mac.may(.respond) { return "This phone may only watch." }
         if task.archivedAt != nil { return "This task is archived." }
         if task.isPipeline { return "Open a step to write to its agent." }
-        if runs.isEmpty, task.runId == nil { return "Start this task on your Mac first. You can save this as a draft." }
+        if runs.isEmpty, task.runId == nil, task.crewLeadOf == nil { return canRun ? "Run this task first. You can save this as a draft." : "This task didn't run yet. You can save this as a draft." }
         if isCommand, !mac.may(.operate) {
-            return "A line that starts with ! or / runs as a command on your Mac. This phone may not send one."
+            return "A line that starts with ! or / runs as a command on your computer. This phone may not send one."
         }
         return nil
     }
@@ -311,28 +312,31 @@ import Observation
     private var takesUnlock: Bool { (task?.phone?.runsWithoutAsking ?? true) || isCommand }
 
     public func send() async {
-        guard canSend, let run = runs.first?.id ?? task?.runId else { return }
+        guard canSend else { return }
+        guard let run = runs.first?.id ?? task?.runId else { return await startChat() }
         await write { (words) throws(Problem) in
             let response = try await mac.send(
-                once(.change(.post, "/runs/\(run)/input", body: ["line": .string(words), "typed": true]), words), content: takesUnlock)
+                once.again(.change(.post, "/runs/\(run)/input", body: ["line": .string(words), "typed": true])), content: takesUnlock)
             let answer = try? response.json()
             guard answer?["delivered"] != false else { throw .refused(code: "", message: answer?["reason"]?.stringValue ?? "it was not delivered") }
             if let draft { _ = try? await mac.send(.change(.delete, "/tasks/\(id)/backlog/\(draft)")) }
         }
     }
 
+    /// The first message to a project's orchestrator starts its session.
+    private func startChat() async {
+        guard let project = task?.crewLeadOf else { return }
+        await write { (words) throws(Problem) in
+            try await mac.send(once.again(.change(.post, "/crews/\(project)/messages", body: ["text": .string(words), "typed": true])), content: true)
+        }
+        mac.changed()
+    }
+
     public func saveDraft() async {
         guard canSaveDraft else { return }
         await write { (words) throws(Problem) in
-            try await mac.send(once(.change(.post, "/tasks/\(id)/backlog", body: ["text": .string(words)]), words), content: takesUnlock)
+            try await mac.send(once.again(.change(.post, "/tasks/\(id)/backlog", body: ["text": .string(words)])), content: takesUnlock)
         }
-    }
-
-    /// The same call as before when that one got no answer, so that the Mac doesn't do it twice.
-    private func once(_ request: Request, _ words: String) -> Request {
-        if let last = unanswered, last.request.route == request.route, last.words == words, last.at.timeIntervalSinceNow > -9 * 60 { return last.request }
-        unanswered = (request, words, .now)
-        return request
     }
 
     /// What the user typed stays until the Mac has it.
@@ -343,11 +347,11 @@ import Observation
         defer { isSending = false }
         do {
             try await send(words)
-            unanswered = nil
+            once.settle()
             if text == sent { text = "" }
             draft = nil
         } catch {
-            if case .refused = error { unanswered = nil }
+            once.settle(error)
             problem = error.text == nil ? nil : error
         }
         refresh()

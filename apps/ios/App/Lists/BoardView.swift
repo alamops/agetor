@@ -18,13 +18,16 @@ struct BoardView: View {
                     Text("\(column.title) \(column.tasks.count)")
                 }
             }
+            if filter.isEmpty, place.mac.isConnected {
+                Button("Archived", systemImage: "archivebox") { place.panel = .archive }.tint(.primary)
+            }
         }
         .listStyle(.sidebar)
         .overlay {
             if columns.isEmpty {
                 if filter.isEmpty {
                     NothingToShow(mac: place.mac) {
-                        ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text("Create one in Agetor on your Mac."))
+                        ContentUnavailableView("No tasks yet", systemImage: "tray", description: Text(place.canMakeTasks ? "Make one with the plus above." : "Create one in Agetor on your computer."))
                     }
                 } else {
                     ContentUnavailableView.search(text: filter)

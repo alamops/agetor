@@ -21,13 +21,13 @@ struct SettingsView: View {
                     Text("Nothing in the demo is real.")
                 }
             }
-            Section("Macs") {
+            Section("Computers") {
                 ForEach(app.macs) { mac in
                     MacRow(record: mac, app: app)
                         .swipeActions { Button("Forget", role: .destructive) { leaving = mac } }
-                        .contextMenu { Button("Forget this Mac", systemImage: "trash", role: .destructive) { leaving = mac } }
+                        .contextMenu { Button("Forget this computer", systemImage: "trash", role: .destructive) { leaving = mac } }
                 }
-                Button("Pair a Mac", systemImage: "plus") { isPairing = true }
+                Button("Pair a computer", systemImage: "plus") { isPairing = true }
             }
             if let mac = app.mac, !app.isDemo {
                 Section {
@@ -37,11 +37,11 @@ struct SettingsView: View {
                     } else {
                         Label("Pair again to approve from this phone. Its faces or fingers changed.", systemImage: "exclamationmark.triangle").font(.callout)
                     }
-                    Button("Forget this Mac", role: .destructive) { leaving = mac.record }
+                    Button("Forget this computer", role: .destructive) { leaving = mac.record }
                 } header: {
                     Text(mac.record.name)
                 } footer: {
-                    Text("What this phone can do is changed on your Mac, under Remote Access.")
+                    Text("To change what this phone can do, pair it again and choose another level on your computer.")
                 }
             }
             Section {
@@ -69,7 +69,7 @@ struct SettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
         .confirmationDialog(
-            "Forget \(leaving?.name ?? "this Mac")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible,
+            "Forget \(leaving?.name ?? "this computer")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible,
             presenting: leaving
         ) { mac in
             Button("Forget", role: .destructive) { Task { await app.forget(mac.id) } }
@@ -110,7 +110,7 @@ extension RemoteLevel {
         switch self {
         case .observe: "watch"
         case .respond: "watch and answer"
-        case .operate: "answer and run commands"
+        case .operate: "answer, and manage tasks"
         case .configure: "do everything"
         }
     }

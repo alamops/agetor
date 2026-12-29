@@ -24,6 +24,11 @@ import Observation
     /// The Mac's activity log is not the one that this phone saw last, continued.
     public internal(set) var historyChanged = false
 
+    /// What it has set up besides its projects.
+    @ObservationIgnored public private(set) lazy var library = Library(self)
+    /// The calls that the Mac takes from this phone. An older one doesn't know them all, and each level has more.
+    private var offered: Set<String> = []
+
     @ObservationIgnored let client: any MacClient
     @ObservationIgnored let store: Store
     @ObservationIgnored private let feed: Feed
@@ -104,6 +109,7 @@ import Observation
         case .hello(let hello):
             if !record.continues(with: hello.auditHead) { historyChanged = true }
             record.auditHead = hello.auditHead
+            offered = Set(hello.routes.map { "\($0.method.rawValue) \($0.route)" })
             record.level = hello.level
             if !hello.macName.isEmpty { record.name = hello.macName }
             record.lastSeen = .now
@@ -193,6 +199,15 @@ import Observation
         pending.cards.filter { $0.parentTaskId == task || $0.card.taskId == task }.map(\.card)
     }
 
+    /// The tasks that the user put away, the newest first. The board doesn't hold them.
+    public func archivedTasks() async throws(Problem) -> [BoardTask] {
+        do {
+            let items = try await client.call(.get("/tasks", query: "archived=only")).json().arrayValue ?? []
+            return items.compactMap { try? BoardTask(json: $0) }.filter { $0.pipelineParentId == nil && $0.crewLeadOf == nil }
+                .sorted { ($0.archivedAt ?? 0, $0.id) > ($1.archivedAt ?? 0, $1.id) }
+        } catch { throw Problem(error) }
+    }
+
     public func gates(of task: String) -> [PipelineGate] { pending.gates.filter { $0.taskId == task } }
 
     /// Whether a task still wants what a notification of this kind said: an answer, or that the user sees how it ended.
@@ -210,6 +225,9 @@ import Observation
     public var isConnected: Bool { status == .connected }
 
     public func may(_ level: RemoteLevel) -> Bool { record.level.rank >= level.rank }
+
+    /// Whether the Mac takes this call from this phone, as it names its routes: `POST /tasks/:id/start`. Never while it is away.
+    public func offers(_ route: String) -> Bool { offered.contains(route) }
 
     private func unlocked(until: Date?) {
         locking?.cancel()
@@ -262,7 +280,8 @@ import Observation
         }
     }
 
-    public func stop(project: Project) async throws(Problem) { try await send(.change(.post, "/crews/\(project.id)/stop")) }
+    /// Something was changed whose lists don't say so by themselves in every case.
+    func changed() { refresh([.tasks, .projects]) }
 }
 
 extension RemoteLevel {
@@ -283,11 +302,11 @@ extension MacModel {
         case .connected:
             if let latency { "Relayed · \(Int((latency / .milliseconds(1)).rounded())) ms" } else { "Relayed" }
         case .connecting: "Reconnecting"
-        case .macOffline(let since): "Mac offline since \(Self.time(since))"
-        case .unanswered: "Your Mac doesn't answer this phone"
-        case .updateMac: "Update Agetor on your Mac"
+        case .macOffline(let since): "Offline since \(Self.time(since))"
+        case .unanswered: "Your computer doesn't answer this phone"
+        case .updateMac: "Update Agetor on your computer"
         case .updateApp: "Update the app"
-        case .removed: "This Mac removed this phone"
+        case .removed: "This computer removed this phone"
         case .stopped: "Not connected"
         }
     }

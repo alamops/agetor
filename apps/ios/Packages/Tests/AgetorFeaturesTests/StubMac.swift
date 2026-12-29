@@ -28,6 +28,8 @@ final class StubMac: MacClient {
         var content: JSONValue = [:]
         var signed: [(decision: Decision, comment: String?, shown: Bytes)] = []
         var unlocks = 0
+        /// The user closes the Face ID prompt.
+        var refusesUnlock = false
         var registered: [String] = []
         var refusesRegistration = false
     }
@@ -41,12 +43,17 @@ final class StubMac: MacClient {
     func say(_ update: LinkUpdate) { output.yield(update) }
 
     /// What a new session brings.
-    func arrive(level: RemoteLevel = .operate, head: AuditHead? = nil) {
+    /// `routes`: what the Mac takes from this phone, as `POST /tasks`.
+    func arrive(level: RemoteLevel = .operate, head: AuditHead? = nil, routes: [String] = []) {
+        let offered = routes.map { route in
+            let parts = route.split(separator: " ")
+            return RemoteRoute(method: HTTPMethod(rawValue: String(parts[0]))!, route: String(parts[1]), level: level, stepUp: .none, rate: .normal)
+        }
         say(.status(.connected))
         say(
             .hello(
                 HelloMessage(
-                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 1, count: 16), level: level, routes: [], auditHead: head,
+                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 1, count: 16), level: level, routes: offered, auditHead: head,
                     clock: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead }) * 1000), macName: "Studio")))
     }
 
@@ -110,6 +117,7 @@ final class StubMac: MacClient {
     }
 
     func unlock(with key: any SigningKey) async throws {
+        if state.withLock({ $0.refusesUnlock }) { throw ApprovalError.cancelled }
         _ = try await key.sign([])
         state.withLock { $0.unlocks += 1 }
         say(.unlocked(until: Int64((Date.now.timeIntervalSince1970 + state.withLock { $0.ahead } + 600) * 1000)))
@@ -128,7 +136,7 @@ final class StubMac: MacClient {
 /// A task's row as the Mac sends it.
 func row(_ id: String = "t1", _ more: JSONObject = [:]) -> JSONValue {
     var row: JSONObject = [
-        "id": .string(id), "title": "Fix the login", "prompt": "p", "column": "running", "agent": "claude-code", "workdir": "/Users/a/shop", "taskType": "task",
+        "id": .string(id), "title": "Fix the login", "prompt": "p", "column": "running", "agent": "claude-code", "workdir": "/Users/a/shop", "taskType": "task", "speed": "off",
         "backlog": [], "plans": [], "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": 1, "updatedAt": 10, "runId": "r1",
         "phone": [
             "kind": "claude-code", "harness": "Claude Code", "mode": "Auto", "model": "Opus 5.5", "runsWithoutAsking": true, "runsCommandLines": true,

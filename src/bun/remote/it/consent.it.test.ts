@@ -36,6 +36,8 @@ const sources: ContentSources = {
   gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
   crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
+  crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
+  taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [], browser: true }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
 };
 
 interface TaskFacts { agent: string; mode: string | null }
@@ -63,6 +65,8 @@ function rig() {
       previewInScope: async () => true,
       planApprovalFlipsToAuto: async () => false,
       crewActionTask: async () => "t1",
+      crewOutsideTask: async (crewId, id) => (crewId === "c1" && id === "o1" ? "lead1" : null),
+      taskWaitsForYes: async (id) => id === "theld",
       taskKind: async () => "claude-code",
       task: async () => task,
     },

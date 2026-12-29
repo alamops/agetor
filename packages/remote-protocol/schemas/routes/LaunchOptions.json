@@ -1,0 +1,221 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "harnesses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/LaunchHarness"
+      }
+    },
+    "defaultHarness": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "newProjectsHaveLead": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "harnesses",
+    "defaultHarness",
+    "newProjectsHaveLead"
+  ],
+  "additionalProperties": false,
+  "definitions": {
+    "LaunchHarness": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "builtIn": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "installed": {
+          "type": "boolean"
+        },
+        "loggedIn": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stack": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profileMcpServers": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "modes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchMode"
+          }
+        },
+        "defaultMode": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/LaunchModel"
+          }
+        },
+        "defaultModel": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "label",
+        "builtIn",
+        "enabled",
+        "installed",
+        "loggedIn",
+        "version",
+        "problem",
+        "account",
+        "stack",
+        "profileMcpServers",
+        "modes",
+        "defaultMode",
+        "models",
+        "defaultModel"
+      ],
+      "additionalProperties": false
+    },
+    "LaunchMode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runsWithoutAsking": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "hint",
+        "id",
+        "label",
+        "runsWithoutAsking"
+      ],
+      "additionalProperties": false
+    },
+    "LaunchModel": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "efforts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PhoneChoice"
+          }
+        },
+        "speeds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PhoneChoice"
+          }
+        },
+        "defaultEffort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "defaultEffort",
+        "efforts",
+        "hint",
+        "id",
+        "label",
+        "speeds"
+      ],
+      "additionalProperties": false
+    },
+    "PhoneChoice": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "hint"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "$id": "https://agetor.dev/schemas/remote/routes/LaunchOptions.json",
+  "title": "LaunchOptions"
+}

@@ -45,7 +45,9 @@ export type ContentTarget =
   | { kind: "fx-permission"; taskId: string; permissionId: string }
   | { kind: "gate"; taskId: string; stepId: string; seq: number }
   | { kind: "fx-resume"; taskId: string }
-  | { kind: "crew-action"; taskId: string; crewId: string; actionId: string };
+  | { kind: "crew-action"; taskId: string; crewId: string; actionId: string }
+  | { kind: "crew-outside"; taskId: string; crewId: string; outsideId: string }
+  | { kind: "task-start"; taskId: string };
 
 export interface Classified {
   class: RemoteClass;
@@ -63,6 +65,8 @@ export interface Classified {
   target?: ContentTarget;
   /** For a signed gate call: the decision and comment the request body must repeat exactly as signed. */
   bound?: { decision?: string; comment?: string | null };
+  /** What the computer says when the call has worked, besides what it says of a consent. */
+  tell?: "settings-changed" | "task-removed";
   /** Why a `never` call was refused, or which rule raised the level. */
   reason?: string;
 }

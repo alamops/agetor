@@ -71,6 +71,43 @@ const V1_SET = [
   "POST /tasks/:id/switch-account → operate/none/normal",
   "POST /tmux-prompts/:id/answer → respond/signed/normal",
   "PUT /tasks/:id/backlog → respond/unlock/normal",
+  // What a phone manages (docs/architecture/remote-gateway.md, "Managing from a phone").
+  "GET /launch-options → observe/none/heavy",
+  "GET /projects → observe/none/normal",
+  "GET /projects/branches → operate/none/heavy",
+  "GET /projects/browse → configure/none/heavy",
+  "GET /crews/:id → observe/none/normal",
+  "GET /agent-profiles → observe/none/normal",
+  "GET /agent-profiles/:id → observe/none/normal",
+  "GET /pipelines → observe/none/normal",
+  "GET /pipelines/:id → observe/none/normal",
+  "POST /tasks → operate/unlock/normal",
+  "PATCH /tasks/:id → operate/unlock/normal",
+  "DELETE /tasks/:id → operate/unlock/normal",
+  "POST /tasks/:id/start → operate/unlock/normal",
+  "POST /tasks/:id/unqueue → respond/none/normal",
+  "POST /tasks/:id/archive → operate/unlock/normal",
+  "POST /tasks/:id/unarchive → operate/none/normal",
+  "POST /tasks/:id/pipeline/advance → operate/unlock/normal",
+  "POST /tasks/:id/pipeline/retry → operate/unlock/normal",
+  "POST /tasks/:id/pipeline/restart → operate/unlock/normal",
+  "PUT /tasks/:id/project → configure/unlock/normal",
+  "POST /crews/:id/lead → respond/unlock/normal",
+  "POST /crews/:id/trust → operate/signed/normal",
+  "POST /projects → configure/unlock/normal",
+  "POST /crews → configure/unlock/normal",
+  "PATCH /crews/:id → configure/unlock/normal",
+  "DELETE /crews/:id → configure/unlock/normal",
+  "PUT /crews/:id/notes/:noteId → configure/unlock/normal",
+  "DELETE /crews/:id/notes/:noteId → configure/unlock/normal",
+  "POST /agent-profiles → configure/unlock/normal",
+  "PATCH /agent-profiles/:id → configure/unlock/normal",
+  "DELETE /agent-profiles/:id → configure/unlock/normal",
+  "POST /pipelines → configure/unlock/normal",
+  "PATCH /pipelines/:id → configure/unlock/normal",
+  "DELETE /pipelines/:id → configure/unlock/normal",
+  "PATCH /harnesses/:id → configure/unlock/normal",
+  "PUT /preferences/:key → configure/unlock/normal",
 ].sort();
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
@@ -104,7 +141,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
     const counts = REMOTE_LEVELS.map((l) => remoteRoutesFor(l).length);
     expect(counts[0]).toBeLessThan(counts[1]!);
     expect(counts[1]).toBeLessThan(counts[2]!);
-    expect(counts[2]).toBe(counts[3]!); // v1 opens no configure route (the terminal is a session op)
+    expect(counts[2]).toBeLessThan(counts[3]!);
+    // Nothing that needs less than "do everything" changes a setting, but for who leads a project and what an orchestrator may read.
+    expect(remoteRoutesFor("operate").some((r) => /^\/(pipelines|agent-profiles|harnesses|preferences|projects)/.test(r.route) && r.method !== "GET")).toBe(false);
     expect(remoteRoutesFor("observe").every((r) => r.policy.level === "observe")).toBe(true);
     expect(remoteRoutesFor("operate").some((r) => r.route === "/tasks/:id/switch-account")).toBe(true);
     expect(remoteRoutesFor("respond").some((r) => r.route === "/tasks/:id/switch-account")).toBe(false);
@@ -117,7 +156,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("remotePolicyFor answers by route and method, and none for the rest", () => {
     expect(remotePolicyFor("GET", "/tasks")).toMatchObject({ level: "observe" });
-    expect(remotePolicyFor("POST", "/tasks")).toBe("none");
+    expect(remotePolicyFor("POST", "/tasks")).toMatchObject({ level: "operate", stepUp: "unlock" });
+    for (const [m, r] of [["GET", "/harnesses"], ["POST", "/harnesses"], ["DELETE", "/harnesses/:id"], ["GET", "/preferences"], ["POST", "/harness-stacks"], ["GET", "/harnesses/:id/shell-env"]] as const) expect(remotePolicyFor(m, r), `${m} ${r}`).toBe("none");
     expect(remotePolicyFor("DELETE", "/tasks/:id/switch-account")).toBe("none");
     expect(remotePolicyFor("GET", "/files/preview")).toBe("none");
     expect(remotePolicyFor("GET", "/nope")).toBe("none");
@@ -316,7 +356,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch against the real wrapped
   };
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("an app route and a remote-none route are refused with not-remote, whatever the level", async () => {
-    for (const [method, route] of [["POST", "/background"], ["GET", "/files/preview"], ["POST", "/open-path"], ["GET", "/projects"], ["POST", "/tasks"], ["PUT", "/preferences/:key"]] as const) {
+    for (const [method, route] of [["POST", "/background"], ["GET", "/files/preview"], ["POST", "/open-path"], ["DELETE", "/projects"], ["GET", "/preferences"], ["POST", "/harnesses"], ["DELETE", "/harnesses/:id"], ["PUT", "/tasks/:id/follow"]] as const) {
       const res = await call(method, route, "configure");
       expect(res.status, `${method} ${route}`).toBe(403);
       expect(((await res.json()) as { code: string }).code).toBe("not-remote");

@@ -42,12 +42,12 @@ import Observation
     public func scanned(_ text: String) {
         guard phase == .scanning else { return }
         guard let invitation = try? PairingInvitation(scanned: text) else {
-            hint = "That isn't a pairing code. Open Agetor on your Mac, then Remote Access, then Pair a Phone."
+            hint = "That isn't a pairing code. Open Agetor on your computer, then Remote Access, then Pair a Phone."
             return
         }
         let expiresAt = Date(milliseconds: invitation.expiresAt)
         guard expiresAt > .now else {
-            hint = "That code has expired. Make a new one on your Mac."
+            hint = "That code has expired. Make a new one on your computer."
             return
         }
         guard services.biometrics.isReady() else {
@@ -82,7 +82,7 @@ import Observation
                 let pairing = Pairing(
                     invitation: invitation, name: name, appVersion: services.version,
                     keys: PairingKeys(
-                        session: try keyring.sessionKey(keys), approve: try keyring.approveKey(keys, reason: "Pair this phone with your Mac"),
+                        session: try keyring.sessionKey(keys), approve: try keyring.approveKey(keys, reason: "Pair this phone with your computer"),
                         pushPublicKey: keys.pushPublicKey), addresses: services.addresses, dialer: services.dialer, timing: services.timing)
                 let result = try await pairing.run { [weak self] code in await self?.show(code) }
                 let record = MacRecord(
@@ -114,11 +114,11 @@ import Observation
 
     private static func text(of error: any Error) -> String {
         switch error {
-        case PairingError.expired: "The time is up. Make a new code on your Mac."
+        case PairingError.expired: "The time is up. Make a new code on your computer."
         case PairingError.unknownRelay: "This code names a server that isn't Agetor's. Don't use it."
-        case PairingError.macNotWaiting: "Your Mac isn't waiting any more. Open the pairing window again and scan the new code."
-        case PairingError.refused: "Your Mac ended the pairing. Make a new code to try again."
-        case PairingError.broken: "The answer didn't come from the Mac whose code you scanned. Make a new code to try again."
+        case PairingError.macNotWaiting: "Your computer isn't waiting any more. Open the pairing window again and scan the new code."
+        case PairingError.refused: "Your computer ended the pairing. Make a new code to try again."
+        case PairingError.broken: "The answer didn't come from the computer whose code you scanned. Make a new code to try again."
         case PairingError.connectionLost: "The connection was lost. Make a new code to try again."
         case ApprovalError.cancelled: "Pairing needs your approval with Face ID or Touch ID. Make a new code to try again."
         default: Problem(error).text ?? "Something went wrong. Make a new code to try again."

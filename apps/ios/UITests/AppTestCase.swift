@@ -22,6 +22,15 @@ class AppTestCase: XCTestCase {
         return false
     }
 
+    /// Some phones hide the bar while a list is read, until it is scrolled back a little.
+    @MainActor func scrollBack(_ app: XCUIApplication, to button: XCUIElement) -> Bool {
+        for _ in 0..<5 {
+            if button.waitForExistence(timeout: 2) { return true }
+            app.swipeDown()
+        }
+        return button.waitForExistence(timeout: 5)
+    }
+
     /// Writes what was on the screen to the log when a test fails.
     override func record(_ issue: XCTIssue) {
         if !isReporting {

@@ -34,4 +34,12 @@ describe("the facts of a task for a phone", () => {
     expect(phoneTaskFacts(task({ pipelineId: "p1" }), null)).toBeUndefined();
     expect(phoneTaskFacts(task({ agent: "gone" }), null)).toBeUndefined();
   });
+
+  test("a task that waits for the user says why, until it ran", async () => {
+    const { withPhoneFacts } = await import("./phone-task.ts");
+    const held = task({ crewReason: "Issue 12", crewHeld: "outside", runId: null });
+    const [a, b] = await withPhoneFacts([held, { ...held, id: "t2", runId: "r1" }]);
+    expect(a!.phoneHeld).toBe("the orchestrator had read text from outside that you have not trusted");
+    expect("phoneHeld" in b!).toBe(false);
+  });
 });

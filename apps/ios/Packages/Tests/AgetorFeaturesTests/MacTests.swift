@@ -50,7 +50,7 @@ import Testing
         await desk.mac.open()
         #expect(desk.mac.badge == "Not connected")
         for (status, badge) in [
-            (LinkStatus.connecting, "Reconnecting"), (.connected, "Relayed"), (.updateMac, "Update Agetor on your Mac"), (.updateApp, "Update the app"),
+            (LinkStatus.connecting, "Reconnecting"), (.connected, "Relayed"), (.updateMac, "Update Agetor on your computer"), (.updateApp, "Update the app"),
         ] {
             desk.stub.say(.status(status))
             try await eventually(badge) { desk.mac.badge == badge }
@@ -59,7 +59,7 @@ import Testing
         desk.stub.say(.latency(.milliseconds(180)))
         try await eventually("the time") { desk.mac.badge == "Relayed · 180 ms" }
         desk.stub.say(.status(.macOffline(since: .now)))
-        try await eventually("offline") { desk.mac.badge.hasPrefix("Mac offline since ") }
+        try await eventually("offline") { desk.mac.badge.hasPrefix("Offline since ") }
     }
 
     @Test func contentForATaskThatRunsWithoutAskingUnlocksOnce() async throws {
@@ -325,7 +325,7 @@ import Testing
         desk.stub.answer("POST /runs/r1/input", ["delivered": false, "reason": "the run ended"])
         await task.send()
         #expect(task.text == "go on")
-        #expect(task.problem?.text == "Your Mac refused that: the run ended")
+        #expect(task.problem?.text == "Your computer refused that: the run ended")
         desk.stub.answer("POST /runs/r1/input", ["delivered": true])
         await task.send()
         #expect(task.text == "")

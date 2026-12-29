@@ -15,6 +15,7 @@
  */
 import { levelAtLeast, type RemoteLevel } from "@agetor/remote-protocol/levels";
 import { classifyTmuxChoice, isClaudeTrustCard } from "../../shared/tmux-choice-class.ts";
+import { EARLIER_TASKS_ID, NEW_PROJECT_LEAD_PREF } from "../../shared/crew.ts";
 import type { RemotePolicy } from "../route-policy.ts";
 import type { Classified, ContentTarget } from "./types.ts";
 
@@ -48,6 +49,10 @@ export interface ClassifyLookups {
   planApprovalFlipsToAuto(taskId: string): Promise<boolean>;
   /** The task of something that waits for the user in a v2 project (`Crew.actions`); null when nothing with that id does any more. */
   crewActionTask(crewId: string, actionId: string): Promise<string | null>;
+  /** The orchestrator's task of the project that waits for the user's trust in this text from outside; null when it no longer does. */
+  crewOutsideTask(crewId: string, outsideId: string): Promise<string | null>;
+  /** Whether an orchestrator prepared the task and something keeps it from starting until the user says yes (`waitsForYes`). */
+  taskWaitsForYes(taskId: string): Promise<boolean>;
   /** The task's harness KIND (`resolveHarnessKind`), or null for an unknown task. */
   taskKind(taskId: string): Promise<string | null>;
 }
@@ -69,6 +74,26 @@ const nonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().
 
 const NEVER_REASON = "answer this on your computer";
 
+/** What a phone may say of a task it makes or changes. Not the files beside the prompt, an issue's text or a server's options. */
+const NEW_TASK_FIELDS = new Set([
+  "title", "prompt", "promptTyped", "crewId", "workdir", "repositories", "baseRef", "existingBranch", "isolation", "agent", "model", "effort", "mode", "speed",
+  "agentProfileId", "pipelineId", "taskType",
+]);
+const TASK_FIELDS = new Set(["title", "prompt", "promptTyped", "column", "agent", "model", "effort", "mode", "speed", "taskType"]);
+/** Not its browser profile and devices, nor the people whose texts it trusts. */
+const PROJECT_FIELDS = new Set([
+  "name", "instructions", "folders", "skills", "pipelines", "agents", "leadOff", "autonomy", "customPipelines", "maxParallel", "maxStarts", "maxRetries", "maxAgents",
+  "quotaReserve", "git", "follow", "maxRounds", "archived",
+]);
+const AGENT_FIELDS = new Set(["name", "purpose", "instructions", "skills", "browserOff", "harness", "model", "effort", "mode", "speed"]);
+const PIPELINE_FIELDS = new Set(["name", "description", "purpose", "graph", "maxSteps"]);
+/** Not `home`, `bin` or `env`: they say which program runs and hold keys. */
+const HARNESS_FIELDS = new Set(["enabled", "label", "profileMcpServers"]);
+const PHONE_PREFERENCES = new Set(["defaultHarness", NEW_PROJECT_LEAD_PREF]);
+const ON_THE_COMPUTER = "change this on your computer";
+
+const only = (body: Record<string, unknown>, fields: ReadonlySet<string>): boolean => Object.keys(body).every((k) => fields.has(k));
+
 function base(policy: RemotePolicy, over: Partial<Classified> & Pick<Classified, "class">): Classified {
   return { level: policy.level, stepUp: policy.stepUp, rate: policy.rate, ...over };
 }
@@ -76,6 +101,14 @@ function base(policy: RemotePolicy, over: Partial<Classified> & Pick<Classified,
 const never = (policy: RemotePolicy, reason: string): Classified => base(policy, { class: "never", stepUp: "none", reason });
 const remove = (policy: RemotePolicy, taskId?: string): Classified => base(policy, { class: "remove", stepUp: "none", taskId });
 const gone = (policy: RemotePolicy): Classified => never(policy, "gone");
+
+/** Has agents work, or throws work away: the unlock window whatever the task's mode is. */
+const work = (policy: RemotePolicy, taskId?: string): Classified => base(policy, { class: "content", stepUp: "unlock", alsoUnlock: "always", taskId });
+/** Changes what Agetor is set to: the same, and the computer says that it happened. */
+const settings = (policy: RemotePolicy, taskId?: string): Classified => ({ ...work(policy, taskId), tell: "settings-changed" });
+/** The same for a body that may only name these fields. */
+const set = (policy: RemotePolicy, body: Record<string, unknown>, fields: ReadonlySet<string>): Classified =>
+  only(body, fields) ? settings(policy) : never(policy, ON_THE_COMPUTER);
 
 /** Raise a level, never lower it. */
 function raise(a: RemoteLevel, b: RemoteLevel): RemoteLevel {
@@ -191,6 +224,72 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
       return classifyCardAnswer(input, body, policy, lookups);
     case "POST /fx-permissions/:id/answer":
       return classifyFxAnswer(input, body, policy, lookups);
+
+    // ── tasks ─────────────────────────────────────────────────────────────────────────────────────────────────────
+    case "POST /tasks":
+      if (!only(body, NEW_TASK_FIELDS)) return never(policy, ON_THE_COMPUTER);
+      // In a project a task works on the project's own folders alone. Earlier tasks takes any folder, which is as much as adding one.
+      if (!nonEmpty(body.crewId)) return never(policy, "say which project the task is for");
+      return { ...work(policy), ...(body.crewId.trim() === EARLIER_TASKS_ID ? { level: raise(policy.level, "configure") } : {}) };
+    case "PATCH /tasks/:id":
+      return only(body, TASK_FIELDS) ? work(policy, input.params.id) : never(policy, ON_THE_COMPUTER);
+    case "DELETE /tasks/:id":
+      return { ...work(policy, input.params.id), tell: "task-removed" };
+    case "POST /tasks/:id/pipeline/retry":
+    case "POST /tasks/:id/pipeline/advance":
+      return work(policy, input.params.id);
+    case "POST /tasks/:id/start":
+    case "POST /tasks/:id/pipeline/restart": {
+      const taskId = input.params.id!;
+      // An orchestrator wrote this one, and the project keeps it for the user: they sign what they read.
+      if (await lookups.taskWaitsForYes(taskId)) return base(policy, { class: "consent", stepUp: "signed", taskId, target: { kind: "task-start", taskId } });
+      return work(policy, taskId);
+    }
+    case "POST /tasks/:id/unqueue":
+      return remove(policy, input.params.id);
+    case "POST /tasks/:id/archive":
+      // Without these it refuses while there is work that would be lost.
+      return body.forceWorktree === true || body.force === true || body.stopRun === true
+        ? { ...work(policy, input.params.id), tell: "task-removed" }
+        : base(policy, { class: "action", stepUp: "none", taskId: input.params.id });
+    case "POST /tasks/:id/unarchive":
+      return base(policy, { class: "action", stepUp: "none", taskId: input.params.id });
+
+    // ── settings ──────────────────────────────────────────────────────────────────────────────────────────────────
+    case "PUT /tasks/:id/project":
+      return settings(policy, input.params.id);
+    case "POST /crews":
+    case "PATCH /crews/:id":
+      return set(policy, body, PROJECT_FIELDS);
+    case "POST /agent-profiles":
+    case "PATCH /agent-profiles/:id":
+      return set(policy, body, AGENT_FIELDS);
+    case "POST /pipelines":
+    case "PATCH /pipelines/:id":
+      return set(policy, body, PIPELINE_FIELDS);
+    case "PATCH /harnesses/:id":
+      return set(policy, body, HARNESS_FIELDS);
+    case "POST /projects":
+    case "DELETE /crews/:id":
+    case "PUT /crews/:id/notes/:noteId":
+    case "DELETE /crews/:id/notes/:noteId":
+    case "DELETE /agent-profiles/:id":
+    case "DELETE /pipelines/:id":
+      return settings(policy);
+    case "PUT /preferences/:key":
+      return PHONE_PREFERENCES.has(input.params.key!) ? settings(policy) : never(policy, ON_THE_COMPUTER);
+    case "POST /crews/:id/lead":
+      // Opening the chat makes a hidden task that does nothing yet. Who leads decides what the messages after it can do.
+      return Object.keys(body).length === 0 ? base(policy, { class: "action", stepUp: "none" }) : { ...settings(policy), level: raise(policy.level, "operate") };
+    case "POST /crews/:id/trust": {
+      const ids = Array.isArray(body.ids) ? body.ids : [];
+      // One text for each signature, and nobody's texts from now on.
+      if (ids.length !== 1 || typeof ids[0] !== "string" || body.authors !== undefined) return never(policy, NEVER_REASON);
+      const crewId = input.params.id!;
+      const taskId = await lookups.crewOutsideTask(crewId, ids[0]);
+      if (taskId === null) return gone(policy);
+      return base(policy, { class: "consent", stepUp: "signed", taskId, target: { kind: "crew-outside", taskId, crewId, outsideId: ids[0] } });
+    }
 
     // ── actions ──────────────────────────────────────────────────────────────────────────────────────────────────
     case "POST /tasks/:id/switch-account":
