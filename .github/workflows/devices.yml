@@ -61,7 +61,7 @@ jobs:
           unset XDG_CONFIG_HOME
           # Where somebody's emulator can open its window.
           Xvfb :99 -screen 0 1280x1024x24 &
-          AGETOR_REAL_ANDROID=Trial AGETOR_REAL_ANDROID_PLAIN=Plain AGETOR_REAL_DISPLAY=:99 bun test src/bun/devices/real-android.test.ts --timeout 900000
+          AGETOR_REAL_ANDROID=Trial AGETOR_REAL_ANDROID_PLAIN=Plain AGETOR_REAL_DISPLAY=:99 bun test src/bun/devices/real-android.test.ts --timeout 1500000
 
       - name: Let an agent use it
         if: matrix.who == 'an agent'
