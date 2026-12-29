@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { LivePage } from "./page.ts";
+import { PAGE_BINDING } from "./page-script.ts";
 
 // A page another page opened, whose address Chrome refused, against a stand-in for Chrome that never answers a new address.
 const URL = "https://127.0.0.1:4430/new";
@@ -127,6 +128,10 @@ test("a new address while a move waits wins", async () => {
   const moved = page.move("forward");
   void page.go("https://else.test/");
   await moved;
+  // Chrome would drop it too, as long as it hasn't dropped the refused one.
+  expect(addresses).toEqual([]);
+  page.handle({ method: "Network.loadingFailed", params: { requestId: "a", type: "Document", errorText: "net::ERR_ABORTED", canceled: true }, sessionId: "s" });
+  await Bun.sleep(0);
   expect(addresses).toEqual(["https://else.test/"]);
   expect(sent).not.toContain("Page.navigateToHistoryEntry");
 });
@@ -152,4 +157,65 @@ test("a way back inside one document is not taken for the next address", async (
   // What was there still is, and nothing is waited for.
   expect(sent).not.toContain("Page.navigateToHistoryEntry");
   expect(Date.now() - began).toBeLessThan(1000);
+});
+
+test("a title the page gave itself stays when Chrome's list still has the one before", async () => {
+  const history: (() => unknown)[] = [];
+  const { page } = refusedPage({ "Page.getNavigationHistory": history });
+  const say = (method: string, params: Record<string, unknown>) => page.handle({ method, params, sessionId: "s" });
+  history.push(...Array(3).fill(() => ({ currentIndex: 0, entries: [{ id: 1, url: URL, title: "Before" }] })));
+  say("Page.frameNavigated", { frame: { id: "main", url: URL, loaderId: "a" } });
+  await Bun.sleep(0);
+  expect(page.state.title).toBe("Before");
+  say("Runtime.bindingCalled", { name: PAGE_BINDING, payload: JSON.stringify({ is: "title", title: "After" }), executionContextId: 1 });
+  say("Page.frameStoppedLoading", { frameId: "main" });
+  await Bun.sleep(0);
+  expect(page.state.title).toBe("After");
+  // Another document has its own.
+  say("Page.frameNavigated", { frame: { id: "main", url: URL, loaderId: "b" } });
+  await Bun.sleep(0);
+  expect(page.state.title).toBe("Before");
+});
+
+test("what a page asks for at an address that was refused before says nothing about the page", async () => {
+  const { page, addresses } = await refusedOnTheWayBack(0);
+  const say = (method: string, params: Record<string, unknown>) => page.handle({ method, params, sessionId: "s" });
+  say("Network.loadingFailed", { requestId: "a", type: "Document", errorText: "net::ERR_ABORTED", canceled: true });
+  await page.move("forward");
+  say("Security.certificateError", { eventId: 2, errorType: "ERR_CERT_AUTHORITY_INVALID", requestURL: "https://a.test/" });
+  expect(page.state.problem).toBeNull();
+  void page.go("https://else.test/");
+  await Bun.sleep(0);
+  expect(addresses).toEqual(["https://else.test/"]);
+});
+
+/** At the second of two entries, on the way back to the first, whose certificate will be refused. */
+async function onTheWayBack() {
+  const entries = [{ id: 1, url: "https://a.test/", title: "A" }, { id: 2, url: "https://b.test/", title: "B" }, { id: 3, url: "https://c.test/", title: "C" }];
+  const { page, refuse } = refusedPage({ "Page.getNavigationHistory": Array(40).fill(() => ({ currentIndex: 1, entries })) });
+  const say = (method: string, params: Record<string, unknown>) => page.handle({ method, params, sessionId: "s" });
+  refuse(true);
+  void page.trustCertificate();
+  await Bun.sleep(0);
+  say("Page.frameNavigated", { frame: { id: "main", url: "https://b.test/", loaderId: "b" } });
+  await page.move("back");
+  const refusedAt = async (url: string) => {
+    say("Network.requestWillBeSent", { requestId: "a", type: "Document", frameId: "main", request: { method: "GET", url } });
+    say("Security.certificateError", { eventId: 1, errorType: "ERR_CERT_AUTHORITY_INVALID", requestURL: url });
+    await Bun.sleep(0);
+  };
+  return { page, say, refusedAt };
+}
+
+test("a page that writes down where it was as it is left doesn't lose the way back", async () => {
+  const { page, say, refusedAt } = await onTheWayBack();
+  say("Page.navigatedWithinDocument", { frameId: "main", url: "https://b.test/" });
+  await refusedAt("https://a.test/");
+  expect(page.state).toMatchObject({ canGoBack: false, canGoForward: true });
+});
+
+test("a move the user took back is not taken for the next address", async () => {
+  const { page, refusedAt } = await onTheWayBack();
+  await refusedAt("https://d.test/");
+  expect(page.state.canGoBack).toBe(true);
 });

@@ -148,11 +148,15 @@ export class LivePage {
   /** The hosts the user opens although their certificate isn't trusted. */
   readonly #trusted = new Set<string>();
   /** What the page itself is loaded from, and which entry of the history that is; null when it makes a new one. */
-  #document: { id: string; url: string; entry: number | null } = { id: "", url: "", entry: null };
+  #document: { id: string; url: string; entry: number | null; loading: boolean } = { id: "", url: "", entry: null, loading: false };
   /** The entry that was asked for and has not begun to load. */
-  #wanted: number | null = null;
+  #wanted: { entry: number; url: string } | null = null;
   /** Its certificate was refused here, over the page before, which is still there. */
   #refused: { url: string; entry: number | null } | null = null;
+  /** The load Chrome was told to drop for that, until it did. */
+  #dropping: { id: string; done: Promise<void>; dropped: () => void } | null = null;
+  /** The title this document says it has. */
+  #said: string | null = null;
   /** What is wrong with the page Chrome has there. */
   #failure: BrowserProblem | null = null;
   /** Chrome said what that is. */
@@ -214,6 +218,9 @@ export class LivePage {
         if (frame.parentId) return;
         this.#mainFrame = frame.id;
         this.#refused = null;
+        this.#said = null;
+        if (this.#document.id === frame.loaderId) this.#document.loading = false;
+        this.#dropped();
         this.loadedNothing = null;
         this.#pointer = null;
         this.#refs.clear();
@@ -232,7 +239,7 @@ export class LivePage {
         const { frameId, url } = params as { frameId: string; url: string };
         if (frameId !== this.#mainFrame) return;
         // It got there without a load.
-        this.#wanted = null;
+        if (this.#wanted?.url === url) this.#wanted = null;
         if (this.#refused) return;
         this.#took(url);
         void this.#history();
@@ -255,6 +262,8 @@ export class LivePage {
         const code = errorText.replace(/^net::/, "");
         // The request of a document has the id of what it loads.
         if (type === "Document") this.#failed.set(requestId, code);
+        if (requestId === this.#document.id) this.#document.loading = false;
+        if (requestId === this.#dropping?.id) this.#dropped();
         const asked = this.#requests.get(requestId);
         this.#requests.delete(requestId);
         if (asked && !canceled) this.#trouble("request", `${asked} failed: ${code}`);
@@ -264,9 +273,11 @@ export class LivePage {
         const { requestId, request, type, frameId } = params as { requestId: string; request: { method: string; url: string; urlFragment?: string }; type?: string; frameId?: string };
         if (type === "Document" && frameId === this.#mainFrame) {
           // One that is sent on elsewhere keeps its id.
-          const entry = requestId === this.#document.id ? this.#document.entry : this.#wanted;
+          const url = fullUrl(request);
+          // A move the user took back, in the page's question whether to leave, is not what loads next.
+          const wanted = this.#wanted && withoutHash(this.#wanted.url) === withoutHash(url) ? this.#wanted.entry : null;
           this.#wanted = null;
-          this.#document = { id: requestId, url: fullUrl(request), entry };
+          this.#document = { id: requestId, url, entry: requestId === this.#document.id ? this.#document.entry : wanted, loading: true };
         }
         if (/^https?:/.test(request.url)) this.#requests.set(requestId, `${request.method} ${request.url.slice(0, 500)}`);
         return;
@@ -323,6 +334,7 @@ export class LivePage {
   }
 
   #setTitle(title: string): void {
+    this.#said = title;
     if (title === this.state.title || this.#refused) return;
     this.state.title = title;
     this.#hooks.onState();
@@ -341,7 +353,8 @@ export class LivePage {
     const at = this.#placeIn(got);
     this.state.canGoBack = at > first;
     this.state.canGoForward = at < got.entries.length - 1;
-    this.state.title = this.#refused ? "" : got.entries[at]?.title ?? "";
+    // Chrome's own list can still have the one from before a script changed it.
+    this.state.title = this.#refused ? "" : this.#said || (got.entries[at]?.title ?? "");
     this.#hooks.onState();
   }
 
@@ -462,6 +475,13 @@ export class LivePage {
     this.state.url = to;
     this.state.problem = null;
     this.#hooks.onState();
+    if (this.#dropping) {
+      // It would drop this one with the refused one.
+      const { id, done } = this.#dropping;
+      await Promise.race([done, Bun.sleep(2000)]);
+      if (this.#dropping?.id === id) this.#dropped();
+      if (visit !== this.#visits) return;
+    }
     const { errorText } = await this.send<{ errorText?: string }>("Page.navigate", { url: to });
     if (!errorText || visit !== this.#visits) return;
     if (errorText === "net::ERR_ABORTED") {
@@ -499,7 +519,7 @@ export class LivePage {
       this.state.problem = this.#failure;
       return void (await this.#reread());
     }
-    this.#wanted = next;
+    this.#wanted = { entry: next, url: entry.url };
     await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
   }
 
@@ -528,15 +548,24 @@ export class LivePage {
   #judge(eventId: number, code: string, url: string): void {
     const trusted = this.#trusted.has(new URL(url).hostname);
     void this.send("Security.handleCertificateError", { eventId, action: trusted ? "continue" : "cancel" }).catch(() => {});
-    if (trusted || withoutHash(url) !== withoutHash(this.#document.url)) return;
+    // Not one the page itself asks for something at the same address.
+    if (trusted || !this.#document.loading || withoutHash(url) !== withoutHash(this.#document.url)) return;
     // Chrome leaves the page before on the screen, and says nothing.
     this.#refused = this.#document;
+    const { promise: done, resolve: dropped } = Promise.withResolvers<void>();
+    this.#dropping = { id: this.#document.id, done, dropped };
     this.state.problem = problemOf(code);
     this.state.loading = false;
     this.#setAsk(null);
     this.#took(this.#document.url);
     void this.#history();
     this.#poke();
+  }
+
+  /** Chrome is done with the refused load. */
+  #dropped(): void {
+    this.#dropping?.dropped();
+    this.#dropping = null;
   }
 
   async close(): Promise<void> {

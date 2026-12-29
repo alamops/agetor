@@ -86,7 +86,11 @@ async function openTask(page: Page, backend: E2EBackend, started = false, prompt
   if (started) await call(backend, "POST", `/tasks/${id}/start`);
   await gotoApp(page, backend.bootBase);
   await page.getByTestId("project-row").filter({ hasText: "Earlier tasks" }).click();
-  await page.locator(`[data-task-id="${id}"]`).first().click();
+  // A card that moves on as its task starts can get away from under the click.
+  await expect(async () => {
+    await page.locator(`[data-task-id="${id}"]`).first().click({ timeout: 5000 });
+    await expect(browserButton(page)).toBeVisible({ timeout: 5000 });
+  }).toPass();
   await browserButton(page).click();
   // Unless the agent is there first, with a page of its own.
   if (!prompt.includes("browser_")) await expect(address(page)).toBeFocused();

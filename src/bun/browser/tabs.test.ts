@@ -32,6 +32,10 @@ const PAGES: Record<string, string> = {
       frames[0].addEventListener("load", () => { document.title = "Pay now" });
       setTimeout(() => { document.title = "Pay now" }, 300);
     </script>`,
+  "/renamed": `<title>First</title><script>setTimeout(() => {
+      document.documentElement.innerHTML = "<head><title>Second</title></head>";
+      setTimeout(() => { document.title = "Third" }, 300);
+    }, 300)</script>`,
   "/cart": `<title>Cart</title><body style="margin:0"><input id="i" style="position:absolute;left:20px;top:20px;width:200px;height:30px">
     <select id="s" style="position:absolute;left:20px;top:100px;width:100px;height:30px"><optgroup label="Small"><option>S<option disabled>M</optgroup><option>L</select>
     <input type="file" id="f" style="position:absolute;left:20px;top:200px;width:200px;height:30px">
@@ -205,6 +209,13 @@ withChrome("a page is shown, followed through its links, and gone back from", as
   await s.until("the page before", () => s.tab?.title === "Shop" && s.tab.canGoForward && !s.tab.canGoBack);
   s.panel.close();
 }, 90_000);
+
+withChrome("a page that gets a new head can still rename itself", async () => {
+  const s = await Screen.open();
+  s.say({ t: "open", url: at("/renamed") });
+  await s.until("the last name", () => s.tab?.title === "Third" && !s.tab.loading);
+  s.panel.close();
+}, 40_000);
 
 withChrome("a certificate that isn't trusted is passed for its own site alone", async () => {
   const secure: ReturnType<typeof Bun.serve> = Bun.serve({
