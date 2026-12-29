@@ -51,9 +51,10 @@ final class CoreTests: AppTestCase {
         keep("21 code")
         try await Self.ask("POST", host.appending(path: "type"), ["code": digits.label.replacingOccurrences(of: " ", with: ""), "level": "operate"])
         XCTAssertTrue(app.staticTexts["Paired"].waitForExistence(timeout: 30))
+        keep("22 done")
         app.buttons["Go to the inbox"].tap()
         XCTAssertTrue(app.segmentedControls.buttons["Board"].waitForExistence(timeout: 30))
-        keep("22 paired")
+        keep("22 first connection")
     }
 
     /// Base64url of JSON.
@@ -92,5 +93,34 @@ final class CoreTests: AppTestCase {
         app.buttons["Send the answer"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'ask answer'")).firstMatch.waitForExistence(timeout: 30))
         keep("24 answered")
+    }
+
+    /// What the demo can't show: a real computer in the settings, the offer of notifications, and a computer that is away.
+    @MainActor func testScreensOfAPairedComputer() async throws {
+        continueAfterFailure = true
+        let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
+        let device = info.devices[2]
+        let paired = String(
+            decoding: try JSONEncoder().encode([
+                "id": device.id, "level": device.level, "linkSecret": device.linkSecret, "sessionSecret": device.sessionSecret, "approveSecret": device.approveSecret, "corePub": info.corePub,
+            ]), as: UTF8.self)
+        let app = XCUIApplication()
+        app.launchArguments = ["-relay", info.relay, "-ask-notifications", "-device", paired]
+        app.launch()
+        XCTAssertTrue(app.buttons["Turn on notifications"].waitForExistence(timeout: 60))
+        keep("70 offer of notifications")
+        app.buttons["Settings"].tap()
+        let forget = app.buttons["Forget this computer"]
+        XCTAssertTrue(forget.waitForExistence(timeout: 20))
+        keep("71 settings with a computer")
+        forget.tap()
+        XCTAssertTrue(app.buttons["Forget"].waitForExistence(timeout: 20))
+        keep("72 forget a computer")
+        app.terminate()
+
+        app.launchArguments = ["-relay", "ws://127.0.0.1:1", "-device", paired]
+        app.launch()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'leave it awake'")).firstMatch.waitForExistence(timeout: 60))
+        keep("73 the computer is away")
     }
 }

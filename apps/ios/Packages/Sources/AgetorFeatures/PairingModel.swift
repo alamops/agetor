@@ -42,7 +42,7 @@ import Observation
     public func scanned(_ text: String) {
         guard phase == .scanning else { return }
         guard let invitation = try? PairingInvitation(scanned: text) else {
-            hint = "That isn't a pairing code. Open Agetor on your computer, then Remote Access, then Pair a Phone."
+            hint = "That isn't a pairing code. On your computer, choose Pair a Phone in the Agetor menu."
             return
         }
         let expiresAt = Date(milliseconds: invitation.expiresAt)

@@ -72,7 +72,7 @@ jobs:
         run: |
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" \
-            -skip-testing:UITests/CoreTests
+            -skip-testing:UITests/CoreTests -skip-testing:UITests/ScreenTests
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: ${{ !cancelled() }}
         with:
@@ -89,22 +89,7 @@ jobs:
       # What the screens look like, for whoever reviews a change to them.
       - name: Take the pictures out
         if: always()
-        run: |
-          for result in ui core; do
-            [ -d "$RUNNER_TEMP/$result.xcresult" ] || continue
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$result.xcresult" --output-path "$RUNNER_TEMP/pictures/$result"
-          done
-      # Also as text, small, for an agent whose network has no way to the artifacts.
-      - name: Pictures in the log
-        if: always()
-        run: |
-          find "$RUNNER_TEMP/pictures" -type f \( -name '*.png' -o -name '*.jpg' -o -name '*.jpeg' -o -name '*.heic' \) | sort | while read -r file; do
-            sips -s format jpeg -s formatOptions 40 -Z 1000 "$file" --out /tmp/small.jpg > /dev/null
-            echo "PICTURE $(basename "$(dirname "$file")") $(basename "$file")"
-            base64 -b 4000 -i /tmp/small.jpg
-            echo "END"
-          done
-          find "$RUNNER_TEMP/pictures" -name manifest.json -exec sh -c 'echo MANIFEST; plutil -convert json -o - "$1"; echo' _ {} \;
+        run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1000 40
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -118,3 +103,61 @@ jobs:
         with:
           name: ui-tests
           path: ${{ runner.temp }}/*.xcresult
+
+  # Every screen on an iPhone and an iPad, for a person to look at. Only for a pull request whose text has [screens] in it.
+  screens:
+    name: Screens on ${{ matrix.device }}
+    if: contains(github.event.pull_request.body, '[screens]')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - device: iPhone 18 Pro
+            tests: -only-testing:UITests/DemoTests -only-testing:UITests/ScreenTests -skip-testing:UITests/ScreenTests/testSideBySide
+          - device: iPad Pro 11-inch (M5)
+            tests: -only-testing:UITests/ScreenTests/testSideBySide
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" ARCHS=arm64 -quiet
+      - name: Start the simulator
+        run: |
+          id=$(xcrun simctl list devices available | grep -F "    $DEVICE (" | tail -1 | grep -oE '[0-9A-F-]{36}')
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+          xcrun simctl status_bar "$id" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+        env:
+          DEVICE: ${{ matrix.device }}
+      - name: Go through the app
+        run: |
+          xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/screens.xcresult" $TESTS
+        env:
+          TESTS: ${{ matrix.tests }}
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: ${{ !cancelled() && startsWith(matrix.device, 'iPhone') }}
+        with:
+          bun-version: 1.3.10
+      - name: Go through it with a real core
+        if: ${{ !cancelled() && startsWith(matrix.device, 'iPhone') }}
+        run: |
+          bun install --frozen-lockfile
+          bun src/bun/remote/it/companion-host.ts \
+            xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
+            -only-testing:UITests/CoreTests
+      - name: Take the pictures out
+        if: always()
+        run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1500 55
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens ${{ startsWith(matrix.device, 'iPhone') && 'iPhone' || 'iPad' }}
+          path: ${{ runner.temp }}/pictures
+          retention-days: 14

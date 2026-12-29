@@ -5,10 +5,10 @@ import Foundation
 
 /// What is set up on the demo's Mac: projects, pipelines, Agents and accounts. What the user changes there is kept until they leave it.
 struct DemoSetup {
-    private(set) var projects: [JSONObject]
+    var projects: [JSONObject]
     private var pipelines: [JSONObject]
     private var agents: [JSONObject]
-    private var harnesses: [JSONObject]
+    var harnesses: [JSONObject]
     private var defaultHarness: JSONValue = "claude-code"
     private var startsWithLead = true
     private var folders = ["/Users/demo/shop", "/Users/demo/blog"]
@@ -36,7 +36,8 @@ struct DemoSetup {
                     [
                         "id": project["id"]!, "name": project["name"]!, "folders": .array((project["folders"]?.arrayValue ?? []).compactMap { $0["path"] }),
                         "leadOff": project["leadOff"]!, "pausedAt": nil, "autonomy": project["autonomy"]!, "updatedAt": project["updatedAt"]!,
-                        "archivedAt": project["archivedAt"] ?? .null, "actions": [], "outside": 0,
+                        "archivedAt": project["archivedAt"] ?? .null, "actions": project["actions"] ?? [],
+                        "outside": JSONValue(Int64(project["outside"]?.arrayValue?.count ?? 0)),
                     ]
                 })
         case "crews": return .object(try item(parts[1], of: projects))
@@ -197,7 +198,7 @@ struct DemoSetup {
         projects = [shop]
     }
 
-    private static func project(_ id: String, _ name: String, folders: [String]) -> JSONObject {
+    static func project(_ id: String, _ name: String, folders: [String]) -> JSONObject {
         func grant(_ id: String, _ label: String, _ hint: String, _ level: String) -> JSONValue {
             let levels: [JSONValue] = [("off", "Off"), ("ask", "Ask me"), ("allowed", "Allowed")].map { ["id": .string($0.0), "label": .string($0.1), "hint": nil] }
             return ["id": .string(id), "label": .string(label), "hint": .string(hint), "level": .string(level), "levels": .array(levels)]
