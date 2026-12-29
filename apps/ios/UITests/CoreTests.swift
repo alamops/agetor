@@ -74,7 +74,8 @@ final class CoreTests: AppTestCase {
         let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
         try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
 
-        let device = info.devices[0]
+        // The one that may do everything.
+        let device = info.devices[2]
         let paired = [
             "id": device.id, "level": device.level, "linkSecret": device.linkSecret, "sessionSecret": device.sessionSecret, "approveSecret": device.approveSecret,
             "corePub": info.corePub,

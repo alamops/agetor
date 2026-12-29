@@ -141,7 +141,7 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
     }
 
     @Test func aTerminalRunsWhatIsTyped() async throws {
-        try await withDevice(0) { core, link, device in
+        try await withDevice(2) { core, link, device in
             let id = try await core.task("say hello")
             _ = try await link.call(.get("/tasks", query: "delta=1"))
             await #expect(throws: APIError(status: 0, code: "unlock", message: "")) { try await link.openTerminal(of: .task(id: id)) }

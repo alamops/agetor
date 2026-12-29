@@ -150,7 +150,7 @@ The terminal button in the header opens shells in the project's folders, below t
 - **Hiding it ends nothing.** The shells live in the core (`terminals.ts`) and show their last output again when the panel is back. Whether it shows is kept per project for as long as the window is open, its height in `localStorage`. Closing the last tab, or `exit` in it, hides the panel.
 - **The focus** goes to the shell when the user opens it or picks a tab, never when the panel is only there again after another screen. Cmd/Ctrl+F in it is the shell's.
 - **In the core** it is `createCrewTerminal`, `listCrewTerminals` and `closeTerminalsOfCrew`: at most 8 per project, only in a folder the project has, closed when it is archived or deleted. The core never looks at the folder first; a shell that can't start there says so. Taking a folder out of the project leaves its shells alone.
-- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket.
+- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket. A phone has messages of its own for these terminals ([phone-terminal.md](phone-terminal.md)).
 
 ### The board
 
