@@ -102,6 +102,8 @@ test.describe("An orchestrator that manages its tasks", () => {
     await start("k1", "Fix the prices");
     const review = page.getByTestId("lead-review");
     await expect(review).toContainText("“Fix the prices” waits for you at Look at it", { timeout: 20_000 });
+    // It is on the screen, so no toast says it too, over its buttons.
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Pipeline needs your review" })).toHaveCount(0);
     await review.getByRole("button", { name: "Accept" }).click();
     await expect(review).toHaveCount(0);
     await expect(page.getByTestId("task-group-review")).toContainText("Fix the prices", { timeout: 20_000 });

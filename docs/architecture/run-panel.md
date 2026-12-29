@@ -29,7 +29,7 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 
 `ProjectChat` (exported by `RunPanel.tsx`) shows a project's orchestrator in the middle of the project screen: `RunPanelBody` with `chat={crew, empty}`, keyed by the orchestrator, outside the slide-over. What it is for is in [crew-lead.md](crew-lead.md#the-chat). In this mode (`inChat`):
 
-- There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar` stands in for the header.
+- There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar`, in the [project's header](crews.md#the-header), stands in for the header.
 - The Waiting for you bar, the search, subagents, notes, cards, the transcript, the queue, the backlog tray and the send box are the same.
 - **Sending** goes to `POST /crews/:id/messages` (`deliver()`), with or without a run before it, so the message box works from the first message.
 - The lines that say a run started, resumed and ended well are left out of the transcript (`dropRunBookkeeping`). What went wrong stays.

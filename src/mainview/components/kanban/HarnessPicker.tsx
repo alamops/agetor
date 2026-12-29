@@ -57,6 +57,7 @@ export function HarnessPicker({
   testId = "launch-harness-picker",
   className,
   triggerClassName,
+  triggerLabelClassName,
   popoverMinWidth,
   options,
 }: {
@@ -73,6 +74,8 @@ export function HarnessPicker({
   testId?: string;
   className?: string;
   triggerClassName?: string;
+  /** On the name in the trigger, for a place that may have room for the icon alone. */
+  triggerLabelClassName?: string;
   popoverMinWidth?: number;
   /** Only these accounts, in this order and with this text, which already names
    *  the position (a stacked task's `stackPickerOptions`). */
@@ -93,7 +96,7 @@ export function HarnessPicker({
     [options, harnesses, agents],
   );
 
-  const row = (harnessId: string, withEmail: boolean) => {
+  const row = (harnessId: string, withEmail: boolean, labelClassName?: string) => {
     const h = byId.get(harnessId);
     const own = options?.find((o) => o.id === harnessId)?.label;
     if (!h) return <span className="truncate">{own ?? harnessId}</span>;
@@ -101,7 +104,7 @@ export function HarnessPicker({
     return (
       <span className="flex min-w-0 items-center gap-2">
         <AgentIcon kind={h.kind} className="shrink-0" />
-        <span className="min-w-0 flex-1">
+        <span className={cn("min-w-0 flex-1", labelClassName)}>
           <span className="flex min-w-0 items-center gap-1.5">
             <span className="truncate">{own ?? h.label}</span>
             {own === undefined && <StackPositionChip stacks={stacks} harnessId={h.id} />}
@@ -129,7 +132,7 @@ export function HarnessPicker({
       searchable={items.length > 6}
       disabled={disabled}
       title={harnessTooltip(agents.find((s) => s.harnessId === value), value)}
-      renderValue={(item) => (item ? row(item.value, false) : <span className="truncate">{value}</span>)}
+      renderValue={(item) => (item ? row(item.value, false, triggerLabelClassName) : <span className="truncate">{value}</span>)}
       renderItem={(item) => row(item.value, true)}
     />
   );

@@ -132,6 +132,15 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 | Middle | `ProjectMain`, `NoProjects` | Conversation, the chat with the project's orchestrator ([crew-lead.md](crew-lead.md#the-chat)), with [what its tasks ask](crew-lead.md#what-tasks-ask) above it, and the tab a project opens on, Setup, with the project's [notes](crew-lead.md#notes) below the form, and [Settings](#the-settings-tab) |
 | Right | `ProjectTasks` | The project's tasks in the six statuses, Blocked and Review first, Done folded, each a [card](task-card.md). Search and filters sit behind one button, and Cmd/Ctrl+F opens them unless the focus is in the chat; what they find is never behind a fold. The panel is resizable, folds to a rail, and keeps its scroll position per project |
 
+### The header
+
+The header of the middle (`ProjectMain`, `project-header`) is one line, as high as the headers of the panels beside it: the name, the tabs, on Conversation what the chat has to say and to pick (`ProjectChatBar`, [crew-lead.md](crew-lead.md#the-chat)), and the browser button.
+
+- **The chat's part is a portal.** `ProjectMain` gives `ProjectChat` the place for it (`barSlot`), because what it shows is the state of the chat. The place exists only while the chat is on the screen. The part carries `data-project-chat` itself, so Cmd/Ctrl+F in it searches the chat.
+- **On less room things give way**, by the width of the header (a container query in rem, so a larger font size counts). Under 66rem the harness is its icon, Stop has no word and the name takes 15% at most. Under 52rem the status has no word, and one that waits for you is only in the bar below. Under 48rem the name is left to the list on the left. What is cut stays there for a screen reader. The model and the effort shrink, the effort first.
+- **Under 42rem**, as beside the browser, the chat's part gets a line of its own and the name comes back.
+- `e2e/project-header.spec.ts` holds the one line and that nothing lies over anything else.
+
 ### The board
 
 The board of 1.x (`ProjectBoard`) stands in the place of the Conversation tab of a project whose orchestrator is off.
@@ -200,6 +209,7 @@ A paired phone may call four: `GET /crews`, which gives it a shorter row (`phone
 | `src/cli/tui/Dashboard.projects.test.tsx` | the terminal app |
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/upgrade.spec.ts` | the first start of 2.0 on the data of a 1.x |
+| `e2e/project-header.spec.ts` | the header's one line at every width, and the chat's part in it |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, moving a task, Earlier tasks and the way back |
 | `e2e/project-chat.spec.ts`, `e2e/project-run.spec.ts` | the chat with the orchestrator, and what it does by itself |
 | `e2e/board-keyboard.spec.ts`, `e2e/board-scroll-position.spec.ts` | the board: moving a card with the keyboard, and its scroll position |
