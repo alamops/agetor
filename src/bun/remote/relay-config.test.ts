@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { createPublicKey } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,6 +14,21 @@ const { FRESH_MS, RETRY_MS, UNREACHED_MS, createRemoteAddresses, remoteAddresses
 
 const seam = { NODE_ENV: "test" };
 const NEVER = { unreachedSince: null };
+
+test("the built-in keys are real ones, and the iPhone app has the same", () => {
+  const { production, staging } = ADDRESS_FILES;
+  expect([production.publicKeys.length, staging.publicKeys.length, new Set([...production.publicKeys, ...staging.publicKeys]).size]).toEqual([2, 1, 3]);
+  for (const hex of [...production.publicKeys, ...staging.publicKeys]) {
+    const [x, y] = [hex.slice(2, 66), hex.slice(66)].map((h) => Buffer.from(h, "hex").toString("base64url"));
+    expect(hex).toMatch(/^04[0-9a-f]{128}$/);
+    expect(() => createPublicKey({ key: { kty: "EC", crv: "P-256", x, y }, format: "jwk" })).not.toThrow();
+  }
+  const swift = readFileSync(path.join(import.meta.dir, "../../../apps/ios/App/Services.swift"), "utf8").split("enum AddressKeys")[1]!;
+  const [forTests, forReleases] = swift.split("#else").map((part) => [...part.matchAll(/[0-9a-f]{130}/g)].map(String));
+  expect(swift).toContain("#if STAGING || DEBUG");
+  expect(forTests).toEqual([...staging.publicKeys]);
+  expect(forReleases).toEqual([...production.publicKeys]);
+});
 
 describe("the addresses of a test", () => {
   test("may be a loopback relay or a wss:// one, and need the seam", () => {

@@ -49,9 +49,20 @@ enum Services {
     }
 }
 
-/// The public halves of the keys that sign the address file. Until there are any, the app accepts no file, and has no relay.
+/// The public halves of the keys that sign the address file, the same as in `src/bun/remote/address-keys.ts`. The app accepts no other file.
 enum AddressKeys {
-    static let publicKeys: [Bytes] = []
+    #if STAGING || DEBUG
+        private static let hex = [
+            "04ecf984c1abd0f024c036101d844c53b4fb855dd0a267fdb6ac45bd077af77aab36963415b32a10d8601709c61f396aba79f2ccac7d952bf5c5b9b8944f495e08"
+        ]
+    #else
+        private static let hex = [
+            "04de5733bdcd3fc0608d7587af744ed7ebd97e0cab1f77bf7ceb34f8a368e440caf6f3354baa2f3eeddf8085efd1664622ed79b6e61f621351b4e470dca855fe1a",
+            "048a769604e6520610b312f97a0ca220f509d53d38d72afb365070dfeb2dc74e2d01ebc42d241efef30c2144622ea1fad177aa099924d0ac7b35f7e80b4d44b495",  // the backup
+        ]
+    #endif
+
+    static let publicKeys = hex.map { try! Bytes(hex: $0) }
 }
 
 private struct AddressFile: AddressStorage {
