@@ -26,12 +26,12 @@ jobs:
       - name: loop
         run: |
           if [ ${{ matrix.how }} != file ]; then for h in 1 2 3; do (while :; do :; done) & done; fi
-          set +e; bad=0; end=$((SECONDS + 720))
+          set +e; bad=0; end=$((SECONDS + 420))
           for i in $(seq 1 40); do
             if [ ${{ matrix.how }} != file ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
             c=$?
             echo "run $i exit $c $(grep -a '(fail)\|somebody is human\|while its Chrome ends\|leaves nothing' /tmp/run.log | tr '\n' ' ')"
-            if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); grep -a 'error:' /tmp/run.log | cut -c1-600; fi
+            if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); fi; if grep -qa '(fail)' /tmp/run.log || [ $i -le 2 ]; then sed -n '/ZZ\(PASS\|FAIL\)/,/ZZEND/p' /tmp/run.log | cut -c1-900; fi
             if [ $bad -ge 6 ] || [ $SECONDS -gt $end ]; then break; fi
           done
           kill $(jobs -p) || true
