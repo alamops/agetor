@@ -8,7 +8,8 @@ export const DEVICE_TOOLS = {
     name: "device_open",
     description:
       "Start an iPhone or iPad simulator, or an Android emulator, and open an app on it: one you built, by its .app or .apk, or one that is installed. Answers with what is on the screen. "
-      + "Use it to check your own work on a phone app before you say it is done. The user can watch, beside this conversation.",
+      + "Use it to check your own work on a phone app before you say it is done. The user can watch, beside this conversation. "
+      + "Use it also when you need a device for adb, simctl, Gradle or a test in your shell, rather than starting one there: its answer has the serial or id for them.",
   },
   look: {
     name: "device_look",
@@ -35,6 +36,17 @@ export const DEVICE_TOOLS = {
       + "one comment for each thing to change, on the part it is about. That agent gets your words, the part, its name in the code and a picture.",
   },
 } as const;
+
+/**
+ * Told to the agent of a task when it connects. Some harnesses show an agent only
+ * the names of its tools until it looks for one, and it would start an emulator in its shell.
+ */
+export const DEVICE_INSTRUCTIONS =
+  `When you need a phone or tablet, an iOS simulator or an Android emulator, start it with \`${DEVICE_TOOLS.open.name}\`, and not in your shell with \`emulator\`, \`simctl boot\`, \`open -a Simulator\` or a script that does so. `
+  + "One that is started in a shell opens in a window of its own on top of what the user does, and can't be seen beside this conversation. "
+  + `\`${DEVICE_TOOLS.open.name}\` opens every device that is set up on this computer, by its name, also one you made yourself with \`avdmanager\` or \`simctl create\`. `
+  + "Its answer has the serial or id of the device: use that for adb, simctl, Gradle and tests in your shell. "
+  + "If these tools are not in your tool list, search your tools for `device_open`.";
 
 /** `comment` is only for the steps of a pipeline and their helpers, as in the browser. */
 export const deviceToolNames = (inPipeline: boolean): string[] => Object.values(DEVICE_TOOLS).filter((t) => inPipeline || t !== DEVICE_TOOLS.comment).map((t) => t.name);

@@ -171,6 +171,25 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("its end in the list", async () => !(await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
   say("it ended");
 
+  // One that somebody starts in a shell gives its line to nobody else.
+  const { LockedEmulator } = await import("./emulator.ts");
+  const { findAndroidSdk } = await import("./android-sdk.ts");
+  const sdk = findAndroidSdk()!;
+  const inShell = Bun.spawn([sdk.emulator, "-avd", name!, "-no-window", "-no-audio", "-no-snapshot"], { stdio: ["ignore", "ignore", "ignore"] });
+  try {
+    await until("the one of the shell", async () => (await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
+    const refused = await useDevice({ device: { id }, user: "test" }).then(() => null, (e: unknown) => e);
+    say("one from a shell", String(refused));
+    expect(refused).toBeInstanceOf(LockedEmulator);
+    // What an agent is told to do then.
+    const { serial } = refused as InstanceType<typeof LockedEmulator>;
+    await until("it to be ended", async () => (await Bun.spawn([sdk.adb, "-s", serial, "emu", "kill"], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0);
+    await Promise.race([inShell.exited, Bun.sleep(60_000)]);
+    expect(inShell.exitCode).not.toBeNull();
+  } finally {
+    inShell.kill();
+  }
+
   const { running } = await useDevice({ device: { id, fresh: true }, user: "test" });
   const one = running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
   await until("the fresh one to have started", () => one.ready, 300_000);

@@ -20,6 +20,7 @@ import { op } from "../db-async.ts";
 import { DeviceError, type Hand, handOf, type Json, readyFor } from "./agent-device.ts";
 import { appLines, endOfLog } from "./app-log.ts";
 import { linesOf, middleOf, readScreen, type ScreenRead, shownAs, spotOf, targetOf } from "./agent-screen.ts";
+import { LockedEmulator } from "./emulator.ts";
 import { deviceToOpen, isIn, isNamed, whenOn } from "./pick.ts";
 import type { RunningDevice } from "./running.ts";
 import type { DeviceScreen } from "./screen.ts";
@@ -119,7 +120,8 @@ interface Used {
 }
 
 async function use(device: AgentDevice): Promise<Used> {
-  const { running, screen } = await whenOn(device);
+  const { running, screen } = await whenOn(device).catch((e: unknown) =>
+    e instanceof LockedEmulator ? refuse(`${e.message} If you started it yourself, end it with \`adb -s ${e.serial} emu kill\` and call ${DEVICE_TOOLS.open.name} again. If not, leave it alone and use another device`) : Promise.reject(e));
   await screen.refresh();
   return { device, running, screen, hand: handOf(running, platformOf(device.device.id)) };
 }
@@ -152,7 +154,7 @@ const DEVICE_ARG = { type: "string", description: "Which device: ios, android, o
 const OPEN_ARGS = {
   type: "object",
   properties: {
-    device: { type: "string", description: "ios, android, or the name of a device, such as iPhone 17. Omit for the one this project uses." },
+    device: { type: "string", description: "ios, android, or the name of a device, such as iPhone 17, or what avdmanager or simctl call it. Omit for the one this project uses." },
     app: { type: "string", description: "The app to open: the .app, .apk or .ipa you built, by its path, which installs it first, or the id or name of one that is installed, such as com.acme.shop. Omit to only start the device." },
     link: { type: "string", description: "Open this address: a link into the app, or a web page in the device's browser." },
     fresh: { type: "boolean", description: "Use a new device of this kind with nothing on it, which is deleted when its tab is closed. For a first start, or to begin without accounts." },
@@ -264,7 +266,8 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
       if (id) await hand.do(["logs", "clear", "--restart"]).catch(() => hand.do(["logs", "start"])).catch(() => {});
       device.touched();
       const more = id || link ? await describe(used) : `${headOf(used)}\n${await appsOn(hand)}`;
-      return toolText([note, id && app !== id ? `Installed and opened ${id}.` : "", more].filter(Boolean).join("\n"));
+      const shell = `For commands in your shell its ${platform === "ios" ? "id" : "serial"} is ${used.running.name}.`;
+      return toolText([note, id && app !== id ? `Installed and opened ${id}.` : "", shell, more].filter(Boolean).join("\n"));
     });
   });
 }

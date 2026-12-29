@@ -1,6 +1,7 @@
 /** The tools for the agent of a task (`task-server.ts` says who gets which). */
 import type { Crew } from "../../shared/crew.ts";
 import { GIT_TOOLS, REACH_LEAD_TOOL } from "../../shared/crew-lead.ts";
+import { DEVICE_INSTRUCTIONS } from "../../shared/device-tools.ts";
 import type { Task } from "../../shared/types.ts";
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browserTools } from "../browser/agent-tools.ts";
@@ -13,7 +14,7 @@ import { REACH_LEAD_ARGS, reachLead } from "./reach-lead.ts";
 import { taskServerOf } from "./task-server.ts";
 
 /** What the MCP route of a task offers its agent. */
-export async function taskTools(taskId: string): Promise<{ delegates: boolean; tools: McpTool[] }> {
+export async function taskTools(taskId: string): Promise<{ delegates: boolean; instructions?: string; tools: McpTool[] }> {
   const speaker = await tasks.get(taskId);
   const has = await taskServerOf(speaker);
   if (!speaker || !has) return { delegates: false, tools: [] };
@@ -27,6 +28,7 @@ export async function taskTools(taskId: string): Promise<{ delegates: boolean; t
   };
   return {
     delegates: has.delegates,
+    ...(has.devices && { instructions: DEVICE_INSTRUCTIONS }),
     tools: [
       ...(has.git
         ? [

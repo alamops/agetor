@@ -20,7 +20,7 @@ interface Announced {
   token: string | null;
   /** What `adb` calls it. */
   serial: string;
-  /** The program was started with another way to prove who asks, as Android Studio does. */
+  /** The program was started with another way to prove who asks, as Android Studio does, and the command line without a flag for it. */
   locked: boolean;
 }
 
@@ -72,6 +72,13 @@ export interface Emulator {
 }
 
 export class EmulatorError extends Error {}
+
+/** It runs, and takes orders only from those who started it. */
+export class LockedEmulator extends EmulatorError {
+  constructor(readonly serial: string) {
+    super("It runs already, started by a command or by Android Studio in a window of its own, and can't be shown here. Close it there, and open it here again.");
+  }
+}
 
 const NO_TOOLS = "Google's Android tools were not found on this computer.";
 
@@ -138,7 +145,7 @@ async function open(avd: Avd): Promise<Emulator> {
   if (!sdk) throw new EmulatorError(NO_TOOLS);
   await ending.get(name);
   const one = announced().find((a) => a.avd === name);
-  if (one?.locked) throw new EmulatorError("It runs in Android Studio, which keeps it to itself. Close it there, and open it here again.");
+  if (one?.locked) throw new LockedEmulator(one.serial);
   const there = one && (await connect(sdk, one, started.get(name)?.exited ?? null));
   return keep(there || (await start(sdk, avd)));
 }

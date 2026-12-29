@@ -150,7 +150,7 @@ export interface PipelineMcpDeps {
     Promise<{ ok: true; round: number; accepted: { helperId: string; persona: string }[]; rejected: { persona: string; reason: string }[] } | { ok: false; error: string }>;
   helperStatus(stepTaskId: string, helperIds?: string[]): Promise<DelegationHelper[] | { error: string }>;
   /** What the agent of a task gets: whether it may delegate, and the tools of its project (`crew/task-tools.ts`). */
-  toolsOf(taskId: string): Promise<{ delegates: boolean; tools: McpTool[] }>;
+  toolsOf(taskId: string): Promise<{ delegates: boolean; instructions?: string; tools: McpTool[] }>;
 }
 
 /** The tools as `tools/list` returns them. The limits in the schema are the
@@ -210,9 +210,10 @@ async function callHelperStatus(args: Record<string, unknown>, stepTaskId: strin
  * step token for `ctx.stepTaskId`.
  */
 export async function handlePipelineMcp(body: unknown, ctx: { stepTaskId: string }, deps: PipelineMcpDeps): Promise<Response> {
-  const { delegates, tools } = await deps.toolsOf(ctx.stepTaskId);
+  const { delegates, instructions, tools } = await deps.toolsOf(ctx.stepTaskId);
   const server: McpServer = {
     name: delegates ? PIPELINE_MCP_SERVER_NAME : LEAD_MCP_SERVER_NAME,
+    instructions,
     tools: [
       ...(delegates
         ? [

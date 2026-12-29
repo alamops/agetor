@@ -3,11 +3,11 @@
 // real-agent.test.ts.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
-import { deviceToolNames } from "../../shared/device-tools.ts";
+import { DEVICE_INSTRUCTIONS, deviceToolNames } from "../../shared/device-tools.ts";
 import { newStep } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { canPlantDevices, plantAgentDevice, plantAndroid } from "../../test-devices.ts";
@@ -107,6 +107,58 @@ withPhone("an agent installs an app, reads its screen, uses it and reads its log
   expect(await use("act", { steps: [{ do: "set", dark: true, size: "large" }, { do: "turn" }] })).toContain("on its side");
   expect(phone!.done().join("\n")).toContain("uimode night yes");
   expect(await use("act", { steps: [{ do: "turn" }, { do: "set", dark: false, size: "normal" }] })).not.toContain("on its side");
+}, 60_000);
+
+withPhone("an agent that made a device itself opens it here by that name, and ends the one it had started in its shell", async () => {
+  const { ANDROID_HOME, ANDROID_USER_HOME } = phone!.env;
+  const { runningAvds } = await import("./emulator.ts");
+  const folder = path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.avd");
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, "config.ini"), readFileSync(path.join(ANDROID_USER_HOME, "avd", "Test_Phone.avd", "config.ini"), "utf8").replace(/^avd\.ini\.displayname.*\n/m, ""));
+  writeFileSync(path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.ini"), `path=${folder}\n`);
+  const until = async (is: () => boolean) => {
+    for (const end = Date.now() + 10_000; !is(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("never");
+  };
+  const other = await working("Its own phone");
+  const inShell = Bun.spawn([path.join(ANDROID_HOME, "emulator", "emulator"), "-avd", "Made_by_agent"], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env } });
+  try {
+    await until(() => runningAvds().has("Made_by_agent"));
+    const refused = await use("open", { device: "Made_by_agent" }, other);
+    expect(refused).toStartWith("ERROR Not done: It runs already, started by a command");
+    expect(refused).toContain("`adb -s emulator-5554 emu kill` and call device_open again");
+  } finally {
+    inShell.kill();
+    await inShell.exited;
+  }
+  await until(() => !runningAvds().has("Made_by_agent"));
+  const opened = await use("open", { device: "Made_by_agent" }, other);
+  expect(opened).toContain("For commands in your shell its serial is emulator-5554.");
+  expect(opened).toContain("Device: Made by agent, Android 16");
+  rmSync(path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.ini"));
+}, 60_000);
+
+withPhone("the agent of a task is told when it connects to start devices with its tools", async () => {
+  const { handlePipelineMcp } = await import("../pipeline-mcp.ts");
+  const { taskTools } = await import("../crew/task-tools.ts");
+  const hello = async () => {
+    const answer = await handlePipelineMcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { stepTaskId: task.id }, { toolsOf: taskTools, requestDelegation: () => expect.unreachable(), helperStatus: () => expect.unreachable() });
+    return ((await answer.json()) as { result: { instructions?: string } }).result.instructions;
+  };
+  expect(await hello()).toBe(DEVICE_INSTRUCTIONS);
+  // Claude Code cuts what is longer.
+  expect(DEVICE_INSTRUCTIONS.length).toBeLessThan(2000);
+  // Google's tools without a device: the agent can make the first one.
+  const home = process.env.ANDROID_USER_HOME;
+  process.env.ANDROID_USER_HOME = path.join(DATA_DIR, "nobody");
+  try {
+    expect(await hello()).toBe(DEVICE_INSTRUCTIONS);
+    process.env.ANDROID_HOME = path.join(DATA_DIR, "nothing");
+    const { hasDevices } = await import("./devices.ts");
+    if (!hasDevices()) expect(await hello()).toBeUndefined();
+  } finally {
+    process.env.ANDROID_USER_HOME = home;
+    process.env.ANDROID_HOME = phone!.env.ANDROID_HOME;
+  }
 }, 60_000);
 
 withPhone("an empty field is found by its hint, as the agent was shown it", async () => {
