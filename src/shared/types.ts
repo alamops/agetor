@@ -227,7 +227,9 @@ export interface FxRecoveryPayload {
  * chip), `FX_SESSION_TITLE_STATUS_PREFIX` (the run-row session-title chip),
  * and `FX_RECOVERY_STATUS_PREFIX` (the live recovery notice, the paused/Resume
  * affordance, and CLI/TUI progress lines) — plus
- * `HARNESS_LIMIT_STATUS_PREFIX` (the structured provider-limit signal). Every
+ * `HARNESS_LIMIT_STATUS_PREFIX` (the structured provider-limit signal) and the
+ * turn-stall watchdog's pair, `TURN_STALLED_STATUS_PREFIX` and
+ * `TURN_STALL_RESUMED_STATUS_PREFIX` (they feed `Task.stalledSince`). Every
  * renderer of raw status events — RunPanel's status dividers, the CLI's
  * `agetor logs` formatter, and the TUI dashboard — must consult this ONE
  * predicate instead of maintaining its own prefix list, so a new sentinel
@@ -241,6 +243,8 @@ export function isInternalStatusSentinel(data: string): boolean {
     data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX) ||
     data.startsWith(FX_RECOVERY_STATUS_PREFIX) ||
     data.startsWith(HARNESS_LIMIT_STATUS_PREFIX) ||
+    data.startsWith(TURN_STALLED_STATUS_PREFIX) ||
+    data.startsWith(TURN_STALL_RESUMED_STATUS_PREFIX) ||
     data.startsWith(CLAUDE_SIGN_IN_STATUS_PREFIX)
   );
 }

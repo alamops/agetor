@@ -221,7 +221,7 @@ import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation
 import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
-import { collapseRepeatedStatusChips, dropRunBookkeeping } from "@/lib/status-collapse";
+import { collapseRepeatedStatusChips, dropTurnBookkeeping } from "@/lib/status-collapse";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
@@ -3097,7 +3097,7 @@ function RunPanelBody({
   const nextDisplayedEvents = useMemo(() => {
     if (activeStream !== "main")
       return collapseRepeatedStatusChips(dropHiddenToolEvents(subagentEventsById.get(activeStream) ?? []));
-    const main = inChat ? dropRunBookkeeping(mainEvents) : mainEvents;
+    const main = dropTurnBookkeeping(mainEvents, inChat);
     if (!rebuilt || !rebuiltRunIds) return collapseRepeatedStatusChips(dropHiddenToolEvents(main));
     const others = main.filter((e) => !rebuiltRunIds.has(e.runId) || e.stream === "status");
     return collapseRepeatedStatusChips(

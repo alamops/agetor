@@ -25,6 +25,15 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 
 `TerminalsSection` is always mounted (keyed per task) and is the Terminal tab's panel (`terminals-section`). It mounts `TerminalView` the first time the tab is shown, after the stream-ready gate, and keeps it mounted after, so a shell keeps streaming while another tab shows. Hidden, it sits `absolute inset-0` over the tab body with `visibility: hidden`, never `display: none`, so xterm's `fit()` never sees a zero size and never shrinks the PTY.
 
+## Status lines no chat shows
+
+A status line about Agetor's own handling of a turn is saved but not shown, in a task's Conversation, in a project's chat or on a phone, also when an earlier version saved it. What went wrong, and what the user can act on, stays.
+
+- `isInternalStatusSentinel` (`src/shared/types.ts`) holds the sentinels that feed something else, the turn-stall watchdog's `turn stalled: …` and `turn resumed: …` among them. The CLI and the TUI leave these out as well.
+- `isTurnBookkeepingStatus` (`src/shared/turn-bookkeeping.ts`) holds `turn complete`, `exit:0`, `resuming … session …`, the lines that say the agent host is reconnected to or started again, and those a continuation opens with (`CONTINUATION_STATUS_TEXT`). `agetor logs` and the TUI still print them. While the host is being reconnected to, the [run notes](#notes-queue-background-work-and-trust-agent-host) say so.
+
+The panel drops them where it builds `displayedEvents` (`dropTurnBookkeeping`), so the search does not find them either; the phone gets them as `hidden` (`remote/projection.ts`). A driver's new line of this sort needs its text in that file.
+
 ## A project's chat
 
 `ProjectChat` (exported by `RunPanel.tsx`) shows a project's orchestrator in the middle of the project screen: `RunPanelBody` with `chat={crew, empty}`, keyed by the orchestrator, outside the slide-over. What it is for is in [crew-lead.md](crew-lead.md#the-chat). In this mode (`inChat`):
@@ -32,7 +41,7 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 - There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar`, in the [project's header](crews.md#the-header), stands in for the header.
 - The Waiting for you bar, the search, subagents, notes, cards, the transcript, the queue, the backlog tray and the send box are the same.
 - **Sending** goes to `POST /crews/:id/messages` (`deliver()`), with or without a run before it, so the message box works from the first message.
-- The lines that say a run started, resumed and ended well are left out of the transcript (`dropRunBookkeeping`). What went wrong stays.
+- The line that says how a run started (`started — …`) is left out of the transcript too (`dropTurnBookkeeping`), beside [those no chat shows](#status-lines-no-chat-shows).
 - `@` lists the project's folders, each under its own name (`atScopes`).
 - A `crew-task:` status line is the live card of a task the orchestrator prepared, and a question of its own (`source: "crew"`) holds nothing up: Send, the status and the working line go by the other cards only (`holdingCards`).
 - The cards of the project's tasks stand above it ([crew-lead.md](crew-lead.md#what-tasks-ask)): `InteractionCard` with `apart`, which leaves out what points at the message box of the task. One card is never on the screen twice, because its ids, its radio names and its dictation sinks would clash. Its unsent answers are kept by card id (`lib/card-drafts.ts`), not in the card's own state, so they move with it.

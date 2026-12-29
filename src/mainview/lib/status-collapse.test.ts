@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RunEvent } from "../../shared/types.ts";
-import { collapseRepeatedStatusChips, dropRunBookkeeping } from "./status-collapse.ts";
+import { collapseRepeatedStatusChips, dropTurnBookkeeping } from "./status-collapse.ts";
 
 const ev = (e: Partial<RunEvent>): RunEvent => ({
   runId: "run-1",
@@ -186,13 +186,14 @@ test("collapseRepeatedStatusChips: does not mutate the input array", () => {
   expect(result.length).toBeLessThan(events.length);
 });
 
-test("dropRunBookkeeping: a run that starts, resumes and ends well leaves no line; what went wrong and what was said stay", () => {
+test("dropTurnBookkeeping: a turn that resumes, reconnects and ends well leaves no line; what went wrong and what was said stay", () => {
   const kept = [
     ev({ data: "exit:1" }),
-    ev({ data: "reconnecting to the agent host" }),
     ev({ stream: "assistant", data: "turn complete" }),
     ev({ stream: "user", data: "exit:0" }),
   ];
-  const dropped = ["started — isolation: none — agent=claude-code", "resuming claude session 1234abcd…", "turn complete", "exit:0"].map((data) => ev({ data }));
-  expect(dropRunBookkeeping([...dropped, ...kept])).toEqual(kept);
+  const dropped = ["resuming claude session 1234abcd…", "reconnecting to the agent host", "turn complete", "exit:0"].map((data) => ev({ data }));
+  const started = ev({ data: "started — isolation: none — agent=claude-code" });
+  expect(dropTurnBookkeeping([started, ...dropped, ...kept], false)).toEqual([started, ...kept]);
+  expect(dropTurnBookkeeping([started, ...dropped, ...kept], true)).toEqual(kept);
 });
