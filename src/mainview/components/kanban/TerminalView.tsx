@@ -96,7 +96,7 @@ function TerminalPane({
 }: {
   terminalId: string;
   visible: boolean;
-  /** Whether it gets the focus when it comes into view. */
+  /** Set by what the person does here: the next one to come into view gets the focus, once. */
   takesFocus: RefObject<boolean>;
   /** Called when the backend reports the shell exited, so the tab can be
    *  removed (the PTY is gone server-side — reconnecting would be pointless). */
@@ -239,6 +239,8 @@ function TerminalPane({
             const msg = JSON.parse(ev.data) as { t: "exit" } | { t: "size"; cols: number; rows: number; phone: string | null };
             if (msg.t === "exit") {
               disposed = true; // server-side exit — don't reconnect
+              // Who typed `exit` goes on in the next one. Who is elsewhere stays there.
+              if (host.contains(document.activeElement)) takesFocus.current = true;
               onExit(terminalId);
             } else if (msg.t === "size") {
               showPhone(msg.phone);
@@ -310,7 +312,7 @@ function TerminalPane({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [terminalId, onExit]);
+  }, [terminalId, onExit, takesFocus]);
 
   // Re-apply the xterm theme in place when the resolved theme changes, so an
   // already-open terminal repaints without remounting (which would tear down
@@ -357,7 +359,9 @@ function TerminalPane({
     if (!visible) return;
     const id = requestAnimationFrame(() => {
       try { fitRef.current?.fit(); } catch { /* ignore */ }
-      if (takesFocus.current) termRef.current?.focus();
+      if (!takesFocus.current) return;
+      takesFocus.current = false;
+      termRef.current?.focus();
     });
     return () => cancelAnimationFrame(id);
   }, [visible, takesFocus]);
@@ -446,6 +450,9 @@ export function TerminalView({
   const place = places?.some((p) => p.value === rawPlace) ? rawPlace : places?.[0]?.value ?? null;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Before the list is there, opening one could end up beside another or be lost to it.
+  const [loaded, setLoaded] = useState(false);
+  const opening = useRef(false);
   const takesFocus = useRef(kind === "task" || opensAtOnce);
 
   // Follow the run panel's repository tab (issue #291): picking a repository
@@ -468,6 +475,7 @@ export function TerminalView({
 
   const openTerminal = useCallback(async (at: string | null) => {
     takesFocus.current = true;
+    opening.current = true;
     setBusy(true);
     try {
       const tab = await api.createTerminal({ kind, id: ownerId }, at);
@@ -475,8 +483,10 @@ export function TerminalView({
       setTabs((cur) => (cur.some((t) => t.id === tab.id) ? cur : [...cur, tab]));
       setActiveId(tab.id);
     } catch (e) {
+      takesFocus.current = false;
       toast.error(e instanceof ApiError ? e.message : "Could not open terminal");
     } finally {
+      opening.current = false;
       setBusy(false);
     }
   }, [kind, ownerId]);
@@ -489,13 +499,17 @@ export function TerminalView({
         const list = await api.listTerminals({ kind, id: ownerId });
         if (gone) return;
         setTabs(list);
+        setLoaded(true);
         setActiveId((cur) => {
           if (cur && list.some((t) => t.id === cur)) return cur;
           return list.length ? list[list.length - 1]!.id : null;
         });
         if (openFirst.current && list.length === 0) await openTerminal(null);
         openFirst.current = false;
-      } catch { /* transient — the 2s task poll keeps the badge honest */ }
+      } catch {
+        // transient — the 2s task poll keeps the badge honest
+        if (!gone) setLoaded(true);
+      }
     })();
     return () => { gone = true; };
   }, [kind, ownerId, openTerminal]);
@@ -520,15 +534,16 @@ export function TerminalView({
   const onEmptiedRef = useRef(onEmptied);
   onEmptiedRef.current = onEmptied;
   useEffect(() => {
-    if (hadTabs.current && tabs.length === 0) onEmptiedRef.current?.();
+    if (hadTabs.current && tabs.length === 0 && !opening.current) onEmptiedRef.current?.();
     hadTabs.current = tabs.length > 0;
   }, [tabs]);
 
   const closeTab = useCallback(async (id: string) => {
+    if (id === activeId && tabs.length > 1) takesFocus.current = true;
     // Optimistic: drop locally first so the pane unmounts before the round-trip.
     removeTab(id);
     try { await api.closeTerminal(id); } catch { /* best-effort */ }
-  }, [removeTab]);
+  }, [removeTab, activeId, tabs.length]);
 
   // Keep an active selection as tabs change. The list may drop the active one before its pane hears that it ended.
   useEffect(() => {
@@ -550,10 +565,10 @@ export function TerminalView({
                   : "text-muted-foreground hover:bg-accent/40",
               )}
             >
-              <button type="button" className="flex items-center gap-1" onClick={() => { takesFocus.current = true; setActiveId(t.id); }}>
+              <button type="button" className="flex items-center gap-1" onClick={() => { if (t.id !== activeId) takesFocus.current = true; setActiveId(t.id); }}>
                 <TerminalSquare className="size-3" />
                 {t.title}
-                {places && t.repoName && <span className="font-mono text-[10px] opacity-70">{t.repoName}</span>}
+                {t.repoName && <span className="font-mono text-[10px] opacity-70">{t.repoName}</span>}
               </button>
               <button
                 type="button"
@@ -585,7 +600,7 @@ export function TerminalView({
           className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent/40 disabled:opacity-50"
           title={archived ? ARCHIVED_HINT : "New terminal"}
           data-testid="terminal-open"
-          disabled={busy || archived}
+          disabled={busy || !loaded || archived}
           onClick={() => void openTerminal(place)}
         >
           <Plus className="size-4" />
@@ -599,7 +614,7 @@ export function TerminalView({
             <span className="mt-auto">Open a terminal in</span>
             <div className="mb-auto flex max-w-xl flex-wrap justify-center gap-1.5">
               {places.map((p) => (
-                <Button key={p.value} size="sm" variant="outline" title={p.value ?? undefined} data-testid="terminal-open-in" disabled={busy} onClick={() => { setPlace(p.value); void openTerminal(p.value); }}>
+                <Button key={p.value} size="sm" variant="outline" title={p.value ?? undefined} data-testid="terminal-open-in" disabled={busy || !loaded} onClick={() => { setPlace(p.value); void openTerminal(p.value); }}>
                   {p.label}
                 </Button>
               ))}
@@ -610,7 +625,7 @@ export function TerminalView({
             type="button"
             className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
             data-testid="terminal-open"
-            disabled={busy || archived}
+            disabled={busy || !loaded || archived}
             onClick={() => void openTerminal(place)}
           >
             <TerminalSquare className="size-6" />
