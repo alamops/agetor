@@ -88,7 +88,7 @@ The contract with the push gateway is `docs/specs/push-gateway-contract.md`.
 
 ## Releasing
 
-`.github/workflows/release-companion.yml` runs for a tag `companion-v1.2.3` (the Release configuration) or `companion-v1.2.3-staging` (Staging, for internal testers only), builds the app and uploads it to TestFlight. The version is the tag's and the build number the run's. It refuses a build that holds a test seam, and one without a key for the address file. It takes the packages of others at exactly the versions in the project's `Package.resolved`; to change one, change `Packages/Package.swift`, let Xcode resolve it and commit the file.
+`.github/workflows/release-companion.yml` runs for a tag `companion-v1.2.3` (the Release configuration) or `companion-v1.2.3-staging` (Staging, for internal testers only), builds the app and uploads it to TestFlight. The version is the tag's and the build number the run's. It refuses a build that holds a test seam. It takes the packages of others at exactly the versions in the project's `Package.resolved`; to change one, change `Packages/Package.swift`, let Xcode resolve it and commit the file.
 
 The tag must be on a commit of `main` or `v2`.
 
