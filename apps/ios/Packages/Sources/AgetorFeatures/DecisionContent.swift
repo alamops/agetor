@@ -158,12 +158,15 @@ public struct DecisionContent: Sendable, Equatable {
     public let bytes: Bytes
     /// Whether the task asks before it acts, as the Mac names it.
     public let mode: String?
+    /// The project's name, where the Mac says it.
+    public let project: String?
     public let body: Body
 
     public init(_ bytes: Bytes) throws {
         self.bytes = bytes
         let json = try JSONValue(content: String(decoding: bytes, as: UTF8.self))
         mode = json["mode"]?.stringValue
+        project = json["project"]?.stringValue
         func field(_ name: String) throws -> JSONValue {
             guard let value = json[name] else { throw ParseError("DecisionContent: missing field \(name)") }
             return value

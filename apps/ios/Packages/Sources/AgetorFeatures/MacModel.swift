@@ -217,7 +217,8 @@ import Observation
         return task.unread == true
     }
 
-    public func project(of task: BoardTask) -> Project? { task.crewId.flatMap { id in projects.first { $0.id == id } } }
+    /// Also of an orchestrator's chat, which is in no project's list of tasks and so has no `crewId`.
+    public func project(of task: BoardTask) -> Project? { (task.crewId ?? task.crewLeadOf).flatMap { id in projects.first { $0.id == id } } }
 
     // MARK: What this phone may do
 

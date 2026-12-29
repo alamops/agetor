@@ -181,6 +181,9 @@ private let projectRow: JSONValue = [
         #expect(!model("runs").canRun && !model("runs").canEdit)
         #expect(!model("done").canRun && model("done").canMarkDone)
         #expect(!model("lead").canArchive && !model("lead").canDelete && !model("lead").canEdit)
+        // It is in no project's list of tasks, but it is of that project.
+        let lead = try #require(desk.mac.tasks["lead"])
+        #expect(lead.crewId == nil && desk.mac.project(of: lead)?.name == "Shop")
 
         let pipe = model("pipe")
         #expect(!pipe.canEdit && !pipe.canRun && pipe.canRestart && !pipe.canGoOn)
@@ -282,6 +285,7 @@ private let projectRow: JSONValue = [
         ]
         func body(_ json: JSONValue) throws -> DecisionContent.Body { try DecisionContent(json.canonicalBytes()).body }
         guard case .action(let shown) = try body(["kind": "crew-action", "taskId": "t", "project": "Shop", "words": words, "action": action]) else { Issue.record("not an action"); return }
+        #expect(try DecisionContent((["kind": "crew-action", "taskId": "t", "project": "Shop", "words": words, "action": action] as JSONValue).canonicalBytes()).project == "Shop")
         #expect(shown.title == "The orchestrator wants to review pull request 4 of a/b" && shown.because == "this project asks you first" && shown.details == ["Verdict: Approve"])
         #expect(shown.about?.title == "Carts" && shown.text == "Good\u{200B} work".visible && shown.text != "Good\u{200B} work" && shown.comments.first?.text == "Do it")
         #expect(shown.comments.first?.title.contains("\u{202E}") == false)

@@ -233,9 +233,10 @@ final class DemoMac: MacClient {
         let row = state.withLock { state in
             let id = "lead-\(project)"
             if let row = state.tasks[id] { return row }
+            let name = state.setup.projects.first { $0["id"]?.stringValue == project }?["name"]?.stringValue ?? "Project"
             let row = Self.task(
-                id, "Orchestrator", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
-                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project), "crewId": .string(project)]
+                id, name, "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
+                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project)]
             ).1
             state.tasks[id] = row
             return row
@@ -379,6 +380,8 @@ final class DemoMac: MacClient {
             ],
         ]
         for entry in more.entries { row[entry.key] = entry.value }
+        // An orchestrator's chat is in no project's list, and works in a folder of Agetor's own.
+        if let lead = more["crewLeadOf"]?.stringValue { (row["crewId"], row["branch"], row["workdir"]) = (.null, .null, .string("/Users/demo/.agetor/crews/\(lead)")) }
         return (id, row)
     }
 
@@ -457,7 +460,7 @@ final class DemoMac: MacClient {
                     minutes: 6, ["pendingInteractionCount": 1]),
                 task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 1, ["todoProgress": ["completed": 2, "total": 4]]),
                 task(
-                    "lead-demo", "Orchestrator", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 14, ["crewLeadOf": .string(project)]),
+                    "lead-demo", "Shop", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 14, ["crewLeadOf": .string(project)]),
                 task(
                     "checkout", "One page checkout", "review", harness: "Pipeline", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 20,
                     ["pipelineId": "ship", "pipelineRun": pipeline(now - 60 * minute)]),

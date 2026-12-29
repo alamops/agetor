@@ -84,7 +84,7 @@ private struct StepLine: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: step.isReview ? "person.crop.circle.badge.checkmark" : "gearshape.2").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: step.isReview ? "person.crop.circle.badge.checkmark" : "gearshape.2").foregroundStyle(.secondary).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(step.name.isEmpty ? "Without a name" : step.name.oneLine).font(.body.weight(.medium))

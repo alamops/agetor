@@ -135,6 +135,7 @@ struct FactsView: View {
     var showsBranch = false
     /// What a decision's content says of it, which counts more than the board.
     var mode: String?
+    var projectName: String?
 
     private var harness: String {
         let name = task.phone?.harness ?? task.agentProfile?.harnessLabel ?? task.agent
@@ -143,7 +144,9 @@ struct FactsView: View {
     }
 
     private var project: String {
-        let name = mac.project(of: task)?.name
+        let name = projectName ?? mac.project(of: task)?.name
+        // An orchestrator works in a folder of Agetor's own, which says nothing.
+        if task.crewLeadOf != nil, let name { return name }
         let folder = task.folderName
         return name.map { $0 == folder ? $0 : "\($0) (\(folder))" } ?? folder
     }

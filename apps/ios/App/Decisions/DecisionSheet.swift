@@ -70,9 +70,10 @@ struct DecisionSheet: View {
                         // It says itself whose it is.
                     } else if let task = model.task {
                         Text(task.title.oneLine).font(.headline)
-                        FactsView(task: task, mac: model.mac, mode: content.mode)
-                    } else if let mode = content.mode {
-                        LabeledContent("Mode", value: mode.visible)
+                        FactsView(task: task, mac: model.mac, mode: content.mode, projectName: content.project)
+                    } else {
+                        if let project = content.project { LabeledContent("Project", value: project.visible) }
+                        if let mode = content.mode { LabeledContent("Mode", value: mode.visible) }
                     }
                     ContentView(content: content)
                     // Reached is the end when this line is on screen, which it is at once when everything fits.

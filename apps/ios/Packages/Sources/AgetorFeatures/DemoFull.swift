@@ -68,7 +68,7 @@
 
             // The second project, whose orchestrator read what strangers wrote.
             add(
-                "lead-blog", "Orchestrator", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 16, ["crewLeadOf": "blog", "crewId": "blog", "workdir": "/Users/demo/blog"],
+                "lead-blog", "Blog", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 16, ["crewLeadOf": "blog"],
                 says: [("user", "Look at the open issues."), ("assistant", "Two of them are about the search. I'd like to open a pull request for the first.")])
             var blog = DemoSetup.project("blog", "Blog", folders: ["/Users/demo/blog"])
             blog["updatedAt"] = JSONValue(now - 16 * minute)
