@@ -78,6 +78,119 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(scroll(app, to: app.staticTexts["Versions"]))
     }
 
+    @MainActor private func type(_ text: String, into field: XCUIElement) {
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText(text)
+    }
+
+    /// A field that grows with its text is a text view to the tests, on some versions of iOS.
+    @MainActor private func field(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "(elementType == %d OR elementType == %d) AND (label == %@ OR placeholderValue == %@)",
+            XCUIElement.ElementType.textField.rawValue, XCUIElement.ElementType.textView.rawValue, name, name)).firstMatch
+    }
+
+    @MainActor func testATaskIsMadeAndRun() {
+        let app = launch()
+        app.buttons["New"].tap()
+        app.buttons["New task"].tap()
+        type("Sell socks too", into: field(app, "What should it do?"))
+        keep("16 new task")
+        let create = app.buttons["Create"]
+        XCTAssertTrue(create.waitForExistence(timeout: 20))
+        create.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent works on it'")).firstMatch.waitForExistence(timeout: 30))
+        keep("17 the task runs")
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Delete…"].waitForExistence(timeout: 20))
+        keep("18 task menu")
+        app.buttons["Delete…"].tap()
+        XCTAssertTrue(app.buttons["Delete"].waitForExistence(timeout: 20))
+        app.buttons["Delete"].tap()
+        XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 20))
+    }
+
+    @MainActor func testAPreparedTaskIsReadBeforeItRuns() {
+        let app = launch()
+        let task = app.staticTexts["Say which sizes run small"]
+        XCTAssertTrue(scroll(app, to: task))
+        task.tap()
+        XCTAssertTrue(app.buttons["Read and run…"].waitForExistence(timeout: 20))
+        keep("19 prepared task")
+        app.buttons["Read and run…"].tap()
+        let run = app.buttons["Run it"]
+        XCTAssertTrue(run.waitForExistence(timeout: 20))
+        for _ in 0..<6 where !run.isEnabled { app.swipeUp() }
+        keep("20 what will run")
+        run.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent works on it'")).firstMatch.waitForExistence(timeout: 20))
+    }
+
+    @MainActor func testAProjectIsSetUp() {
+        let app = launch()
+        app.segmentedControls.buttons["Projects"].tap()
+        XCTAssertTrue(app.buttons["Settings of the project"].waitForExistence(timeout: 20))
+        app.buttons["Settings of the project"].tap()
+        XCTAssertTrue(app.staticTexts["Folders"].waitForExistence(timeout: 20))
+        keep("21 project settings")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Tasks at once"]))
+        keep("22 limits and Git")
+        XCTAssertTrue(scroll(app, to: app.buttons["Delete the project…"]))
+        app.buttons["Close"].tap()
+
+        app.buttons["New"].tap()
+        app.buttons["New project"].tap()
+        type("Newsletter", into: field(app, "Name"))
+        app.buttons["Add a folder"].tap()
+        XCTAssertTrue(app.buttons["Look through the Mac"].waitForExistence(timeout: 20))
+        app.buttons["Look through the Mac"].tap()
+        XCTAssertTrue(app.buttons["newsletter"].waitForExistence(timeout: 20))
+        keep("23 folders of the Mac")
+        app.buttons["newsletter"].tap()
+        let add = app.buttons["Add this repository"]
+        XCTAssertTrue(add.waitForExistence(timeout: 20))
+        add.tap()
+        XCTAssertTrue(app.buttons["Create"].waitForExistence(timeout: 20))
+        keep("24 new project")
+        app.buttons["Create"].tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch.waitForExistence(timeout: 30))
+        keep("25 first chat")
+    }
+
+    @MainActor func testPipelinesAgentsAndAccounts() {
+        let app = launch()
+        app.segmentedControls.buttons["Projects"].tap()
+        XCTAssertTrue(scroll(app, to: app.buttons["Pipelines"]))
+        app.buttons["Pipelines"].tap()
+        let pipeline = app.staticTexts["Build, test, release"]
+        XCTAssertTrue(pipeline.waitForExistence(timeout: 20))
+        pipeline.tap()
+        XCTAssertTrue(app.buttons["Add a step"].waitForExistence(timeout: 20))
+        keep("26 pipeline")
+        app.buttons["Add a step"].tap()
+        XCTAssertTrue(app.staticTexts["What comes before"].waitForExistence(timeout: 20))
+        keep("27 step")
+        back(app)
+        let save = app.buttons["Save"]
+        XCTAssertTrue(save.waitForExistence(timeout: 20))
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 20))
+        app.buttons["Done"].tap()
+
+        app.buttons["Agents"].tap()
+        XCTAssertTrue(app.staticTexts["Tester"].waitForExistence(timeout: 20))
+        app.staticTexts["Tester"].tap()
+        XCTAssertTrue(app.staticTexts["Instructions"].waitForExistence(timeout: 20))
+        keep("28 Agent")
+        app.buttons["Close"].tap()
+        app.buttons["Done"].tap()
+
+        app.buttons["Coding agents"].tap()
+        XCTAssertTrue(app.switches["New projects have an orchestrator"].waitForExistence(timeout: 20))
+        keep("29 coding agents")
+    }
+
     /// Nearly the largest text of iOS.
     @MainActor func testLargeText() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")

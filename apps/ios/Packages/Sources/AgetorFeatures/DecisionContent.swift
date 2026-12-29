@@ -47,6 +47,14 @@ public struct DecisionContent: Sendable, Equatable {
         public let value: String
     }
 
+    /// It names its project, account and mode itself.
+    public var isWhole: Bool {
+        switch body {
+        case .start, .outside: true
+        default: false
+        }
+    }
+
     public let bytes: Bytes
     /// Whether the task asks before it acts, as the Mac names it.
     public let mode: String?

@@ -21,13 +21,54 @@ import Testing
         return app
     }
 
+    @Test func takesNewTasksAndProjects() async throws {
+        let app = try await demo()
+        let mac = try #require(app.mac)
+        try await eventually("the lists") { mac.isCurrent }
+        let form = TaskForm(on: mac)
+        await form.load()
+        try await eventually("the project") { form.setup != nil }
+        #expect(form.folders == ["/Users/demo/shop"] && form.branches.isEmpty)
+        form.prompt = "Sell socks"
+        let id = try #require(await form.save())
+        try await eventually("the task") { mac.tasks[id] != nil }
+        let task = TaskModel(id: id, on: mac)
+        #expect(task.canRun)
+        await task.run()
+        try await eventually("it runs") { mac.tasks[id]?.column == .running }
+
+        let project = ProjectForm(nil, on: mac)
+        await project.load()
+        project.setup.name = "Blog"
+        project.setup.folders = [ProjectFolder(path: try await mac.library.browse("/Users/demo").path + "/blog")]
+        let new = try #require(await project.save())
+        try await eventually("the project") { mac.projects.contains { $0.id == new } }
+        let lead = try await mac.openLead(of: new)
+        try await eventually("its chat") { mac.lead(of: new)?.id == lead }
+
+        let settings = ProjectForm("demo", on: mac)
+        await settings.load()
+        settings.setup.git[1].level = "off"
+        await settings.save(note: nil, "Shoes only")
+        #expect(settings.setup.git[1].level == "off" && settings.setup.notes.count == 2)
+        #expect(await settings.save() == "demo")
+        #expect(settings.setup.git.map(\.level) == ["allowed", "off", "off"] && !settings.isChanged)
+
+        let pipeline = PipelineForm(mac.library.pipelines[0], on: mac)
+        await pipeline.load()
+        #expect(pipeline.obstacle == nil && !pipeline.isChanged)
+        pipeline.addStep()
+        #expect(await pipeline.save())
+        #expect(mac.library.pipelines[0].graph.steps.count == 5)
+    }
+
     @Test func showsOneOfEverythingAndTakesEveryAnswer() async throws {
         let app = try await demo()
         let mac = try #require(app.mac)
         #expect(app.isDemo && app.macs.isEmpty)
         try await eventually("the lists") { mac.isCurrent }
         #expect(mac.badge == "Relayed · 38 ms")
-        #expect(mac.inbox.needsYou.map(\.taskId) == ["delivery", "passkeys", "images", "checkout"])
+        #expect(mac.inbox.needsYou.map(\.taskId) == ["delivery", "passkeys", "images", "checkout", "sizes"])
         #expect(mac.inbox.running.map(\.id) == ["search"])
         #expect(mac.inbox.review.map(\.id) == ["typo"])
         #expect(mac.inbox.unreadable == 0 && mac.projects.count == 1)
@@ -53,6 +94,12 @@ import Testing
                 sheet.hasSeenEnd = true
                 await sheet.review(accept: true)
                 #expect(sheet.phase == .done)
+            case .held:
+                let sheet = DecisionModel(.approval(Approval(.start, of: entry.taskId)), on: mac)
+                await sheet.load()
+                sheet.hasSeenEnd = true
+                await sheet.approve()
+                #expect(sheet.phase == .done)
             default: Issue.record("not in the demo")
             }
         }
@@ -65,8 +112,8 @@ import Testing
         let app = try await demo()
         let mac = try #require(app.mac)
         try await eventually("the lists") { mac.isCurrent }
-        #expect(mac.tasks.count == 10)
-        for id in mac.tasks.keys where !["checkout", "reviews"].contains(id) {
+        #expect(mac.tasks.count == 11)
+        for id in mac.tasks.keys where !["checkout", "reviews", "sizes"].contains(id) {
             let task = TaskModel(id: id, on: mac)
             await task.open()
             try await eventually("the history of \(id)") { !task.transcript.rows.isEmpty }

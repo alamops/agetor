@@ -18,6 +18,10 @@ public struct Inbox: Sendable, Equatable {
         case blocked([PipelineBlock])
         /// fx stopped after a failure, and goes on when the user says so.
         case paused(PausedRecovery, of: String)
+        /// An orchestrator prepared it, and the project keeps it for the user.
+        case held(String)
+        /// Texts from outside that an orchestrator read, and that wait for the user's trust.
+        case outside(Int64, in: Project)
 
         fileprivate var rank: Int {
             switch self {
@@ -26,6 +30,7 @@ public struct Inbox: Sendable, Equatable {
             case .prompt, .permission, .action: 2
             case .gate: 3
             case .blocked, .paused: 4
+            case .held, .outside: 5
             }
         }
 
@@ -39,6 +44,8 @@ public struct Inbox: Sendable, Equatable {
             case .gate: "Waits for your review"
             case .blocked: "Is blocked"
             case .paused: "Paused after a failure"
+            case .held: "Is ready, and waits for you to run it"
+            case .outside(let count, _): count == 1 ? "Read a text from outside that you may trust" : "Read \(count) texts from outside that you may trust"
             }
         }
     }
@@ -57,8 +64,6 @@ public struct Inbox: Sendable, Equatable {
     public let review: [BoardTask]
     /// Cards that only the Mac can show.
     public let unreadable: Int
-    /// Texts from outside that wait for the user's trust, which they give on the Mac.
-    public let outside: Int
 
     public init(tasks: [String: BoardTask], pending: PendingInbox, projects: [Project]) {
         func title(_ id: String) -> String {
@@ -86,6 +91,12 @@ public struct Inbox: Sendable, Equatable {
                     since: Date(milliseconds: action.createdAt))
             }
         }
+        for project in projects where project.archivedAt == nil && project.outside > 0 {
+            needs.append(
+                Entry(
+                    id: "outside-\(project.id)", need: .outside(project.outside, in: project), taskId: "", title: project.name,
+                    since: Date(milliseconds: project.updatedAt)))
+        }
         for task in tasks.values where task.archivedAt == nil {
             // A hidden step is not on the board: its pipeline is.
             let shown = task.pipelineParentId ?? task.id
@@ -98,6 +109,9 @@ public struct Inbox: Sendable, Equatable {
             }
             if let run = task.pipelineRun, run.status == .blocked {
                 needs.append(Entry(id: "blocked-\(task.id)", need: .blocked(run.blocked), taskId: task.id, title: task.title, since: since))
+            }
+            if let held = task.phoneHeld, task.column != .running, task.crewQueuedAt == nil {
+                needs.append(Entry(id: "held-\(task.id)", need: .held(held), taskId: task.id, title: task.title, since: since))
             }
             // The Mac keeps the pause until the task has gone on to its end.
             if let paused = task.fxRecovery, task.column != .running {
@@ -113,7 +127,6 @@ public struct Inbox: Sendable, Equatable {
         running = others.filter { $0.column == .running }
         review = others.filter { $0.column == .review }
         unreadable = pending.unreadable
-        outside = projects.reduce(0) { $0 + ($1.archivedAt == nil ? Int($1.outside) : 0) }
     }
 }
 

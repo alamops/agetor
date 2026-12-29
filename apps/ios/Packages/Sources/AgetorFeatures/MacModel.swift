@@ -199,6 +199,15 @@ import Observation
         pending.cards.filter { $0.parentTaskId == task || $0.card.taskId == task }.map(\.card)
     }
 
+    /// The tasks that the user put away, the newest first. The board doesn't hold them.
+    public func archivedTasks() async throws(Problem) -> [BoardTask] {
+        do {
+            let items = try await client.call(.get("/tasks", query: "archived=only")).json().arrayValue ?? []
+            return items.compactMap { try? BoardTask(json: $0) }.filter { $0.pipelineParentId == nil && $0.crewLeadOf == nil }
+                .sorted { ($0.archivedAt ?? 0, $0.id) > ($1.archivedAt ?? 0, $1.id) }
+        } catch { throw Problem(error) }
+    }
+
     public func gates(of task: String) -> [PipelineGate] { pending.gates.filter { $0.taskId == task } }
 
     /// Whether a task still wants what a notification of this kind said: an answer, or that the user sees how it ended.
@@ -218,7 +227,7 @@ import Observation
     public func may(_ level: RemoteLevel) -> Bool { record.level.rank >= level.rank }
 
     /// Whether the Mac takes this call from this phone, as it names its routes: `POST /tasks/:id/start`. Never while it is away.
-    public func offers(_ route: String) -> Bool { isConnected && offered.contains(route) }
+    public func offers(_ route: String) -> Bool { offered.contains(route) }
 
     private func unlocked(until: Date?) {
         locking?.cancel()

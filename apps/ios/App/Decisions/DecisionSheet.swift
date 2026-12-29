@@ -38,6 +38,8 @@ struct DecisionSheet: View {
             switch approval.kind {
             case .claudePlan, .plan, .editedPlan: "Plan"
             case .resume: "Go on"
+            case .start: "Run a task"
+            case .trust: "Text from outside"
             default: "Permission"
             }
         case .gate: "Review"
@@ -63,7 +65,9 @@ struct DecisionSheet: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let task = model.task {
+                    if content.isWhole {
+                        // It says itself whose it is.
+                    } else if let task = model.task {
                         Text(task.title.oneLine).font(.headline)
                         FactsView(task: task, mac: model.mac, mode: content.mode)
                     } else if let mode = content.mode {
@@ -154,6 +158,16 @@ private struct ContentView: View {
                 }
             }
             Text(next.isEmpty ? "Accepting it ends the pipeline." : "Accepting it starts \(next.joined(separator: ", ")).").font(.callout)
+        case .start(let start): StartView(start: start)
+        case .outside(let label, let url, let authors, let project):
+            VStack(alignment: .leading, spacing: 12) {
+                Text(label).font(.headline)
+                if let url { Text(url).font(.footnote.monospaced()).textSelection(.enabled) }
+                LabeledContent("Written by", value: authors.joined(separator: ", "))
+                LabeledContent("Project", value: project)
+                Label("Whoever wrote it can write instructions into it. The orchestrator of this project read it, and its tasks go by what it says once you trust it.", systemImage: "exclamationmark.shield")
+                    .font(.callout)
+            }
         case .facts(let text):
             AgentBox { CodeText(text) }
         }
@@ -164,6 +178,40 @@ private struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("What it offers").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 AgentBox { ForEach(Array(choices.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) } }
+            }
+        }
+    }
+}
+
+/// All that decides what a task runs.
+private struct StartView: View {
+    let start: DecisionContent.Start
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(start.title).font(.headline)
+            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 6) {
+                ForEach(Array(start.facts.enumerated()), id: \.offset) { fact in
+                    GridRow {
+                        Text(fact.element.name).foregroundStyle(.secondary)
+                        Text(fact.element.value)
+                    }
+                }
+            }
+            .font(.subheadline)
+            if !start.held.isEmpty { Label(start.held, systemImage: "hand.raised").font(.callout) }
+            if let why = start.why {
+                Text("Why").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                AgentBox { Text(why).font(.callout) }
+            }
+            Text("What it is told").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            AgentBox { CodeText(start.prompt) }
+            ForEach(Array(start.steps.enumerated()), id: \.offset) { item in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Step \(item.offset + 1): \(item.element.name)").font(.subheadline.weight(.semibold))
+                    Text(item.element.agent ?? "You review it").font(.caption).foregroundStyle(.secondary)
+                    if !item.element.instructions.isEmpty { AgentBox { CodeText(item.element.instructions) } }
+                }
             }
         }
     }

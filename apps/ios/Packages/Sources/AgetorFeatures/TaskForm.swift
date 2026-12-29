@@ -110,6 +110,8 @@ import Observation
         return nil
     }
 
+    /// The user would lose something by closing it.
+    public var isChanged: Bool { task.map { changes(of: $0).count > 0 } ?? !words.isEmpty }
     public var canSave: Bool { obstacle == nil && !isSending && mac.isConnected }
 
     private var newTask: JSONValue {

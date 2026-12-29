@@ -16,7 +16,7 @@ struct TaskScreen: View {
         let model = model
         Group {
             if model.isGone {
-                ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted on your Mac."))
+                ContentUnavailableView("This task is gone", systemImage: "trash", description: Text("It was deleted."))
             } else if let task = model.task {
                 if task.isPipeline { PipelineScreen(place: place, model: model, task: task) } else { ChatScreen(place: place, model: model, task: task) }
             } else if place.mac.isConnected {
@@ -30,7 +30,7 @@ struct TaskScreen: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if model.canStop { StopButton(model: model) }
-                Button("Details", systemImage: "info.circle") { showsDetails = true }.disabled(model.task == nil)
+                TaskMenu(model: model, place: place, showsDetails: $showsDetails)
             }
         }
         .sheet(isPresented: $showsDetails) { TaskDetails(model: model) }
@@ -113,6 +113,10 @@ private struct ChatScreen: View {
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
+        if task.crewLeadOf != nil, task.runId == nil {
+            Text("Tell the orchestrator what you want to get done. It plans the work, makes tasks for it, and asks you when it needs you.").foregroundStyle(.secondary)
+        }
+        StartCard(model: model, place: place)
         ForEach(model.cards, id: \.id) { CardView(card: $0, place: place) }
         if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }

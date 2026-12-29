@@ -16,6 +16,7 @@ final class DemoMac: MacClient {
         var streams: [String: AsyncStream<TaskUpdate>.Continuation] = [:]
         var lastEvent: Int64 = 1000
         var drafts = 0
+        var setup = DemoSetup()
     }
 
     let updates: AsyncStream<LinkUpdate>
@@ -24,7 +25,7 @@ final class DemoMac: MacClient {
     private static let project = "demo"
 
     static let record = MacRecord(
-        deviceId: Bytes(repeating: 0, count: 16), name: "Demo Mac", corePublicKey: Bytes(repeating: 0, count: 32), level: .operate, enrollment: nil)
+        deviceId: Bytes(repeating: 0, count: 16), name: "Demo Mac", corePublicKey: Bytes(repeating: 0, count: 32), level: .configure, enrollment: nil)
 
     init(now: Date = .now) {
         (updates, output) = AsyncStream.makeStream(of: LinkUpdate.self)
@@ -39,7 +40,7 @@ final class DemoMac: MacClient {
         output.yield(
             .hello(
                 HelloMessage(
-                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 0, count: 16), level: .operate, routes: [], auditHead: nil,
+                    protocolVersion: 1, minProtocolVersion: 1, deviceId: Bytes(repeating: 0, count: 16), level: .configure, routes: DemoSetup.routes, auditHead: nil,
                     clock: Int64(Date.now.timeIntervalSince1970 * 1000), macName: Self.record.name)))
     }
 
@@ -56,7 +57,7 @@ final class DemoMac: MacClient {
         let parts = request.path.split(separator: "/").map(String.init)
         let body: JSONValue
         switch (request.method, parts.first ?? "", parts.count) {
-        case (.get, _, _): body = try read(parts)
+        case (.get, _, _): body = try read(request, parts)
         case (_, "ask-questions", _): body = answer(parts[1], says: Self.words(request.body))
         case (_, "tmux-prompts", _), (_, "fx-permissions", _): body = answer(parts[1], says: nil)
         case (_, "runs", 3) where parts[2] == "input":
@@ -65,28 +66,42 @@ final class DemoMac: MacClient {
         case (_, "runs", _):
             change(task: parts[1]) { $0["column"] = "ready" }
             body = ["ok": true]
+        case (_, "crews", 3) where parts[2] == "lead": body = lead(of: parts[1])
+        case (_, "crews", 3) where parts[2] == "messages":
+            write(task: "lead-\(parts[1])", request.body?["text"]?.stringValue ?? "")
+            body = ["ok": true]
+        case (_, "tasks", 1): body = make(request.body?.objectValue ?? [:])
+        case (.delete, "tasks", 2):
+            state.withLock { $0.tasks[parts[1]] = nil }
+            output.yield(.changesMissed)
+            body = ["ok": true]
+        case (.patch, "tasks", 2):
+            change(task: parts[1]) { for field in request.body?.objectValue?.entries ?? [] { $0[field.key] = field.value } }
+            body = ["ok": true]
+        case (_, "tasks", 3) where parts[2] != "seen" && parts[2] != "backlog": body = act(parts[1], parts[2], request.body)
+        case (_, "tasks", 4) where parts[2] == "pipeline" && parts[3] != "review":
+            change(task: parts[1]) { $0["column"] = "running" }
+            body = ["ok": true]
         case (_, "tasks", 4) where parts[3] == "review": body = review(parts[1])
         case (_, "tasks", _) where parts.contains("backlog"): body = draft(parts[1], request)
         case (_, "tasks", 3):
             change(task: parts[1]) { $0["unread"] = false }
             body = ["ok": true]
-        default: body = ["ok": true]
+        default:
+            body = state.withLock { $0.setup.change(request, parts) } ?? ["ok": true]
+            output.yield(.changesMissed)
         }
         return Response(status: 200, contentType: "application/json", body: try body.canonicalBytes())
     }
 
-    private func read(_ parts: [String]) throws -> JSONValue {
+    private func read(_ request: Request, _ parts: [String]) throws -> JSONValue {
         try state.withLock { state in
             switch parts {
+            case ["tasks"] where request.query == "archived=only": return .array(state.tasks.values.filter { ($0["archivedAt"] ?? .null) != .null }.map { .object($0) })
             case ["tasks"]:
                 return ["cursor": "demo", "snapshot": true, "tasks": .array(state.tasks.values.map { .object($0) }), "removedIds": [], "decorations": [:]]
             case ["interactions", "pending"]: return ["cards": .array(state.cards.map { .object($0) }), "gates": .array(state.gates)]
-            case ["crews"]:
-                return [[
-                    "id": .string(Self.project), "name": "Shop", "folders": ["/Users/demo/shop"], "leadOff": true, "pausedAt": nil, "autonomy": "propose",
-                    "updatedAt": 1, "archivedAt": nil, "actions": [], "outside": 0,
-                ]]
-            default: break
+            default: if let answer = try state.setup.read(request, parts) { return answer }
             }
             guard parts.count > 1, parts[0] == "tasks", let task = state.tasks[parts[1]] else { throw APIError(status: 404, code: "", message: "not found") }
             switch parts.dropFirst(2).first {
@@ -127,6 +142,14 @@ final class DemoMac: MacClient {
             case .gate(let task, _, _):
                 guard let gate = state.gates.first else { throw APIError(status: 404, code: "gone", message: "") }
                 return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Release"]]
+            case .taskStart(let id):
+                guard let task = state.tasks[id] else { throw APIError(status: 404, code: "gone", message: "") }
+                return [
+                    "kind": "task-start", "taskId": .string(id), "project": "Shop", "title": task["title"] ?? "", "prompt": task["prompt"] ?? "",
+                    "why": "Customers asked for it in three of the last ten messages.", "held": task["phoneHeld"] ?? "", "harness": "Claude Code", "model": "Opus 5.6",
+                    "effort": "High", "mode": "Ask", "folders": ["/Users/demo/shop"], "ownCopy": true, "steps": [],
+                ]
+            case .planEdit(let task, _, let body): return ["kind": "plan-edit", "taskId": .string(task), "mode": "Ask", "body": .string(body)]
             default: throw APIError(status: 404, code: "gone", message: "")
             }
         }
@@ -164,6 +187,57 @@ final class DemoMac: MacClient {
         say(task, "user", line)
         change(task: task) { $0["column"] = "running" }
         say(task, "assistant", "This is a demo, so no agent reads it. On your own Mac this message would reach the agent now.")
+    }
+
+    private func make(_ body: JSONObject) -> JSONValue {
+        let new = state.withLock { state in
+            state.drafts += 1
+            var (id, row) = Self.task(
+                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: "Claude Code", kind: body["agent"]?.stringValue ?? "claude-code",
+                model: body["model"]?.stringValue ?? "Opus 5.6", mode: body["mode"]?.stringValue ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
+                ["runId": nil, "hasOpenableRun": false])
+            for name in ["prompt", "crewId", "taskType"] { row[name] = body[name] ?? row[name] }
+            state.tasks[id] = row
+            return row
+        }
+        output.yield(.changesMissed)
+        return .object(new)
+    }
+
+    /// The chat of a project's orchestrator, which is made when it is opened the first time.
+    private func lead(of project: String) -> JSONValue {
+        let row = state.withLock { state in
+            let id = "lead-\(project)"
+            if let row = state.tasks[id] { return row }
+            let row = Self.task(
+                id, "Orchestrator", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
+                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project), "crewId": .string(project)]
+            ).1
+            state.tasks[id] = row
+            return row
+        }
+        output.yield(.changesMissed)
+        return .object(row)
+    }
+
+    private func act(_ task: String, _ what: String, _ body: JSONValue?) -> JSONValue {
+        switch what {
+        case "start":
+            change(task: task) {
+                $0["column"] = "running"
+                $0["runId"] = .string(task)
+                $0["hasOpenableRun"] = true
+                $0["phoneHeld"] = nil
+            }
+            let prompt = state.withLock { $0.tasks[task]?["prompt"]?.stringValue ?? "" }
+            say(task, "user", prompt)
+            say(task, "assistant", "This is a demo, so no agent works on it. On your own Mac one would start now.")
+        case "archive": change(task: task) { $0["archivedAt"] = $0["updatedAt"] }
+        case "unarchive": change(task: task) { $0["archivedAt"] = nil }
+        case "project": change(task: task) { $0["crewId"] = body?["crewId"] ?? $0["crewId"] }
+        default: break
+        }
+        return ["ok": true]
     }
 
     private func draft(_ task: String, _ request: Request) -> JSONValue {
@@ -253,24 +327,32 @@ final class DemoMac: MacClient {
         Nothing about existing accounts changes, and no password is deleted.
         """
 
+    private static func task(
+        _ id: String, _ title: String, _ column: String, harness: String, kind: String, model: String, mode: String, asks: Bool = true, now: Int64, minutes: Int64,
+        _ more: JSONObject = [:]
+    ) -> (String, JSONObject) {
+        let minute: Int64 = 60_000
+        var row: JSONObject = [
+            "id": .string(id), "title": .string(title), "prompt": .string(title), "column": .string(column), "agent": .string(kind),
+            "workdir": "/Users/demo/shop", "taskType": "task", "speed": "off", "branch": .string("agetor/\(id)"), "crewId": .string(project), "backlog": [], "plans": [],
+            "runId": .string(id), "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": JSONValue(now - 90 * minute),
+            "updatedAt": JSONValue(now - minutes * minute),
+            "phone": [
+                "kind": .string(kind), "harness": .string(harness), "mode": .string(mode), "model": .string(model), "runsWithoutAsking": .bool(!asks),
+                "runsCommandLines": .bool(kind == "claude-code"),
+            ],
+        ]
+        for entry in more.entries { row[entry.key] = entry.value }
+        return (id, row)
+    }
+
     private static func start(now: Int64) -> State {
         let minute: Int64 = 60_000
         func task(
             _ id: String, _ title: String, _ column: String, harness: String, kind: String, model: String, mode: String, asks: Bool = true, minutes: Int64,
             _ more: JSONObject = [:]
         ) -> (String, JSONObject) {
-            var row: JSONObject = [
-                "id": .string(id), "title": .string(title), "prompt": .string(title), "column": .string(column), "agent": .string(kind),
-                "workdir": "/Users/demo/shop", "taskType": "task", "speed": "off", "branch": .string("agetor/\(id)"), "crewId": .string(project), "backlog": [], "plans": [],
-                "runId": .string(id), "hasOpenableRun": true, "pendingInteractionCount": 0, "createdAt": JSONValue(now - 90 * minute),
-                "updatedAt": JSONValue(now - minutes * minute),
-                "phone": [
-                    "kind": .string(kind), "harness": .string(harness), "mode": .string(mode), "model": .string(model), "runsWithoutAsking": .bool(!asks),
-                    "runsCommandLines": .bool(kind == "claude-code"),
-                ],
-            ]
-            for entry in more.entries { row[entry.key] = entry.value }
-            return (id, row)
+            Self.task(id, title, column, harness: harness, kind: kind, model: model, mode: mode, asks: asks, now: now, minutes: minutes, more)
         }
         func card(_ id: String, _ kind: String, of task: String, minutes: Int64, _ more: JSONObject) -> JSONObject {
             var card: JSONObject = [
@@ -352,6 +434,12 @@ final class DemoMac: MacClient {
                     ["pipelineParentId": "checkout", "pipelineStepId": "Test"]),
                 task("cart", "Keep the cart for a week", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false, minutes: 80),
                 task("reviews", "Let people review products", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 85, ["runId": nil, "hasOpenableRun": false]),
+                task(
+                    "sizes", "Say which sizes run small", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 15,
+                    [
+                        "runId": nil, "hasOpenableRun": false, "phoneHeld": "New tasks of this project wait for you",
+                        "prompt": "Add a line to the product page of every shoe that runs small.",
+                    ]),
             ]),
             events: Dictionary(uniqueKeysWithValues: [
                 events("delivery", minutes: 10, [

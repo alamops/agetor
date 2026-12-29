@@ -16,7 +16,7 @@ struct CardView: View {
     }
 }
 
-private struct CardFrame<Content: View>: View {
+struct CardFrame<Content: View>: View {
     let title: String
     let icon: String
     @ViewBuilder let content: Content
@@ -230,7 +230,13 @@ struct PlanCard: View {
             Button { place.decide(.approval(Approval(.plan(plan), of: task.id))) } label: { Text("Read and approve…").frame(maxWidth: .infinity) }
                 .buttonStyle(.borderedProminent)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))
-            Text("To change it, write to the agent.").font(.footnote).foregroundStyle(.secondary)
+            if place.mac.offers("PATCH /tasks/:id/plans/:planId") {
+                Button("Edit it…") { place.panel = .plan(PlanEdit(plan, of: task.id)) }
+                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.bordered)
+                    .disabled(!place.mac.isConnected || !place.mac.may(.respond))
+            }
+            Text("For a new plan, write to the agent.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 }

@@ -29,6 +29,7 @@ struct MainView: View {
             detail
         }
         .sheet(item: $place.sheet) { DecisionSheet(item: $0) }
+        .sheet(item: $place.panel) { PanelView(place: place, panel: $0) }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
@@ -42,8 +43,8 @@ struct MainView: View {
     private func arrive() {
         guard let destination = app.destination, destination.mac == place.mac.id else { return }
         app.destination = nil
-        // A decision that is open stays: the user may have seen half of it.
-        guard place.sheet == nil else { return }
+        // A decision or a form that is open stays: the user may have seen or written half of it.
+        guard place.sheet == nil, place.panel == nil else { return }
         isPairing = false
         showsSettings = destination.task == nil
         if let task = destination.task {
@@ -98,7 +99,14 @@ struct MainView: View {
             .accessibilityLabel("\(place.mac.record.name), \(place.mac.badge)")
             .accessibilityHint("Switches to another Mac")
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if place.canMakeTasks || place.canMakeProjects {
+                Menu("New", systemImage: "plus") {
+                    if place.canMakeTasks { Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: place.mac)) } }
+                    if place.canMakeProjects { Button("New project", systemImage: "folder.badge.plus") { place.panel = .project(ProjectForm(nil, on: place.mac)) } }
+                }
+                .disabled(!place.mac.isConnected)
+            }
             Button("Settings", systemImage: "gearshape") { showsSettings = true }
         }
     }

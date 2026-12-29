@@ -91,12 +91,15 @@ import Observation
     public let mac: MacModel
     private var graph: JSONObject = [:]
     private var updatedAt: Int64?
+    /// What it was when it was read.
+    @ObservationIgnored private var before: JSONValue = .null
     @ObservationIgnored private var once = Once()
 
     public init(_ pipeline: SavedPipeline?, on mac: MacModel) {
         self.pipeline = pipeline
         self.mac = mac
         isRead = pipeline == nil
+        before = body
     }
 
     public func load() async {
@@ -122,6 +125,7 @@ import Observation
         let unled = steps.filter { step in !ways.contains { $0.to == step.id } }
         start = saved.graph.startStepId ?? (unled.count == 1 ? unled[0].id : nil)
         startWith = Set(saved.graph.startWith ?? [])
+        before = body
     }
 
     // MARK: Steps
@@ -219,6 +223,7 @@ import Observation
         return nil
     }
 
+    public var isChanged: Bool { body != before }
     public var canSave: Bool { isRead && obstacle == nil && !isSending && mac.isConnected }
 
     private var body: JSONValue {

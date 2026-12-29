@@ -25,6 +25,8 @@ struct InboxView: View {
                     ForEach(inbox.needsYou) { entry in
                         if case .action(let action, let project) = entry.need {
                             ActionRow(entry: entry, action: action, project: project, place: place)
+                        } else if case .outside(_, let project) = entry.need {
+                            Button { place.panel = .outside(ProjectForm(project.id, on: mac)) } label: { NeedRow(entry: entry, mac: mac) }.tint(.primary)
                         } else {
                             NeedRow(entry: entry, mac: place.mac).tag(entry.taskId)
                         }
@@ -33,14 +35,9 @@ struct InboxView: View {
             }
             if !inbox.running.isEmpty { section("Running", inbox.running) }
             if !inbox.review.isEmpty { section("Ready for review", inbox.review) }
-            if inbox.unreadable > 0 || inbox.outside > 0 {
+            if inbox.unreadable > 0 {
                 Section {
-                    if inbox.unreadable > 0 {
-                        Label("^[\(inbox.unreadable) more request](inflect: true) on your Mac that this version of the app can't show.", systemImage: "desktopcomputer")
-                    }
-                    if inbox.outside > 0 {
-                        Label("^[\(inbox.outside) message](inflect: true) from outside to look at on your Mac.", systemImage: "desktopcomputer")
-                    }
+                    Label("^[\(inbox.unreadable) more request](inflect: true) on your Mac that this version of the app can't show.", systemImage: "desktopcomputer")
                 }
                 .font(.footnote)
             }
@@ -140,6 +137,8 @@ private struct NeedRow: View {
         case .gate: "person.crop.circle.badge.checkmark"
         case .blocked: "exclamationmark.octagon"
         case .paused: "pause.circle"
+        case .held: "play.circle"
+        case .outside: "envelope.badge.shield.half.filled"
         }
     }
 

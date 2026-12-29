@@ -20,9 +20,13 @@ import Observation
     public let mac: MacModel
     @ObservationIgnored private var once = Once()
 
+    /// What it was when it was opened.
+    @ObservationIgnored private var before: JSONValue = .null
+
     public init(_ agent: SavedAgent?, on mac: MacModel) {
         self.agent = agent
         self.mac = mac
+        defer { before = body }
         guard let agent else { return }
         (name, purpose, instructions, skills) = (agent.name, agent.purpose ?? "", agent.instructions, agent.skills)
         browserOff = agent.browserOff ?? false
@@ -32,28 +36,37 @@ import Observation
     public func load() async {
         await mac.library.read()
         problem = mac.library.problem
-        launch = launch ?? mac.library.options.flatMap { Launch($0) }
+        guard launch == nil else { return }
+        let wasChanged = isChanged
+        launch = mac.library.options.flatMap { Launch($0) }
+        if !wasChanged { before = body }
     }
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     public var canSave: Bool { !trimmed.isEmpty && launch != nil && !isSending && mac.isConnected }
 
-    public func save() async -> Bool {
-        guard canSave, let launch else { return false }
-        isSending = true
-        problem = nil
-        defer { isSending = false }
+    public var isChanged: Bool { body != before }
+
+    private var body: JSONValue {
         var body: JSONObject = [
             "name": .string(trimmed), "purpose": .string(purpose), "instructions": .string(instructions), "skills": .array(skills.map { .string($0) }),
             "browserOff": .bool(browserOff),
         ]
-        for field in launch.fields.entries { body[field.key == "agent" ? "harness" : field.key] = field.value }
+        for field in launch?.fields.entries ?? [] { body[field.key == "agent" ? "harness" : field.key] = field.value }
+        return .object(body)
+    }
+
+    public func save() async -> Bool {
+        guard canSave else { return false }
+        isSending = true
+        problem = nil
+        defer { isSending = false }
         do throws(Problem) {
             if let agent {
                 try await checkUnchanged(agent)
-                try await mac.library.change(once.again(.change(.patch, "/agent-profiles/\(agent.id)", body: .object(body))))
+                try await mac.library.change(once.again(.change(.patch, "/agent-profiles/\(agent.id)", body: body)))
             } else {
-                try await mac.library.change(once.again(.change(.post, "/agent-profiles", body: .object(body))))
+                try await mac.library.change(once.again(.change(.post, "/agent-profiles", body: body)))
             }
             once.settle()
             return true
