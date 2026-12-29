@@ -85,8 +85,9 @@ public actor MacLink {
     }
 
     private var subscriptions: [String: Subscription] = [:]
-    /// The Mac has one live view for each session.
-    private var live: (name: String, updates: AsyncStream<LiveUpdate>.Continuation)?
+    /// The Mac has one live view for each session, and one terminal.
+    private let live = Slot<LiveUpdate>()
+    private let terminal = Slot<TerminalUpdate>()
     private var counter = 0
     private static let changes = "changes"
 
@@ -293,9 +294,14 @@ public actor MacLink {
             // The Mac dropped the subscription; it says itself what it can still continue from.
             resubscribe(message.sub)
         case .live(let name, let update):
-            guard let live, live.name == name else { return }
-            live.updates.yield(update)
-            if case .over = update { endLive() }
+            live.take(update, for: name)
+            if case .over = update { live.end(name) }
+        case .terminal(let name, let update):
+            terminal.take(update, for: name)
+            if case .over = update { terminal.end(name) }
+        case .refused(let name, let code):
+            live.take(.refused(code: code), for: name)
+            terminal.take(.refused(code: code), for: name)
         case .complaint(let code): output.yield(.complaint(code: code))
         }
     }
@@ -336,7 +342,8 @@ public actor MacLink {
         guard let session else { return }
         self.session = nil
         opened = nil
-        endLive()
+        live.end()
+        terminal.end()
         output.yield(.unlocked(until: nil))
         if status == .connected { setStatus(.connecting) }
         Task { await session.end(reason) }
@@ -427,22 +434,47 @@ public actor MacLink {
         Task { try? await opened.unsubscribe(name) }
     }
 
-    // MARK: The live view
+    // MARK: The live view and the terminal
 
-    /// Opens a task's browser and devices, in place of the view that was open. It takes the unlock window, so it ends with the session.
+    /// Opens a task's browser and devices, in place of the view that was open.
     public func openLive(task: String) async throws -> LiveLine {
+        try await open(live) { session, name in
+            try await session.openLive(task: task, as: name)
+        } saying: { session, command, name in
+            try await session.send(command, in: name)
+        } closing: { session, name in
+            try await session.closeLive(name)
+        }
+    }
+
+    /// Opens the terminals of a task or a project, in place of those that were open.
+    public func openTerminal(of owner: TerminalOwner) async throws -> OpenTerminal {
+        try await open(terminal) { session, name in
+            try await session.openTerminal(of: owner, as: name)
+        } saying: { session, command, name in
+            try await session.send(command, in: name)
+        } closing: { session, name in
+            try await session.closeTerminal(name)
+        }
+    }
+
+    /// It takes the unlock window, so it ends with the session.
+    private func open<Update, Command>(
+        _ slot: Slot<Update>, asking: @Sendable (Session, String) async throws -> Void, saying: @escaping @Sendable (Session, Command, String) async throws -> Void,
+        closing: @escaping @Sendable (Session, String) async throws -> Void
+    ) async throws -> Line<Update, Command> {
         let session = try current()
-        endLive()
         counter += 1
         let name = "l\(counter)"
-        let (line, commands, updates) = LiveLine.make()
-        live = (name, updates)
+        let (line, commands, updates) = Line<Update, Command>.make()
+        slot.end()
+        slot.open = (name, updates)
         do {
-            try await session.openLive(task: task, as: name)
+            try await asking(session, name)
         } catch {
-            if live?.name == name { endLive() }
+            slot.end(name)
             // The Mac may be opening it still.
-            try? await session.closeLive(name)
+            try? await closing(session, name)
             switch error {
             case SessionError.refused(let code): throw APIError(status: 0, code: code, message: "")
             case SessionError.timedOut, SessionError.tookTooLong: throw LinkError.timedOut
@@ -451,16 +483,16 @@ public actor MacLink {
         }
         Task {
             // A command that isn't allowed is lost, and the ones after it are sent all the same.
-            for await command in commands { try? await session.send(command, in: name) }
-            try? await session.closeLive(name)
-            if live?.name == name { endLive() }
+            for await command in commands { try? await saying(session, command, name) }
+            try? await closing(session, name)
+            ended(name)
         }
         return line
     }
 
-    private func endLive() {
-        live?.updates.finish()
-        live = nil
+    private func ended(_ name: String) {
+        live.end(name)
+        terminal.end(name)
     }
 
     // MARK: Decisions
@@ -505,4 +537,18 @@ public actor MacLink {
 
     /// Asks the Mac to forget this phone, if it is there.
     public func revokeSelf() async throws { try await current().revokeSelf() }
+}
+
+/// The one thing of its kind that is open, and where its updates go.
+private final class Slot<Update: Sendable> {
+    var open: (name: String, updates: AsyncStream<Update>.Continuation)?
+
+    func take(_ update: Update, for name: String) { if open?.name == name { open?.updates.yield(update) } }
+
+    /// Ends the one of this name, or whichever is open.
+    func end(_ name: String? = nil) {
+        guard let open, name ?? open.name == open.name else { return }
+        open.updates.finish()
+        self.open = nil
+    }
 }

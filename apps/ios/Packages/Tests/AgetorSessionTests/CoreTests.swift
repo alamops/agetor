@@ -140,6 +140,30 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
         }
     }
 
+    @Test func aTerminalRunsWhatIsTyped() async throws {
+        try await withDevice(0) { core, link, device in
+            let id = try await core.task("say hello")
+            _ = try await link.call(.get("/tasks", query: "delta=1"))
+            await #expect(throws: APIError(status: 0, code: "unlock", message: "")) { try await link.openTerminal(of: .task(id: id)) }
+            try await link.unlock(with: device.approve)
+            await #expect(throws: APIError(status: 0, code: "gone", message: "")) { try await link.openTerminal(of: .task(id: "nothing")) }
+            let line = try await link.openTerminal(of: .task(id: id))
+            line.send(.show(tab: nil, cols: 60, rows: 20))
+            line.send(.act(.text(text: "echo $((40 + 2))-shown")))
+            line.send(.act(.key(key: .enter, ctrl: false, alt: false, shift: false)))
+            var isShown = false
+            for await update in line.updates {
+                guard case .screen(let screen) = update else { continue }
+                line.send(.drawn(screen.n))
+                #expect(screen.cols == 60 && screen.rows == 20)
+                isShown = screen.lines.contains { $0.runs.contains { $0.text.contains("42-shown") } }
+                if isShown { break }
+            }
+            #expect(isShown)
+            line.close()
+        }
+    }
+
     @Test func answersAQuestionOnceUnlocked() async throws {
         try await withDevice(1) { core, link, device in
             let id = try await core.task("__agetor_fake_claude_ask__")

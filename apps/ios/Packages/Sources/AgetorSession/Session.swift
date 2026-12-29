@@ -43,6 +43,10 @@ public enum SessionEvent: Sendable, Equatable {
     case snapshotRequired(SnapshotRequiredMessage)
     /// Something from the live view of this name.
     case live(String, LiveUpdate)
+    /// Something from the terminal of this name.
+    case terminal(String, TerminalUpdate)
+    /// Something that was done in the live view or the terminal of this name was refused.
+    case refused(String, code: String)
     /// The Mac could not read something this app sent, which is a bug of the app.
     case complaint(code: String)
 }
@@ -164,8 +168,8 @@ public actor Session {
                 output.yield(.complaint(code: error.code))
                 return
             }
-            // No call waits for this one: it is about something that was done in a live view.
-            if replies[id] == nil { output.yield(.live(id, .refused(code: error.code))) }
+            // No call waits for this one: it is about something that was done in a live view or a terminal.
+            if replies[id] == nil { output.yield(.refused(id, code: error.code)) }
             resolve(id, .failure(SessionError.refused(code: error.code)))
         case (_, .taskMeta(let meta)): output.yield(.taskMeta(meta))
         case (_, .taskEvent(let event)): output.yield(.taskEvent(event))
@@ -176,6 +180,10 @@ public actor Session {
         case (_, .liveNote(let note)): output.yield(.live(note.live, .note(note.text)))
         case (_, .livePicture(let picture, let bytes)): output.yield(.live(picture.live, .picture(picture, bytes)))
         case (_, .liveOver(let over)): output.yield(.live(over.live, .over(over.reason)))
+        case (_, .terminalState(let state)): output.yield(.terminal(state.view, .state(state)))
+        case (_, .terminalScreen(let screen)): output.yield(.terminal(screen.view, .screen(screen)))
+        case (_, .terminalNote(let note)): output.yield(.terminal(note.view, .note(note.text)))
+        case (_, .terminalOver(let over)): output.yield(.terminal(over.view, .over(over.reason)))
         case (_, .hello), (_, .pairingResult), (_, .rekey): end(.broken)
         }
     }
@@ -306,6 +314,23 @@ public actor Session {
     }
 
     func closeLive(_ name: String) throws { try send(LiveCloseMessage(live: name), id: name) }
+
+    // MARK: The terminal
+
+    func openTerminal(of owner: TerminalOwner, as name: String) async throws {
+        let id = nextId()
+        guard case .ok = try await exchange(TerminalOpenMessage(id: id, view: name, owner: owner), id: id) else { throw wrongAnswer() }
+    }
+
+    func send(_ command: TerminalCommand, in name: String) throws {
+        switch command {
+        case .show(let tab, let cols, let rows): try send(TerminalShowMessage(view: name, tab: tab, cols: cols, rows: rows), id: name)
+        case .drawn(let n): try send(TerminalDrawnMessage(view: name, n: n), id: name)
+        case .act(let act): try send(TerminalActMessage(view: name, act: act), id: name)
+        }
+    }
+
+    func closeTerminal(_ name: String) throws { try send(TerminalCloseMessage(view: name), id: name) }
 
     // MARK: Decisions
 

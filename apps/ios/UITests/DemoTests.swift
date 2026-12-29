@@ -139,6 +139,50 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(app.buttons["Task actions"].waitForExistence(timeout: 20))
     }
 
+    @MainActor func testTheTerminalOfAProject() {
+        let app = launch()
+        app.segmentedControls.buttons["Projects"].tap()
+        let open = app.buttons["Terminal"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20))
+        open.tap()
+        // It takes the keyboard, so to the tests it is a text view.
+        let terminal = app.textViews["Terminal"]
+        XCTAssertTrue(terminal.waitForExistence(timeout: 20))
+        func says(_ text: String) {
+            let shows = NSPredicate(format: "value CONTAINS %@", text)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shows, object: terminal)], timeout: 20), .completed, text)
+        }
+        says("finds red shoes")
+        keep("34 terminal")
+        terminal.tap()
+        XCTAssertTrue(app.buttons["Hide the keyboard"].waitForExistence(timeout: 20))
+        terminal.typeText("git diff\n")
+        says("so nothing runs here")
+        terminal.typeText("npm run dev")
+        app.buttons["Control C"].tap()
+        says("npm run dev^C")
+        keep("35 typing in a terminal")
+        app.buttons["Hide the keyboard"].tap()
+
+        app.buttons["Terminals"].tap()
+        XCTAssertTrue(app.buttons["New terminal"].waitForExistence(timeout: 20))
+        keep("36 terminals")
+        app.buttons["New terminal"].tap()
+        app.buttons["Options of the terminal"].tap()
+        XCTAssertTrue(app.buttons["Close this terminal…"].waitForExistence(timeout: 20))
+        app.buttons["Close this terminal…"].tap()
+        XCTAssertTrue(app.buttons["Close Terminal 2"].waitForExistence(timeout: 20))
+        app.buttons["Close Terminal 2"].tap()
+        says("npm run dev^C")
+        app.buttons["Options of the terminal"].tap()
+        app.buttons["Select text…"].tap()
+        XCTAssertTrue(app.buttons["Copy all"].waitForExistence(timeout: 20))
+        keep("37 text of a terminal")
+        app.buttons["Done"].tap()
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
+    }
+
     @MainActor func testAPreparedTaskIsReadBeforeItRuns() {
         let app = launch()
         let task = app.staticTexts["Say which sizes run small"]

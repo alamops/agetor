@@ -130,6 +130,7 @@ final class DemoMac: MacClient {
     }
 
     func openLive(task: String) -> LiveLine { DemoBrowser.open() }
+    func openTerminal(of owner: TerminalOwner) -> OpenTerminal { DemoTerminal.open() }
 
     // MARK: Decisions
 
