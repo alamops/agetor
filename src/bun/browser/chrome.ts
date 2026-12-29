@@ -6,6 +6,7 @@ import { readdir } from "node:fs/promises";
 import { connect, type NetConnectOpts, type Socket } from "node:net";
 import path from "node:path";
 import { coreSpawn } from "../core-spawn.ts";
+import { endOwnChild, killOwnChild, readProcIdRetry } from "../host/process-tree.ts";
 import { closeWindowsOfProcess } from "../windows-desktop.ts";
 import { type CdpAnswer, CdpConnection, type CdpEvent, messageSplitter } from "./cdp.ts";
 import { findBrowser, type FoundBrowser, keepsDownloadsOut } from "./find.ts";
@@ -119,6 +120,19 @@ function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
   }) as [Socket, Socket];
 }
 
+/**
+ * End one that was asked to and doesn't, with all it started. Its network process can outlive it, and keeps the file of the cookies:
+ * whatever starts on the folder next, a window too, then neither finds a cookie nor keeps one.
+ */
+async function force(proc: Bun.Subprocess): Promise<void> {
+  // Once it has ended, its number may be somebody else's.
+  const runs = () => proc.exitCode === null && proc.signalCode === null;
+  const id = runs() ? await readProcIdRetry(proc.pid) : null;
+  if (!runs()) return;
+  if (id === null || id === "lookup-failed") return killOwnChild(proc);
+  await endOwnChild(proc, id, { termWaitMs: 300 }).catch(() => killOwnChild(proc));
+}
+
 function foundBrowser(): FoundBrowser {
   const found = findBrowser();
   if (!found) throw new BrowserStartError(`No Chrome or Edge was found on this computer.${keepsDownloadsOut() ? " Install one from its maker's site: this Linux lets no other one start, and the one of the Snap store can't be used." : ""}`);
@@ -207,18 +221,18 @@ export function openChromeWindow(profileDir: string, url: string): ChromeWindow 
   kept.push(proc);
   let closing: ReturnType<typeof setTimeout> | null = null;
   let asking: ReturnType<typeof setInterval> | null = null;
-  let forced = false;
+  let forced: Promise<void> | null = null;
   return {
-    ended: proc.exited.then((code) => {
+    ended: proc.exited.then(async (code) => {
       if (closing) clearTimeout(closing);
       if (asking) clearInterval(asking);
+      await forced;
       return !forced && (closing !== null || code === 0);
     }),
     close() {
       if (closing) return;
       closing = setTimeout(() => {
-        forced = true;
-        proc.kill(9);
+        forced = force(proc);
       }, END_MS);
       closing.unref();
       if (process.platform !== "win32") return void proc.kill("SIGTERM");
@@ -301,10 +315,13 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
     conn.end();
     toChrome.destroy();
   })();
-  const ended = gone.then(() => proc.exited).then(() => {});
+  let forced: Promise<void> | null = null;
+  const ended = gone.then(() => proc.exited).then(() => forced ?? undefined);
   let lastWait: ReturnType<typeof setTimeout> | null = null;
   const endSoon = (): void => {
-    lastWait ??= setTimeout(() => proc.kill(9), END_MS);
+    lastWait ??= setTimeout(() => {
+      forced = force(proc);
+    }, END_MS);
     lastWait.unref();
   };
   void gone.then(endSoon);
