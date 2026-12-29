@@ -10,20 +10,20 @@ name = "agetor-keyhelper"
 path = "src/main.rs"
 
 [dependencies]
-getrandom = "0.3"
-hkdf = "0.12"
+getrandom = "0.4"
+hkdf = "0.13"
 qrcodegen = "1.8"
 ryu-js = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.10"
-x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+sha2 = "0.11"
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
 zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-argon2 = "0.5"
-chacha20poly1305 = "0.10"
+argon2 = "0.6"
+chacha20poly1305 = "0.11"
 libc = "0.2"
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

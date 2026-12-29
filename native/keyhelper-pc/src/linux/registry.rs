@@ -27,7 +27,7 @@ pub struct PasswordRegistry {
 struct Sealed {
     public: Vec<u8>,
     salt: Vec<u8>,
-    nonce: Vec<u8>,
+    nonce: [u8; 24],
     data: Vec<u8>,
 }
 
@@ -38,7 +38,7 @@ impl Sealed {
         if v["v"] != 1 {
             return None;
         }
-        Some(Self { public: field("pub", 65)?, salt: field("salt", 16)?, nonce: field("nonce", 24)?, data: field("key", 48)? })
+        Some(Self { public: field("pub", 65)?, salt: field("salt", 16)?, nonce: field("nonce", 24)?.try_into().ok()?, data: field("key", 48)? })
     }
 
     fn encode(&self) -> Zeroizing<Vec<u8>> {
@@ -57,22 +57,22 @@ fn cipher(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305> {
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(password.as_bytes(), salt, key.as_mut_slice())
         .map_err(internal)?;
-    Ok(XChaCha20Poly1305::new(key.as_slice().into()))
+    Ok(XChaCha20Poly1305::new((&*key).into()))
 }
 
 fn seal(key: &SigningKey, password: &str) -> Result<Sealed> {
     let (salt, nonce) = (random::<16>()?, random::<24>()?);
-    let public = key.verifying_key().to_encoded_point(false).as_bytes().to_vec();
+    let public = key.verifying_key().to_sec1_point(false).as_bytes().to_vec();
     let raw = Zeroizing::new(key.to_bytes());
     let data = cipher(password, salt.as_slice())?
-        .encrypt(XNonce::from_slice(nonce.as_slice()), Payload { msg: raw.as_slice(), aad: &public })
+        .encrypt(&XNonce::from(*nonce), Payload { msg: raw.as_slice(), aad: &public })
         .map_err(|_| HelperError::new("internal", "the key could not be encrypted"))?;
-    Ok(Sealed { public, salt: salt.to_vec(), nonce: nonce.to_vec(), data })
+    Ok(Sealed { public, salt: salt.to_vec(), nonce: *nonce, data })
 }
 
 fn unseal(sealed: &Sealed, password: &str) -> Result<SigningKey> {
     let raw = cipher(password, &sealed.salt)?
-        .decrypt(XNonce::from_slice(&sealed.nonce), Payload { msg: &sealed.data, aad: &sealed.public })
+        .decrypt(&XNonce::from(sealed.nonce), Payload { msg: &sealed.data, aad: &sealed.public })
         .map(Zeroizing::new)
         .map_err(|_| HelperError::new("wrong-password", "the pairing password is wrong"))?;
     SigningKey::from_slice(&raw).map_err(|_| store_error("the registry key item is unreadable"))
