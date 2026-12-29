@@ -27,12 +27,12 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 
 ## Status lines no chat shows
 
-A status line about Agetor's own handling of a turn is saved but not shown, in a task's Conversation, in a project's chat or on a phone, also when an earlier version saved it. What went wrong, and what the user can act on, stays.
+A status line about Agetor's own handling of a turn is saved but not shown, in a task's Conversation, in a project's chat or on a phone, also when an earlier version saved it (a phone keeps the ones it had already stored). What went wrong, and what the user can act on, stays.
 
 - `isInternalStatusSentinel` (`src/shared/types.ts`) holds the sentinels that feed something else, the turn-stall watchdog's `turn stalled: …` and `turn resumed: …` among them. The CLI and the TUI leave these out as well.
 - `isTurnBookkeepingStatus` (`src/shared/turn-bookkeeping.ts`) holds `turn complete`, `exit:0`, `resuming … session …`, the lines that say the agent host is reconnected to or started again, and those a continuation opens with (`CONTINUATION_STATUS_TEXT`). `agetor logs` and the TUI still print them. While the host is being reconnected to, the [run notes](#notes-queue-background-work-and-trust-agent-host) say so.
 
-The panel drops them where it builds `displayedEvents` (`dropTurnBookkeeping`), so the search does not find them either; the phone gets them as `hidden` (`remote/projection.ts`). A driver's new line of this sort needs its text in that file.
+The panel drops them where it builds `displayedEvents` (`dropTurnBookkeeping`, after the events of a [rebuilt run](#the-jsonl-rebuilds-coverage-boundary) are in, which bring their own `turn complete`), so the search does not find them either; the phone gets them as `hidden` (`remote/projection.ts`). A driver's new line of this sort needs its text in that file.
 
 ## A project's chat
 

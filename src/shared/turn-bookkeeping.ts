@@ -6,7 +6,7 @@ import { CONTINUATION_STATUS_TEXT } from "./types.ts";
  * no chat shows them: the state of the task says the same. Anything that went wrong, or that the user can act on, is not one.
  */
 const TURN_BOOKKEEPING = [
-  /^resuming .+ (?:session|thread|conversation) /,
+  /^resuming (?!paused ).+ (?:session|thread|conversation) /,
   /^turn complete$/,
   /^exit:0$/,
   /^reconnecting to the agent host$/,

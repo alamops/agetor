@@ -29,8 +29,7 @@ import { openNewTask, effortField, modeField, modelField, newTaskPanel, openMore
  * 4. The plan marker in Plan mode: plan card → dialog → edit → approve → the
  *    task flips to Auto with the status line.
  * 5. The auth marker: the login status line and a failed run.
- * 6. A follow-up sent mid-turn runs as the next turn with the "resuming
- *    GitHub Copilot session" status.
+ * 6. A follow-up sent mid-turn runs as the next turn in the same session.
  */
 
 /** Literal copies of the `FAKE_COPILOT_*_PROMPT_MARKER`s (src/bun/copilot-fake.ts)

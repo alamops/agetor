@@ -25,6 +25,7 @@ test("the lines about Agetor's own handling of a turn", () => {
 test("what went wrong, what the user can act on and what the agent did are not among them", () => {
   for (const line of [
     "exit:1",
+    "resuming paused fx response in session 1234abcd…",
     "started — isolation: none — agent=claude-code",
     "no prior claude session — starting fresh",
     "session ended: agent host ab12 ended unexpectedly — task blocked",
