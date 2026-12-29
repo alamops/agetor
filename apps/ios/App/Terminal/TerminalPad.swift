@@ -131,8 +131,11 @@ final class TerminalPadView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
 
         isAccessibilityElement = true
         accessibilityLabel = "Terminal"
+        accessibilityIdentifier = "terminal.pad"
         accessibilityTraits = [.updatesFrequently, .allowsDirectInteraction]
 
+        // Two are for the size.
+        panGestureRecognizer.maximumNumberOfTouches = 1
         pan.maximumNumberOfTouches = 1
         pan.allowedScrollTypesMask = .all
         pan.isEnabled = false
@@ -148,8 +151,14 @@ final class TerminalPadView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
     // MARK: What it shows
 
     func show(_ screen: TerminalScreen?, isWriting: Bool) {
-        if screen?.tab != self.screen?.tab { follows = true }
+        if screen?.tab != self.screen?.tab {
+            follows = true
+            stopRepeating()
+        }
+        // The oldest lines go, and what the user reads stays where it is.
+        let gone = follows || screen?.age != self.screen?.age ? 0 : (screen?.first ?? 0) - (self.screen?.first ?? 0)
         self.screen = screen
+        if gone > 0 { contentOffset.y = max(0, contentOffset.y - CGFloat(gone) * font.cell.height) }
         let scrolls = screen?.scrolls ?? false
         pan.isEnabled = scrolls
         isScrollEnabled = !scrolls
@@ -290,7 +299,7 @@ final class TerminalPadView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
 
     func deleteBackward() { model.press(.backspace) }
 
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { action == #selector(paste) && UIPasteboard.general.hasStrings }
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { action == #selector(paste(_:)) && UIPasteboard.general.hasStrings }
     override func paste(_ sender: Any?) { if let text = UIPasteboard.general.string { model.paste(text) } }
 
     // MARK: A real keyboard
@@ -313,8 +322,8 @@ final class TerminalPadView: UIScrollView, UIScrollViewDelegate, UIKeyInput {
         guard !held.contains(.command) else { return nil }
         let (ctrl, alt, shift) = (held.contains(.control), held.contains(.alternate), held.contains(.shift))
         if let name = Self.keys[key.keyCode] { return { [model] in model.press(name, ctrl: ctrl, alt: alt, shift: shift) } }
-        // Option writes other characters on many keyboards, so by itself it stays what it is there.
-        guard ctrl, !key.charactersIgnoringModifiers.isEmpty else { return nil }
+        // Option writes other characters on many keyboards, so by itself it stays what it is there. A key without a character has a long name.
+        guard ctrl, key.charactersIgnoringModifiers.count == 1 else { return nil }
         let letter = key.charactersIgnoringModifiers
         return { [model] in model.type(letter, ctrl: true, alt: alt) }
     }

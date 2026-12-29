@@ -6,13 +6,14 @@ export type TerminalKey =
 /** Whose terminals: those of a task, or those of a project. */
 export type TerminalOwner = { kind: "task"; id: string } | { kind: "crew"; id: string };
 
+/** What goes into a terminal names it: another one may have come on the screen meanwhile, and then it is not done. */
 export type TerminalAct =
   /** As it is typed, control characters too. */
-  | { kind: "text"; text: string }
-  | { kind: "paste"; text: string }
-  | { kind: "key"; key: TerminalKey; ctrl: boolean; alt: boolean; shift: boolean }
+  | { kind: "text"; tab: string; text: string }
+  | { kind: "paste"; tab: string; text: string }
+  | { kind: "key"; tab: string; key: TerminalKey; ctrl: boolean; alt: boolean; shift: boolean }
   /** For a program that does its own scrolling: lines towards what is older, with the finger over this cell. */
-  | { kind: "scroll"; lines: number; x: number; y: number }
+  | { kind: "scroll"; tab: string; lines: number; x: number; y: number }
   /** A new shell in one of the `places`, or where one starts by itself. */
   | { kind: "new"; place: string | null }
   | { kind: "close"; tab: string };

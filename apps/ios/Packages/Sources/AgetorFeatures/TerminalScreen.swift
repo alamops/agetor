@@ -10,6 +10,8 @@ public struct TerminalScreen: Sendable, Equatable {
     public private(set) var first: Int64 = 0
     public private(set) var top: Int64 = 0
     public private(set) var cursor: TerminalCursor?
+    /// How often everything was replaced: the numbers of the lines then began anew.
+    public private(set) var age = 0
     /// The program that runs does its own scrolling.
     public private(set) var scrolls = false
     private var lines: [Int64: TerminalLine] = [:]
@@ -23,13 +25,18 @@ public struct TerminalScreen: Sendable, Equatable {
     }
 
     mutating func take(_ update: TerminalScreenMessage) {
-        if update.fresh { lines = [:] }
+        if update.fresh {
+            lines = [:]
+            age += 1
+        }
         (cols, rows) = (Int(update.cols), Int(update.rows))
         (cursor, scrolls) = (update.cursor, update.scrolls)
         top = update.top
         // The numbers come from outside: they say how much is drawn.
         first = max(min(update.first, top), top - Self.most)
-        for line in update.lines where line.at >= first && line.at < end { lines[line.at] = line }
+        for line in update.lines where line.at >= first && line.at < end {
+            lines[line.at] = TerminalLine(at: line.at, wrapped: line.wrapped, runs: line.runs.map { TerminalRun(text: $0.text.withoutHidden, cells: $0.cells, fg: $0.fg, bg: $0.bg, marks: $0.marks) })
+        }
         if lines.count > Int(end - first) { lines = lines.filter { $0.key >= first && $0.key < end } }
     }
 

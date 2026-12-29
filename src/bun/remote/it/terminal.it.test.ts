@@ -58,9 +58,9 @@ async function sees(phone: TestPhone, view: string, text: string | RegExp, ms = 
     if (typeof text === "string" ? all.includes(text) : text.test(all)) return screen;
   }
 }
-const run = async (phone: TestPhone, view: string, command: string) => {
-  await act(phone, view, { kind: "text", text: command });
-  await act(phone, view, { kind: "key", key: "Enter", ctrl: false, alt: false, shift: false });
+const run = async (phone: TestPhone, view: string, tab: string | null, command: string) => {
+  await act(phone, view, { kind: "text", tab: tab!, text: command });
+  await act(phone, view, { kind: "key", tab: tab!, key: "Enter", ctrl: false, alt: false, shift: false });
 };
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a terminal on the phone", () => {
@@ -82,15 +82,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a terminal on the phone", () => {
     await show(phone, "a");
     const { tabs, shown } = await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.shown !== null);
     expect(tabs).toEqual([{ id: shown!, title: "Terminal 1", folder: workdir }]);
-    await run(phone, "a", "echo $((40 + 2))-secret; stty size; pwd");
+    await run(phone, "a", shown, "echo $((40 + 2))-secret; stty size; pwd");
     expect(await sees(phone, "a", "42-secret")).toMatchObject({ cols: 44, rows: 12, tab: shown });
-    await run(phone, "a", "stty size");
+    await run(phone, "a", shown, "stty size");
     await sees(phone, "a", /^12 44/m);
 
     // The window is over: what is printed still shows, and nothing more is done.
-    await run(phone, "a", `sleep ${Math.max(0, locked - Date.now()) / 1000 + 0.5}; echo la''ter`);
+    await run(phone, "a", shown, `sleep ${Math.max(0, locked - Date.now()) / 1000 + 0.5}; echo la''ter`);
     await Bun.sleep(Math.max(0, locked - Date.now()));
-    await act(phone, "a", { kind: "text", text: "x" });
+    await act(phone, "a", { kind: "text", tab: shown!, text: "x" });
     expect(await refusedWith(phone, "a")).toBe("unlock");
     await act(phone, "a", { kind: "new", place: null });
     expect(await refusedWith(phone, "a")).toBe("unlock");
@@ -111,11 +111,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a terminal on the phone", () => {
     // Another one, and back when it ends.
     await act(phone, "b", { kind: "new", place: null });
     const second = await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.tabs.length === 2 && s.shown !== shown);
-    await run(phone, "b", "exit");
+    // What was typed for the one that was there before is not for this one.
+    await run(phone, "b", shown, "exit");
+    await run(phone, "b", second.shown, "echo sti''ll");
+    await sees(phone, "b", "still");
+    await run(phone, "b", second.shown, "exit");
     await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.tabs.length === 1 && s.shown === shown);
     expect(second.tabs.map((t) => t.title)).toEqual(["Terminal 1", "Terminal 2"]);
     await phone.sendMessage("terminal-close", { view: "b" });
-    await act(phone, "b", { kind: "text", text: "x" });
+    await act(phone, "b", { kind: "text", tab: shown!, text: "x" });
     expect(await over(phone)).toEqual({ view: "b", reason: "gone" });
 
     await until(async () => (await log()).filter((r) => r.action === "terminal-close").length === 2, 5000, "the log");
@@ -131,14 +135,17 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a terminal on the phone", () => {
     await phone.unlock();
     expect(await open(phone, "f", project)).toBe("ok");
     await show(phone, "f");
-    const { places } = await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.shown !== null);
+    const { places, shown } = await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.shown !== null);
     expect(places.map((p) => p.id)).toEqual([workdir]);
-    await run(phone, "f", "yes flood");
+    await run(phone, "f", shown, "yes flood");
     await sees(phone, "f", "flood\nflood");
     await Bun.sleep(300);
-    await act(phone, "f", { kind: "text", text: "\x03" });
-    await run(phone, "f", "echo d''one");
+    await act(phone, "f", { kind: "text", tab: shown!, text: "\x03" });
+    await run(phone, "f", shown, "echo d''one");
     await sees(phone, "f", "done");
+    // Lines that end in another space than the usual one, and marks without end, are lines like any other.
+    await run(phone, "f", shown, "printf '\\302\\240\\n'; printf 'a'; for i in 1 2 3 4 5; do printf '\\314\\201%.0s' $(seq 5000); done; echo; echo go''es on");
+    await sees(phone, "f", "goes on");
     await phone.sendMessage("terminal-close", { view: "f" });
   }, 30_000);
 
@@ -155,7 +162,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a terminal on the phone", () => {
       await sees(it, view, "done");
     }
     expect(await over(phone)).toEqual({ view: "p", reason: "replaced" });
-    expect(await open(phone, "q")).toBe("ok");
+    // Asked for twice under one name: the first one is let go, and nothing is left behind.
+    expect(await Promise.all([open(phone, "q"), open(phone, "q")])).toEqual(["gone", "ok"]);
+    await show(phone, "q");
+    await phone.next<TerminalMessages["terminal-state"]>("terminal-state", (s) => s.view === "q" && s.shown !== null);
     const before = (await log()).filter((r) => r.action === "terminal-close").length;
     expect((await core.api("DELETE", `/remote-access/devices/${id}`)).ok).toBe(true);
     await until(async () => (await log()).filter((r) => r.action === "terminal-close").length === before + 1, 5000, "it to end");

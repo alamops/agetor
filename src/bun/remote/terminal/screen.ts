@@ -6,6 +6,10 @@ import { MARKS, RGB, type TerminalAct, type TerminalKey, type TerminalLine, type
 
 /** The most lines of the history that one update brings. */
 const HISTORY = 300;
+/** No more of it once it has this many runs. Then each line has many colors, and there is much to send. */
+const HISTORY_RUNS = 3000;
+/** Of the characters in one cell. A program can pile up marks on a letter without end. */
+const MOST_IN_CELL = 32;
 /** Lines that the emulator keeps, and the phone. */
 const KEPT = 1000;
 /** More output than this at once isn't shown line by line. Then the newest part of it is read, after a break for everything else that runs here. */
@@ -73,6 +77,8 @@ export class Screen {
     this.term.parser.registerEscHandler({ final: "c" }, () => {
       this.showsCursor = true;
       this.sgrMouse = false;
+      // It empties the emulator without a word to the anchor.
+      this.fresh = true;
       return false;
     });
   }
@@ -147,18 +153,24 @@ export class Screen {
     const top = baseY + this.dropped;
     const oldest = Math.max(this.dropped, top - HISTORY);
     // Lines that left the screen since the last update may have changed on it before they did.
-    const from = fresh ? oldest : Math.max(this.top, oldest);
-    this.first = fresh || from > this.top ? from : Math.max(this.first, top - KEPT);
-    this.top = top;
+    let from = fresh ? oldest : Math.max(this.top, oldest);
 
     const now = new Map<number, string>();
     const lines: TerminalLine[] = [];
-    for (let at = from; at < top + rows; at++) {
+    let runs = 0;
+    for (let at = top + rows - 1; at >= from; at--) {
       const line = this.line(at);
       const key = JSON.stringify([line.wrapped, line.runs]);
       if (at >= top) now.set(at, key);
+      else if ((runs += line.runs.length) > HISTORY_RUNS) {
+        from = at + 1;
+        break;
+      }
       if (this.sent.get(at) !== key) lines.push(line);
     }
+    lines.reverse();
+    this.first = fresh || from > this.top ? from : Math.max(this.first, top - KEPT);
+    this.top = top;
     this.sent = now;
     this.fresh = false;
 
@@ -213,7 +225,8 @@ export class Screen {
         (cell.isBold() ? MARKS.bold : 0) + (cell.isDim() ? MARKS.dim : 0) + (cell.isItalic() ? MARKS.italic : 0) + (cell.isUnderline() ? MARKS.underline : 0) +
         (cell.isInverse() ? MARKS.inverse : 0) + (cell.isInvisible() ? MARKS.hidden : 0) + (cell.isStrikethrough() ? MARKS.strike : 0);
       const same = `${fg},${bg},${marks},${cell.getWidth()}`;
-      const text = cell.getChars() || " ";
+      const chars = cell.getChars();
+      const text = chars.length > MOST_IN_CELL ? [...chars].slice(0, MOST_IN_CELL / 2).join("") : chars || " ";
       const last = runs.at(-1);
       if (last && same === looks) {
         last.text += text;
@@ -228,7 +241,8 @@ export class Screen {
     runs.length = used;
     const end = runs.at(-1);
     if (end && end.bg === undefined && !end.marks) {
-      const text = end.text.trimEnd();
+      // Not `trimEnd`, which takes other spaces too: those count as text here.
+      const text = end.text.replace(/ +$/, "");
       end.cells -= end.text.length - text.length;
       end.text = text;
     }
@@ -250,7 +264,7 @@ export class Screen {
       case "scroll": {
         const count = Math.abs(act.lines);
         if (this.takesWheel) return `\x1b[<${act.lines > 0 ? 64 : 65};${act.x + 1};${act.y + 1}M`.repeat(Math.ceil(count / 3));
-        const arrow = { kind: "key", key: act.lines > 0 ? "ArrowUp" : "ArrowDown", ctrl: false, alt: false, shift: false } as const;
+        const arrow = { kind: "key", tab: act.tab, key: act.lines > 0 ? "ArrowUp" : "ArrowDown", ctrl: false, alt: false, shift: false } as const;
         return this.term.buffer.active.type === "alternate" ? this.encode(arrow).repeat(count) : "";
       }
     }

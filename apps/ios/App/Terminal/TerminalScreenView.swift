@@ -5,7 +5,8 @@ import SwiftUI
 /// The terminals of a task or a project, to read and to type in (docs/architecture/phone-terminal.md).
 struct TerminalScreenView: View {
     @Bindable var model: TerminalModel
-    @State private var showsText = false
+    /// What was there when the user asked to select in it.
+    @State private var copied: CopiedText?
     /// The terminal that is about to be closed, with what runs in it.
     @State private var closing: TerminalTab?
     @Environment(\.dismiss) private var dismiss
@@ -23,7 +24,7 @@ struct TerminalScreenView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
         }
-        .sheet(isPresented: $showsText) { TerminalText(text: model.screen?.text ?? "") }
+        .sheet(item: $copied) { TerminalText(text: $0.text) }
         .confirmationDialog("Close it?", isPresented: Binding { closing != nil } set: { if !$0 { closing = nil } }, titleVisibility: .visible, presenting: closing) { tab in
             Button("Close \(tab.title.oneLine)", role: .destructive) { model.close(tab: tab.id) }
         } message: { _ in
@@ -48,7 +49,7 @@ struct TerminalScreenView: View {
             // It is there from the start: the Mac waits for its size.
             TerminalPad(model: model, screen: model.screen, isWriting: model.isWriting)
                 .overlay {
-                    if model.shown == nil, model.tabs.isEmpty {
+                    if model.isEmpty {
                         ContentUnavailableView {
                             Label("No terminal is open", systemImage: "terminal")
                         } actions: {
@@ -125,7 +126,7 @@ struct TerminalScreenView: View {
         ToolbarItem(placement: .primaryAction) {
             if let tab = model.tab {
                 Menu("Options of the terminal", systemImage: "ellipsis.circle") {
-                    Button("Select text…", systemImage: "text.cursor") { showsText = true }.disabled(model.screen == nil)
+                    Button("Select text…", systemImage: "text.cursor") { copied = model.screen.map { CopiedText(text: $0.text) } }.disabled(model.screen == nil)
                     Button("Close this terminal…", systemImage: "xmark.square", role: .destructive) { closing = tab }
                 }
             }
@@ -201,6 +202,11 @@ private struct TerminalKeys: View {
             .frame(minHeight: 44)
             .contentShape(.rect)
     }
+}
+
+private struct CopiedText: Identifiable {
+    let id = UUID()
+    let text: String
 }
 
 /// All that the terminal shows, as text in which a finger selects.

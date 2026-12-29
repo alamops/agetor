@@ -119,7 +119,6 @@ final class DemoTests: AppTestCase {
         app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Browser and devices"].waitForExistence(timeout: 20))
         app.buttons["Browser and devices"].tap()
-        // It takes the keyboard, so to the tests it is a text view.
         let page = app.textViews["Picture of Shop: red shoes"]
         XCTAssertTrue(page.waitForExistence(timeout: 20))
         keep("30 browser")
@@ -145,8 +144,7 @@ final class DemoTests: AppTestCase {
         let open = app.buttons["Terminal"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 20))
         open.tap()
-        // It takes the keyboard, so to the tests it is a text view.
-        let terminal = app.textViews["Terminal"]
+        let terminal = app.descendants(matching: .any)["terminal.pad"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 20))
         func says(_ text: String) {
             let shows = NSPredicate(format: "value CONTAINS %@", text)

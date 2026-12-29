@@ -41,7 +41,7 @@ They are in `packages/remote-protocol/src/messages.ts` and `terminal.ts`. A sess
 | `terminal-open {id, view, owner}` | answered with `ok`. `owner` is a task or a project (`crew`). For an orchestrator's chat the app names the project |
 | `terminal-show {view, tab, cols, rows}` | the terminal, and how much of it fits. The first one with no `tab` gets the newest, or a new one when there is none |
 | `terminal-drawn {view, n}` | screen `n` was taken in |
-| `terminal-act {view, act}` | `text`, `paste`, `key`, `scroll`, `new`, `close` |
+| `terminal-act {view, act}` | `text`, `paste`, `key`, `scroll`, `new`, `close`. All but `new` name their terminal: when another one came on the screen meanwhile, what was typed is dropped |
 | `terminal-close {view}` | |
 
 | From the computer | |
@@ -59,8 +59,9 @@ They are in `packages/remote-protocol/src/messages.ts` and `terminal.ts`. A sess
 The emulator runs on the computer, once for each phone that looks, and the phone draws lines. So the app has no emulator of its own that would read what any program prints, two of them never answer the same question of a program, and a burst of output costs the phone nothing.
 
 - **Lines have numbers** that they keep as they move up into the history. An update has the lines that changed. `first` and `top` say where the history and the screen begin, and `fresh` that nothing from before counts: another size, the screen of `vim` or `less`, or a gap.
-- **The history** is 300 lines at the start and grows to 1000.
+- **The history** is 300 lines at the start and grows to 1000. With many colors in each line it is shorter, because all of it is built and sent in one step on the main thread.
 - **A run** is text that looks the same, with how many columns it takes. Colors are those of the palette, or RGB.
+- **What a program prints never ends the core.** A cell keeps 16 characters at most of a longer pile of marks, and a screen that the protocol refuses anyway ends the view (`failed`).
 - **The phone sets the pace.** At most two updates are under way, 40 ms apart, and none while the session still has much to send. What came meanwhile is in the next one, as it is by then.
 - **A flood** (`yes`) isn't read line by line: over 256 KB waiting, the emulator takes a break and reads the end of the last output (`catchUp`).
 - **A program's questions** (where is the cursor?) are answered by the emulator only while no panel on the computer shows the terminal, which answers them itself, and never for output from before.
@@ -71,6 +72,7 @@ The emulator runs on the computer, once for each phone that looks, and the phone
 `OpenTerminal` (`AgetorSession`) is the open view, a `Line` as the live view's. It belongs to one session. `TerminalModel` (`AgetorFeatures`) holds what is on the screen, and `TerminalScreen` the lines.
 
 - **`TerminalPadView`** (`App/Terminal/`) draws one view for each line in view, and draws a line again only when it changed. Every character stands in its column, whatever its own font says of its width. The palette has other tones for text on white and on black, so that all of it can be read.
+- **Characters that hide or turn the text around** are taken out before it is drawn or copied.
 - **The size** is measured in cells and told when it stood still for 150 ms: the keyboard comes up in steps. Pinching changes the size of the text, which the phone remembers.
 - **A finger** scrolls through the history. In a program that scrolls by itself (`scrolls`) it sends `scroll`, which becomes the wheel of a mouse or arrow keys. A tap brings the keyboard.
 - **The keys over the keyboard.** Ctrl and Alt count for the next key. Arrows repeat while they are held.

@@ -178,10 +178,17 @@ export class TerminalView {
       this.sentAt = Date.now();
       return this.plan();
     }
-    const update = screen.next();
-    if (!update) return;
-    this.sentAt = Date.now();
-    this.phone.send("terminal-screen", { tab: shown, n: ++this.n, ...update });
+    try {
+      const update = screen.next();
+      if (!update) return;
+      this.sentAt = Date.now();
+      this.phone.send("terminal-screen", { tab: shown, n: ++this.n, ...update });
+    } catch (e) {
+      // This is a timer: what isn't caught here ends the core. The message says which field was wrong, and nothing of what it holds.
+      console.warn(`[agetor:terminal] a screen could not be sent to a phone: ${(e as Error).message}`);
+      this.close();
+      this.phone.over("failed");
+    }
   }
 
   // ── What the user does ───────────────────────────────────────────────────────────────────────────────────────
@@ -189,7 +196,7 @@ export class TerminalView {
   act(act: TerminalAct): void {
     if (act.kind === "new") return void this.create(act.place);
     if (act.kind === "close") return void (this.has(act.tab) && closeTerminal(act.tab));
-    if (this.screen && this.ready) this.hold?.write(this.screen.encode(act));
+    if (act.tab === this.shown && this.screen && this.ready) this.hold?.write(this.screen.encode(act));
   }
 
   private async create(place: string | null): Promise<void> {

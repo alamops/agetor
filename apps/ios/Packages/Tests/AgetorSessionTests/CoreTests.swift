@@ -149,10 +149,14 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
             await #expect(throws: APIError(status: 0, code: "gone", message: "")) { try await link.openTerminal(of: .task(id: "nothing")) }
             let line = try await link.openTerminal(of: .task(id: id))
             line.send(.show(tab: nil, cols: 60, rows: 20))
-            line.send(.act(.text(text: "echo $((40 + 2))-shown")))
-            line.send(.act(.key(key: .enter, ctrl: false, alt: false, shift: false)))
             var isShown = false
+            var tab: String?
             for await update in line.updates {
+                if tab == nil, case .state(let state) = update, let shown = state.shown {
+                    tab = shown
+                    line.send(.act(.text(tab: shown, text: "echo $((40 + 2))-shown")))
+                    line.send(.act(.key(tab: shown, key: .enter, ctrl: false, alt: false, shift: false)))
+                }
                 guard case .screen(let screen) = update else { continue }
                 line.send(.drawn(screen.n))
                 #expect(screen.cols == 60 && screen.rows == 20)

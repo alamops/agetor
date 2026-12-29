@@ -12,6 +12,19 @@ extension String {
 }
 
 extension String {
+    /// The text without what changes how the rest is shown and isn't seen itself, for text that stands in columns.
+    public var withoutHidden: String {
+        guard !utf8.allSatisfy({ 0x20..<0x7f ~= $0 }) else { return self }
+        var out = String.UnicodeScalarView()
+        for scalar in unicodeScalars {
+            // A soft hyphen has a column of its own, and terminals show it.
+            if scalar.value == 0xAD { out.append("-") } else if !scalar.hides, scalar.value >= 0x20 { out.append(scalar) }
+        }
+        return String(out)
+    }
+}
+
+extension String {
     /// The start of it on one line, for a title.
     public var oneLine: String {
         let line = split(whereSeparator: \.isNewline).joined(separator: " ").visible

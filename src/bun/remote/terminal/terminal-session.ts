@@ -32,9 +32,9 @@ const USED_MS = 10 * 60_000;
 
 export function createPhoneTerminal(ch: PhoneChannel, { isUnlocked, limiter, audit, opened }: PhoneTerminalDeps): PhoneTerminal {
   const { deviceId, deviceName, level, sessionHash } = ch.principal;
-  let current: { name: string; view: TerminalView; used: Map<string, number> } | null = null;
-  /** The newest one that was asked for: an older one that is only opening is not wanted any more. */
-  let wanted: string | null = null;
+  let current: { name: string; view: TerminalView; used: Map<string, number>; opening: object } | null = null;
+  /** The newest one that was asked for: an older one that is only opening is not wanted any more, not even one of the same name. */
+  let wanted: { name: string } | null = null;
 
   const note = (action: string, target: unknown) => audit.event(action, { deviceId, sessionHash: toHex(sessionHash), target, resultCode: "ok" });
   const fail = (id: string, code: string, message: string) => {
@@ -61,16 +61,17 @@ export function createPhoneTerminal(ch: PhoneChannel, { isUnlocked, limiter, aud
     if (refused) return fail(id, ...refused);
     if (!limiter.check(deviceId, "normal").ok) return fail(id, "rate-limited", "too many requests");
     close("replaced");
-    wanted = name;
+    const opening = { name };
+    wanted = opening;
     const view = await TerminalView.open(owner, {
       name: deviceName,
       mayTurn: isUnlocked,
       queuedBytes: () => ch.queuedBytes(),
       send: (type, body) => {
-        if (current?.name === name && ch.isOpen()) ch.send(type, { view: name, ...body });
+        if (current?.opening === opening && ch.isOpen()) ch.send(type, { view: name, ...body });
       },
       over: (reason) => {
-        if (current?.name === name) close(reason);
+        if (current?.opening === opening) close(reason);
       },
     });
     if (!view) return fail(id, "gone", "this is not there any more");
@@ -81,11 +82,11 @@ export function createPhoneTerminal(ch: PhoneChannel, { isUnlocked, limiter, aud
       view.close();
       throw e;
     }
-    if (wanted !== name || !ch.isOpen() || !ch.peerPresent()) {
+    if (wanted !== opening || !ch.isOpen() || !ch.peerPresent()) {
       view.close();
       return ch.isOpen() ? ch.send("error", { id, code: "gone", message: "this was closed" }) : undefined;
     }
-    current = { name, view, used: new Map() };
+    current = { name, view, used: new Map(), opening };
     ch.send("ok", { id });
     view.tell();
     opened(owner);
@@ -102,8 +103,8 @@ export function createPhoneTerminal(ch: PhoneChannel, { isUnlocked, limiter, aud
     const refused = refusal();
     if (refused) return fail(name, ...refused);
     if (act.kind === "new" && !limiter.check(deviceId, "normal").ok) return fail(name, "rate-limited", "too many requests");
-    const tab = act.kind === "close" ? act.tab : act.kind === "new" ? null : view.shown;
-    if (tab !== null && view.has(tab) && Date.now() - (used.get(tab) ?? -Infinity) >= USED_MS) {
+    const tab = act.kind === "new" ? null : act.tab;
+    if (tab !== null && (act.kind === "close" ? view.has(tab) : tab === view.shown) && Date.now() - (used.get(tab) ?? -Infinity) >= USED_MS) {
       used.set(tab, Date.now());
       void note("terminal-use", { terminal: tab }).catch(() => undefined);
     }
@@ -121,7 +122,7 @@ export function createPhoneTerminal(ch: PhoneChannel, { isUnlocked, limiter, aud
         ch.send("error", { id: (body as TerminalMessages["terminal-open"]).id, code: "internal", message: "the terminal could not be opened" });
       });
       const { view: name } = body as { view: string };
-      if (type === "terminal-close" && name === wanted) return close(null);
+      if (type === "terminal-close" && name === wanted?.name) return close(null);
       if (current?.name !== name) return type === "terminal-show" || type === "terminal-act" ? ch.send("terminal-over", { view: name, reason: "gone" }) : undefined;
       if (type === "terminal-show") show(body as TerminalMessages["terminal-show"], current);
       else if (type === "terminal-act") act(body as TerminalMessages["terminal-act"], current);

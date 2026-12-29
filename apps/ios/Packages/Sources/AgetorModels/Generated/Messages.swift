@@ -1074,33 +1074,37 @@ public struct TerminalDrawnMessage: Sendable, Equatable, ProtocolMessage {
 }
 
 public enum TerminalAct: Sendable, Equatable {
-    case text(text: String)
-    case paste(text: String)
-    case key(key: TerminalKey, ctrl: Bool, alt: Bool, shift: Bool)
-    case scroll(lines: Int64, x: Int64, y: Int64)
+    case text(tab: String, text: String)
+    case paste(tab: String, text: String)
+    case key(tab: String, key: TerminalKey, ctrl: Bool, alt: Bool, shift: Bool)
+    case scroll(tab: String, lines: Int64, x: Int64, y: Int64)
     case new(place: String?)
     case close(tab: String)
 
     public init(strict json: JSONValue, at location: String) throws {
         switch json["kind"]?.stringValue {
         case "text":
-            let object = try StrictObject(json, fields: ["kind", "text"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
             self = .text(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 text: try Strict.string(try object.required("text"), 1...10000, .any, at: "\(location).text"))
         case "paste":
-            let object = try StrictObject(json, fields: ["kind", "text"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
             self = .paste(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 text: try Strict.string(try object.required("text"), 1...100000, .any, at: "\(location).text"))
         case "key":
-            let object = try StrictObject(json, fields: ["kind", "key", "ctrl", "alt", "shift"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "key", "ctrl", "alt", "shift"], at: location)
             self = .key(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 key: try Strict.choice(try object.required("key"), at: "\(location).key"),
                 ctrl: try Strict.bool(try object.required("ctrl"), at: "\(location).ctrl"),
                 alt: try Strict.bool(try object.required("alt"), at: "\(location).alt"),
                 shift: try Strict.bool(try object.required("shift"), at: "\(location).shift"))
         case "scroll":
-            let object = try StrictObject(json, fields: ["kind", "lines", "x", "y"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "lines", "x", "y"], at: location)
             self = .scroll(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 lines: try Strict.integer(try object.required("lines"), -200...200, at: "\(location).lines"),
                 x: try Strict.integer(try object.required("x"), 0...500, at: "\(location).x"),
                 y: try Strict.integer(try object.required("y"), 0...200, at: "\(location).y"))
@@ -1118,14 +1122,14 @@ public enum TerminalAct: Sendable, Equatable {
 
     public var json: JSONValue {
         switch self {
-        case .text(let text):
-            ["kind": "text", "text": .string(text)]
-        case .paste(let text):
-            ["kind": "paste", "text": .string(text)]
-        case .key(let key, let ctrl, let alt, let shift):
-            ["kind": "key", "key": .string(key.rawValue), "ctrl": .bool(ctrl), "alt": .bool(alt), "shift": .bool(shift)]
-        case .scroll(let lines, let x, let y):
-            ["kind": "scroll", "lines": JSONValue(lines), "x": JSONValue(x), "y": JSONValue(y)]
+        case .text(let tab, let text):
+            ["kind": "text", "tab": .string(tab), "text": .string(text)]
+        case .paste(let tab, let text):
+            ["kind": "paste", "tab": .string(tab), "text": .string(text)]
+        case .key(let tab, let key, let ctrl, let alt, let shift):
+            ["kind": "key", "tab": .string(tab), "key": .string(key.rawValue), "ctrl": .bool(ctrl), "alt": .bool(alt), "shift": .bool(shift)]
+        case .scroll(let tab, let lines, let x, let y):
+            ["kind": "scroll", "tab": .string(tab), "lines": JSONValue(lines), "x": JSONValue(x), "y": JSONValue(y)]
         case .new(let place):
             ["kind": "new", "place": place.map { .string($0) } ?? .null]
         case .close(let tab):

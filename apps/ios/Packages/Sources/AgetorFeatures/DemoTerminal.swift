@@ -90,9 +90,9 @@ enum DemoTerminal {
                 case .act(.close(let tab)):
                     shells.removeAll { $0.tab.id == tab }
                     if shown == tab { shown = shells.last?.tab.id }
-                case .act(.text(let text)), .act(.paste(let text)): if let index { shells[index].write(text) }
-                case .act(.key(.enter, _, _, _)): if let index { shells[index].enter() }
-                case .act(.key(.backspace, _, _, _)): if let index, !shells[index].typed.isEmpty { shells[index].typed.removeLast() }
+                case .act(.text(_, let text)), .act(.paste(_, let text)): if let index { shells[index].write(text) }
+                case .act(.key(_, .enter, _, _, _)): if let index { shells[index].enter() }
+                case .act(.key(_, .backspace, _, _, _)): if let index, !shells[index].typed.isEmpty { shells[index].typed.removeLast() }
                 case .act: break
                 }
                 tell()

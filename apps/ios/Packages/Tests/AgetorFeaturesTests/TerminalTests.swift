@@ -36,6 +36,15 @@ private func update(
         #expect(screen.first == 10 && screen.count == 3)
     }
 
+    @Test func textCanNotTurnItselfAround() {
+        var screen = TerminalScreen(update(fresh: true, [0: "ab\u{202E}cd\u{200B}", 1: "\u{AD}漢e\u{301}\u{1F468}\u{200D}\u{1F4BB}"]))
+        #expect(screen.text == "abcd\n-漢e\u{301}\u{1F468}\u{200D}\u{1F4BB}" && screen.age == 1)
+        screen.take(update(2, [0: "x"]))
+        #expect(screen.age == 1)
+        screen.take(update(fresh: true, [0: "x"]))
+        #expect(screen.age == 2)
+    }
+
     @Test func colorsAreThoseOfEveryTerminal() {
         #expect(TerminalPalette.color(16) == 0 && TerminalPalette.color(231) == 0xffffff)
         #expect(TerminalPalette.color(196) == 0xff0000 && TerminalPalette.color(33) == 0x0087ff)
@@ -124,11 +133,13 @@ private func update(
         try await eventually("all of it") { desk.stub.keys.count == 10 }
         #expect(
             desk.stub.keys.prefix(8) == [
-                .text(text: "ls"), .key(key: .enter, ctrl: false, alt: false, shift: false), .text(text: "\u{3}"), .text(text: "c"), .text(text: "\u{12}"), .text(text: "\u{1b}b"),
-                .key(key: .arrowLeft, ctrl: true, alt: false, shift: false), .paste(text: "one\ntwo"),
+                .text(tab: "a", text: "ls"), .key(tab: "a", key: .enter, ctrl: false, alt: false, shift: false), .text(tab: "a", text: "\u{3}"), .text(tab: "a", text: "c"), .text(tab: "a", text: "\u{12}"), .text(tab: "a", text: "\u{1b}b"),
+                .key(tab: "a", key: .arrowLeft, ctrl: true, alt: false, shift: false), .paste(tab: "a", text: "one\ntwo"),
             ])
-        #expect(desk.stub.keys.last == .text(text: "é"))
+        #expect(desk.stub.keys.last == .text(tab: "a", text: "é"))
         #expect(!terminal.ctrl && !terminal.alt)
+        terminal.type("one\ntwo\r\n")
+        try await eventually("the lines") { desk.stub.keys.last == .text(tab: "a", text: "one\rtwo\r") }
     }
 
     @Test func aFingerScrollsAProgramThatWantsIt() async throws {
@@ -141,7 +152,48 @@ private func update(
         try await eventually("the program") { terminal.screen?.scrolls == true }
         for _ in 0..<5 { terminal.scroll(lines: 1, x: 90, y: 1) }
         try await eventually("the lines") { !desk.stub.keys.isEmpty }
-        #expect(desk.stub.keys == [.scroll(lines: 5, x: 19, y: 1)])
+        #expect(desk.stub.keys == [.scroll(tab: "a", lines: 5, x: 19, y: 1)])
+        // Another terminal comes: what the finger did was for this one.
+        try await eventually("it to stop") { terminal.scroll(lines: 1, x: 0, y: 0); return desk.stub.keys.count == 2 }
+        terminal.scroll(lines: 7, x: 0, y: 0)
+        desk.stub.tell(state(["a", "b"], shown: "b"))
+        try await eventually("the other") { terminal.shown == "b" }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!desk.stub.keys.contains(.scroll(tab: "b", lines: 7, x: 0, y: 0)) && desk.stub.keys.count == 2)
+        // Nor is it done after an unlock.
+        desk.stub.tell(.screen(update(3, tab: "b", fresh: true, scrolls: true, [0: "less"])))
+        try await eventually("its screen") { terminal.screen?.scrolls == true }
+        desk.stub.state.withLock { $0.refusesUnlock = true }
+        desk.stub.tell(.refused(code: "unlock"))
+        try await eventually("the lock") { terminal.isLocked }
+        for _ in 0..<40 { terminal.scroll(lines: 1, x: 0, y: 0) }
+        desk.stub.state.withLock { $0.refusesUnlock = false }
+        try await eventually("the unlock") {
+            terminal.unlock()
+            return !terminal.isLocked
+        }
+        terminal.scroll(lines: 1, x: 0, y: 0)
+        try await eventually("one line") { desk.stub.keys.last == .scroll(tab: "b", lines: 1, x: 0, y: 0) }
+    }
+
+    @Test func saysThatThereIsNoneOnlyWhenNoneIsComing() async throws {
+        let desk = try await Desk()
+        await desk.mac.open()
+        desk.stub.arrive(level: .configure)
+        try await eventually("the Mac") { desk.mac.isConnected }
+        let terminal = TerminalModel(.task(id: "t1"), on: desk.mac)
+        terminal.resize(cols: 54, rows: 40)
+        terminal.open()
+        try await eventually("the terminal") { terminal.phase == .open }
+        desk.stub.tell(state([], shown: nil))
+        desk.stub.tell(state(["a"], shown: "a"))
+        try await eventually("the first one") { terminal.shown == "a" }
+        #expect(!terminal.isEmpty)
+        desk.stub.tell(state([], shown: nil))
+        try await eventually("none") { terminal.isEmpty && terminal.shown == nil }
+        terminal.newTerminal()
+        desk.stub.tell(state(["b"], shown: "b"))
+        try await eventually("a new one") { terminal.shown == "b" && !terminal.isEmpty }
     }
 
     @Test func nothingIsTypedOnceItLocked() async throws {
@@ -158,7 +210,7 @@ private func update(
         try await eventually("the unlock") { !terminal.isLocked }
         #expect(desk.stub.keys.isEmpty)
         terminal.type("ls")
-        try await eventually("the text") { desk.stub.keys == [.text(text: "ls")] }
+        try await eventually("the text") { desk.stub.keys == [.text(tab: "a", text: "ls")] }
 
         desk.stub.tell(.refused(code: "rate-limited"))
         try await eventually("the note") { terminal.note == "That was a lot at once. Wait a moment, then try again." }
@@ -180,8 +232,8 @@ private func update(
     @Test func theDemoHasAShell() async throws {
         let line = DemoTerminal.open()
         line.send(.show(tab: nil, cols: 50, rows: 10))
-        line.send(.act(.text(text: "ls")))
-        line.send(.act(.key(key: .enter, ctrl: false, alt: false, shift: false)))
+        line.send(.act(.text(tab: "demo-1", text: "ls")))
+        line.send(.act(.key(tab: "demo-1", key: .enter, ctrl: false, alt: false, shift: false)))
         line.send(.act(.new(place: nil)))
         var last: TerminalScreen?
         for await update in line.updates {

@@ -98,7 +98,7 @@ final class CoreTests: AppTestCase {
         app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Terminal"].waitForExistence(timeout: 20))
         app.buttons["Terminal"].tap()
-        let terminal = app.textViews["Terminal"]
+        let terminal = app.descendants(matching: .any)["terminal.pad"]
         XCTAssertTrue(terminal.waitForExistence(timeout: 30))
         terminal.tap()
         XCTAssertTrue(app.buttons["Hide the keyboard"].waitForExistence(timeout: 20))

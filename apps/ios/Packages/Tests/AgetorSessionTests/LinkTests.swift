@@ -173,7 +173,7 @@ extension Mutex<[LinkUpdate]> {
             let listener = Task { for await update in line.updates { heard.withLock { $0.append(update) } } }
 
             line.send(.show(tab: nil, cols: 50, rows: 30))
-            for letter in "ls -la" { line.send(.act(.text(text: String(letter)))) }
+            for letter in "ls -la" { line.send(.act(.text(tab: "t", text: String(letter)))) }
             line.send(.drawn(4))
             try await eventually("all of it") { await mac.live.contains { $0.contains(#""n":4"#) } }
             let said = await mac.live

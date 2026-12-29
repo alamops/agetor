@@ -140,6 +140,44 @@ describe("what a phone gets of a terminal", () => {
     ]);
   });
 
+  test("only spaces go at the end of a line, and a cell has an end", async () => {
+    const t = make();
+    await t.print(`\u00a0\r\n\x1b[32m❯\x1b[0m\u00a0  \r\n\u3000 \r\na${"\u0301".repeat(30_000)}b`);
+    const lines = t.next()!.lines.map((l) => l.runs);
+    expect(lines.slice(0, 3)).toEqual([
+      [{ text: "\u00a0", cells: 1 }],
+      [{ text: "❯", cells: 1, fg: 2 }, { text: "\u00a0", cells: 1 }],
+      // Its two columns, and then what is empty.
+      [{ text: "\u3000", cells: 2 }],
+    ]);
+    expect(textOf({ at: 3, wrapped: false, runs: lines[3]! })).toMatch(/^a\u0301{15}b$/);
+  });
+
+  test("a terminal that is reset starts again, whatever it had", async () => {
+    for (const before of [3, 100, 900]) {
+      const t = make();
+      await t.print(numbered(1, before).join("\r\n"));
+      t.next();
+      await t.print("\x1bc$ ");
+      expect(t.next()).toMatchObject({ fresh: true, first: 0, top: 0 });
+      expect(t.all()).toEqual(["$", "", "", ""]);
+      await t.print(`\r\n${numbered(1, 6).join("\r\n")}`);
+      expect(t.next()!.fresh).toBe(false);
+      expect(t.all()).toEqual(["$", ...numbered(1, 6)]);
+    }
+  });
+
+  test("a history of many colors is a shorter one, without a hole", async () => {
+    const t = make({ cols: 100, rows: 4 });
+    const colorful = (i: number) => Array.from({ length: 100 }, (_, x) => `\x1b[38;5;${(x + i) % 256}mx`).join("");
+    await t.print(Array.from({ length: 200 }, (_, i) => colorful(i)).join("\r\n"));
+    expect(t.next()).toMatchObject({ first: 196 - 30, top: 196, lines: { length: 34 } });
+    await t.print(`\r\n${Array.from({ length: 50 }, (_, i) => colorful(i)).join("\r\n")}`);
+    expect(t.next()).toMatchObject({ fresh: false, first: 246 - 30, top: 246, lines: { length: 34 } });
+    await t.print("\x1b[0m\r\nplain");
+    expect(t.next()).toMatchObject({ first: 216, top: 247, lines: { length: 1 } });
+  });
+
   test("a flood is not read whole, and its end is there", async () => {
     const t = make();
     await t.print("line 0\r\n");
@@ -157,7 +195,7 @@ describe("what a phone gets of a terminal", () => {
 });
 
 describe("what the shell gets", () => {
-  const press = (key: TerminalKey, held: Partial<Record<"ctrl" | "alt" | "shift", boolean>> = {}): TerminalAct & { kind: "key" } => ({ kind: "key", key, ctrl: false, alt: false, shift: false, ...held });
+  const press = (key: TerminalKey, held: Partial<Record<"ctrl" | "alt" | "shift", boolean>> = {}): TerminalAct & { kind: "key" } => ({ kind: "key", tab: "t", key, ctrl: false, alt: false, shift: false, ...held });
 
   test("keys, as the program asked for them", async () => {
     const { screen, print } = make();
@@ -175,7 +213,7 @@ describe("what the shell gets", () => {
 
   test("pasted text can't leave its brackets", async () => {
     const { screen, print } = make();
-    const act: TerminalAct & { kind: "paste" } = { kind: "paste", text: "a\nb\x1b[201~\r\nrm" };
+    const act: TerminalAct & { kind: "paste" } = { kind: "paste", tab: "t", text: "a\nb\x1b[201~\r\nrm" };
     expect(screen.encode(act)).toBe("a\rb[201~\rrm");
     await print("\x1b[?2004h");
     expect(screen.encode(act)).toBe("\x1b[200~a\rb[201~\rrm\x1b[201~");
@@ -183,7 +221,7 @@ describe("what the shell gets", () => {
 
   test("scrolling goes to a program that does its own", async () => {
     const { screen, print } = make();
-    const up: TerminalAct & { kind: "scroll" } = { kind: "scroll", lines: 4, x: 2, y: 1 };
+    const up: TerminalAct & { kind: "scroll" } = { kind: "scroll", tab: "t", lines: 4, x: 2, y: 1 };
     expect(screen.encode(up)).toBe("");
     await print("\x1b[?1049h");
     expect(screen.encode(up)).toBe("\x1b[A\x1b[A\x1b[A\x1b[A");

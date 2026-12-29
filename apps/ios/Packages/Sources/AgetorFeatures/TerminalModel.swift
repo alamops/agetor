@@ -26,6 +26,8 @@ import Observation
     /// These count for the next key, as when they are held down.
     public var ctrl = false
     public var alt = false
+    /// There is no terminal, and none is on its way.
+    public private(set) var isEmpty = false
     /// Something to say once.
     public var note: String?
 
@@ -43,6 +45,8 @@ import Observation
     @ObservationIgnored private var told: TerminalCommand?
     /// A terminal that the phone asked for and the Mac didn't show yet.
     @ObservationIgnored private var wanted: String?
+    /// One was on the screen since this was opened.
+    @ObservationIgnored private var wasShown = false
     @ObservationIgnored private var scrolling: Task<Void, Never>?
     @ObservationIgnored private var scrolled = (lines: 0, x: 0, y: 0)
 
@@ -56,6 +60,7 @@ import Observation
     public func open() {
         guard work == nil else { return }
         phase = .opening
+        wasShown = false
         work = Task {
             let end = await run()
             // Closed by the user: nobody looks any more.
@@ -77,10 +82,10 @@ import Observation
     private func drop() {
         line?.close()
         line = nil
-        scrolling?.cancel()
+        stopScrolling()
         resizing?.cancel()
         (tabs, shown, places, screen) = ([], nil, [], nil)
-        (told, wanted, scrolling, resizing) = (nil, nil, nil, nil)
+        (told, wanted, resizing, isEmpty) = (nil, nil, nil, false)
         (isWriting, ctrl, alt) = (false, false, false)
     }
 
@@ -134,9 +139,13 @@ import Observation
             }
             // Also when it isn't shown: the Mac waits for this before it sends the next ones.
             line?.send(.drawn(part.n))
-        case .note(let text): note = text
+        case .note(let text):
+            note = text
+            isEmpty = tabs.isEmpty
         case .refused(let code):
             (wanted, told) = (nil, nil)
+            stopScrolling()
+            isEmpty = tabs.isEmpty
             if code == "unlock" { mac.unlocked(until: nil) } else { note = Problem.refused(code: code, message: "").text }
         case .over: break
         }
@@ -147,12 +156,16 @@ import Observation
         if let wanted, state.shown == wanted || !tabs.contains(where: { $0.id == wanted }) { self.wanted = nil }
         // The Mac still tells of the one before the one that the user just chose.
         if wanted == nil, state.shown != shown { turn(to: state.shown) }
+        // At first the Mac has none either, and makes one.
+        isEmpty = tabs.isEmpty && (isEmpty || wasShown)
         sync()
     }
 
     private func turn(to tab: String?) {
         shown = tab
         screen = nil
+        stopScrolling()
+        if tab != nil { wasShown = true }
         (ctrl, alt) = (false, false)
         if tab == nil { isWriting = false }
     }
@@ -217,13 +230,21 @@ import Observation
         line?.send(.act(act))
     }
 
+    private func stopScrolling() {
+        scrolling?.cancel()
+        scrolling = nil
+        scrolled.lines = 0
+    }
+
     /// Text from the keyboard. With `ctrl` or `alt`, held down or chosen before, a letter is a command.
     public func type(_ text: String, ctrl: Bool = false, alt: Bool = false) {
-        guard shown != nil, !text.isEmpty else { return }
+        guard let shown, !text.isEmpty else { return }
         let held = (ctrl: ctrl || self.ctrl, alt: alt || self.alt)
         (self.ctrl, self.alt) = (false, false)
         let text = (held.alt ? "\u{1b}" : "") + (held.ctrl ? Self.control(text) ?? text : text)
-        for part in Self.parts(text, most: 10_000) { act(.text(text: part)) }
+            // Several characters at once, as from dictation, may have a line end in them, and Return is another character.
+            .replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r")
+        for part in Self.parts(text, most: 10_000) { act(.text(tab: shown, text: part)) }
     }
 
     /// The character that a letter is with Ctrl held down.
@@ -238,8 +259,8 @@ import Observation
     }
 
     public func paste(_ text: String) {
-        guard shown != nil, !text.isEmpty else { return }
-        for part in Self.parts(text, most: 100_000) { act(.paste(text: part)) }
+        guard let shown, !text.isEmpty else { return }
+        for part in Self.parts(text, most: 100_000) { act(.paste(tab: shown, text: part)) }
     }
 
     /// As much as one message takes, as the Mac counts it.
@@ -258,10 +279,10 @@ import Observation
     }
 
     public func press(_ key: TerminalKey, ctrl: Bool = false, alt: Bool = false, shift: Bool = false) {
-        guard shown != nil else { return }
+        guard let shown else { return }
         let held = (ctrl: ctrl || self.ctrl, alt: alt || self.alt)
         (self.ctrl, self.alt) = (false, false)
-        act(.key(key: key, ctrl: held.ctrl, alt: held.alt, shift: shift))
+        act(.key(tab: shown, key: key, ctrl: held.ctrl, alt: held.alt, shift: shift))
     }
 
     public func newTerminal(in place: String? = nil) { act(.new(place: place)) }
@@ -269,16 +290,16 @@ import Observation
 
     /// A finger moved over a program that does its own scrolling, this many lines towards what is older. What comes within a moment is sent together.
     public func scroll(lines: Int, x: Int, y: Int) {
-        guard let screen, screen.scrolls, lines != 0 else { return }
+        guard let screen, screen.scrolls, screen.tab == shown, lines != 0, mayAct() else { return }
         scrolled = (scrolled.lines + lines, min(max(0, x), screen.cols - 1), min(max(0, y), screen.rows - 1))
-        guard scrolling == nil, mayAct() else { return }
+        guard scrolling == nil else { return }
         scrolling = Task {
-            while !Task.isCancelled, scrolled.lines != 0 {
-                act(.scroll(lines: Int64(min(max(-200, scrolled.lines), 200)), x: Int64(scrolled.x), y: Int64(scrolled.y)))
+            while !Task.isCancelled, scrolled.lines != 0, !isLocked {
+                line?.send(.act(.scroll(tab: screen.tab, lines: Int64(min(max(-200, scrolled.lines), 200)), x: Int64(scrolled.x), y: Int64(scrolled.y))))
                 scrolled.lines = 0
                 try? await Task.sleep(for: .milliseconds(50))
             }
-            if !Task.isCancelled { scrolling = nil }
+            if !Task.isCancelled { stopScrolling() }
         }
     }
 }

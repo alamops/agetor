@@ -530,9 +530,9 @@ export function TerminalView({
     try { await api.closeTerminal(id); } catch { /* best-effort */ }
   }, [removeTab]);
 
-  // Keep an active selection as tabs change.
+  // Keep an active selection as tabs change. The list may drop the active one before its pane hears that it ended.
   useEffect(() => {
-    if (!activeId && tabs.length) setActiveId(tabs[tabs.length - 1]!.id);
+    if (tabs.length && !tabs.some((t) => t.id === activeId)) setActiveId(tabs[tabs.length - 1]!.id);
   }, [tabs, activeId]);
 
   return (
