@@ -85,8 +85,8 @@ interface Props {
    *  response rather than waiting for the next board poll. */
   onPlanUpdated: (task: Task) => void;
   /** "Chat about it", once the dialog has closed (respecting the dirty-close
-   *  prompt): quote the plan in the run panel's message box and go on there. */
-  onChat: () => void;
+   *  prompt): quote the plan in the run panel's message box and go on there. Absent where there is none. */
+  onChat?: () => void;
 }
 
 /**
@@ -475,9 +475,11 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, onCh
               Revert Changes
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={chatAboutIt} disabled={busy}>
-            Chat about it
-          </Button>
+          {onChat && (
+            <Button size="sm" variant="secondary" onClick={chatAboutIt} disabled={busy}>
+              Chat about it
+            </Button>
+          )}
           {editable && (
             <Button
               size="sm"

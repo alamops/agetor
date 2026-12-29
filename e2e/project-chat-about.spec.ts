@@ -95,7 +95,7 @@ test.describe("Chat about it", () => {
     await expect(box(chat(page))).toHaveValue("");
     const lead = (await call<Task[]>(freshBackend, "GET", "/tasks")).find((t) => t.crewLeadOf)!;
     await expect.poll(async () => (await said(freshBackend, lead.id)).some((m) => m.endsWith(
-      "> The orchestrator wants to merge pull request 790 of acme/shop\n> A note downloads as a PDF\n> Into: main\n> Method: merge\n\nIs it tested?",
+      "> The orchestrator wants to merge pull request 790 of acme/shop\n> https://github.com/acme/shop/pull/790\n> Into: main\n> Method: merge\n\nIs it tested?",
     ))).toBe(true);
     await expect(card).toBeVisible();
   });
@@ -109,7 +109,7 @@ test.describe("Chat about it", () => {
     await ask.getByTestId("chat-about").click();
     await expect(box(chat(page))).toBeFocused();
     await expect(quote(chat(page))).toContainText("“Fix the cart” asks something");
-    await expect(chat(page)).toContainText("The card stays open");
+    await expect(chat(page)).toContainText("does not answer the card");
 
     await ask.getByTestId("task-ask-open").click();
     const card = panel(page).getByTestId("ask-questions-card");

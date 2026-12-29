@@ -7,8 +7,9 @@ import type { QuotedReply } from "../../../shared/types.ts";
  * The replies waiting above the run panel's message box, each written about a selected part of the conversation
  * (`QuoteSelectionButton`) or a place on a page in the browser (`PageComment`), and the cards that the message is about ("Chat about it").
  * They go out with the next message; the x drops one. `turnedDown`: the cards an agent waits on, which sending says no to.
+ * `readsLater`: that agent works on after a no and reads the message when its turn has ended.
  */
-export function ReplyCards({ replies, turnedDown, disabled, onRemove }: { replies: readonly QuotedReply[]; turnedDown: readonly string[]; disabled: boolean; onRemove: (id: string) => void }) {
+export function ReplyCards({ replies, turnedDown, readsLater, disabled, onRemove }: { replies: readonly QuotedReply[]; turnedDown: readonly string[]; readsLater: boolean; disabled: boolean; onRemove: (id: string) => void }) {
   if (replies.length === 0) return null;
   return (
     // The padding keeps the x buttons, which sit on the cards' corners, inside the scroll box.
@@ -19,7 +20,9 @@ export function ReplyCards({ replies, turnedDown, disabled, onRemove }: { replie
             <>
               <p className="line-clamp-2 whitespace-pre-line break-words border-l-2 border-border pl-2 text-sm" title={r.quote} data-testid="reply-card-quote">{r.quote}</p>
               <p className="text-2xs text-muted-foreground">
-                {turnedDown.includes(r.card) ? "Sending says no to this for now, so the agent can answer you" : "Quoted in your message. The card stays open"}
+                {!turnedDown.includes(r.card) ? "Quoted in your message, which does not answer the card"
+                  : readsLater ? "Sending says no to this for now. The agent reads your message when its turn has ended"
+                  : "Sending says no to this for now, so the agent can answer you"}
               </p>
             </>
           ) : (

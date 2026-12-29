@@ -27,7 +27,7 @@ export const cardReply = (card: string, quote: string): QuotedReply => ({ id: `c
 export function interactionQuote(req: PendingInteraction, plan: string | null = null): string {
   switch (req.kind) {
     case "ask_questions":
-      return joined([req.title, ...req.questions.flatMap((q) => [q.question, ...q.options.map((o) => `- ${o.label}`)])]);
+      return excerpt(joined([req.title, ...req.questions.flatMap((q) => [q.question, ...q.options.map((o) => `- ${o.label}`)])]));
     case "tmux_prompt":
       return excerpt(plan ?? cleanPromptPane(req.paneText));
     case "fx_permission": {
@@ -45,13 +45,14 @@ export const planQuote = ({ name, content, editedContent }: Pick<TaskPlan, "name
 /**
  * Something the orchestrator or a task wants to do. While that waits because of a text from outside, only what it is goes
  * along: the words could be a stranger's, and in a message of the person they would pass for theirs
- * (docs/architecture/crew-lead.md#text-from-outside). The same holds for the quotes below.
+ * (docs/architecture/crew-lead.md#text-from-outside). The same holds for the quotes below. An issue, a pull request or a
+ * comment on a Git host is always named by its address, because nobody checked who wrote its title.
  */
 export function actionQuote(action: CrewAction): string {
   const { git, next, text } = action;
   const wants = `${askerText(action)} wants to ${actionText(action)}${next.length > 0 ? `, and go on with ${next.join(", ")}` : ""}`;
   if (action.held === "outside") return wants;
-  return joined([wants, git?.about?.title, ...(git ? gitDetails(git) : []), excerpt(git ? (git.text ?? "") : text)]);
+  return joined([wants, git?.about?.url, git && excerpt(gitDetails(git).join("\n")), excerpt(git ? (git.text ?? "") : text)]);
 }
 
 /** Comments that wait: who wrote what where, and not what they say. */
@@ -83,7 +84,7 @@ export function reviewQuote(task: Task, gate: PipelineHumanStep): string {
 }
 
 /** A task the orchestrator prepared, which starts when the person says so. */
-export const preparedQuote = (task: Task): string => joined([`The task “${task.title}” waits for an OK to start`, task.crewReason]);
+export const preparedQuote = (task: Task): string => joined([`The task “${task.title}” waits for an OK to start`, !worksOnOutside(task) && task.crewHeld !== "outside" && task.crewReason]);
 
 /**
  * Says no to what an agent asks. Its turn waits for the answer and reads

@@ -322,7 +322,7 @@ A question, a permission request, a plan or a trust card of any task of the proj
 
 **Chat about it** on each card above the chat, and under a task that waits for Run, quotes the card in the message to the orchestrator ([run-panel.md](run-panel.md#chat-about-a-card)). The card stays open: the lead waits for none of them, and what a task asks is answered on its card. The cards find the message box through `useMessageTarget` (`chatAbout`), so with the orchestrator off they have no such button.
 
-The quote is part of the user's own message, which nothing marks as text from outside. So the words of a stranger stay out of it: a comment that waits is named by who wrote it and where, an act held as `outside` by what it is, and what a task on such a text (`worksOnOutside`) asks by the task alone.
+The quote is part of the user's own message, which nothing marks as text from outside. So the words of a stranger stay out of it: an issue, a pull request or a comment is named by its address and not by its title, a comment that waits by who wrote it and where, an act held as `outside` by what it is, and what a task on such a text (`worksOnOutside`) asks by the task alone.
 
 ## News
 

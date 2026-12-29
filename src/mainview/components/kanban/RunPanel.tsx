@@ -294,6 +294,10 @@ function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
   return harnesses.find((h) => h.id === harnessId)?.kind ?? "claude-code";
 }
 
+/** The kinds with cards whose agent reads a message soon after a card got a no: Claude's turn ends with it, and the others take
+ *  one while they work. Cursor and Rovo read it when the turn has ended. */
+const READS_WHILE_WORKING: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "fx", "opencode", "antigravity"]);
+
 /** Whether a turn waits for the card. A question of a project's orchestrator holds nothing up. */
 const holdsTurn = (it: PendingInteraction): boolean => !(it.kind === "ask_questions" && it.source === "crew");
 
@@ -4236,7 +4240,7 @@ function RunPanelBody({
   const canChatAbout = !task.pipelineId && !(archived && !canSend);
   /** "Chat about it" on a card: quotes it above the message box and goes on there. */
   const chatAbout = useCallback((card: string, quote: string) => {
-    setSendReplies((prev) => (prev.some((r) => r.card === card) ? prev : [...prev, cardReply(card, quote)]));
+    setSendReplies((prev) => (prev.some((r) => r.card === card) ? prev.map((r) => (r.card === card ? cardReply(card, quote) : r)) : [...prev, cardReply(card, quote)]));
     setPanelTab("conversation");
     setActiveStream("main");
     focusComposer();
@@ -6932,7 +6936,7 @@ function RunPanelBody({
                 </Button>
               </Tooltip>
             }
-            aboveInput={<ReplyCards replies={sendReplies} turnedDown={talkedAbout.map((it) => it.id)} disabled={sending || backlogBusy} onRemove={handleRemoveReply} />}
+            aboveInput={<ReplyCards replies={sendReplies} turnedDown={composerWaits ? [] : talkedAbout.map((it) => it.id)} readsLater={!READS_WHILE_WORKING.has(kind)} disabled={sending || backlogBusy} onRemove={handleRemoveReply} />}
             textareaAriaLabel="Message"
             // The mic sits bottom-right of the box and the history trigger top-
             // right (`inputAdornment`): a 64 px box fits both, and the
@@ -6942,11 +6946,9 @@ function RunPanelBody({
             textareaClassName="h-16 min-h-0 w-full resize-none pr-8 text-sm"
             textareaTestId="send-textarea"
             placeholder={
-              talkedAbout.length > 0
-                ? "What do you want to say or ask about it?"
-                : modalPending
+              modalPending && composerWaits
                 ? "Answer the prompt above — or type a message and Save it for later."
-                : claudeCardOpen
+                : claudeCardOpen && talkedAbout.length < holdingCards
                 ? "Answer the prompt above — a message you send now waits in the queue until you do."
                 : importedSession?.kind === "opencode" && importedSession.status === "importing"
                 ? "OpenCode history is still importing — type a message and Save it for later."
@@ -7052,11 +7054,11 @@ function RunPanelBody({
           agentKind={kind}
           onClose={() => setPlanDialogId(null)}
           onPlanUpdated={(updated) => setPlans(updated.plans)}
-          onChat={() => {
+          onChat={canChatAbout ? () => {
             // The card that asks for the approval of this very plan is the one that is talked about.
             const asks = openPlan.status === "pending" ? interactions.find((it) => it.kind === "tmux_prompt" && CLAUDE_PLAN_PROMPT_RE.test(it.paneText)) : undefined;
             chatAbout(asks?.id ?? `plan:${openPlan.id}`, planQuote(openPlan));
-          }}
+          } : undefined}
         />
       )}
       {/* The Create-all-PRs confirm list. Keyed per task so a switch starts a
@@ -11640,7 +11642,7 @@ export function AskQuestionsCard({
               </div>
             ))}
           </div>
-          <div className="mt-3 flex items-center justify-between">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setPhase("answer")} disabled={submitting}>
                 ← Back
@@ -11650,6 +11652,7 @@ export function AskQuestionsCard({
                   Skip
                 </Button>
               )}
+              {chat}
             </div>
             <Button onClick={() => void submit()} disabled={!canSubmit || submitting} size="sm">
               {submitting ? "Submitting…" : "Submit answers"}
