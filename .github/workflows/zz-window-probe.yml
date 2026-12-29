@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [alone, file]
+        how: [alone, alone2, file]
     env:
       CI: "true"
     steps:
@@ -25,13 +25,13 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: loop
         run: |
-          for h in 1 2 3; do (while :; do :; done) & done
+          if [ ${{ matrix.how }} != file ]; then for h in 1 2 3; do (while :; do :; done) & done; fi
           set +e; bad=0; end=$((SECONDS + 720))
           for i in $(seq 1 40); do
-            if [ ${{ matrix.how }} = alone ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
+            if [ ${{ matrix.how }} != file ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
             c=$?
-            echo "run $i exit $c $(grep -a '(fail)' /tmp/run.log | tr '\n' ' ')"
-            if grep -qa ZZFAIL /tmp/run.log; then bad=$((bad+1)); sed -n '/ZZFAIL/,/ZZEND/p' /tmp/run.log | cut -c1-2500; fi
-            if [ $bad -ge 3 ] || [ $SECONDS -gt $end ]; then break; fi
+            echo "run $i exit $c $(grep -a '(fail)\|somebody is human\|while its Chrome ends\|leaves nothing' /tmp/run.log | tr '\n' ' ')"
+            if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); grep -a 'error:' /tmp/run.log | cut -c1-600; fi
+            if [ $bad -ge 6 ] || [ $SECONDS -gt $end ]; then break; fi
           done
-          kill $(jobs -p)
+          kill $(jobs -p) || true
