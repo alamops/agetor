@@ -87,7 +87,7 @@ struct TaskMenu: View {
                 if model.canDelete { Button("Delete…", systemImage: "trash", role: .destructive) { asks = .delete } }
             }
         } label: {
-            Label("More", systemImage: "ellipsis.circle")
+            Label("Task actions", systemImage: "ellipsis.circle")
         }
         .confirmationDialog(asks?.question ?? "", isPresented: Binding { asks != nil } set: { if !$0 { asks = nil } }, titleVisibility: .visible, presenting: asks) { loss in
             Button(loss.verb, role: .destructive) {

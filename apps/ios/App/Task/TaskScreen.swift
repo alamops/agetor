@@ -207,7 +207,7 @@ private struct Composer: View {
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title2)
                 }
-                .accessibilityLabel("More")
+                .accessibilityLabel("Message options")
                 .padding(.bottom, 4)
                 AsyncButton { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
                     .accessibilityLabel("Send")

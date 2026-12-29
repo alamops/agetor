@@ -101,7 +101,7 @@ final class DemoTests: AppTestCase {
         create.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent works on it'")).firstMatch.waitForExistence(timeout: 30))
         keep("17 the task runs")
-        app.buttons["More"].firstMatch.tap()
+        app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Delete…"].waitForExistence(timeout: 20))
         keep("18 task menu")
         app.buttons["Delete…"].tap()
@@ -136,6 +136,7 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(scroll(app, to: app.staticTexts["Tasks at once"]))
         keep("22 limits and Git")
         XCTAssertTrue(scroll(app, to: app.buttons["Delete the project…"]))
+        XCTAssertTrue(scrollBack(app, to: app.buttons["Close"]))
         app.buttons["Close"].tap()
 
         app.buttons["New"].tap()
