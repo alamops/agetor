@@ -173,6 +173,7 @@
         "view": "v1",
         "act": {
           "kind": "text",
+          "tab": "t1",
           "text": "\u0003ls é"
         }
       }
@@ -842,7 +843,19 @@
         "view": "v1",
         "act": {
           "kind": "text",
+          "tab": "t1",
           "text": ""
+        }
+      }
+    },
+    {
+      "type": "terminal-act",
+      "why": "text for no terminal in particular",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "text",
+          "text": "ls"
         }
       }
     },
@@ -853,6 +866,7 @@
         "view": "v1",
         "act": {
           "kind": "key",
+          "tab": "t1",
           "key": "F1",
           "ctrl": false,
           "alt": false,
