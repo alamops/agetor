@@ -17,7 +17,7 @@
 
         private static let secrets = Memory()
 
-        /// `-locked`: a face that doesn't open the app. `-ask-notifications`: a phone that was not asked for them yet.
+        /// `-locked`: an app that starts locked, and a face that doesn't open it. `-ask-notifications`: a phone that was not asked for them yet.
         private static func has(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
         static var isDemoFull: Bool { has("-demo-full") }
 
@@ -33,6 +33,11 @@
             secrets.write(try bytes("linkSecret"), as: .link, of: record.id)
             try await app.services.store.save(record)
             await app.paired(record)
+        }
+
+        /// Before the app reads what the phone kept.
+        @MainActor static func lock(_ app: AppModel) async {
+            if app.isLoading, has("-locked") { try? await app.services.store.set("lock", to: "on") }
         }
 
         private static func argument(_ name: String) -> String? {

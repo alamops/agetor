@@ -127,7 +127,6 @@ private struct NeedRow: View {
     let entry: Inbox.Entry
     let mac: MacModel
     @Environment(\.dynamicTypeSize) private var size
-    @Environment(\.backgroundProminence) private var background
 
     private var icon: String {
         switch entry.need {
@@ -147,10 +146,7 @@ private struct NeedRow: View {
         let isLarge = size.isAccessibilitySize
         let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         layout {
-            Image(systemName: icon)
-                .frame(minWidth: 24)
-                .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
-                .accessibilityHidden(true)
+            NeedIcon(name: icon)
             VStack(alignment: .leading, spacing: 3) {
                 Text(entry.title.visible).font(.body.weight(.medium)).lineLimit(isLarge ? 4 : 2)
                 Text(entry.need.ask).font(.subheadline).foregroundStyle(.secondary).lineLimit(isLarge ? 4 : 2)
@@ -159,6 +155,19 @@ private struct NeedRow: View {
             Ago(date: entry.since, mac: mac).font(.caption).foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
+    }
+}
+
+/// A view of its own, because the row itself isn't told that it is selected: only what is in it.
+private struct NeedIcon: View {
+    let name: String
+    @Environment(\.backgroundProminence) private var background
+
+    var body: some View {
+        Image(systemName: name)
+            .frame(minWidth: 24)
+            .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
+            .accessibilityHidden(true)
     }
 }
 

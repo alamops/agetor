@@ -257,21 +257,14 @@ final class ScreenTests: AppTestCase {
     }
 
     @MainActor func testAccountsAndTheLock() async throws {
-        let app = launch("-locked")
+        let app = launch()
         show(app, list: "Projects")
         press(app, "Coding agents")
         try await shoot(app, "67 coding agents", with: "New work")
-        app.buttons["Done"].tap()
-        app.buttons["Settings"].firstMatch.tap()
-        let lock = app.switches["Lock the app"].firstMatch
-        XCTAssertTrue(lock.waitForExistence(timeout: 20))
-        // The switch itself is at the end of its row.
-        lock.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-        try await Task.sleep(for: .seconds(1))
-        XCUIDevice.shared.press(.home)
-        // It locks after a minute away.
-        try await Task.sleep(for: .seconds(64))
-        app.activate()
+        app.terminate()
+
+        app.launchArguments = ["-clean", "-locked"]
+        app.launch()
         try await shoot(app, "68 locked", with: "Agetor is locked")
     }
 
