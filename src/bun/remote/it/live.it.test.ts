@@ -72,26 +72,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the live view", () => {
     const size = { width: 390, height: 700, scale: 3, wide: false };
     let state = await phone.next<LiveMessages["live-state"]>("live-state", (s) => s.shown !== null);
     const tab = state.shown!;
-    await phone.sendMessage("live-show", { live: "a", tab, ...size });
+    await phone.sendMessage("live-show", { live: "a", n: 1, tab, ...size });
     const picture = await phone.next<LiveMessages["live-picture"]>("live-picture", (p) => p.tab === tab, 30_000);
     expect(picture).toMatchObject({ live: "a", width: 390, height: 700, x: 0, y: 0, partWidth: picture.across });
     expect(new TextDecoder().decode(picture.bytes.subarray(0, 4))).toBe("RIFF");
     await phone.sendMessage("live-drawn", { live: "a", n: picture.n });
     await until(async () => (state = await phone.next<LiveMessages["live-state"]>("live-state")).tabs[0]?.title === "Secret page", 10_000, "the title").catch(() => undefined);
     // A finger down and up, in the order they were sent.
-    await act(phone, "a", { kind: "touch", phase: "down", x: 60, y: 35 });
-    await act(phone, "a", { kind: "touch", phase: "up", x: 60, y: 35 });
+    await act(phone, "a", { kind: "touch", tab, phase: "down", x: 60, y: 35 });
+    await act(phone, "a", { kind: "touch", tab, phase: "up", x: 60, y: 35 });
     await phone.next<LiveMessages["live-state"]>("live-state", (s) => s.typing);
-    await act(phone, "a", { kind: "text", text: SECRET });
+    await act(phone, "a", { kind: "text", tab, text: SECRET });
     await until(() => typed.includes(SECRET), 5000, "the text on the page");
 
     // The window is over: nothing more is done, and what needs no window still works.
     await Bun.sleep(Math.max(0, locked - Date.now()));
-    await act(phone, "a", { kind: "text", text: "x" });
+    await act(phone, "a", { kind: "text", tab, text: "x" });
     expect(await refusedWith(phone, "a")).toBe("unlock");
-    await phone.sendMessage("live-show", { live: "a", tab: "another", ...size });
+    await phone.sendMessage("live-show", { live: "a", n: 2, tab: "another", ...size });
     expect(await refusedWith(phone, "a")).toBe("unlock");
-    await phone.sendMessage("live-show", { live: "a", tab, ...size, wide: true });
+    await phone.sendMessage("live-show", { live: "a", n: 3, tab, ...size, wide: true });
     await until(async () => {
       const p = await phone.next<LiveMessages["live-picture"]>("live-picture");
       await phone.sendMessage("live-drawn", { live: "a", n: p.n });
@@ -104,7 +104,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the live view", () => {
     expect(await open(phone, "b")).toBe("ok");
     expect(await phone.next<LiveMessages["live-over"]>("live-over")).toEqual({ live: "a", reason: "replaced" });
     await phone.sendMessage("live-close", { live: "b" });
-    await act(phone, "b", { kind: "text", text: "x" });
+    await act(phone, "b", { kind: "text", tab, text: "x" });
     expect(await phone.next<LiveMessages["live-over"]>("live-over")).toEqual({ live: "b", reason: "gone" });
 
     await until(async () => (await log()).filter((r) => r.action === "live-close").length === 2, 5000, "the log");
@@ -120,8 +120,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the live view", () => {
     await connectDevice(core, 0);
     const { phone, id } = core.devices[0]!;
     await phone.unlock();
-    expect(await open(phone, "c")).toBe("ok");
+    // Two with one name, before the first is there: one of them stays.
+    expect((await Promise.all([open(phone, "c"), open(phone, "c")])).sort()).toEqual(["gone", "ok"]);
     expect((await core.api("DELETE", `/remote-access/devices/${id}`)).ok).toBe(true);
-    await until(async () => (await log()).filter((r) => r.action === "live-close").length === 3, 5000, "it to end");
+    await until(async () => (await log()).filter((r) => r.action === "live-close").length === 4, 5000, "it to end");
   }, 30_000);
 });

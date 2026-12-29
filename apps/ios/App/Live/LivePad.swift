@@ -26,6 +26,8 @@ final class LivePadView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var movedAt = ContinuousClock.now
     /// The page itself moved with the finger last, and not only the picture in its place.
     private var isRolling = false
+    /// This finger came down on a page that rolled by itself, and stopped it.
+    private var hasStopped = false
     private lazy var press = UILongPressGestureRecognizer(target: self, action: #selector(pressed))
     private lazy var pan = UIPanGestureRecognizer(target: self, action: #selector(panned))
 
@@ -59,7 +61,11 @@ final class LivePadView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     // MARK: The picture
 
     func show(_ picture: LivePicture?, of tab: LiveTab, isWriting: Bool) {
-        if tab.id != self.tab?.id { fit.reset() }
+        if tab.id != self.tab?.id {
+            fit.reset()
+            // No place until there is a picture of this one.
+            fit.picture = .zero
+        }
         self.tab = tab
         press.minimumPressDuration = tab.device == nil ? 0.4 : 0.2
         accessibilityLabel = "Picture of \(tab.title.oneLine)"
@@ -93,13 +99,13 @@ final class LivePadView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        model.stopScrolling()
+        hasStopped = model.stopScrolling()
         super.touchesBegan(touches, with: event)
     }
 
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
         let point = recognizer.location(in: self)
-        guard let place = fit.place(point) else { return }
+        guard !hasStopped, let place = fit.place(point) else { return }
         fit.tapped(point)
         model.tap(x: place.x, y: place.y)
     }

@@ -40,6 +40,8 @@ struct LiveTabs: View {
             address = model.tab?.address ?? ""
             model.findDevices()
         }
+        // It may have been unlocked from here.
+        .onChange(of: model.isLocked) { if model.systems == nil { model.findDevices() } }
     }
 
     private func row(_ tab: LiveTab) -> some View {
@@ -52,7 +54,7 @@ struct LiveTabs: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(tab.title.isEmpty ? "New tab" : tab.title.oneLine).lineLimit(1)
                         Text([tab.detail, tab.agents ? "opened by an agent" : ""].filter { !$0.isEmpty }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.head).multilineTextAlignment(.leading)
                     }
                     .foregroundStyle(Color.primary)
                 } icon: {

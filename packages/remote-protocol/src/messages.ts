@@ -130,17 +130,17 @@ export const LIVE_KEYS = ["Enter", "Backspace", "Delete", "Tab", "Escape", "Arro
 export const LIVE_BUTTONS = ["home", "back", "recents", "turn"] as const;
 const lit = (value: string): Spec => ({ t: "lit", value });
 
-/** What the user does in the tab that is shown, or with the tabs. */
+/** What the user does in the tab that is shown, or with the tabs. Each says its tab: another one may have come to the screen meanwhile. */
 const LIVE_ACT: Spec = {
   t: "union",
   tag: "kind",
   variants: {
-    tap: obj({ kind: lit("tap"), x: PLACE, y: PLACE }),
-    touch: obj({ kind: lit("touch"), phase: { t: "enum", values: ["down", "move", "up"] }, x: PLACE, y: PLACE }),
-    scroll: obj({ kind: lit("scroll"), x: PLACE, y: PLACE, dx: int(-20_000, 20_000), dy: int(-20_000, 20_000) }),
-    text: obj({ kind: lit("text"), text: str(10_000, 1) }),
-    key: obj({ kind: lit("key"), key: { t: "enum", values: LIVE_KEYS } }),
-    press: obj({ kind: lit("press"), button: { t: "enum", values: LIVE_BUTTONS } }),
+    tap: obj({ kind: lit("tap"), tab: TAB, x: PLACE, y: PLACE }),
+    touch: obj({ kind: lit("touch"), tab: TAB, phase: { t: "enum", values: ["down", "move", "up"] }, x: PLACE, y: PLACE }),
+    scroll: obj({ kind: lit("scroll"), tab: TAB, x: PLACE, y: PLACE, dx: int(-20_000, 20_000), dy: int(-20_000, 20_000) }),
+    text: obj({ kind: lit("text"), tab: TAB, text: str(10_000, 1) }),
+    key: obj({ kind: lit("key"), tab: TAB, key: { t: "enum", values: LIVE_KEYS } }),
+    press: obj({ kind: lit("press"), tab: TAB, button: { t: "enum", values: LIVE_BUTTONS } }),
     go: obj({ kind: lit("go"), tab: TAB, address: str(4000, 1) }),
     move: obj({ kind: lit("move"), tab: TAB, to: { t: "enum", values: ["back", "forward", "reload", "stop"] } }),
     open: obj({ kind: lit("open"), address: str(4000) }),
@@ -282,7 +282,7 @@ export const MESSAGES = {
   "push-register": { dir: "phone", spec: obj({ id: id(64), pushRef: str(512, 1), sendKey: hex(32) }) },
   "revoke-self": { dir: "phone", spec: obj({ id: id(64) }) },
   "live-open": { dir: "phone", spec: obj({ id: id(64), live: LIVE, taskId: id() }) },
-  "live-show": { dir: "phone", spec: obj({ live: LIVE, tab: nullable(TAB), width: int(100, 4000), height: int(100, 4000), scale: int(1, 4), wide: { t: "bool" } }) },
+  "live-show": { dir: "phone", spec: obj({ live: LIVE, n: int(1, 2 ** 53 - 1), tab: nullable(TAB), width: int(100, 4000), height: int(100, 4000), scale: int(1, 4), wide: { t: "bool" } }) },
   "live-drawn": { dir: "phone", spec: obj({ live: LIVE, n: int(1, 2 ** 53 - 1) }) },
   "live-act": { dir: "phone", spec: obj({ live: LIVE, act: LIVE_ACT }) },
   "live-close": { dir: "phone", spec: obj({ live: LIVE }) },
@@ -333,7 +333,8 @@ export const MESSAGES = {
   },
   "unlock-ok": { dir: "core", spec: obj({ id: id(64), expiresAt: MS }) },
   ok: { dir: "core", spec: obj({ id: id(64) }) },
-  "live-state": { dir: "core", spec: obj({ live: LIVE, tabs: { t: "array", of: LIVE_TAB, max: 50 }, shown: nullable(TAB), ask: nullable(LIVE_ASK), typing: { t: "bool" } }) },
+  /** `shows`: the `n` of the newest `live-show` that this knows of. What is shown in an older state isn't what the phone asked for. */
+  "live-state": { dir: "core", spec: obj({ live: LIVE, shows: int(0, 2 ** 53 - 1), tabs: { t: "array", of: LIVE_TAB, max: 50 }, shown: nullable(TAB), ask: nullable(LIVE_ASK), typing: { t: "bool" } }) },
   "live-devices": { dir: "core", spec: obj({ live: LIVE, systems: LIVE_DEVICES }) },
   "live-note": { dir: "core", spec: obj({ live: LIVE, text: str(1000, 1) }) },
   /**

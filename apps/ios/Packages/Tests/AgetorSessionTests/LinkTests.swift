@@ -135,10 +135,10 @@ extension Mutex<[LinkUpdate]> {
             let heard = Mutex<[LiveUpdate]>([])
             let listener = Task { for await update in line.updates { heard.withLock { $0.append(update) } } }
 
-            line.send(.show(tab: nil, width: 390, height: 700, scale: 3, wide: false))
-            for x in 0..<20 { line.send(.act(.touch(phase: .move, x: Int64(x), y: 1))) }
+            line.send(.show(n: 1, tab: nil, width: 390, height: 700, scale: 3, wide: false))
+            for x in 0..<20 { line.send(.act(.touch(tab: "a", phase: .move, x: Int64(x), y: 1))) }
             // The Mac would refuse it, and so it is not sent.
-            line.send(.act(.text(text: "")))
+            line.send(.act(.text(tab: "a", text: "")))
             line.send(.drawn(4))
             try await eventually("all of it") { await mac.live.contains { $0.contains(#""n":4"#) } }
             let said = await mac.live
@@ -202,7 +202,9 @@ extension Mutex<[LinkUpdate]> {
             try await link.unlock(with: mac.approveKey)
             let first = try await link.openLive(task: "t1")
             let second = try await link.openLive(task: "t2")
-            for await _ in first.updates {}
+            var last: LiveUpdate?
+            for await update in first.updates { last = update }
+            #expect(last == .over(.replaced))
             await link.lock()
             for await _ in second.updates {}
             try await eventually("the next session") { seen.hellos == 2 }

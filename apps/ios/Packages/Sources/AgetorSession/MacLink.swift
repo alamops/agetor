@@ -86,8 +86,8 @@ public actor MacLink {
 
     private var subscriptions: [String: Subscription] = [:]
     /// The Mac has one live view for each session, and one terminal.
-    private let live = Slot<LiveUpdate>()
-    private let terminal = Slot<TerminalUpdate>()
+    private let live = Slot<LiveUpdate>(replaced: .over(.replaced))
+    private let terminal = Slot<TerminalUpdate>(replaced: .over(.replaced))
     private var counter = 0
     private static let changes = "changes"
 
@@ -467,6 +467,8 @@ public actor MacLink {
         counter += 1
         let name = "l\(counter)"
         let (line, commands, updates) = Line<Update, Command>.make()
+        // The Mac says it too, by a name that nobody listens for any more.
+        slot.open?.updates.yield(slot.replaced)
         slot.end()
         slot.open = (name, updates)
         do {
@@ -542,6 +544,10 @@ public actor MacLink {
 /// The one thing of its kind that is open, and where its updates go.
 private final class Slot<Update: Sendable> {
     var open: (name: String, updates: AsyncStream<Update>.Continuation)?
+    /// What one hears that another one took the place of.
+    let replaced: Update
+
+    init(replaced: Update) { self.replaced = replaced }
 
     func take(_ update: Update, for name: String) { if open?.name == name { open?.updates.yield(update) } }
 

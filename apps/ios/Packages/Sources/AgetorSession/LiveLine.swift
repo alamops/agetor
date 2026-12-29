@@ -16,8 +16,8 @@ public enum LiveUpdate: Sendable, Equatable {
 
 /// What the phone says in it.
 public enum LiveCommand: Sendable, Equatable {
-    /// The tab to show, and how large the phone draws it, in points.
-    case show(tab: String?, width: Int64, height: Int64, scale: Int64, wide: Bool)
+    /// The tab to show, and how large the phone draws it, in points. Each one has a number, and a state says the newest that it knows of.
+    case show(n: Int64, tab: String?, width: Int64, height: Int64, scale: Int64, wide: Bool)
     /// This picture is on the screen, or not wanted any more. The next ones wait for it.
     case drawn(Int64)
     case act(LiveAct)

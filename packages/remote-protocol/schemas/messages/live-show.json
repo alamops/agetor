@@ -11,6 +11,11 @@
       "minLength": 1,
       "pattern": "^[A-Za-z0-9._:~-]+$"
     },
+    "n": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
     "tab": {
       "anyOf": [
         {
@@ -45,6 +50,7 @@
   },
   "required": [
     "live",
+    "n",
     "tab",
     "width",
     "height",

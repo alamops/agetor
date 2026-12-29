@@ -24,17 +24,25 @@ enum DemoBrowser {
             var tabs = [page, app]
             var shown: String? = page.id
             var pictures: Int64 = 1
-            func tell(typing: Bool = false) { updates.yield(.state(LiveStateMessage(live: "demo", tabs: tabs, shown: shown, ask: nil, typing: typing))) }
+            var (shows, typing): (Int64, Bool) = (0, false)
+            func tell() { updates.yield(.state(LiveStateMessage(live: "demo", shows: shows, tabs: tabs, shown: shown, ask: nil, typing: typing))) }
             tell()
             updates.yield(picture(of: page.id, pictures))
             for await command in commands {
                 switch command {
-                case .show(let tab?, _, _, _, _) where tab != shown:
-                    shown = tab
+                case .show(let n, let tab, _, _, _, _):
+                    shows = n
+                    guard let tab, tab != shown else {
+                        tell()
+                        continue
+                    }
+                    (shown, typing) = (tab, false)
                     pictures += 1
                     tell()
                     updates.yield(picture(of: tab, pictures))
-                case .act(.tap(_, let y)) where shown == page.id && (70...120).contains(y): tell(typing: true)
+                case .act(.tap(_, _, let y)) where shown == page.id && (70...120).contains(y):
+                    typing = true
+                    tell()
                 case .act(.close(let tab)):
                     tabs.removeAll { $0.id == tab }
                     if shown == tab { shown = nil }
@@ -45,7 +53,7 @@ enum DemoBrowser {
                             LiveSystem(platform: .ios, missing: nil, devices: [FoundDevice(id: "ios:1", name: "iPhone 17 Pro", os: "iOS 26.2", running: true)]),
                             LiveSystem(platform: .android, missing: "Android Studio isn't installed on the demo computer.", devices: []),
                         ]))
-                case .act(.scroll), .act(.touch), .show, .drawn: break
+                case .act(.scroll), .act(.touch), .drawn: break
                 case .act: updates.yield(.note("This is a demo, so nothing happens there."))
                 }
             }

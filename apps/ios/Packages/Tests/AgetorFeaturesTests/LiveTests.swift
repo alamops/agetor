@@ -62,8 +62,9 @@ import Testing
             watchOnly: watchOnly, device: nil)
     }
 
-    private func state(_ tabs: [LiveTab], shown: String?, ask: LiveAsk? = nil, typing: Bool = false) -> LiveUpdate {
-        .state(LiveStateMessage(live: "l", tabs: tabs, shown: shown, ask: ask, typing: typing))
+    /// `shows`: the newest tab the Mac heard of. It knows of all of them when the test says nothing.
+    private func state(_ tabs: [LiveTab], shown: String?, ask: LiveAsk? = nil, typing: Bool = false, shows: Int64 = .max) -> LiveUpdate {
+        .state(LiveStateMessage(live: "l", shows: shows, tabs: tabs, shown: shown, ask: ask, typing: typing))
     }
 
     /// One that is open, with a size.
@@ -78,7 +79,19 @@ import Testing
         return live
     }
 
-    private func show(_ tab: String?, wide: Bool = false) -> LiveCommand { .show(tab: tab, width: 390, height: 700, scale: 3, wide: wide) }
+    private func show(_ n: Int64, _ tab: String?, wide: Bool = false) -> LiveCommand { .show(n: n, tab: tab, width: 390, height: 700, scale: 3, wide: wide) }
+
+    private func part(_ n: Int64, of tab: String = "a", x: Int64 = 0, width: Int64 = 780) -> LiveUpdate {
+        .picture(
+            LivePictureMessage(live: "l", tab: tab, n: n, width: 390, height: 640, across: 780, down: 1280, x: x, y: 0, partWidth: width, partHeight: 1280), DemoPictures.page)
+    }
+
+    /// Tab "a", with its picture.
+    private func showsA(_ desk: Desk, _ live: LiveModel, _ tabs: [LiveTab]? = nil) async throws {
+        desk.stub.send(state(tabs ?? [tab("a")], shown: "a"))
+        desk.stub.send(part(1))
+        try await eventually("the tab") { live.shown == "a" && live.picture != nil }
+    }
 
     @Test func opensWithTheNewestTabAndGoesWhereTheUserSays() async throws {
         let desk = try await Desk()
@@ -87,19 +100,20 @@ import Testing
         let tabs = [tab("a"), tab("b", agents: true)]
         desk.stub.send(state(tabs, shown: nil))
         // An agent's page stays as wide as the agent sees it.
-        try await eventually("the tab") { desk.stub.said == [show(nil), show("b", wide: true)] }
+        try await eventually("the tab") { desk.stub.said == [show(1, nil), show(2, "b", wide: true)] }
         desk.stub.send(state(tabs, shown: "b"))
         live.select("a")
         // What the Mac said before it heard that changes nothing.
-        desk.stub.send(state(tabs, shown: "b"))
-        try await eventually("the other tab") { desk.stub.said.last == show("a") }
+        desk.stub.send(state(tabs, shown: "b", shows: 2))
+        desk.stub.send(.note("heard"))
+        try await eventually("the other tab") { live.note == "heard" && desk.stub.said.last == show(3, "a") }
         #expect(live.shown == "a")
         desk.stub.send(state(tabs, shown: "a"))
         live.toggleWide()
-        try await eventually("the width") { desk.stub.said.last == show("a", wide: true) }
+        try await eventually("the width") { desk.stub.said.last == show(4, "a", wide: true) }
         // A tab that comes by itself.
         desk.stub.send(state(tabs + [tab("c")], shown: "c"))
-        try await eventually("the new tab") { desk.stub.said.last == show("c") }
+        try await eventually("the new tab") { desk.stub.said.last == show(5, "c") }
         live.close()
         try await eventually("the end") { desk.stub.state.withLock { $0.live == nil } }
         #expect(live.phase == .over(nil) && live.tabs.isEmpty)
@@ -109,10 +123,6 @@ import Testing
         let desk = try await Desk()
         let live = try await opened(desk)
         desk.stub.send(state([tab("a")], shown: "a"))
-        func part(_ n: Int64, of tab: String = "a", x: Int64 = 0, width: Int64 = 780) -> LiveUpdate {
-            .picture(
-                LivePictureMessage(live: "l", tab: tab, n: n, width: 390, height: 640, across: 780, down: 1280, x: x, y: 0, partWidth: width, partHeight: 1280), DemoPictures.page)
-        }
         // A part without its picture, and one of another tab: there is nothing to show, and the Mac goes on.
         for update in [part(1, x: 100, width: 100), part(2, of: "b"), .note("Hello")] { desk.stub.send(update) }
         try await eventually("the note") { live.note == "Hello" }
@@ -145,18 +155,25 @@ import Testing
         let live = try await opened(desk)
         desk.stub.send(state([tab("a"), tab("test", watchOnly: true)], shown: "a"))
         try await eventually("the tab") { live.shown == "a" }
+        // There is nothing to see yet.
+        live.tap(x: 7, y: 7)
+        try await showsA(desk, live, [tab("a"), tab("test", watchOnly: true)])
         live.tap(x: 1, y: 2)
         live.press(.enter)
-        try await eventually("two acts") { desk.stub.acts == [.tap(x: 1, y: 2), .key(key: .enter)] }
+        live.touch(.down, x: 3, y: 2)
+        try await eventually("three acts") { desk.stub.acts == [.tap(tab: "a", x: 1, y: 2), .key(tab: "a", key: .enter), .touch(tab: "a", phase: .down, x: 3, y: 2)] }
 
         // The Mac knows better when it is over.
         desk.stub.state.withLock { $0.refusesUnlock = true }
         desk.stub.send(.refused(code: "unlock"))
         try await eventually("the lock") { live.isLocked }
+        live.touch(.move, x: 3, y: 4)
         live.touch(.up, x: 3, y: 3)
+        // Only a finger that is down comes up.
+        live.touch(.up, x: 4, y: 4)
         live.type("secret")
         live.select("test")
-        try await eventually("the finger") { desk.stub.acts.last == .touch(phase: .up, x: 3, y: 3) }
+        try await eventually("the finger") { desk.stub.acts.last == .touch(tab: "a", phase: .up, x: 3, y: 3) }
         #expect(live.shown == "a")
 
         desk.stub.state.withLock { $0.refusesUnlock = false }
@@ -165,8 +182,8 @@ import Testing
             return !live.isLocked
         }
         live.type("hello")
-        try await eventually("the text") { desk.stub.acts.last == .text(text: "hello") }
-        #expect(!desk.stub.acts.contains(.text(text: "secret")))
+        try await eventually("the text") { desk.stub.acts.last == .text(tab: "a", text: "hello") }
+        #expect(!desk.stub.acts.contains(.text(tab: "a", text: "secret")))
 
         live.select("test")
         desk.stub.send(state([tab("test", watchOnly: true)], shown: "test"))
@@ -174,7 +191,7 @@ import Testing
         live.tap(x: 9, y: 9)
         live.newTab()
         try await eventually("the new tab") { desk.stub.acts.last == .open(address: "") }
-        #expect(!desk.stub.acts.contains(.tap(x: 9, y: 9)))
+        #expect(!desk.stub.acts.contains(.tap(tab: "test", x: 9, y: 9)))
     }
 
     @Test func theKeyboardComesWithTheUsersOwnField() async throws {
@@ -184,6 +201,7 @@ import Testing
         try await eventually("the tab") { live.shown == "a" }
         #expect(!live.isWriting, "an agent put the cursor there")
         desk.stub.send(state([tab("a")], shown: "a"))
+        try await showsA(desk, live)
         live.tap(x: 1, y: 2)
         desk.stub.send(state([tab("a")], shown: "a", typing: true))
         try await eventually("the keyboard") { live.isWriting }
@@ -195,23 +213,23 @@ import Testing
         try await eventually("no keyboard") { !live.isWriting }
 
         live.type(String(repeating: "é", count: 10_001))
-        try await eventually("two parts") { desk.stub.acts.suffix(2) == [.text(text: String(repeating: "é", count: 10_000)), .text(text: "é")] }
+        try await eventually("two parts") { desk.stub.acts.suffix(2) == [.text(tab: "a", text: String(repeating: "é", count: 10_000)), .text(tab: "a", text: "é")] }
     }
 
     @Test func aPageRollsOnAndAFingerStopsIt() async throws {
         let desk = try await Desk()
         let live = try await opened(desk)
-        desk.stub.send(state([tab("a")], shown: "a"))
-        try await eventually("the tab") { live.shown == "a" }
+        try await showsA(desk, live)
         for _ in 0..<10 { live.scroll(by: CGPoint(x: 0, y: -4.5), x: 5, y: 6) }
-        try await eventually("the way") { desk.stub.acts == [.scroll(x: 5, y: 6, dx: 0, dy: 45)] }
+        try await eventually("the way") { desk.stub.acts == [.scroll(tab: "a", x: 5, y: 6, dx: 0, dy: 45)] }
         live.fling(CGPoint(x: 0, y: -1000), x: 5, y: 6)
         try await eventually("it rolls") { desk.stub.acts.count > 3 }
-        live.stopScrolling()
-        live.act(.press(button: .home))
-        try await eventually("the button") { desk.stub.acts.last == .press(button: .home) }
+        #expect(live.stopScrolling(), "the finger was for that alone")
+        #expect(!live.stopScrolling())
+        live.press(button: .home)
+        try await eventually("the button") { desk.stub.acts.last == .press(tab: "a", button: .home) }
         try await Task.sleep(for: .milliseconds(120))
-        #expect(desk.stub.acts.last == .press(button: .home))
+        #expect(desk.stub.acts.last == .press(tab: "a", button: .home))
     }
 
     @Test func answersAPageAndSaysWhyItEnded() async throws {
@@ -230,6 +248,24 @@ import Testing
         live.open()
         try await eventually("the refusal") { live.phase == .over("This changed on your computer.") }
         #expect(desk.stub.state.withLock { $0.unlocks } == 2)
+    }
+
+    @Test func whatWasRefusedIsPutBack() async throws {
+        let desk = try await Desk()
+        let live = try await opened(desk)
+        let ask = LiveAsk.dialog(id: "q1", type: .confirm, message: "Sure?", value: "")
+        let tabs = [tab("a"), tab("b")]
+        desk.stub.send(state(tabs, shown: "a", ask: ask, shows: 1))
+        desk.stub.send(part(1))
+        try await eventually("the question") { live.ask == ask && live.picture != nil }
+        // The window is over on the Mac, and the phone doesn't know.
+        live.answer(ask, accept: true)
+        live.select("b")
+        #expect(live.ask == nil && live.shown == "b" && live.picture == nil)
+        desk.stub.send(.refused(code: "unlock"))
+        // The Mac has nothing new to say of the page that still waits there.
+        try await eventually("all as it is") { live.shown == "a" && live.ask == ask && live.picture != nil }
+        try await eventually("the Mac to know") { desk.stub.said.last == show(4, "a") }
     }
 
     @Test func theDemoHasAPageAndADevice() async throws {

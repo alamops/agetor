@@ -43,13 +43,22 @@ import Observation
     @ObservationIgnored private let canvas = LiveCanvas()
     /// How large the screen has room for it, in points, and its pixels for each.
     @ObservationIgnored private var room: (width: Int64, height: Int64, scale: Int64)?
-    /// The Mac shows this one, in this size.
+    /// What the phone asked for last, and its number.
     @ObservationIgnored private var told: LiveCommand?
-    /// A tab that the phone asked for and the Mac didn't show yet.
-    @ObservationIgnored private var wanted: String?
+    @ObservationIgnored private var count: Int64 = 0
+    /// A state that doesn't know of this one yet tells of what was before it.
+    @ObservationIgnored private var asked: Int64 = 0
+    @ObservationIgnored private var state: LiveStateMessage?
+    /// The newest picture, also when its tab isn't on screen yet, or not any more.
+    @ObservationIgnored private var drawn: (tab: String, picture: LivePicture)?
+    @ObservationIgnored private var resizing: Task<Void, Never>?
+    /// The tab that a finger is down in.
+    @ObservationIgnored private var touched: String?
     @ObservationIgnored private var isTyping = false
     @ObservationIgnored private var touchedAt: ContinuousClock.Instant?
     @ObservationIgnored private var scrolling: Task<Void, Never>?
+    /// It rolls by itself, without a finger.
+    @ObservationIgnored private var isRolling = false
     @ObservationIgnored private var scrolled = CGPoint.zero
     @ObservationIgnored private var scrolledAt = (x: Int64(0), y: Int64(0))
 
@@ -85,14 +94,17 @@ import Observation
         line?.close()
         line = nil
         stopScrolling()
+        resizing?.cancel()
         (tabs, shown, picture, ask, systems) = ([], nil, nil, nil, nil)
-        (told, wanted, isTyping) = (nil, nil, false)
+        (told, count, asked, state) = (nil, 0, 0, nil)
+        (drawn, touched, isTyping) = (nil, nil, false)
     }
 
     /// Returns why it ended.
     private func run() async -> String? {
         do {
             if !mac.isUnlocked { try await mac.unlock() }
+            try Task.checkCancellation()
             let line = try await openLine()
             guard !Task.isCancelled else {
                 line.close()
@@ -136,23 +148,28 @@ import Observation
         case .devices(let found): systems = found
         case .note(let text): note = text
         case .picture(let part, let bytes):
-            let drawn = await canvas.draw(part, bytes)
-            if let drawn, part.tab == shown { picture = drawn }
+            if let picture = await canvas.draw(part, bytes) {
+                drawn = (part.tab, picture)
+                if part.tab == shown { self.picture = picture }
+            }
             // Also when it isn't shown: the Mac waits for this before it sends the next one.
             line?.send(.drawn(part.n))
         case .refused(let code):
-            (wanted, told) = (nil, nil)
             if code == "unlock" { mac.unlocked(until: nil) } else { note = Problem.refused(code: code, message: "").text }
+            // Nothing changed over there, so the Mac doesn't say again how it is: what the phone took for done wasn't.
+            (told, asked) = (nil, 0)
+            if let state { take(state) }
         case .over: break
         }
     }
 
     private func take(_ state: LiveStateMessage) {
+        self.state = state
         tabs = state.tabs
-        ask = state.ask
-        if let wanted, state.shown == wanted || !tabs.contains(where: { $0.id == wanted }) { self.wanted = nil }
         // The Mac still tells of the tab before the one that the user just chose.
-        if wanted == nil, state.shown != shown { turn(to: state.shown) }
+        guard state.shows >= asked else { return }
+        if state.shown != shown { turn(to: state.shown) }
+        ask = state.ask
         if state.typing != isTyping {
             isTyping = state.typing
             // An agent puts the cursor in fields too.
@@ -163,7 +180,9 @@ import Observation
 
     private func turn(to tab: String?) {
         shown = tab
-        picture = nil
+        // The Mac doesn't send the picture again of a page that never left its own screen.
+        picture = drawn.flatMap { $0.tab == tab ? $0.picture : nil }
+        (ask, touched) = (nil, nil)
         (isTyping, isWriting) = (false, false)
         stopScrolling()
     }
@@ -173,7 +192,13 @@ import Observation
     public func resize(to size: CGSize, scale: CGFloat) {
         func points(_ length: CGFloat) -> Int64 { Int64(min(max(100, length.rounded(.down)), 4000)) }
         room = (points(size.width), points(size.height), Int64(min(max(1, scale), 4)))
-        sync()
+        resizing?.cancel()
+        guard told != nil else { return sync() }
+        // A window that is being made larger has a new size with every picture.
+        resizing = Task {
+            try? await Task.sleep(for: .milliseconds(200))
+            if !Task.isCancelled { sync() }
+        }
     }
 
     /// An agent works in its tab as on a computer, so its page isn't made narrow for whoever only has a look.
@@ -188,18 +213,19 @@ import Observation
     /// Tells the Mac what this phone wants to see, when that is something new.
     private func sync() {
         guard let line, let room else { return }
-        if shown == nil, wanted == nil, !isLocked, let last = tabs.last { return select(last.id) }
+        if shown == nil, !isLocked, let last = tabs.last { return select(last.id) }
         // A tab that the Mac turned to by itself has the size of the one before.
-        let new = LiveCommand.show(tab: shown, width: room.width, height: room.height, scale: room.scale, wide: isWide)
-        guard new != told else { return }
-        told = new
-        line.send(new)
+        func show(_ n: Int64) -> LiveCommand { .show(n: n, tab: shown, width: room.width, height: room.height, scale: room.scale, wide: isWide) }
+        guard show(0) != told else { return }
+        told = show(0)
+        count += 1
+        asked = count
+        line.send(show(count))
     }
 
     public func select(_ id: String) {
         guard id != shown else { return }
         guard mayAct() else { return }
-        wanted = id
         turn(to: id)
         sync()
     }
@@ -228,10 +254,10 @@ import Observation
     }
 
     public func tap(x: Int64, y: Int64) {
-        guard canTouch else { return }
+        guard canPoint, let shown else { return }
         stopScrolling()
         touchedAt = .now
-        act(.tap(x: x, y: y))
+        act(.tap(tab: shown, x: x, y: y))
         guard isTyping, !isWriting else { return }
         // The cursor may have been in this field all the time, with the keyboard put away. The Mac says nothing then.
         Task {
@@ -241,39 +267,45 @@ import Observation
     }
 
     public func touch(_ phase: LiveActTouchPhase, x: Int64, y: Int64) {
-        guard canTouch else { return }
         stopScrolling()
-        if phase == .up {
-            // Never held back, or the finger stays down over there.
-            line?.send(.act(.touch(phase: phase, x: x, y: y)))
-        } else {
-            act(.touch(phase: phase, x: x, y: y))
+        if phase == .down {
+            guard canPoint, mayAct() else { return }
+            touched = shown
         }
+        // One that is down comes up without the unlock window too, or it stays down over there.
+        guard let touched, phase == .up || !isLocked else { return }
+        line?.send(.act(.touch(tab: touched, phase: phase, x: x, y: y)))
+        if phase == .up { self.touched = nil }
     }
 
     /// A test runs in the tab, or it shows nothing.
     public var canTouch: Bool { tab.map { !$0.watchOnly && $0.problem == nil } ?? false }
+    /// Nobody can point at what isn't there yet.
+    private var canPoint: Bool { canTouch && picture != nil }
 
     public func type(_ text: String) {
-        guard canTouch, !text.isEmpty else { return }
+        guard canTouch, let shown, !text.isEmpty else { return }
         // The most that one message takes, as the Mac counts it.
         var part = "", length = 0
         for character in text {
             let more = String(character).utf16.count
             if length + more > 10_000 {
-                act(.text(text: part))
+                act(.text(tab: shown, text: part))
                 (part, length) = ("", 0)
             }
             part.append(character)
             length += more
         }
-        act(.text(text: part))
+        act(.text(tab: shown, text: part))
     }
 
     public func press(_ key: LiveKey) {
-        guard canTouch else { return }
-        act(.key(key: key))
+        guard canTouch, let shown else { return }
+        act(.key(tab: shown, key: key))
     }
+
+    /// A button of a device.
+    public func press(button: LiveButton) { if let shown { act(.press(tab: shown, button: button)) } }
 
     public func go(to address: String) {
         let address = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -303,11 +335,11 @@ import Observation
 
     /// The finger moved this far over the page, in its own points. What comes within a moment is sent together.
     public func scroll(by distance: CGPoint, x: Int64, y: Int64) {
-        guard canTouch else { return }
+        guard canPoint, mayAct() else { return }
         scrolled.x += distance.x
         scrolled.y += distance.y
         scrolledAt = (x, y)
-        guard scrolling == nil, mayAct() else { return }
+        guard scrolling == nil else { return }
         scrolling = Task {
             while !Task.isCancelled, flushScroll() { try? await Task.sleep(for: Self.step) }
             if !Task.isCancelled { scrolling = nil }
@@ -316,9 +348,10 @@ import Observation
 
     /// The finger left with this speed, in points of the page a second: it rolls on and gets slower.
     public func fling(_ speed: CGPoint, x: Int64, y: Int64) {
-        guard canTouch, !isLocked, hypot(speed.x, speed.y) > 200 else { return }
+        guard canPoint, !isLocked, hypot(speed.x, speed.y) > 200 else { return }
         scrolling?.cancel()
         scrolledAt = (x, y)
+        isRolling = true
         scrolling = Task {
             var speed = speed
             while !Task.isCancelled, hypot(speed.x, speed.y) > 40 {
@@ -328,26 +361,27 @@ import Observation
                 speed = CGPoint(x: speed.x * 0.85, y: speed.y * 0.85)
                 try? await Task.sleep(for: Self.step)
             }
-            if !Task.isCancelled { scrolling = nil }
+            if !Task.isCancelled { (scrolling, isRolling) = (nil, false) }
         }
     }
 
     /// Whether there was something to send. A page scrolls against the finger.
     private func flushScroll() -> Bool {
         let (dx, dy) = (Int64(scrolled.x), Int64(scrolled.y))
-        guard dx != 0 || dy != 0 else { return false }
+        guard let shown, dx != 0 || dy != 0 else { return false }
         scrolled.x -= CGFloat(dx)
         scrolled.y -= CGFloat(dy)
         func most(_ value: Int64) -> Int64 { min(max(-20_000, value), 20_000) }
-        act(.scroll(x: scrolledAt.x, y: scrolledAt.y, dx: most(-dx), dy: most(-dy)))
+        act(.scroll(tab: shown, x: scrolledAt.x, y: scrolledAt.y, dx: most(-dx), dy: most(-dy)))
         return true
     }
 
-    /// A finger on a page that rolls stops it.
-    public func stopScrolling() {
+    /// A finger on a page that rolls stops it. Returns whether it did roll: then that is all the finger was for.
+    @discardableResult
+    public func stopScrolling() -> Bool {
+        defer { (scrolling, isRolling, scrolled) = (nil, false, .zero) }
         scrolling?.cancel()
-        scrolling = nil
-        scrolled = .zero
+        return isRolling
     }
 }
 

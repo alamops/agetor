@@ -125,7 +125,7 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
             try await link.unlock(with: device.approve)
             await #expect(throws: APIError(status: 0, code: "gone", message: "")) { try await link.openLive(task: "nothing") }
             let line = try await link.openLive(task: id)
-            line.send(.show(tab: nil, width: 390, height: 700, scale: 3, wide: false))
+            line.send(.show(n: 1, tab: nil, width: 390, height: 700, scale: 3, wide: false))
             line.send(.act(.open(address: "ftp://example.com")))
             // The runner may have no Chrome, and this needs none.
             var note: String?

@@ -5,7 +5,7 @@ import type { LiveMessages } from "@agetor/remote-protocol/live";
 import { addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserFrame, type BrowserOwner, type BrowserProblem, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, problemText, TEST_PROFILE, unpackBrowserFrame } from "../../../shared/browser.ts";
 import { buttonsOf, type DevicesFound, parseDeviceId, platformOf } from "../../../shared/device.ts";
 import { START_VIEW } from "../../browser/page.ts";
-import { chromeForPhones, openPanel, type Panel } from "../../browser/tabs.ts";
+import { chromeForPhones, openPanel, type Panel, type PhonePanel } from "../../browser/tabs.ts";
 import { Shrinker } from "./shrinker.ts";
 
 type Act = LiveMessages["live-act"]["act"];
@@ -29,7 +29,8 @@ const STEP_MS = 80;
 const BYTES_PER_MS = 110;
 /** What may go out at once after a quiet time, such as the first picture of a page. */
 const AHEAD_MS = 2500;
-const AGAIN_MS = 2000;
+/** The next try for pictures after one that failed, and each one after it waits twice as long, up to the last. */
+const AGAIN_MS = [2000, 60_000] as const;
 /** The most pixels of a picture. */
 const LARGEST = { width: 1600, height: 1800 };
 /** Pixels for each point of a page as large as the phone, and as large as on a computer. */
@@ -40,6 +41,8 @@ const STATE_MS = 60;
 /** When a page has put the cursor where somebody tapped. */
 const FOCUS_MS = 150;
 const DOUBLE_MS = 350;
+/** What is about the tab that is shown. */
+const IN_TAB: ReadonlySet<Act["kind"]> = new Set(["tap", "touch", "scroll", "text", "key", "press"]);
 
 /** What Chrome calls the keys, and what they type. */
 const KEYS: Record<Extract<Act, { kind: "key" }>["key"], [code: number, text: string]> = {
@@ -64,6 +67,8 @@ export class LiveView {
   #shown: string | null = null;
   #ask: BrowserAsk | null = null;
   #typing = false;
+  /** The newest of the phone's own choices. */
+  #shows = 0;
   /** The state it was told last. */
   #told = "";
   #telling: ReturnType<typeof setTimeout> | null = null;
@@ -87,16 +92,17 @@ export class LiveView {
   #n = 0;
   readonly #underWay = new Set<number>();
   #saidNoChrome = false;
+  #againMs: number = AGAIN_MS[0];
 
-  /** Where the finger is that is down. */
-  #finger: { x: number; y: number } | null = null;
+  /** A finger is down in the tab that is shown. */
+  #isTouched = false;
   #tapped = { x: 0, y: 0, at: 0, times: 0 };
 
   private constructor(line: LiveLine) {
     this.#line = line;
   }
 
-  static async open(owner: BrowserOwner, phone: { name: string; mayTurn(): boolean }, line: LiveLine): Promise<LiveView> {
+  static async open(owner: BrowserOwner, phone: PhonePanel, line: LiveLine): Promise<LiveView> {
     const view = new LiveView(line);
     view.#panel = await openPanel(owner, {
       send: (m) => view.#heard(m),
@@ -109,14 +115,18 @@ export class LiveView {
     return this.#shown;
   }
 
-  /** A finger is down on it. */
   get isTouched(): boolean {
-    return this.#finger !== null;
+    return this.#isTouched;
+  }
+
+  has(tab: string): boolean {
+    return this.#tabs.some((t) => t.id === tab);
   }
 
   // ── from the tabs ─────────────────────────────────────────────────────────
 
   #heard(m: BrowserServerMessage): void {
+    if (this.#over) return;
     switch (m.t) {
       case "tabs":
         this.#tabs = m.tabs;
@@ -131,7 +141,8 @@ export class LiveView {
         this.#ask = m.ask;
         return this.#tell();
       case "notice":
-        return this.#line.send("live-note", { text: cut(m.text, 1000) });
+        // A page can start downloads without an end.
+        return this.#isBusy ? undefined : this.#line.send("live-note", { text: cut(m.text, 1000) });
       case "devices":
         return this.#line.send("live-devices", { systems: m.found.map(systemFor) });
     }
@@ -144,14 +155,21 @@ export class LiveView {
     this.#frame = null;
     this.#settleAt = null;
     this.#typing = false;
-    this.#finger = null;
+    // The panel lets go of what was down.
+    this.#isTouched = false;
     if (tab) this.#look();
   }
 
+  get #isBusy(): boolean {
+    return this.#line.waiting() > WAITING_BYTES;
+  }
+
+  /** Only the newest state counts, so none waits behind another. */
   #tell(): void {
     this.#telling ??= setTimeout(() => {
       this.#telling = null;
-      const state = { tabs: this.#tabs.slice(0, 50).map((t) => this.#tab(t)), shown: this.#shown, ask: this.#ask && askFor(this.#ask), typing: this.#typing };
+      if (this.#isBusy) return this.#tell();
+      const state = { shows: this.#shows, tabs: this.#tabs.slice(0, 50).map((t) => this.#tab(t)), shown: this.#shown, ask: this.#ask && askFor(this.#ask), typing: this.#typing };
       const told = JSON.stringify(state);
       if (told === this.#told) return;
       this.#told = told;
@@ -208,7 +226,7 @@ export class LiveView {
     const now = Date.now();
     const at = Math.max(this.#mayAt, this.#paidTo - AHEAD_MS, this.#frame ? 0 : this.#settleAt!);
     if (at > now) return this.#later(at - now);
-    if (this.#line.waiting() > WAITING_BYTES) return this.#later(STEP_MS / 2);
+    if (this.#isBusy) return this.#later(STEP_MS / 2);
     this.#making = true;
     void this.#make(now).finally(() => {
       this.#making = false;
@@ -224,12 +242,15 @@ export class LiveView {
     if (!of) return void (this.#settleAt = null);
     this.#mayAt = now + STEP_MS;
     const still = this.#settleAt !== null && now >= this.#settleAt;
+    const anew = this.#anew;
+    // Another tab that comes meanwhile sets it again, also when this one is back by then.
+    this.#anew = false;
     try {
       const shrinker = await (this.#shrinker ??= chromeForPhones().then((chrome) => Shrinker.start(chrome)));
-      const part = await shrinker.shrink(frame, LARGEST, { anew: this.#anew, still });
+      const part = await shrinker.shrink(frame, LARGEST, { anew, still });
       if (this.#over) return;
+      this.#againMs = AGAIN_MS[0];
       if (of.tab !== this.#shown) return void (this.#anew = true);
-      this.#anew = false;
       if (part?.rough) this.#settleAt = Date.now() + SETTLE_MS;
       else if (still) this.#settleAt = null;
       if (!part) return;
@@ -243,7 +264,8 @@ export class LiveView {
       if (this.#over) return;
       this.#anew = true;
       this.#frame ??= frame;
-      this.#mayAt = Date.now() + AGAIN_MS;
+      this.#mayAt = Date.now() + this.#againMs;
+      this.#againMs = Math.min(this.#againMs * 2, AGAIN_MS[1]);
       if (this.#saidNoChrome) return;
       this.#saidNoChrome = true;
       console.warn(`[agetor:live] no pictures for a phone: ${(e as Error).message}`);
@@ -253,10 +275,11 @@ export class LiveView {
 
   // ── from the phone ────────────────────────────────────────────────────────
 
-  show({ tab: asked, width, height, scale, wide }: Show): void {
+  show({ n, tab: asked, width, height, scale, wide }: Show): void {
     const there = this.#tabs.find((t) => t.id === asked);
     const tab = there?.id ?? null;
     const page = wide && !there?.device ? { ...START_VIEW, scale: SHARP_WIDE } : { width, height, scale: Math.min(scale, SHARP, Math.max(1, Math.min(LARGEST.width / width, LARGEST.height / height))) };
+    this.#shows = n;
     this.#turnTo(tab);
     this.#panel.receive({ t: "show", tab, ...page });
     this.#tell();
@@ -269,6 +292,8 @@ export class LiveView {
   }
 
   act(act: Act): void {
+    // An agent or the page brought another tab, and what the user did was not for that one. What was down is up already.
+    if (IN_TAB.has(act.kind) && "tab" in act && act.tab !== this.#panel.shown?.id) return;
     const say = (m: BrowserClientMessage) => this.#panel.receive(m);
     const mouse = (type: "down" | "up" | "move", x: number, y: number, held: boolean, clicks: number) =>
       say({ t: "mouse", type, x, y, button: held || type !== "move" ? "left" : "none", buttons: held ? 1 : 0, clicks, modifiers: 0 });
@@ -284,9 +309,9 @@ export class LiveView {
         return this.#look();
       }
       case "touch":
-        if (act.phase !== "down" && !this.#finger) return;
-        if (act.phase === "down" && !this.#finger) mouse("move", act.x, act.y, false, 0);
-        this.#finger = act.phase === "up" ? null : { x: act.x, y: act.y };
+        if (act.phase !== "down" && !this.#isTouched) return;
+        if (act.phase === "down" && !this.#isTouched) mouse("move", act.x, act.y, false, 0);
+        this.#isTouched = act.phase !== "up";
         mouse(act.phase, act.x, act.y, act.phase !== "up", act.phase === "move" ? 0 : 1);
         return act.phase === "up" ? this.#look() : undefined;
       case "scroll":
@@ -326,8 +351,6 @@ export class LiveView {
 
   close(): void {
     if (this.#over) return;
-    // Nobody is there to lift it.
-    if (this.#finger) this.act({ kind: "touch", phase: "up", ...this.#finger });
     this.#over = true;
     for (const timer of [this.#telling, this.#looking, this.#timer]) if (timer) clearTimeout(timer);
     this.#panel.close();

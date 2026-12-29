@@ -30,6 +30,7 @@ struct LiveScreen: View {
         }
         .sheet(isPresented: $showsTabs) { LiveTabs(model: model) }
         .modifier(LiveQuestions(model: model))
+        .onChange(of: model.note) { if let note = model.note { UIAccessibility.post(notification: .announcement, argument: note.visible) } }
         .onAppear { model.open() }
         .onDisappear { model.close() }
     }
@@ -102,7 +103,8 @@ struct LiveScreen: View {
                 Button { showsTabs = true } label: {
                     VStack(spacing: 0) {
                         Text(tab.title.isEmpty ? "New tab" : tab.title.oneLine).font(.headline).lineLimit(1)
-                        Text(tab.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        // The end of an address says whose it is.
+                        Text(tab.detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                     .foregroundStyle(Color.primary)
                     .frame(maxWidth: 220)
@@ -155,17 +157,17 @@ struct LiveBar: View {
     }
 
     private func button(_ title: String, _ icon: String, _ action: @escaping @MainActor () -> Void) -> some View {
-        Button(title, systemImage: icon, action: action).frame(maxWidth: .infinity, minHeight: 44)
+        Button(action: action) { Label(title, systemImage: icon).frame(maxWidth: .infinity, minHeight: 44).contentShape(.rect) }
     }
 
     @ViewBuilder private var ways: some View {
         if let device = model.tab?.device {
             ForEach(device.buttons, id: \.self) { name in
                 switch name {
-                case .home: button("Home", "house") { model.act(.press(button: name)) }
-                case .back: button("Back", "chevron.backward") { model.act(.press(button: name)) }
-                case .recents: button("Open apps", "square.stack") { model.act(.press(button: name)) }
-                case .turn: button("Turn it", "rotate.right") { model.act(.press(button: name)) }
+                case .home: button("Home", "house") { model.press(button: name) }
+                case .back: button("Back", "chevron.backward") { model.press(button: name) }
+                case .recents: button("Open apps", "square.stack") { model.press(button: name) }
+                case .turn: button("Turn it", "rotate.right") { model.press(button: name) }
                 }
             }
         } else {

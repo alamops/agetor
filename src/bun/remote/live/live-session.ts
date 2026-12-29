@@ -45,8 +45,8 @@ async function ownerOf(taskId: string): Promise<BrowserOwner | null> {
 export function createLive(ch: PhoneChannel, { isUnlocked, limiter, audit, opened }: LiveDeps): Live {
   const { deviceId, deviceName, level, sessionHash } = ch.principal;
   let current: { live: string; view: LiveView; used: Map<string, number> } | null = null;
-  /** The newest one that was asked for: an older one that is only opening is not wanted any more. */
-  let wanted: string | null = null;
+  /** The newest one that was asked for: an older one that is only opening is not wanted any more, also when it has the same name. */
+  let wanted: { live: string } | null = null;
 
   const note = (action: string, target: unknown) => audit.event(action, { deviceId, sessionHash: toHex(sessionHash), target, resultCode: "ok" });
   const fail = (id: string, code: string, message: string) => {
@@ -73,19 +73,36 @@ export function createLive(ch: PhoneChannel, { isUnlocked, limiter, audit, opene
     if (refused) return fail(id, ...refused);
     if (!limiter.check(deviceId, "normal").ok) return fail(id, "rate-limited", "too many requests");
     close("replaced");
-    wanted = live;
+    const me = (wanted = { live });
     const owner = await ownerOf(taskId);
     if (!owner) return fail(id, "gone", "this task is not there any more");
     // The log says it before the phone sees anything.
     await note("live-open", { taskId });
-    const view = await LiveView.open(owner, { name: deviceName, mayTurn: isUnlocked }, {
+    const phone = {
+      name: deviceName,
+      mayTurn: isUnlocked,
+      gone: () => {
+        if (wanted === me) close("gone");
+      },
+    };
+    const view = await LiveView.open(owner, phone, {
       send: (type, body) => {
-        if (current?.live === live && ch.isOpen()) ch.send(type, { live, ...body });
+        if (wanted !== me || !current || !ch.isOpen()) return;
+        try {
+          ch.send(type, { live, ...body });
+        } catch (e) {
+          // Most of these come from a timer, where nothing else would catch it.
+          console.warn(`[agetor:live] ${type} could not be sent: ${(e as Error).message}`);
+        }
       },
       waiting: () => ch.queuedBytes(),
+    }).catch((e: unknown) => {
+      void note("live-close", null).catch(() => undefined);
+      throw e;
     });
-    if (wanted !== live || !ch.isOpen() || !ch.peerPresent()) {
+    if (wanted !== me || !ch.isOpen() || !ch.peerPresent()) {
       view.close();
+      void note("live-close", null).catch(() => undefined);
       return ch.isOpen() ? ch.send("error", { id, code: "gone", message: "this was closed" }) : undefined;
     }
     current = { live, view, used: new Map() };
@@ -105,8 +122,8 @@ export function createLive(ch: PhoneChannel, { isUnlocked, limiter, audit, opene
     // A finger that went down in time may come up.
     if (refused && !(act.kind === "touch" && act.phase === "up" && view.isTouched)) return fail(live, ...refused);
     if (COUNTED.has(act.kind) && !limiter.check(deviceId, "normal").ok) return fail(live, "rate-limited", "too many requests");
-    const tab = "tab" in act ? act.tab : view.shown;
-    if (tab !== null && Date.now() - (used.get(tab) ?? -Infinity) >= USED_MS) {
+    const tab = "tab" in act ? act.tab : act.kind === "answer" ? view.shown : null;
+    if (tab !== null && view.has(tab) && Date.now() - (used.get(tab) ?? -Infinity) >= USED_MS) {
       used.set(tab, Date.now());
       void note("live-use", { tab }).catch(() => undefined);
     }
@@ -124,7 +141,7 @@ export function createLive(ch: PhoneChannel, { isUnlocked, limiter, audit, opene
         ch.send("error", { id: (body as LiveMessages["live-open"]).id, code: "internal", message: "the browser could not be opened" });
       });
       const { live } = body as { live: string };
-      if (type === "live-close" && live === wanted) return close(null);
+      if (type === "live-close" && live === wanted?.live) return close(null);
       if (current?.live !== live) return type === "live-show" || type === "live-act" ? ch.send("live-over", { live, reason: "gone" }) : undefined;
       if (type === "live-show") show(body as LiveMessages["live-show"], current);
       else if (type === "live-act") act(body as LiveMessages["live-act"], current);
