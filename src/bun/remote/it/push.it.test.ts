@@ -71,6 +71,8 @@ async function addDevice(name: string, withPush = true): Promise<string> {
 function rig() {
   const registry = createRegistry({ helper: () => helper });
   const sink = createPhoneSink({
+    remoteOn: async () => true,
+    allDevices: () => asyncDb.remoteDevices.list(),
     devices: async () => (await registry.trustedDevices()).trusted,
     pushUrl: () => `http://127.0.0.1:${gateway.port}`,
     markDead: async (id, ref) => void (await asyncDb.remoteDevices.markPushDead(id, ref)),

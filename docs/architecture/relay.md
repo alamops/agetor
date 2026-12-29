@@ -51,7 +51,7 @@ The volume is stored once every 64 MB, so an ordinary mailbox never writes it. I
 | Connections | a random name, the role, the joined mailboxes and the time of the last frame, with the socket |
 | Addresses | the Worker passes the address to Cloudflare's rate limiter and to nothing else; the object never gets it |
 
-When nobody is there and nothing waits, the object deletes everything it stored. **The code logs nothing** (`relay.test.ts` fails on `console`), and an error closes the connection without a detail. Workers Logs, Logpush and Tail have to be off in the deploy settings.
+When nobody is there and nothing waits, the object deletes everything it stored. Cloudflare keeps the past of a SQLite object's storage for [30 days](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#pitr-point-in-time-recovery-api), so what was deleted may exist in its copies for that long: the ciphertext and what is listed above, nothing readable. The [privacy policy](https://agetor.dev/privacy) says so. **The code logs nothing** (`relay.test.ts` fails on `console`), and an error closes the connection without a detail. Workers Logs, Logpush and Tail have to be off in the deploy settings.
 
 ## Limits
 
