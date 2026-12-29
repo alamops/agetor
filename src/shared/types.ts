@@ -3351,7 +3351,10 @@ export interface QuotedReply {
   quote: string;
   /** It is about a place on a page in the browser, not about the conversation. */
   page?: PageCommentPlace;
-  /** What the person wrote about it. Never blank. */
+  /** The id of a card that waits for the person, when the quote is one ("Chat about it"). What they say about it is the
+   *  message itself. */
+  card?: string;
+  /** What the person wrote about it. Blank only for a card. */
   text: string;
 }
 

@@ -9254,7 +9254,7 @@ export function startApiServer(
           // A card that closed meanwhile: there is nothing to validate a body
           // against (a Skip carries no answers), and the UI drops the card.
           if (!pending) return json({ ok: false }, { headers: corsHeaders(req) });
-          if (sanitised.length === 0) {
+          if (sanitised.length === 0 && body.skip !== true) {
             return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
           }
           if (pending.source === "claude-fake") {

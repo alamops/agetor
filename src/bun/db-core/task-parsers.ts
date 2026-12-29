@@ -239,15 +239,17 @@ export const parsePlans = (raw: string): TaskPlan[] => {
 
 /** What `DRAFT_TEXT_MAX_LENGTH` limits: the text of a draft and everything its replies hold. One count for every write path, so a draft that one accepts the other does too. */
 export const draftLength = (text: string, replies: readonly QuotedReply[] = []): number =>
-  replies.reduce((n, r) => n + r.id.length + r.quote.length + r.text.length + (r.page ? JSON.stringify(r.page).length : 0), text.length);
+  replies.reduce((n, r) => n + r.id.length + r.quote.length + r.text.length + (r.card?.length ?? 0) + (r.page ? JSON.stringify(r.page).length : 0), text.length);
 
-/** The well-formed replies of a draft (`TaskDraft.replies`): an entry without an id, a quote or any text is dropped. */
+/** The well-formed replies of a draft (`TaskDraft.replies`): an entry without an id, a quote or any text is dropped. The quote of a card needs no text. */
 export const sanitizeReplies = (raw: unknown): QuotedReply[] => {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((r): QuotedReply[] => {
     if (!r || typeof r !== "object") return [];
-    const { id, quote, text, page } = r as Record<string, unknown>;
-    if (typeof id !== "string" || !id || typeof quote !== "string" || !quote.trim() || typeof text !== "string" || !text.trim()) return [];
+    const { id, quote, text, page, card } = r as Record<string, unknown>;
+    if (typeof id !== "string" || !id || typeof quote !== "string" || !quote.trim() || typeof text !== "string") return [];
+    if (typeof card === "string" && card) return [{ id, quote, text, card }];
+    if (!text.trim()) return [];
     if (page === undefined) return [{ id, quote, text }];
     // Without its place, what is left would read as a quote from the conversation.
     const place = parsePageCommentPlace(page);

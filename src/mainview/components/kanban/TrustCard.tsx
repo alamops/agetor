@@ -27,10 +27,13 @@ export function TrustCard({
   req,
   view,
   onResolved,
+  chat,
 }: {
   req: PendingTmuxPrompt;
   view: TrustCardView;
   onResolved: (id: string) => void;
+  /** The button that quotes the card in the message box. */
+  chat?: React.ReactNode;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +78,7 @@ export function TrustCard({
       <p className="mt-2 text-[11px] text-muted-foreground">{TRUST_EXPLANATION}</p>
       <p className="mt-1 text-[11px] text-muted-foreground">{DONT_TRUST_EXPLANATION}</p>
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {chat && <span className="mr-auto">{chat}</span>}
         <Button
           type="button"
           size="sm"

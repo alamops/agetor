@@ -54,3 +54,28 @@ test("a message typed while the question card is open waits in the queue, and is
   await deleteTask(request, backend, id);
   await expect.poll(() => alive(host.hostPid) || alive(host.agentPid), { timeout: 20_000 }).toBe(false);
 });
+
+test("a message about the question card says no to it, and is what Claude answers next", async ({ page, request, freshBackend: backend }) => {
+  const { id } = await createAndStart(request, backend, `ask-chat-about ${randomUUID()}`, "ask me __stub_ask__", { mode: "ask" });
+  await gotoApp(page, backend.bootBase);
+  const panel = await openTask(page, id);
+  const card = panel.getByTestId("ask-questions-card").first();
+  await expect(card).toBeVisible({ timeout: 30_000 });
+  const host = await untilAgentRunning(backend);
+
+  await card.getByTestId("chat-about").click();
+  const box = panel.getByTestId("send-textarea");
+  await expect(box).toBeFocused();
+  await expect(panel.getByTestId("reply-card-quote")).toHaveCount(1);
+  const question = `why do you ask ${randomUUID().slice(0, 8)}`;
+  await page.keyboard.type(question);
+  await page.keyboard.press("Enter");
+
+  await expect(card).toHaveCount(0, { timeout: 20_000 });
+  await expect(panel.getByText(new RegExp(`stub reply: [\\s\\S]*${question}`)).first()).toBeVisible({ timeout: 60_000 });
+  await expect(panel.getByTestId("queued-message")).toHaveCount(0, { timeout: 20_000 });
+  await expect(panel.getByTestId("ask-questions-card")).toHaveCount(0);
+
+  await deleteTask(request, backend, id);
+  await expect.poll(() => alive(host.hostPid) || alive(host.agentPid), { timeout: 20_000 }).toBe(false);
+});
