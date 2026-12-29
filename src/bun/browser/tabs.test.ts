@@ -88,6 +88,9 @@ CdpConnection.prototype.send = function <T>(this: CdpConnection, method: string,
   return answer;
 };
 
+/** The first Chrome a machine starts can take long before its first page answers: 11 s were seen on GitHub's Linux. */
+let firstStart = 60_000;
+
 class Screen {
   tabs: BrowserTab[] = [];
   shown: string | null = null;
@@ -150,7 +153,8 @@ class Screen {
   }
   async visit(url: string, title: string): Promise<void> {
     this.say({ t: "open", url });
-    await this.until(title, () => this.tab?.title === title && !this.tab.loading);
+    await this.until(title, () => this.tab?.title === title && !this.tab.loading, firstStart);
+    firstStart = 15_000;
     // Chrome drops the clicks and keys that a page gets before it was drawn for the first time.
     for (const end = Date.now() + 15_000; !(await isDrawn()); await Bun.sleep(20)) if (Date.now() > end) throw new Error(`${url} was not drawn`);
   }
@@ -200,7 +204,7 @@ withChrome("a page is shown, followed through its links, and gone back from", as
   s.say({ t: "history", tab: s.shown!, to: "back" });
   await s.until("the page before", () => s.tab?.title === "Shop" && s.tab.canGoForward && !s.tab.canGoBack);
   s.panel.close();
-}, 40_000);
+}, 90_000);
 
 withChrome("a certificate that isn't trusted is passed for its own site alone", async () => {
   const secure: ReturnType<typeof Bun.serve> = Bun.serve({
@@ -339,13 +343,16 @@ withChrome("the name is known before the browser starts, so that it starts once"
 // Chrome opens no window on a Linux without a screen.
 test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
   const asked: { name: string; passed: boolean }[] = [];
+  let seen = 0;
   const checked = Bun.serve({
     port: 0,
     fetch: (req) => {
-      if (new URL(req.url).pathname !== "/") return new Response("nothing", { status: 404 });
+      const { pathname } = new URL(req.url);
+      if (pathname === "/seen") seen++;
+      if (pathname !== "/") return new Response("nothing", { status: 404 });
       const passed = /passed=yes/.test(req.headers.get("cookie") ?? "");
       asked.push({ name: req.headers.get("user-agent") ?? "", passed });
-      const [status, body] = passed ? [200, "<title>Welcome</title><p>Welcome"] : [403, `<title>Check</title><p>Are you human?</p><script>if (!navigator.webdriver) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
+      const [status, body] = passed ? [200, `<title>Welcome</title><p>Welcome<script>setTimeout(() => fetch("/seen"), 1000)</script>`] : [403, `<title>Check</title><p>Are you human?</p><script>if (!navigator.webdriver) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
       return new Response(body as string, { status: status as number, headers: { "content-type": "text/html", ...(passed ? {} : { "cf-mitigated": "challenge" }) } });
     },
   });
@@ -358,6 +365,8 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     // Nothing starts on its folder meanwhile.
     s.say({ t: "history", tab: s.shown!, to: "reload" });
     await s.until("the check to be passed there", () => asked.some((a) => a.passed), 40_000);
+    // Nobody closes the window before they saw the page. A Chrome that is ended while it still starts can lose the cookie.
+    await s.until("the page in the window", () => seen > 0);
     expect(s.tab?.problem).toEqual({ kind: "window" });
     s.say({ t: "window", tab: s.shown!, open: false });
     await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 40_000);

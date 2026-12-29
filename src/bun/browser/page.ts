@@ -479,7 +479,12 @@ export class LivePage {
       // The page that says what is wrong would only load itself again.
       return this.state.problem ? this.go(this.state.url) : void (await this.send("Page.reload"));
     }
-    const history = await this.send<PageHistory>("Page.getNavigationHistory");
+    let history = await this.send<PageHistory>("Page.getNavigationHistory");
+    // For a moment after a refusal Chrome is still on the way to that entry. A move from there back to the page it shows does nothing.
+    for (const end = Date.now() + 2000; this.#refused && this.#refused.entry === history.currentIndex && Date.now() < end; ) {
+      await Bun.sleep(10);
+      history = await this.send<PageHistory>("Page.getNavigationHistory");
+    }
     const next = this.#placeIn(history) + (to === "back" ? -1 : 1);
     const entry = history.entries[next];
     if (!entry || isEmpty(entry.url)) return;
@@ -495,11 +500,21 @@ export class LivePage {
   /** Open the page although its certificate isn't trusted. That counts for its host alone, for as long as this page lives. */
   async trustCertificate(): Promise<void> {
     if (this.state.problem?.kind !== "certificate") return;
-    this.#trusted.add(new URL(this.state.url).hostname);
-    await this.send("Security.enable");
-    // From here on Chrome asks about each one that isn't trusted.
-    await this.send("Security.setOverrideCertificateErrors", { override: true });
-    await this.go(this.state.url);
+    const { url } = this.state;
+    this.#trusted.add(new URL(url).hostname);
+    for (const end = Date.now() + 2000; ; await Bun.sleep(20)) {
+      try {
+        await this.send("Security.enable");
+        // From here on Chrome asks about each one that isn't trusted.
+        await this.send("Security.setOverrideCertificateErrors", { override: true });
+        break;
+      } catch (e) {
+        // Chrome says so for a moment while its own page about the certificate comes to the screen.
+        if (!/not attached to an active page/i.test(String(e)) || Date.now() > end) throw e;
+      }
+    }
+    // Unless the user went elsewhere meanwhile.
+    if (this.state.url === url) await this.go(url);
   }
 
   #judge(eventId: number, code: string, url: string): void {
