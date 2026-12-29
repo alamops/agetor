@@ -17,9 +17,11 @@ import { mp4Facts } from "../browser/mp4.ts";
 import { clipLines } from "../browser/outline.ts";
 import { type AgentDevice, agentDevices, commentsChanged } from "../browser/tabs.ts";
 import { op } from "../db-async.ts";
+import { isTaskRunLive } from "../orchestrator.ts";
 import { DeviceError, type Hand, handOf, type Json, readyFor } from "./agent-device.ts";
 import { appLines, endOfLog } from "./app-log.ts";
 import { linesOf, middleOf, readScreen, type ScreenRead, shownAs, spotOf, targetOf } from "./agent-screen.ts";
+import { DeviceLimitError } from "./devices.ts";
 import { LockedEmulator } from "./emulator.ts";
 import { deviceToOpen, isIn, isNamed, whenOn } from "./pick.ts";
 import type { RunningDevice } from "./running.ts";
@@ -93,9 +95,11 @@ async function deviceFor(agent: BrowserAgent, name: string | undefined): Promise
   return device;
 }
 
+const missingFor = (platform: DevicePlatform): DeviceTool[] => (["agent-device", ...(platform === "ios" ? ["serve-sim" as const] : [])] satisfies DeviceTool[]).filter((t) => !toolScript(t));
+
 /** The user is asked once for what isn't on this computer. */
 async function getTools(agent: BrowserAgent, platform: DevicePlatform): Promise<void> {
-  const missing = (["agent-device", ...(platform === "ios" ? ["serve-sim" as const] : [])] satisfies DeviceTool[]).filter((t) => !toolScript(t));
+  const missing = missingFor(platform);
   if (missing.length === 0) return;
   const what = missing.join(" and ");
   const got = await askUser(agent, {
@@ -119,11 +123,53 @@ interface Used {
   hand: Hand;
 }
 
-async function use(device: AgentDevice): Promise<Used> {
-  const { running, screen } = await whenOn(device).catch((e: unknown) =>
-    e instanceof LockedEmulator ? refuse(`${e.message} If you started it yourself, end it with \`adb -s ${e.serial} emu kill\` and call ${DEVICE_TOOLS.open.name} again. If not, leave it alone and use another device`) : Promise.reject(e));
+type Says = (now: string) => void;
+
+/** For its shell. */
+const inShell = ({ device, running }: Pick<Used, "device" | "running">): string =>
+  platformOf(device.device.id) === "ios" ? `For commands in your shell its id is ${running.name}.` : `For commands in your shell its serial is ${running.name}, as in \`ANDROID_SERIAL=${running.name}\`.`;
+
+/** Only started: that takes nothing but the system's own tools, and is all an agent needs that works on it in its shell. */
+async function start(agent: BrowserAgent, device: AgentDevice): Promise<Used> {
+  const { running, screen } = await whenOn(device).catch((e: unknown) => {
+    const { name } = DEVICE_TOOLS.open;
+    if (e instanceof LockedEmulator) {
+      return refuse(`${titleOfDevice(device.device)} runs already, started from a shell or by Android Studio, and can't be shown here. If you started it yourself, end it with \`adb -s ${e.serial} emu kill\`, wait until \`adb devices\` doesn't list it any more, and call ${name} again. If not, leave it alone and call ${name} with its name and fresh: true, for one like it with nothing on it`);
+    }
+    if (e instanceof DeviceLimitError) return refuse(`the user allows ${e.limit === 1 ? "one device" : `${e.limit} devices`} at once, and no more can start now. Don't start one in your shell instead: go on without it, or ask the user to close one or to raise the limit`);
+    throw e;
+  });
   await screen.refresh();
+  stayOn(agent, device);
   return { device, running, screen, hand: handOf(running, platformOf(device.device.id)) };
+}
+
+/** With all it takes to read its screen and tap on it. */
+async function use(agent: BrowserAgent, device: AgentDevice, says: Says = () => {}): Promise<Used> {
+  const platform = platformOf(device.device.id);
+  if (missingFor(platform).length) says("the user is asked whether a program this needs may be downloaded");
+  await getTools(agent, platform);
+  says(`${titleOfDevice(device.device)} starts`);
+  const used = await start(agent, device);
+  if (platform === "ios") says(`Xcode builds the small app that taps for you, which it does once and which can take some minutes. ${inShell(used)}`);
+  await readyFor(platform);
+  return used;
+}
+
+const STAY_MS = 10 * 60_000;
+const staying = new Set<string>();
+
+/** What an agent does in its shell isn't seen here, and a tab nobody uses falls asleep, with its device. So it stays on while the agent's turn goes on. */
+function stayOn({ speaker }: BrowserAgent, device: AgentDevice): void {
+  const key = `${speaker.id} ${device.id}`;
+  if (staying.has(key)) return;
+  staying.add(key);
+  const again = setInterval(() => void isTaskRunLive(speaker.id).catch(() => true).then((live) => {
+    if (live && device.used()) return;
+    clearInterval(again);
+    staying.delete(key);
+  }), STAY_MS);
+  again.unref();
 }
 
 // ── what is answered ────────────────────────────────────────────────────────
@@ -244,12 +290,9 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
     const { device, note } = await deviceToOpen(agent.owner, name, args.fresh === true);
     lastDevice.set(agent.speaker.id, device.id);
     const platform = platformOf(device.device.id);
-    await getTools(agent, platform);
     return inTurn(device.id, async () => {
-      says(`${titleOfDevice(device.device)} starts`);
-      const used = await use(device);
-      if (platform === "ios") says("Xcode builds the small app that taps for you, which it does once and which can take some minutes");
-      await readyFor(platform);
+      if (!app && !link) return toolText([note, await openBare(agent, device, says)].filter(Boolean).join("\n"));
+      const used = await use(agent, device, says);
       const { hand } = used;
       let id = app;
       if (app && /[\\/]|\.(app|apk|ipa|aab)$/i.test(app)) {
@@ -258,18 +301,34 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
         const got = await hand.do(["install", file]);
         id = str(got.appId) || str(got.bundleId) || str(got.package) || refuse(`${file} was installed, and which app it is was not said. Open it by its id`);
       }
-      says(id ? `${id} opens` : "it is read what is on the device");
+      says(id ? `${id} opens` : "the link opens");
       // The first command makes the session the others are in.
       if (id) await hand.do(["open", id, ...(link ? [link] : []), "--relaunch", "--no-snapshot"]);
-      else await hand.do(["open", ...(link ? [link, "--no-snapshot"] : [])]);
+      else await hand.do(["open", link!, "--no-snapshot"]);
       if (id) apps.set(device.id, id);
       if (id) await hand.do(["logs", "clear", "--restart"]).catch(() => hand.do(["logs", "start"])).catch(() => {});
       device.touched();
-      const more = id || link ? await describe(used) : `${headOf(used)}\n${await appsOn(hand)}`;
-      const shell = `For commands in your shell its ${platform === "ios" ? "id" : "serial"} is ${used.running.name}.`;
-      return toolText([note, id && app !== id ? `Installed and opened ${id}.` : "", shell, more].filter(Boolean).join("\n"));
+      return toolText([note, id && app !== id ? `Installed and opened ${id}.` : "", inShell(used), await describe(used)].filter(Boolean).join("\n"));
     });
   });
+}
+
+/** Without an app or a link. Whatever else fails, an agent that wants it for its shell gets it. */
+async function openBare(agent: BrowserAgent, device: AgentDevice, says: Says): Promise<string> {
+  says(`${titleOfDevice(device.device)} starts`);
+  const used = await start(agent, device);
+  const said = [headOf(used), inShell(used)];
+  const missing = missingFor(platformOf(device.device.id));
+  if (missing.length) return [...said, `It is on. To see or tap what is on it, your other device tools need ${missing.join(" and ")} on this computer: the user is asked about that when you use one.`].join("\n");
+  try {
+    await use(agent, device, says);
+    says(`it is read what is on the device. ${inShell(used)}`);
+    await used.hand.do(["open"]);
+    device.touched();
+    return [...said, await appsOn(used.hand)].join("\n");
+  } catch (e) {
+    return [...said, `It is on, but your other device tools can't use it now: ${(e as Error).message}`].join("\n");
+  }
 }
 
 /** Those somebody put there. */
@@ -298,7 +357,7 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
     for (const device of devices) {
       says(`${titleOfDevice(device.device)} is looked at`);
       await inTurn(device.id, async () => {
-        const used = await use(device);
+        const used = await use(agent, device);
         say(what.includes("screen") ? await describe(used) : headOf(used));
         app ||= reads.get(device.id)?.app ?? "";
         if (what.includes("log")) say(await logOf(used));
@@ -463,8 +522,18 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
   if (!Array.isArray(args.steps) || args.steps.length === 0 || args.steps.length > MAX_STEPS) refuse(`steps must hold 1 to ${MAX_STEPS} steps`);
   const steps = (args.steps as unknown[]).map(parseStep);
   const device = await deviceFor(agent, text(args.device, "device"));
+  const close = async (): Promise<void> => {
+    await endFilm(device.id);
+    device.close();
+    lastDevice.delete(agent.speaker.id);
+  };
   return patiently(DEVICE_TOOLS.act.name, args, agent, (says) => inTurn(device.id, async () => {
-    const used = await use(device);
+    // One that can't start can be closed, too.
+    if (steps[0]!.do === "close") {
+      await close();
+      return toolText("1. close: done.");
+    }
+    const used = await use(agent, device, says);
     const done: string[] = [];
     let failed = false;
     const until = Date.now() + STEPS_MS;
@@ -474,9 +543,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
         break;
       }
       if (step.do === "close") {
-        await endFilm(device.id);
-        device.close();
-        lastDevice.delete(agent.speaker.id);
+        await close();
         return toolText([...done, `${i + 1}. close: done.`].join("\n"));
       }
       says(`step ${i + 1} of ${steps.length} is done, ${wordsOf(step)}`);
@@ -519,7 +586,7 @@ async function record(args: Record<string, unknown>, agent: BrowserAgent): Promi
   const before = await beforeOf(agent, args.before, 1, "mp4");
   return inTurn(device.id, async () => {
     if (filming.has(device.id)) refuse(`${called} is already being filmed`);
-    const used = await use(device);
+    const used = await use(agent, device);
     const file = await newFile(agent, "mp4");
     await used.hand.do(["record", "start", file, "--scope", "device"]);
     device.film(true);
@@ -560,7 +627,7 @@ async function comment(args: Record<string, unknown>, agent: BrowserAgent): Prom
   if (words.length > PINNED_LENGTH) refuse(`text can have ${PINNED_LENGTH} characters`);
   const device = await deviceFor(agent, text(args.device, "device"));
   return inTurn(device.id, async () => {
-    const used = await use(device);
+    const used = await use(agent, device);
     const name = text(args.on, "on");
     const read = reads.get(device.id) ?? (await readNow(used));
     const node = name === undefined ? null : read.nodes.find((n) => n.ref === name) ?? refuse(`there is no ${name} in what you saw last`);

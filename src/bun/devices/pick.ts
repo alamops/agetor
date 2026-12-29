@@ -6,6 +6,7 @@ import { type ChosenDevice, DEVICE_PLATFORMS, type DevicePlatform, nameInTools, 
 import { refuse } from "../browser/agent-common.ts";
 import { type AgentDevice, agentDevices, isDeviceTaken, openAgentDevice } from "../browser/tabs.ts";
 import { browser as saved } from "../db-async.ts";
+import { findAndroidSdk } from "./android-sdk.ts";
 import { findDevices } from "./devices.ts";
 import type { RunningDevice } from "./running.ts";
 import type { DeviceScreen } from "./screen.ts";
@@ -25,9 +26,10 @@ export async function deviceToOpen(owner: BrowserOwner, name: string | undefined
   const all = found.flatMap((f) => f.devices);
   const platform = platformIn(name);
   const usual = DEVICE_PLATFORMS.flatMap((p) => all.filter((d) => d.id === standard[p]));
-  const wanted = name === undefined ? usual[0] ?? all[0] : (platform && usual.find((d) => platformOf(d.id) === platform)) ?? all.find((d) => isNamed(d, name));
+  const wanted = name === undefined ? usual[0] ?? all[0] : (platform && usual.find((d) => platformOf(d.id) === platform)) ?? all.find((d) => nameInTools(d.id) === name) ?? all.find((d) => isNamed(d, name));
   if (!wanted) {
     const why = found.filter((f) => !platform || f.platform === platform).flatMap((f) => f.missing ?? []);
+    if (platform !== "ios" && findAndroidSdk() && found.some((f) => f.platform === "android" && f.devices.length === 0)) why.push("You can make one yourself, with `avdmanager create avd -n <name> -k <system image> -d <phone>`, and open it by that name.");
     return refuse(all.length && !(platform && why.length) ? `there is no device ${name}. There are ${all.map((d) => `"${d.name}" (${d.os})`).slice(0, 30).join(", ")}` : `there is no device for this. ${why.join(" ") || `No ${name ?? "phone"} is set up on this computer`}`);
   }
   // Two tasks on one device would tap into each other's work.

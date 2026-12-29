@@ -43,10 +43,11 @@ export const DEVICE_TOOLS = {
  */
 export const DEVICE_INSTRUCTIONS =
   `When you need a phone or tablet, an iOS simulator or an Android emulator, start it with \`${DEVICE_TOOLS.open.name}\`, and not in your shell with \`emulator\`, \`simctl boot\`, \`open -a Simulator\` or a script that does so. `
-  + "One that is started in a shell opens in a window of its own on top of what the user does, and can't be seen beside this conversation. "
-  + `\`${DEVICE_TOOLS.open.name}\` opens every device that is set up on this computer, by its name, also one you made yourself with \`avdmanager\` or \`simctl create\`. `
-  + "Its answer has the serial or id of the device: use that for adb, simctl, Gradle and tests in your shell. "
-  + "If these tools are not in your tool list, search your tools for `device_open`.";
+  + "An emulator that is started in a shell opens a window on top of what the user does, and can't be shown beside this conversation. "
+  + `\`${DEVICE_TOOLS.open.name}\` opens the phones and tablets that are set up on this computer, by their names, also one you made yourself with \`avdmanager\` or \`simctl create\`. `
+  + "Its answer has the serial or id of the device, for adb, simctl, Gradle and tests in your shell. If the device is gone later, call it again: the serial can be another one then. "
+  + "Only for what it can't do, such as an option of the emulator, a watch, a television or a car, use your shell, and then always `emulator -no-window`. "
+  + `If these tools are not in your tool list, search your tools for \`${DEVICE_TOOLS.open.name}\`.`;
 
 /** `comment` is only for the steps of a pipeline and their helpers, as in the browser. */
 export const deviceToolNames = (inPipeline: boolean): string[] => Object.values(DEVICE_TOOLS).filter((t) => inPipeline || t !== DEVICE_TOOLS.comment).map((t) => t.name);

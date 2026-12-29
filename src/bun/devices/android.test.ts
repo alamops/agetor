@@ -235,6 +235,8 @@ test.skipIf(!phone)("a shell waits for the server of adb when somebody else star
 test("a device is what its files say it is", () => {
   const ini = "hw.lcd.width = 1080\r\nhw.lcd.height=2400\nhw.lcd.density=420\nimage.sysdir.1=system-images/android-36.1/google_apis_playstore/arm64-v8a/\n";
   expect(avdFrom("Pixel_9", parseIni(ini))).toEqual({ name: "Pixel_9", title: "Pixel 9", os: "Android 16", width: 1080, height: 2400, density: 420 });
+  // Made without a word on which phone it is like.
+  expect(avdFrom("Plain", { "image.sysdir.1": "system-images/android-35/google_apis/x86_64/" })).toMatchObject({ os: "Android 15", width: 320, height: 640, density: 160 });
   expect(avdFrom("TV", parseIni(`${ini}tag.id=android-tv`))).toBeNull();
   expect(avdFrom("Empty", {})).toBeNull();
   expect([androidVersion(29), androidVersion(32), androidVersion(33), androidVersion(9)]).toEqual(["Android 10", "Android 12L", "Android 13", "Android (API 9)"]);

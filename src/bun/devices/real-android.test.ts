@@ -2,10 +2,12 @@
 // so it runs only where it is asked for (.github/workflows/devices.yml):
 //
 //   AGETOR_REAL_ANDROID=<the name of an Android virtual device>
+//   AGETOR_REAL_ANDROID_PLAIN=<one that was made without naming a phone>
+//   AGETOR_REAL_DISPLAY=<where a window can open, such as :99>
 
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { PartPointer } from "./parts.ts";
 import type { ScreenHooks } from "./screen.ts";
@@ -25,7 +27,7 @@ afterAll(async () => {
 
 test.skipIf(!name)("a real one: its picture, taps upright and on its side, typing, copying, and its end", async () => {
   const { findDevices, openScreen, settingsOf, stopDevices, useDevice } = await import("./devices.ts");
-  const { emulatorOf } = await import("./emulator.ts");
+  const { emulatorOf, LockedEmulator } = await import("./emulator.ts");
   const { listAvds } = await import("./android-sdk.ts");
   const t0 = Date.now();
   const say = (...what: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)} s]`, ...what);
@@ -171,23 +173,42 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("its end in the list", async () => !(await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
   say("it ended");
 
-  // One that somebody starts in a shell gives its line to nobody else.
-  const { LockedEmulator } = await import("./emulator.ts");
+  // Those somebody starts in a shell, with a window and without: what they say about themselves, and whether they can be used here.
+  const { announceFolders } = await import("./emulator.ts");
   const { findAndroidSdk } = await import("./android-sdk.ts");
   const sdk = findAndroidSdk()!;
-  const inShell = Bun.spawn([sdk.emulator, "-avd", name!, "-no-window", "-no-audio", "-no-snapshot"], { stdio: ["ignore", "ignore", "ignore"] });
-  try {
-    await until("the one of the shell", async () => (await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
-    const refused = await useDevice({ device: { id }, user: "test" }).then(() => null, (e: unknown) => e);
-    say("one from a shell", String(refused));
-    expect(refused).toBeInstanceOf(LockedEmulator);
-    // What an agent is told to do then.
-    const { serial } = refused as InstanceType<typeof LockedEmulator>;
-    await until("it to be ended", async () => (await Bun.spawn([sdk.adb, "-s", serial, "emu", "kill"], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0);
-    await Promise.race([inShell.exited, Bun.sleep(60_000)]);
-    expect(inShell.exitCode).not.toBeNull();
-  } finally {
-    inShell.kill();
+  const plain = process.env.AGETOR_REAL_ANDROID_PLAIN ?? name!;
+  const plainAvd = listAvds().find((a) => a.name === plain)!;
+  const plainId = `android:${plain}` as const;
+  const runs = async () => (await findDevices()).flatMap((f) => f.devices).find((d) => d.id === plainId)?.running;
+  const display = process.env.AGETOR_REAL_DISPLAY;
+  for (const [how, args, env] of [["no window", ["-no-window"], {}], ...(display ? [["a window", ["-gpu", "swiftshader_indirect"], { DISPLAY: display }] as const] : [])] as const) {
+    const inShell = Bun.spawn([sdk.emulator, "-avd", plain, "-no-audio", "-no-snapshot", ...args], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, ...env } });
+    try {
+      await until(`the one of the shell, ${how}`, runs);
+      for (const folder of announceFolders(process.platform, process.env, homedir(), process.getuid!())) {
+        for (const file of existsSync(folder) ? readdirSync(folder) : []) say(how, file, readFileSync(path.join(folder, file), "utf8").replace(/(token=).+/g, "$1…"));
+      }
+      const got = await useDevice({ device: { id: plainId }, user: "test" }).catch((e: unknown) => e as Error);
+      say(`from a shell, ${how}:`, got instanceof Error ? String(got) : `it can be used, as ${got.running.name}`);
+      if (!(got instanceof Error)) got.leave();
+      await stopDevices();
+      say("after Agetor let go of it", inShell.exitCode);
+      const serial = got instanceof LockedEmulator ? got.serial : got instanceof Error ? "emulator-5554" : got.running.name;
+      await until("it to be ended", async () => (await Bun.spawn([sdk.adb, "-s", serial, "emu", "kill"], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0);
+      // At once, as an agent might: it is waited for the other one to be gone.
+      const { running } = await useDevice({ device: { id: plainId }, user: "test" });
+      const one = running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
+      await until("it to have started here", () => one.ready, 300_000);
+      const its = await (await emulatorOf(plainAvd)).shell.run("wm size; wm density");
+      say("a plain one opens here", running.name, its);
+      expect(its).toContain(`${plainAvd.width}x${plainAvd.height}`);
+      expect(its).toContain(String(plainAvd.density));
+      await stopDevices();
+      await until("its end in the list", async () => !(await runs()));
+    } finally {
+      inShell.kill();
+    }
   }
 
   const { running } = await useDevice({ device: { id, fresh: true }, user: "test" });

@@ -86,7 +86,9 @@ const NOT_FOR_HANDS = /wear|tv|automotive|xr/;
 
 export function avdFrom(name: string, config: Record<string, string>): Omit<Avd, "folder"> | null {
   const api = Number(/android-(\d+)/.exec(config["image.sysdir.1"] ?? config.target ?? "")?.[1]);
-  const [width, height, density] = [config["hw.lcd.width"], config["hw.lcd.height"], config["hw.lcd.density"]].map(Number) as [number, number, number];
+  // One that was made without saying which phone it is like has no size in its file, and the emulator takes this one.
+  const isPlain = config["image.sysdir.1"] !== undefined && config["hw.lcd.width"] === undefined && config["hw.lcd.height"] === undefined;
+  const [width, height, density] = (isPlain ? [320, 640, config["hw.lcd.density"] ?? 160] : [config["hw.lcd.width"], config["hw.lcd.height"], config["hw.lcd.density"]]).map(Number) as [number, number, number];
   if (!(width > 0 && height > 0) || NOT_FOR_HANDS.test(`${config["tag.id"] ?? ""} ${config["image.sysdir.1"] ?? ""}`)) return null;
   return { name, title: config["avd.ini.displayname"] || name.replaceAll("_", " "), os: api ? androidVersion(api) : "Android", width, height, density: density > 0 ? density : 420 };
 }

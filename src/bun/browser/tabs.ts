@@ -786,6 +786,8 @@ export interface AgentDevice {
   open(): Promise<{ running: RunningDevice; screen: DeviceScreen }>;
   /** What the user points at is read again. */
   touched(): void;
+  /** Somebody works on it out of sight, so that it doesn't fall asleep. False: it is not on any more. */
+  used(): boolean;
   film(on: boolean): void;
   close(): void;
 }
@@ -806,6 +808,11 @@ const deviceForAgent = (tab: Tab, device: TabDevice): AgentDevice => ({
     return { running, screen };
   },
   touched: () => device.pointer?.forget(),
+  used: () => {
+    if (tab.device !== device || !device.screen || !tab.owner.tabs.includes(tab)) return false;
+    tab.usedAt = Date.now();
+    return true;
+  },
   film: (on) => {
     device.filmed = on;
     changed(tab.owner);
