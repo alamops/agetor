@@ -11555,7 +11555,7 @@ export function AskQuestionsCard({
           <div className="space-y-2">
             {req.questions.map((q, qi) => (
               <div key={qi} className="rounded-md border border-border/40 bg-muted/20 p-2">
-                <div className="whitespace-pre-wrap text-[12px] font-medium">{q.question}</div>
+                <div className="whitespace-pre-wrap text-[12px] font-medium">{renderLinkified(q.question)}</div>
                 <AskReviewAnswer review={answerReview(qi)} qi={qi} />
               </div>
             ))}
@@ -11581,7 +11581,7 @@ export function AskQuestionsCard({
           <div className="space-y-3">
             {req.questions.map((q, qi) => (
               <div key={qi} className="rounded-md border border-border/40 bg-muted/20 p-2">
-                <div className="mb-1.5 whitespace-pre-wrap text-[13px] font-medium">{q.question}</div>
+                <div className="mb-1.5 whitespace-pre-wrap text-[13px] font-medium">{renderLinkified(q.question)}</div>
                 <div className="space-y-1">
                   {q.options.map((opt, oi) => {
                     const value = form ? opencodeOptionValue(opt) : cursor ? cursorAskOptionValue(opt) : opt.label;

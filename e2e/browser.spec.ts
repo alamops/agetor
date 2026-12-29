@@ -3,9 +3,10 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { test, expect, type E2EBackend, type Page } from "./fixtures";
+import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { startGitHubStub } from "./github-stub";
 import { gotoApp, waitForTerminalReady } from "./helpers";
+import { boardCardById, createPipelineRest, createProfileRest, FAKE_CLAUDE_HANDOFF_PROMPT_MARKER, makeStep, startTaskRest, waitForPipelineRest } from "./scroll-memory-helpers";
 import { canRunTests, plantTests, SHOP } from "../src/test-web-tests.ts";
 import type { BrowserProfile } from "../src/shared/browser.ts";
 import type { Crew } from "../src/shared/crew.ts";
@@ -69,7 +70,9 @@ async function call<T>(backend: E2EBackend, method: string, route: string, body?
   return (await res.json()) as T;
 }
 
-const tabs = (page: Page) => page.getByTestId("browser-tab");
+const tabs = (page: Page | Locator) => page.getByTestId("browser-tab");
+/** The browser over everything, and not the one beside a task or project. */
+const inWindow = (page: Page) => page.getByRole("dialog", { name: "Browser", exact: true });
 const address = (page: Page) => page.getByTestId("browser-address");
 const picture = (page: Page) => page.getByTestId("browser-page");
 
@@ -641,27 +644,88 @@ test("a web link in the Git dialog closes it for the page, unless something is w
     await expect(git).toHaveCount(0);
     await expect(tabs(page)).toHaveText(["Receipt"]);
 
-    // It opens again where it was. A comment that is being written stays, and the link goes elsewhere.
+    // It opens again where it was. With a comment that is being written it stays, and the page opens over it.
     await page.getByRole("button", { name: "Git", exact: true }).press("Enter");
     await git.getByPlaceholder(/comment/i).first().fill("I will look at it");
-    const own = inOwnBrowser(page);
     await linkIn(page).click();
-    await own;
-    await expect(git).toBeVisible();
-    await expect(tabs(page)).toHaveCount(1);
-    // A profile that was chosen is not swapped for the user's own browser.
+    await expect(tabs(inWindow(page))).toHaveText(["Receipt", "Receipt"]);
+    await inWindow(page).getByTestId("browser-close").click();
+    await expect(inWindow(page)).toHaveCount(0);
+    await expect(git.getByPlaceholder(/comment/i).first()).toHaveValue("I will look at it");
+    // With a profile that was chosen too.
     await linkIn(page).click({ button: "right" });
-    await page.getByTestId("link-menu").getByText("Open as Main").click();
-    await expect(page.getByText("The page would open behind this window.")).toBeVisible();
-    await expect(git).toBeVisible();
+    await page.getByTestId("link-menu").getByText("Open in Incognito").click();
+    await expect(tabs(inWindow(page))).toHaveCount(3);
+    await expect(inWindow(page).locator('[data-testid="browser-tab"][aria-selected="true"]')).toHaveAttribute("title", /Profile: Incognito/);
+    await inWindow(page).getByTestId("browser-close").click();
     await git.getByPlaceholder(/comment/i).first().fill("");
     await linkIn(page).click({ button: "right" });
     await page.getByTestId("link-menu").getByText("Open in Incognito").click();
     await expect(git).toHaveCount(0);
-    await expect(tabs(page)).toHaveCount(2);
+    await expect(tabs(page)).toHaveCount(4);
   } finally {
     await stub.close();
   }
+});
+
+test("a web link in the view of a pipeline, in a handoff there and in a dialog opens in a window", async ({ page, freshBackend }) => {
+  test.slow();
+  const workdir = path.join(freshBackend.dataDir, "e2e-folders", "shop");
+  mkdirSync(workdir, { recursive: true });
+  const agent = await createProfileRest(freshBackend, "Planner");
+  const plan = makeStep({ id: "plan", name: "Plan", agentProfileId: agent, instructions: `Plan it. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:rich` });
+  const pipelineId = await createPipelineRest(freshBackend, "Plan it", [plan], []);
+  const { id } = await call<{ id: string }>(freshBackend, "POST", "/tasks", { title: "Fix the checkout", prompt: `See http://${site}/receipt`, workdir, isolation: "none", pipelineId });
+  await startTaskRest(freshBackend, id);
+  await waitForPipelineRest(freshBackend, id, (t) => t.pipelineRun?.status === "done", 45_000);
+  await gotoApp(page, freshBackend.bootBase);
+  await boardCardById(page, id).click();
+  const view = page.getByTestId("pipeline-run-view");
+  const shown = inWindow(page);
+
+  // The goal, and what a step handed off.
+  await view.getByTestId("pipeline-run-goal-toggle").click();
+  await linkIn(page).click();
+  await expect(tabs(shown)).toHaveText(["Receipt"]);
+  await page.keyboard.press("Escape");
+  await expect(shown).toHaveCount(0);
+  await expect(view).toBeVisible();
+  const chip = (within: Page | Locator) => within.locator('[data-artifact-kind="url"]');
+  await view.getByTestId("pipeline-run-history-row").getByRole("button").first().click();
+  await chip(view).click();
+  await expect(tabs(shown)).toHaveCount(2);
+  await expect(address(page)).toHaveValue("example.invalid/pr/1");
+  await shown.getByTestId("browser-close").click();
+  const own = inOwnBrowser(page);
+  await chip(view).click({ modifiers: ["ControlOrMeta"] });
+  await own;
+  // The core of this test opens nothing outside.
+  await page.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  // In a dialog, which stays.
+  const handoff = page.getByTestId("handoff-dialog");
+  await view.getByTestId("handoff-card-questions").click();
+  await chip(handoff).click();
+  await expect(tabs(shown)).toHaveCount(3);
+  await page.keyboard.press("Escape");
+  await expect(shown).toHaveCount(0);
+  await expect(handoff).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(handoff).toHaveCount(0);
+
+  // The step's own panel has room beside it, with the same tabs. A window over it takes the link alone.
+  await page.locator('[data-testid="pipeline-step-node"][data-step-id="plan"]').click();
+  const card = page.locator('[data-testid="handoff-card"][data-variant="transcript"]');
+  await chip(card).click();
+  await expect(shown).toHaveCount(0);
+  await expect(tabs(page)).toHaveCount(4);
+  await card.getByTestId("handoff-card-questions").click();
+  await chip(handoff).click();
+  await expect(tabs(shown)).toHaveCount(5);
+  await shown.getByTestId("browser-close").click();
+  await page.keyboard.press("Escape");
+  await expect(tabs(page)).toHaveCount(5);
 });
 
 /** A newer Ubuntu starts no Chrome that was only downloaded (`keepsDownloadsOut` in `browser/find.ts`). */

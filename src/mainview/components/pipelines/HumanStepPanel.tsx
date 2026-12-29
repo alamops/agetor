@@ -8,6 +8,7 @@ import { HandoffCard } from "@/components/handoff/HandoffCard";
 import { HandoffViewContext, stepNameFor, type HandoffViewValue } from "@/components/handoff/handoff-context";
 import { MdImageScopeContext, type MdImageScope } from "@/components/kanban/md-components";
 import { DiffDialog } from "@/components/kanban/DiffDialog";
+import { renderLinkified } from "@/lib/linkify";
 import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type {
@@ -170,14 +171,14 @@ export function HumanStepPanel({
           <section className="mb-3">
             <p className="mb-1 text-xs font-medium text-muted-foreground">Goal</p>
             <p data-testid="pipeline-human-goal" className="whitespace-pre-wrap rounded-md bg-muted p-2 text-xs">
-              {task.prompt}
+              {renderLinkified(task.prompt)}
             </p>
           </section>
 
           <section className="mb-3">
             <p className="mb-1 text-xs font-medium text-muted-foreground">What to check</p>
             <p data-testid="pipeline-human-check" className="whitespace-pre-wrap text-xs">
-              {step?.instructions.trim() ? step.instructions : "(no checklist for this gate)"}
+              {step?.instructions.trim() ? renderLinkified(step.instructions) : "(no checklist for this gate)"}
             </p>
           </section>
 

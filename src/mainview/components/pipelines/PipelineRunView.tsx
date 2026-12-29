@@ -14,6 +14,8 @@ import { useTheme } from "@/components/theme-provider";
 import { SaveSteps } from "@/components/projects/OwnSteps";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
+import { useBrowserPlace } from "@/lib/browser";
+import { renderLinkified } from "@/lib/linkify";
 import { useHarnesses } from "@/lib/use-harnesses";
 import { subscribePipelineGlobalEvents } from "@/lib/pipeline-events";
 import {
@@ -273,6 +275,8 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   const confirm = useConfirm();
 
   const [task, setTask] = useState<Task | null>(null);
+  // The canvas and the panel beside it leave no room for a page: a link here opens in the window.
+  useBrowserPlace({ kind: "task", id: taskId }, task?.crewId ?? null, false);
   const [steps, setSteps] = useState<Task[]>([]);
   const [pipelineGraph, setPipelineGraph] = useState<PipelineGraph | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1119,7 +1123,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
             </button>
             {showGoal && (
               <p data-testid="pipeline-run-goal" className="mt-1.5 whitespace-pre-wrap rounded-md bg-muted p-2 text-xs text-foreground">
-                {task.prompt}
+                {renderLinkified(task.prompt)}
               </p>
             )}
           </div>

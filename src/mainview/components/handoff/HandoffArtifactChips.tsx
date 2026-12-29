@@ -22,6 +22,7 @@ import { cn } from "@/lib/utils";
 import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { AttachmentNotFoundDialog, AttachmentOpenErrorDialog } from "@/components/kanban/AttachmentDialogs";
 import type { HandoffArtifact } from "@/lib/handoff-artifacts";
+import { renderLinkified } from "@/lib/linkify";
 import { linkMenu, openLinkOrThrow, showLinkMenu } from "@/lib/open-link";
 import {
   artifactCandidatePaths,
@@ -115,18 +116,18 @@ function useArtifactActions(
     [stats, taskId, recheck],
   );
 
-  const openUrl = useCallback(async (a: UrlArtifact) => {
+  const openUrl = useCallback(async (a: UrlArtifact, click?: ReactMouseEvent) => {
     try {
-      await openLinkOrThrow(a.url);
+      await openLinkOrThrow(a.url, click);
     } catch (e) {
       setOpenError({ path: a.url, message: e instanceof Error ? e.message : String(e) });
     }
   }, []);
 
   const activate = useCallback(
-    (a: LinkArtifact) => {
+    (a: LinkArtifact, click?: ReactMouseEvent) => {
       if (a.kind === "url") {
-        void openUrl(a);
+        void openUrl(a, click);
         return;
       }
       // Always ask the OS, even for a chip the stat says is missing: the file
@@ -238,7 +239,7 @@ export function HandoffArtifactChips({ variant, artifacts, hiddenCount = 0, onMo
                 data-artifact-kind={a.kind}
                 data-missing={missing ? "true" : undefined}
                 title={title}
-                onClick={() => activate(a)}
+                onClick={(e) => activate(a, e)}
                 onContextMenu={a.kind === "url" ? linkMenu(a.url) : onContextMenuFor((x, y) => openMenu(a, x, y))}
                 className={cn(
                   "inline-flex max-w-[16rem] items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px]",
@@ -292,7 +293,7 @@ export function HandoffArtifactChips({ variant, artifacts, hiddenCount = 0, onMo
                 data-artifact-kind={a.kind}
                 data-missing={missing ? "true" : undefined}
                 title={a.kind === "path" ? artifactPrimaryPath(a, statsMap) : a.url}
-                onClick={() => activate(a)}
+                onClick={(e) => activate(a, e)}
                 onContextMenu={a.kind === "url" ? linkMenu(a.url) : onContextMenuFor((x, y) => openMenu(a, x, y))}
                 className={cn(
                   "flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted/50",
@@ -326,7 +327,7 @@ export function HandoffArtifactChips({ variant, artifacts, hiddenCount = 0, onMo
 }
 
 /** A free-text artifact (a commit sentence, a knowledge id…): plain text
- *  with a Copy button — there is nothing to open (D20). */
+ *  with a Copy button — only a web address in it opens (D20). */
 function TextArtifactRow({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -334,7 +335,7 @@ function TextArtifactRow({ text }: { text: string }) {
       data-testid="handoff-dialog-artifact-text"
       className="flex min-w-0 items-start gap-2 rounded px-1.5 py-1 text-xs"
     >
-      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{text}</span>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words">{renderLinkified(text)}</span>
       <button
         type="button"
         data-testid="handoff-dialog-artifact-copy"

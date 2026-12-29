@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { toast } from "sonner";
 import type { BrowserProfile } from "../../shared/browser.ts";
 import type { Crew } from "../../shared/crew.ts";
 import { api } from "./api.ts";
@@ -13,12 +12,14 @@ const URL_ = "https://example.com/a";
 /** What stands over the page: that many dialogs. */
 let dialogs = 0;
 let here: string[] = [];
+let over: string[] = [];
 let own: string[] = [];
 let undo: (() => void)[] = [];
 
 beforeEach(() => {
   dialogs = 0;
   here = [];
+  over = [];
   own = [];
   const g = globalThis as { document?: unknown };
   const had = g.document;
@@ -27,8 +28,9 @@ beforeEach(() => {
     spyOn(api, "setPreference").mockResolvedValue(undefined as never),
     spyOn(api, "browserFound").mockResolvedValue(false),
     spyOn(api, "openExternal").mockImplementation(async (url) => (own.push(url), { opened: true, url })),
-    spyOn(browser, "browserPlace").mockReturnValue({ owner: TASK, crewId: "c1" }),
+    spyOn(browser, "browserPlace").mockReturnValue({ owner: TASK, crewId: "c1", beside: true }),
     spyOn(browser, "openInBrowser").mockImplementation((_, link) => void here.push(link.profile ? `${link.url} as ${link.profile}` : link.url)),
+    spyOn(browser, "openInWindow").mockImplementation((place, link) => void over.push(`${place.owner.id}: ${link.url}${link.profile ? ` as ${link.profile}` : ""}`)),
   ];
   undo = [() => void (g.document = had), ...spies.map((s) => () => s.mockRestore())];
 });
@@ -39,9 +41,10 @@ afterEach(() => {
 
 const went = async (url: string, click?: { metaKey: boolean; ctrlKey: boolean }) => {
   here = [];
+  over = [];
   own = [];
   await openLinkOrThrow(url, click);
-  return here.length ? "here" : own.length ? "own" : "nowhere";
+  return here.length ? "here" : over.length ? "over" : own.length ? "own" : "nowhere";
 };
 
 describe("where a web link opens", () => {
@@ -60,28 +63,39 @@ describe("where a web link opens", () => {
     expect(await went("mailto:a@example.com")).toBe("own");
     linksOpenIn.choose("own");
     expect(await went(URL_)).toBe("own");
-    linksOpenIn.choose("agetor");
-    spyOn(browser, "browserPlace").mockReturnValue(null);
-    expect(await went(URL_)).toBe("own");
   });
 
-  test("not under a dialog, but under the one that makes way", async () => {
+  test("in a window over a dialog, but beside under the one that makes way", async () => {
     dialogs = 1;
-    expect(await went(URL_)).toBe("own");
+    expect(await went(URL_)).toBe("over");
+    expect(over).toEqual([`t1: ${URL_}`]);
     let free = false;
     const back = onPageUnder(() => free);
-    expect(await went(URL_)).toBe("own");
+    expect(await went(URL_)).toBe("over");
     free = true;
     expect(await went(URL_)).toBe("here");
     dialogs = 2;
-    expect(await went(URL_)).toBe("own");
+    expect(await went(URL_)).toBe("over");
     dialogs = 1;
     back();
-    expect(await went(URL_)).toBe("own");
+    expect(await went(URL_)).toBe("over");
+    expect(await went(URL_, { metaKey: true, ctrlKey: true })).toBe("own");
+  });
+
+  test("in the window on a screen without a panel, with or without a task, and in the one that is open", async () => {
+    const place = spyOn(browser, "browserPlace").mockReturnValue({ owner: TASK, crewId: "c1", beside: false });
+    expect(await went(URL_)).toBe("over");
+    expect(over).toEqual([`t1: ${URL_}`]);
+    place.mockReturnValue(null);
+    expect(await went(URL_)).toBe("over");
+    expect(over).toEqual([`null: ${URL_}`]);
+    undo.push(((s) => () => s.mockRestore())(spyOn(browser, "browserInWindow").mockReturnValue({ owner: { kind: "crew", id: "c2" }, crewId: "c2", beside: true })));
+    expect(await went(URL_)).toBe("over");
+    expect(over).toEqual([`c2: ${URL_}`]);
   });
 
   test("a link that opens nowhere is an error the user can read", async () => {
-    dialogs = 1;
+    linksOpenIn.choose("own");
     spyOn(api, "openExternal").mockResolvedValue({ opened: false, url: URL_ });
     expect(openLinkOrThrow(URL_)).rejects.toThrow("The system did not open this link.");
   });
@@ -90,7 +104,7 @@ describe("where a web link opens", () => {
 describe("the menu of a link", () => {
   const MAIN = { id: "main", name: "Main", color: "blue", agents: "ask" } as BrowserProfile;
 
-  test("has the profiles while a page could open here, with the project's default", async () => {
+  test("has the profiles once there is a Chrome, with the project's default", async () => {
     spyOn(api, "browserFound").mockResolvedValue(true);
     undo.push(...[spyOn(api, "browserProfiles").mockResolvedValue([MAIN]), spyOn(crews, "crewNow").mockReturnValue({ browserProfile: "p2" } as Crew)].map((s) => () => s.mockRestore()));
     expect(await linkProfiles(URL_)).toEqual({ profiles: [MAIN], standard: "p2" });
@@ -98,24 +112,19 @@ describe("the menu of a link", () => {
     expect((await linkProfiles(URL_))?.standard).toBe("main");
     expect(await linkProfiles("mailto:a@example.com")).toBeNull();
     dialogs = 1;
-    expect(await linkProfiles(URL_)).toBeNull();
-    undo.push(onPageUnder(() => false));
-    expect(await linkProfiles(URL_)).not.toBeNull();
     spyOn(browser, "browserPlace").mockReturnValue(null);
-    expect(await linkProfiles(URL_)).toBeNull();
+    expect((await linkProfiles(URL_))?.standard).toBe("main");
   });
 
   test("opens with the profile that was chosen, and never in the user's own browser instead", () => {
-    const said = spyOn(toast, "error").mockReturnValue("");
-    undo.push(() => said.mockRestore());
     linksOpenIn.choose("own");
     openLinkAs(URL_, "p2");
     expect(here).toEqual([`${URL_} as p2`]);
     dialogs = 1;
     openLinkAs(URL_, "p2");
     expect(here).toHaveLength(1);
+    expect(over).toEqual([`t1: ${URL_} as p2`]);
     expect(own).toEqual([]);
-    expect(said).toHaveBeenCalledTimes(1);
   });
 
   test("comes at the pointer or below the link, and not over a selection that goes beyond it", () => {

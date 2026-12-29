@@ -38,24 +38,27 @@ export interface BrowserPlace {
   owner: BrowserOwner;
   /** The project that has the default profile. */
   crewId: string | null;
+  /** Whether its panel can stand on this screen. Where it can't, its pages open in the window over it. */
+  beside: boolean;
 }
 const places = new Map<symbol, BrowserPlace>();
 
-/** Say whose browser would be seen: a task's while it is on the screen, and under it the project's. */
-export function useBrowserPlace(owner: BrowserOwner | null, crewId: string | null): void {
+/** Say whose browser a link here opens in: a task's while it is on the screen, and under it the project's. */
+export function useBrowserPlace(owner: BrowserOwner | null, crewId: string | null, beside = true): void {
   const kind = owner?.kind;
   const id = owner?.id;
   useEffect(() => {
     if (kind === undefined || id === undefined) return;
     const key = Symbol();
-    places.set(key, { owner: { kind, id } as BrowserOwner, crewId });
+    places.set(key, { owner: { kind, id } as BrowserOwner, crewId, beside });
     return () => void places.delete(key);
-  }, [kind, id, crewId]);
+  }, [kind, id, crewId, beside]);
 }
 
 export function browserPlace(): BrowserPlace | null {
   const all = [...places.values()];
-  return all.findLast((p) => p.owner.kind === "task") ?? all.at(-1) ?? null;
+  const tasks = all.filter((p) => p.owner.kind === "task");
+  return tasks.findLast((p) => p.beside) ?? tasks.at(-1) ?? all.at(-1) ?? null;
 }
 
 export interface BrowserLink {
@@ -66,11 +69,33 @@ export interface BrowserLink {
 /** Until the panel is there and its line stands. */
 const links = new Map<string, BrowserLink[]>();
 
+const wait = (key: string, link: BrowserLink): void => void links.set(key, [...(links.get(key) ?? []), link]);
+
 /** In a tab of its own, with the panel open. */
 export function openInBrowser(owner: BrowserOwner, link: BrowserLink): void {
-  const key = browserOwnerKey(owner);
-  links.set(key, [...(links.get(key) ?? []), link]);
+  wait(browserOwnerKey(owner), link);
   setBrowserOpen(owner, true);
+  for (const listener of listeners) listener();
+}
+
+/** Whose browser stands in the window over everything else (`BrowserWindow`). */
+let inWindow: BrowserPlace | null = null;
+export const browserInWindow = (): BrowserPlace | null => inWindow;
+export const useBrowserInWindow = (): BrowserPlace | null => useSyncExternalStore(subscribe, browserInWindow);
+
+/** In a tab of its own, in the window. */
+export function openInWindow(place: BrowserPlace, link: BrowserLink): void {
+  wait(browserOwnerKey(place.owner), link);
+  inWindow = place;
+  for (const listener of listeners) listener();
+}
+
+/** Its tabs stay, and are in the panel of the same task or project. */
+export function closeBrowserWindow(): void {
+  if (!inWindow) return;
+  // One that didn't open yet must not open later, somewhere else.
+  links.delete(browserOwnerKey(inWindow.owner));
+  inWindow = null;
   for (const listener of listeners) listener();
 }
 

@@ -110,6 +110,7 @@ import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-cl
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
 import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, openLink } from "@/lib/open-link";
+import { BrowserWindow } from "@/components/browser/BrowserWindow";
 import { LinkMenu } from "@/components/browser/LinkMenu";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
@@ -3167,6 +3168,7 @@ const runTaskMenuAction = useCallback(({ action, repoName, prUrl: entryPrUrl, cr
           <Toaster panelOpen={panelMounted} besideTasks={view.kind === "project"} />
           <DictationProvider />
           <LinkMenu />
+          <BrowserWindow />
           <AnimatePresence mode="wait">
             {view.kind === "project" && (
               <motion.div

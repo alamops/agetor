@@ -39,8 +39,8 @@ export type GuideStep = {
   detail: string;
 };
 
-/** GitHub URLs the guide links out to via `api.openExternal` (the webview is
- *  sandboxed — no `<a target="_blank">`, see `src/mainview/lib/api.ts`). */
+/** GitHub URLs the guide links to: the token pages in the user's own browser, where they are signed in, and the
+ *  documentation like any other link (docs/architecture/browser.md#links). */
 export const GITHUB_URLS = {
   fineGrainedTokens: "https://github.com/settings/personal-access-tokens",
   classicTokens: "https://github.com/settings/tokens",
