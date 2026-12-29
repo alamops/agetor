@@ -71,7 +71,7 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 - **A message continues the session** when the lead has a live run, or one session that saw the last turn and isn't full. Otherwise it starts one (`startSession`), with the brief and the chat until now in front ([A new session](#a-new-session)).
 - `POST /runs/:id/input` on one of its runs goes the same way.
 - An archived project takes no messages.
-- **From a paired phone** a message needs its unlock window every time, and it can't pick who leads.
+- **From a paired phone** a message needs its unlock window every time. It picks who leads with `POST /crews/:id/lead`, never with a message.
 - **`@` paths** name a file as `@<folder>/<path>`, where `<folder>` is the name `crewFileScopes` gives each of the project's folders (the folder's own name, with a number when two are alike). `atPathResolver` in `orchestrator.ts` looks each one up in its folder, because the lead's own directory is empty.
 
 ## The chat
@@ -230,6 +230,7 @@ Nothing starts while the lead rests, after [Stop all](#stop-all) or because it i
 
 - **No limit is set** unless the user sets one. The limit on tasks at once (`maxParallel`) is the project's [queue](crews.md#the-queue), which is no hold: a task in line starts by itself.
 - **Run is the user's OK**, whatever holds the task. Its card says "Waits for your OK", its panel says why, and the project counts it as waiting for them. In the chat, "3 of 10 started" shows how far the count is.
+- **From a paired phone** the yes is a signature over what the task will do: its words, why, its steps, its folders and what it runs with ([remote-gateway.md](remote-gateway.md#managing-from-a-phone)).
 - **From the command line** a held task can't be started: `POST /tasks/:id/start` and a pipeline's restart answer `403 {code: "desktop-only"}`. Any agent can run `agetor`, so there it would be no OK. A held task stays held for it in another status and in the archive too (`waitsForYes`), and it can't delete a project that has one, because the hold would go with it. For the same reason only the app sets the limits and changes `propose` to `run`, and only a message from the app or the phone starts the count again.
 - The mark counts only while nobody has started the task (`heldFor`).
 

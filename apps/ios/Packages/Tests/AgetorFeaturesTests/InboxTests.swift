@@ -97,10 +97,10 @@ import Testing
         ])
         let inbox = Inbox(
             tasks: try tasks(
-                row("t1", ["column": "backlog", "phoneHeld": "waits", "updatedAt": 3]), row("t2", ["column": "backlog"]),
+                row("t1", ["column": "backlog", "crewReason": "asked", "updatedAt": 3, "runId": nil, "hasOpenableRun": false]), row("t2", ["column": "backlog"]),
                 // It is in line already.
-                row("t3", ["column": "backlog", "phoneHeld": "waits", "crewQueuedAt": 1])), pending: PendingInbox(cards: [], gates: []), projects: [project])
-        #expect(inbox.needsYou.map(\.id) == ["held-t1", "outside-p1"])
+                row("t3", ["column": "backlog", "crewReason": "asked", "crewQueuedAt": 1, "runId": nil, "hasOpenableRun": false]), row("t4", ["column": "review", "crewReason": "asked"])), pending: PendingInbox(cards: [], gates: []), projects: [project])
+        #expect(inbox.needsYou.map(\.id) == ["prepared-t1", "outside-p1"])
         #expect(inbox.needsYou.last?.need.ask == "Read 2 texts from outside that you may trust")
     }
 }

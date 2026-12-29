@@ -18,8 +18,8 @@ public struct Inbox: Sendable, Equatable {
         case blocked([PipelineBlock])
         /// fx stopped after a failure, and goes on when the user says so.
         case paused(PausedRecovery, of: String)
-        /// An orchestrator prepared it, and the project keeps it for the user.
-        case held(String)
+        /// An orchestrator prepared it, and it waits for the user to run it.
+        case prepared
         /// Texts from outside that an orchestrator read, and that wait for the user's trust.
         case outside(Int64, in: Project)
 
@@ -30,7 +30,7 @@ public struct Inbox: Sendable, Equatable {
             case .prompt, .permission, .action: 2
             case .gate: 3
             case .blocked, .paused: 4
-            case .held, .outside: 5
+            case .prepared, .outside: 5
             }
         }
 
@@ -44,7 +44,7 @@ public struct Inbox: Sendable, Equatable {
             case .gate: "Waits for your review"
             case .blocked: "Is blocked"
             case .paused: "Paused after a failure"
-            case .held: "Is ready, and waits for you to run it"
+            case .prepared: "Is ready, and waits for you to run it"
             case .outside(let count, _): count == 1 ? "Read a text from outside that you may trust" : "Read \(count) texts from outside that you may trust"
             }
         }
@@ -110,8 +110,8 @@ public struct Inbox: Sendable, Equatable {
             if let run = task.pipelineRun, run.status == .blocked {
                 needs.append(Entry(id: "blocked-\(task.id)", need: .blocked(run.blocked), taskId: task.id, title: task.title, since: since))
             }
-            if let held = task.phoneHeld, task.column != .running, task.crewQueuedAt == nil {
-                needs.append(Entry(id: "held-\(task.id)", need: .held(held), taskId: task.id, title: task.title, since: since))
+            if task.isPrepared {
+                needs.append(Entry(id: "prepared-\(task.id)", need: .prepared, taskId: task.id, title: task.title, since: since))
             }
             // The Mac keeps the pause until the task has gone on to its end.
             if let paused = task.fxRecovery, task.column != .running {
@@ -136,6 +136,12 @@ extension PromptCard {
 }
 
 extension BoardTask {
+    /// It never ran. Afterwards the user writes to its agent, or starts its pipeline again.
+    var isFresh: Bool { !hasOpenableRun && runId == nil && pipelineRun?.history.isEmpty != false && pipelineRun?.humanSteps?.isEmpty != false }
+
+    /// An orchestrator made it, and nothing starts it but the user.
+    var isPrepared: Bool { crewReason != nil && isFresh && crewQueuedAt == nil && column != .running && column != .blocked && column != .done }
+
     /// The plan that waits for a yes, when this harness takes it here. Claude's comes as a card.
     public var planToApprove: TaskPlan? {
         guard phone?.planApproval != nil, column != .running else { return nil }

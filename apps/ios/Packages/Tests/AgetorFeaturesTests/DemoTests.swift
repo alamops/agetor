@@ -94,7 +94,7 @@ import Testing
                 sheet.hasSeenEnd = true
                 await sheet.review(accept: true)
                 #expect(sheet.phase == .done)
-            case .held:
+            case .prepared:
                 let sheet = DecisionModel(.approval(Approval(.start, of: entry.taskId)), on: mac)
                 await sheet.load()
                 sheet.hasSeenEnd = true

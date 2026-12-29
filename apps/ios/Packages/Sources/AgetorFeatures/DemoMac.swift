@@ -437,7 +437,8 @@ final class DemoMac: MacClient {
                 task(
                     "sizes", "Say which sizes run small", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 15,
                     [
-                        "runId": nil, "hasOpenableRun": false, "phoneHeld": "New tasks of this project wait for you",
+                        "runId": nil, "hasOpenableRun": false, "phoneHeld": "the orchestrator has started as many tasks as this project allows without a message from you",
+                        "crewReason": "Customers asked for it in three of the last ten messages.",
                         "prompt": "Add a line to the product page of every shoe that runs small.",
                     ]),
             ]),

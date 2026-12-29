@@ -3,7 +3,7 @@
  * local relay, and beside it a gateway in app mode for pairing, whose native window the fake key helper plays. It runs a command with
  * `AGETOR_TEST_CORE` set to its own address, and ends with it:
  *
- *   bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter CoreTests
+ *   bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter AgetorSessionTests.CoreTests
  *
  * `GET /` says how to reach the core and gives the keys of two paired phones; the rest does what a person at the Mac would.
  */
@@ -30,7 +30,7 @@ writeFileSync(fx, "#!/bin/sh\ncase \"$1\" in\n  --help) echo 'fx, a coding agent
 chmodSync(fx, 0o755);
 
 const core = await startCore({
-  devices: [{ name: "Operator", level: "operate" }, { name: "Responder", level: "respond" }],
+  devices: [{ name: "Operator", level: "operate" }, { name: "Responder", level: "respond" }, { name: "Owner", level: "configure" }],
   env: { AGETOR_FX_DRIVER: "fake", AGETOR_FX_BIN: fx },
 });
 await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");

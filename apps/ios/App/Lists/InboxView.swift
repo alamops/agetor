@@ -137,7 +137,7 @@ private struct NeedRow: View {
         case .gate: "person.crop.circle.badge.checkmark"
         case .blocked: "exclamationmark.octagon"
         case .paused: "pause.circle"
-        case .held: "play.circle"
+        case .prepared: "play.circle"
         case .outside: "envelope.badge.shield.half.filled"
         }
     }

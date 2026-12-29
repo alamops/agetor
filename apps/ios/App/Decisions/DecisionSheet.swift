@@ -199,7 +199,7 @@ private struct StartView: View {
                 }
             }
             .font(.subheadline)
-            if !start.held.isEmpty { Label(start.held, systemImage: "hand.raised").font(.callout) }
+            if !start.held.isEmpty { Label("It waits because \(start.held).", systemImage: "hand.raised").font(.callout) }
             if let why = start.why {
                 Text("Why").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 AgentBox { Text(why).font(.callout) }

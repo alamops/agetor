@@ -61,6 +61,7 @@ import Observation
         try await change(.change(.patch, "/harnesses/\(harness.id)", body: ["enabled": .bool(on)]))
     }
 
+    /// Only one that the user added: a built-in one keeps its name.
     public func rename(_ harness: LaunchHarness, to name: String) async throws(Problem) {
         try await change(.change(.patch, "/harnesses/\(harness.id)", body: ["label": .string(name.trimmingCharacters(in: .whitespacesAndNewlines))]))
     }

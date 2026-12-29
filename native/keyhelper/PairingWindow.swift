@@ -73,7 +73,8 @@ struct PairResult {
 
 private let levelChoices: [(id: String, title: String, detail: String)] = [
     ("respond", "Respond", "Read tasks, answer questions, approve plans and stop runs."),
-    ("operate", "Operate", "Everything in Respond, plus switching accounts and previewing any file on this Mac."),
+    ("operate", "Operate", "Everything in Respond, plus making, running, moving to the archive and deleting tasks, switching accounts and previewing any file on this Mac."),
+    ("configure", "Configure", "Everything in Operate, plus making and changing projects, pipelines and Agents, and turning coding agents on and off."),
 ]
 
 /// The only place a device can ever be added. It draws no text from an agent: only the phone's cleaned name, as plain text.
@@ -245,6 +246,22 @@ final class PairingController: NSObject, NSWindowDelegate {
         }
         let level = levelChoices[max(0, levelPopup.indexOfSelectedItem)].id
         finishing = true
+        guard level == "configure" else { return sign(p, level: level) }
+        // It decides what agents may do without asking, so it takes a second yes.
+        let alert = NSAlert()
+        alert.messageText = "Let this phone change how Agetor is set up?"
+        alert.informativeText = "It can add folders of this Mac to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only."
+        alert.addButton(withTitle: "Allow")
+        alert.addButton(withTitle: "Go Back")
+        guard let w = window else { return }
+        alert.beginSheetModal(for: w) { [weak self] answer in
+            // The window can expire under the sheet.
+            guard let self, self.window != nil, let p = self.pending else { return }
+            if answer == .alertFirstButtonReturn { self.sign(p, level: level) } else { self.finishing = false }
+        }
+    }
+
+    private func sign(_ p: (request: PairRequest, keys: Keys, revocation: Revocation, done: (Result<PairResult, HelperError>) -> Void), level: String) {
         pairButton.isEnabled = false
         statusLabel.stringValue = "Waiting for Touch ID…"
         let request = p.request
@@ -306,6 +323,7 @@ final class PairingController: NSObject, NSWindowDelegate {
         let w = window
         window = nil
         w?.delegate = nil
+        if let sheet = w?.attachedSheet { w?.endSheet(sheet) }
         w?.orderOut(nil)
         w?.close()
     }

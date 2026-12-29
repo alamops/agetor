@@ -139,8 +139,8 @@ struct AccountList: View {
                             Toggle(isOn: changing { account.enabled } to: { on throws(Problem) in try await library.turn(account, on: on) }) {
                                 TitledText(account.label.oneLine, account.enabled ? account.obstacle?.visible ?? account.account?.oneLine : account.obstacle?.visible)
                             }
-                            .swipeActions { rename(account).tint(.blue) }
-                            .contextMenu { rename(account) }
+                            .swipeActions { if !account.builtIn { rename(account).tint(.blue) } }
+                            .contextMenu { if !account.builtIn { rename(account) } }
                             if account.enabled, let loads = account.profileMcpServers {
                                 Toggle("Loads the MCP servers of its profile", isOn: changing { loads } to: { on throws(Problem) in try await library.loadServers(account, on) })
                                     .font(.subheadline)
@@ -148,7 +148,8 @@ struct AccountList: View {
                             }
                         }
                     } footer: {
-                        Text("Swipe to rename one. Signing in, keys, programs and account stacks stay on your Mac.")
+                        Text(
+                            "\(options.harnesses.contains { !$0.builtIn } ? "Swipe to rename one that you added. " : "")Signing in, keys, programs, adding an account and account stacks stay on your Mac.")
                     }
                     Section("New work") {
                         Picker(

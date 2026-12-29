@@ -54,7 +54,7 @@ public enum Problem: Error, Sendable, Equatable {
         case .unexpected: "Something went wrong. Try again."
         case .refused(let code, let message):
             switch code {
-            case "level": "This phone may not do that. You can raise its level on your Mac."
+            case "level": "This phone may not do that. Pair it again and choose a higher level on your Mac."
             case "unlock": "Unlock first, then try again."
             case "rate-limited", "try-again": "That was a lot at once. Wait a moment, then try again."
             case "not-remote", "not-remote-v1": "Do this on your Mac."

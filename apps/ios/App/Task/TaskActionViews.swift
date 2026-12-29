@@ -19,9 +19,9 @@ struct StartCard: View {
             }
         } else if model.canRun {
             CardFrame(title: model.held == nil ? "Didn't run yet" : "Waits for your OK", icon: "play.circle") {
+                if let why = model.task?.crewReason { AgentBox { Text(why.visible).font(.callout) } }
                 if let held = model.held {
-                    if let why = model.task?.crewReason { AgentBox { Text(why.visible).font(.callout) } }
-                    Text(held.visible).font(.callout).foregroundStyle(.secondary)
+                    Text("It waits because \(held.visible).").font(.callout).foregroundStyle(.secondary)
                     Button { place.decide(.approval(Approval(.start, of: model.id))) } label: { Text("Read and run…").frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.mac.isConnected)

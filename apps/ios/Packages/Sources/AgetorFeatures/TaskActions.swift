@@ -10,10 +10,9 @@ extension TaskModel {
     private var isOver: Bool { task?.archivedAt != nil }
     private var isActive: Bool { task?.column == .running || task?.column == .blocked }
 
-    /// It never ran. Afterwards the user writes to its agent, or starts its pipeline again.
     public var canRun: Bool {
         guard may("POST /tasks/:id/start"), let task, !isOver, !isActive, task.crewQueuedAt == nil else { return false }
-        return !task.hasOpenableRun && task.runId == nil && task.pipelineRun?.history.isEmpty != false && task.pipelineRun?.humanSteps?.isEmpty != false
+        return task.isFresh
     }
 
     /// Why it takes the user's signature to run it: an orchestrator prepared it, and the project asks first.

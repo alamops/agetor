@@ -68,7 +68,7 @@ struct PairingView: View {
             ContentUnavailableView {
                 Label("Paired", systemImage: "checkmark.circle")
             } description: {
-                Text("This phone can now \(mac.level.words). You can change that on your Mac, under Remote Access.")
+                Text("This phone can now \(mac.level.words). To change that, pair it again and choose another level on your Mac.")
             } actions: {
                 AsyncButton {
                     await app.paired(mac)

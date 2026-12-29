@@ -64,7 +64,12 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
 - **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
 - **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.
-- **The demo** (`DemoMac`) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
+- **Managing** stands in one panel over the lists (`Panel`, `App/Manage/`). What the user types is in a form of `AgetorFeatures` (`TaskForm`, `ProjectForm`, `PipelineForm`, `AgentForm`), which `Place` holds, so it outlives the lock. A form is saved with a button, never while typing.
+  - **A form sends what the user changed and nothing else**, after it looked that nobody changed that on the Mac meanwhile. A pipeline and an Agent are saved whole, so those check `updatedAt`.
+  - **`PipelineForm` keeps the JSON it got** of the graph, each step and each way between them, and writes over the fields that it knows. The places on the desktop's canvas and what a newer Mac added survive.
+  - **What isn't offered isn't shown.** `mac.offers("POST /tasks")` says whether the Mac takes a call from this phone: it lists the routes when a session starts, by the phone's level and its own version.
+  - **`Once`** sends a change again under the same `idem` key after a lost answer, so a new task is made once.
+- **The demo** (`DemoMac`, with `DemoSetup` for its projects, pipelines, Agents and accounts) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
 - **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
 
 ## Notifications
@@ -103,11 +108,13 @@ A new version of the app goes from TestFlight to the App Store by hand. To take 
 
 `.github/workflows/ios.yml` runs when `apps/ios/`, the protocol package or the workflow changes, on GitHub's `xcode-27` machines: the library tests on the Mac itself, the session code against a real core, the archive of a release and its checks, and the UI tests in a simulator. The drift test runs with the protocol package's own tests in CI.
 
-**Against a real core.** `CoreTests` are off unless `src/bun/remote/it/companion-host.ts` starts them. It runs the headless core with fake agents and the local test relay, plays the Mac's pairing window, and gives the tests two paired phones:
+**Against a real core.** `CoreTests` are off unless `src/bun/remote/it/companion-host.ts` starts them. It runs the headless core with fake agents and the local test relay, plays the Mac's pairing window, and gives the tests a paired phone of each level but the lowest:
 
 ```bash
-bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter CoreTests
+bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packages --filter AgetorSessionTests.CoreTests
 ```
+
+`ManageCoreTests` is the same for the forms: it makes, changes and deletes one of everything. It runs by itself, because the other one restarts the core.
 
 The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 

@@ -41,7 +41,7 @@ struct SettingsView: View {
                 } header: {
                     Text(mac.record.name)
                 } footer: {
-                    Text("What this phone can do is changed on your Mac, under Remote Access.")
+                    Text("To change what this phone can do, pair it again and choose another level on your Mac.")
                 }
             }
             Section {
@@ -110,7 +110,7 @@ extension RemoteLevel {
         switch self {
         case .observe: "watch"
         case .respond: "watch and answer"
-        case .operate: "answer and run commands"
+        case .operate: "answer, and manage tasks"
         case .configure: "do everything"
         }
     }
