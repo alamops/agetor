@@ -172,13 +172,14 @@ export class LiveView {
   /** Whether a field has the cursor now, for the keyboard of the phone. */
   #look(): void {
     if (this.#looking) clearTimeout(this.#looking);
-    this.#looking = setTimeout(async () => {
+    this.#looking = setTimeout(() => {
       this.#looking = null;
       const page = this.#panel.shown?.page;
-      const typing = (await page?.isTyping().catch(() => false)) ?? false;
-      if (this.#over || page !== this.#panel.shown?.page || typing === this.#typing) return;
-      this.#typing = typing;
-      this.#tell();
+      void (page?.isTyping() ?? Promise.resolve(false)).catch(() => false).then((typing) => {
+        if (this.#over || page !== this.#panel.shown?.page || typing === this.#typing) return;
+        this.#typing = typing;
+        this.#tell();
+      });
     }, FOCUS_MS);
   }
 
