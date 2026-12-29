@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures";
 import { gotoApp, openSettingsGeneral } from "./helpers";
 import { seedDevice, startRemoteWorld } from "./remote-helpers";
+import { companionMenu } from "../src/mainview/lib/companion-menu.ts";
 
 /**
  * Settings → Remote access (docs/architecture/remote-gateway.md, plan UI1): the paired phones with their level and trust, Revoke, and the
@@ -27,7 +28,7 @@ test.describe("Settings → Remote access", () => {
     await expect(section.getByTestId(`remote-device-${ana.id}`)).toContainText("operate");
     await expect(section.getByTestId(`remote-device-${forged.id}`).getByTestId("remote-device-not-trusted")).toContainText("Not trusted");
     // the pairing hint is text, not a button
-    await expect(section.getByTestId("remote-pair-hint")).toContainText("Agetor › Pair a Phone…");
+    await expect(section.getByTestId("remote-pair-hint")).toContainText(companionMenu("Pair a Phone…", process.platform === "darwin"));
     await expect(section.getByRole("button", { name: /^Pair/ })).toHaveCount(0);
 
     // Revoke goes through a confirm dialog
