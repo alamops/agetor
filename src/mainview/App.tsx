@@ -110,6 +110,7 @@ import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-cl
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
 import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, openLink } from "@/lib/open-link";
+import { BrowserWindow } from "@/components/browser/BrowserWindow";
 import { LinkMenu } from "@/components/browser/LinkMenu";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
@@ -2633,8 +2634,8 @@ function AppInner() {
   // Shared by RunPanel's `onViewPullRequest` prop and the task context
   // menu's "View pull request" entry — extracted so the two call sites
   // can't drift: parse the PR number out of the URL and drive the in-app
-  // GitHub detail subpage when possible, else fall back to opening the URL
-  // in the OS browser.
+  // GitHub detail subpage when possible, else open the URL like any other
+  // web link.
   const viewPullRequest = useCallback(({ projectPath, prUrl }: { projectPath: string; prUrl: string }) => {
     const number = parsePullNumber(prUrl);
     if (number == null) {
@@ -3171,6 +3172,7 @@ const runTaskMenuAction = useCallback(({ action, repoName, prUrl: entryPrUrl, cr
           <Toaster panelOpen={panelMounted} besideTasks={view.kind === "project"} />
           <DictationProvider />
           <LinkMenu />
+          <BrowserWindow />
           <AnimatePresence mode="wait">
             {view.kind === "project" && (
               <motion.div

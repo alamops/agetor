@@ -12,6 +12,7 @@ import { api } from "@/lib/api";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { updateCrew, useCrews } from "@/lib/crews";
 import { usePipelines } from "@/lib/pipelines";
+import { renderLinkified } from "@/lib/linkify";
 import { OWN_STEPS_NAME, ownStepsOf, sameSteps, stepRows } from "../../../shared/crew-steps.ts";
 import { isHumanStep } from "../../../shared/pipeline.ts";
 import { PIPELINE_LIMITS, type PipelineGraph, type Task } from "../../../shared/types.ts";
@@ -47,7 +48,7 @@ export function OwnSteps({ task }: { task: Task }) {
                       <span className="text-muted-foreground"> · {isHumanStep(step) ? "you review" : agentName(step.agentProfileId)}</span>
                     </span>
                   </summary>
-                  <p className="whitespace-pre-wrap pb-1 pl-4 text-muted-foreground [overflow-wrap:anywhere]">{step.instructions || "No instructions of its own."}</p>
+                  <p className="whitespace-pre-wrap pb-1 pl-4 text-muted-foreground [overflow-wrap:anywhere]">{step.instructions ? renderLinkified(step.instructions) : "No instructions of its own."}</p>
                 </details>
               ))}
             </div>

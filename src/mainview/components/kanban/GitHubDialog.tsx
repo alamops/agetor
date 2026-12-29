@@ -181,8 +181,8 @@ import {
 // in `agetor-md` (index.css) for block spacing and heading/list styles.
 type GhMdComponents = NonNullable<ComponentProps<typeof ReactMarkdown>["components"]>;
 
-// Markdown links route through the OS browser instead of navigating the
-// webview away from the app. stopPropagation keeps a link click inside a
+// Markdown links go through `openLink` instead of navigating the webview
+// away from the app. stopPropagation keeps a link click inside a
 // clickable list row from also triggering the row's own handler.
 const ghMdLink: NonNullable<GhMdComponents["a"]> = ({ href, children, ...rest }) => {
   const safe = typeof href === "string" && /^(https?|mailto):/i.test(href) ? href : null;

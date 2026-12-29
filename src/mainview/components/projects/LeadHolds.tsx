@@ -11,6 +11,7 @@ import { crewTasks, decideAction, leadDecides, openActions, trustOutside } from 
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { type TaskAsk, useTaskAsks } from "@/lib/task-asks";
 import { dismissPending } from "@/lib/toasts";
+import { renderLinkified } from "@/lib/linkify";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
 import { type GitAct, type GitCall, gitDetails } from "../../../shared/crew-git.ts";
@@ -192,11 +193,11 @@ function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction
       <div ref={submitScope.ref} className="space-y-1.5">
         <p className="font-medium [overflow-wrap:anywhere]">{askerText(action)} wants to {actionText(action)}</p>
         {git.about && <p className="line-clamp-3 [overflow-wrap:anywhere]">{git.about.url ? <ExternalLink href={git.about.url}>{git.about.title}</ExternalLink> : git.about.title}</p>}
-        {gitDetails(git).map((line, i) => <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line}</p>)}
+        {gitDetails(git).map((line, i) => <p key={i} className="whitespace-pre-wrap [overflow-wrap:anywhere]">{renderLinkified(line)}</p>)}
         {text !== null ? (
           <Textarea aria-label="What is posted" autoFocus rows={6} className="bg-background text-sm" value={text} onChange={(e) => change(e.target.value)} dictate="prose" data-testid="git-action-edit" />
         ) : git.text && (
-          <p className="max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 [overflow-wrap:anywhere]" tabIndex={0} data-testid="git-action-text">{git.text}</p>
+          <p className="max-h-60 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 [overflow-wrap:anywhere]" tabIndex={0} data-testid="git-action-text">{renderLinkified(git.text)}</p>
         )}
         <p className="text-muted-foreground">It asks because {heldText(action)}. It is done under your account.</p>
         {failed}
@@ -227,7 +228,7 @@ function Comments({ crewId, action, comments }: { crewId: string; action: CrewAc
           {comments.map((c) => (
             <li key={c.id} className="border-l-2 border-border pl-2 [overflow-wrap:anywhere]" data-testid="comment-action-item">
               <p>{c.url ? <ExternalLink href={c.url}>{c.by.name} {c.did}</ExternalLink> : `${c.by.name} ${c.did}`}</p>
-              <p className="whitespace-pre-wrap">{c.text}</p>
+              <p className="whitespace-pre-wrap">{renderLinkified(c.text)}</p>
             </li>
           ))}
         </ul>

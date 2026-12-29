@@ -14,7 +14,7 @@ Agetor has a browser of its own beside a task's or a project's conversation, so 
 | Tabs and profiles in the database | `db-core/browser.ts`, `db-core/ops/browser-ops.ts`, migrations 121 to 123 |
 | Agents that use it | `src/shared/browser-tools.ts`, `src/bun/browser/agent-tools.ts`, `agent-common.ts` (what its tools and those of devices share), `agent-access.ts`, `outline.ts` (what a page says), `hand.ts` (what is done on it), `recorder.ts` and `mp4.ts` (videos), `components/browser/BrowserShotsCard.tsx` |
 | Tests of the project | `src/shared/web-tests.ts`, `src/bun/browser/test-run.ts`, `test-line.ts` (the secret address), `test-report.ts` (what the command says), `/tasks/:id/tests` in `server.ts`, `src/mainview/lib/task-tests.ts`, `components/browser/TaskTests.tsx` |
-| Links that open here | `src/mainview/lib/open-link.ts`, `components/browser/LinkMenu.tsx`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
+| Links that open here | `src/mainview/lib/open-link.ts`, `components/browser/LinkMenu.tsx`, `BrowserWindow.tsx`, `useBrowserPlace` and `useLinks` in `src/mainview/lib/browser.ts` |
 | The panel | `src/mainview/lib/browser.ts`, `browser-input.ts`, `components/browser/` |
 
 ## The Chrome behind it
@@ -39,7 +39,7 @@ It doesn't update itself. After 45 days a bar above the page offers a new one. T
 
 ## Tabs
 
-An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for tabs without a project, which no screen shows). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
+An **owner** is a task (`{kind: "task", id}`) or a project (`{kind: "crew", id}`; id null for tabs without a project, which only the window for [links](#links) shows). A step works in the browser of its pipeline's task (`browserOwner`). Each owner has up to `BROWSER_LIMITS.tabs` tabs, kept in `browser_tabs` in their order and written half a second after a change by the op `browser.saveTabs`.
 
 A tab is an address with or without a live page, or [a phone or tablet](devices.md). It gets a page when somebody looks at it (`wake`), and gives it back when nobody looked at or used it for an hour. A page that opens another one (`target=_blank`, `window.open`) gets a tab right beside it, which comes to the screen when its opener was on it. Only http and https open (`browserUrl`); `file:`, `chrome:` and the rest don't.
 
@@ -77,10 +77,10 @@ A page without a window can't show some things. A small script runs beside every
 | `alert`, `confirm`, `prompt`, leaving a page with changes | a question over the page (`PageDialog`) |
 | a file field | the system's file window; the chosen paths go to Chrome |
 | the mouse pointer | the pointer over the picture |
-| a title a script changed | the tab's title |
+| a title a script changed | the tab's title, over the one in Chrome's history, which can be older |
 
 What a page says is text for the user to look at, never an instruction and never markup: it is shown as plain text. Downloads are refused, and a notice offers to open the address in the user's own browser. 
-**A certificate that isn't trusted** shows as a problem with "Open it anyway", which counts for that host in that tab, for as long as its page lives: any other address there, a request of the page included, is refused as before. A tab another page opened asks for its address again only when Chrome didn't say why it was refused (`begin`): of two loads at once Chrome can drop the later one, which would be the trusted one. From the first yes on, Chrome asks about every certificate of the tab (`Security.setOverrideCertificateErrors`) and `LivePage` answers (`#judge`). A page it refuses is not loaded at all: the tab keeps what it showed and says what is wrong with the other address (`#refused`), and neither the mouse nor an agent's step reaches the old page below that. Chrome shares an open connection between the tabs of a profile, so another tab can get to the same host without a question while that lasts.
+**A certificate that isn't trusted** shows as a problem with "Open it anyway", which counts for that host in that tab, for as long as its page lives: any other address there, a request of the page included, is refused as before. A tab another page opened asks for its address again only when Chrome didn't say why it was refused (`begin`): of two loads at once Chrome can drop the later one, which would be the trusted one. From the first yes on, Chrome asks about every certificate of the tab (`Security.setOverrideCertificateErrors`) and `LivePage` answers (`#judge`). A page it refuses is not loaded at all: the tab keeps what it showed and says what is wrong with the other address (`#refused`), and neither the mouse nor an agent's step reaches the old page below that. Chrome shares an open connection between the tabs of a profile, so another tab can get to the same host without a question while that lasts. Chrome lags for a moment twice, and what the user presses then would be lost: while its own page about the certificate comes to a new tab it takes no yes, so `trustCertificate` asks again (for the address Chrome was sent on to by then), and just after a refusal its history is still on the way to the refused entry, so `move` waits until it is back. A new address asked for before it dropped the refused load would be dropped too, so `go` waits for that (`#dropping`).
 
 An address that brings no page, such as a download, leaves the tab at the page it had, with that page's address (`loadedNothing`).
 
@@ -107,19 +107,22 @@ An agent of a pipeline step, or of a helper of one, comments on a page with `bro
 
 ## Links
 
-A web link in Agetor opens here, in a new tab beside the task or project it is in (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and in a terminal, for pictures, and for the Git dialog, which closes so that the page can be seen. A pull request or issue that Agetor shows itself still opens in the Git dialog. It opens in the user's own browser instead when:
+A plain click on a web link anywhere in Agetor opens it here, in a new tab (`src/mainview/lib/open-link.ts`). That goes for links in a conversation, in a handoff and its chips, in plain text such as a question or a pipeline's goal (`renderLinkified`), in a terminal and in a dialog, and for pictures. A pull request or issue that Agetor shows itself still opens in the Git dialog. Where the page shows (`openHere`):
+
+- **Beside the task or project on the screen** (`useBrowserPlace`: a task's place goes before its project's). The Git dialog closes for it, unless it holds something the user has written.
+- **In a window over everything** (`BrowserWindow`, mounted once in `App.tsx`) where a page beside would not be seen: a dialog is open, or the screen has no panel for it, as the view of a pipeline (`beside: false`) and the Pipelines page. The dialog stays as it is under the window. The tabs are those of the same task or project, so they are in its panel afterwards; without either they are the ones that belong to nobody. While the window is open, the panels under it film nothing and take no link (`covered` in `BrowserPanel`). A page in the window takes no comments, because Escape closes the window.
+
+It opens in the user's own browser instead only when:
 
 - the click was with Cmd (Ctrl elsewhere), or Settings → General → Browser says so (the `webLinksOpenIn` preference: `agetor`, the default, or `own`);
-- there is no task or project on the screen (`useBrowserPlace`: a task's place goes before its project's);
 - there is no Chrome (`GET /browser`), so that a link never ends in an offer to download one;
-- a dialog is over the page, or the Git dialog holds something the user has written;
 - it isn't a web address, such as `mailto:`.
 
-Pages where the user signs in to an agent or makes a token always open in their own browser: those call `api.openExternal`, and everything else calls `openLink`.
+Pages where the user signs in to an agent, makes a token, adds a connector on claude.ai or goes because an MCP server asks always open in their own browser, where their accounts are: those call `api.openExternal`, and everything else calls `openLink`.
 
 `openInBrowser` keeps the address until the panel has its line and knows its tabs, and only then asks for the tab. A link gets the profile a new tab would get.
 
-**A right-click on a link** chooses another one: its menu (`LinkMenu`, mounted once in `App.tsx`) has every profile, with the default marked, Incognito, the user's own browser and **Copy link**. The profiles are there also when Settings opens links in the user's own browser, and are left out when a page can't open here (the list above). A profile that was chosen never turns into the user's own browser, which has other accounts: when the Git dialog holds something that was written, a notice says so instead. Whatever opens a web link gets the menu with `linkMenu`, or `linkTo` for a button that does nothing else; a terminal asks xterm which link is under the pointer. A link inside a larger selection of text keeps the system's menu, with Copy (`inSelection`).
+**A right-click on a link** chooses another one: its menu (`LinkMenu`, mounted once in `App.tsx`) has every profile, with the default marked, Incognito, the user's own browser and **Copy link**. The profiles are there also when Settings opens links in the user's own browser, and are left out only when a page can't open here at all: there is no Chrome, or it isn't a web address. A profile that was chosen never turns into the user's own browser, which has other accounts. Whatever opens a web link gets the menu with `linkMenu`, or `linkTo` for a button that does nothing else; a terminal asks xterm which link is under the pointer. A link inside a larger selection of text keeps the system's menu, with Copy (`inSelection`).
 
 ## Agents
 

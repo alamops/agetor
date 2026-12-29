@@ -1,10 +1,11 @@
 // Where a web link in Agetor opens (docs/architecture/browser.md#links): in the
-// browser beside the task or project on the screen, or in the user's own.
+// browser beside the task or project on the screen, in a window over a screen
+// or a dialog that has no room for it, or in the user's own.
 // Sign-in and token pages don't come here: they call `api.openExternal`.
 
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { browserPlace, openInBrowser } from "@/lib/browser";
+import { browserInWindow, type BrowserLink, type BrowserPlace, browserPlace, openInBrowser, openInWindow } from "@/lib/browser";
 import { crewNow } from "@/lib/crews";
 import { isMacPlatform } from "@/lib/platform";
 import { type BrowserProfile, browserUrl, MAIN_PROFILE } from "../../shared/browser.ts";
@@ -30,7 +31,7 @@ export function onPageUnder(fn: StepAside): () => void {
 
 const dialogs = (): number => document.querySelectorAll('[role="dialog"][aria-modal="true"]').length;
 
-/** Whether a page that opens now would not be seen. */
+/** Whether a page beside the screen would not be seen now. */
 function inTheWay(): boolean {
   const over = dialogs();
   return over > 1 || (over === 1 && !stepAside?.());
@@ -40,12 +41,21 @@ function inTheWay(): boolean {
 let found = false;
 const hasBrowser = async (): Promise<boolean> => (found ||= await api.browserFound().catch(() => false));
 
+/** For a page that belongs to no task or project on the screen. */
+const NOBODYS: BrowserPlace = { owner: { kind: "crew", id: null }, crewId: null, beside: false };
+
+/** Beside what is on the screen, or in a window over it where a page beside it would not be seen. */
+function openHere(link: BrowserLink): void {
+  const place = browserPlace();
+  if (place?.beside && !inTheWay()) openInBrowser(place.owner, link);
+  else openInWindow(browserInWindow() ?? place ?? NOBODYS, link);
+}
+
 /** Rejects, with a text for the user, when it opened nowhere. */
 export async function openLinkOrThrow(url: string, click?: Click): Promise<void> {
   const wantsOwn = linksOpenIn.get() === "own" || (click && (isMacPlatform() ? click.metaKey : click.ctrlKey));
-  const place = browserPlace();
-  if (!wantsOwn && place && browserUrl(url) && (await hasBrowser()) && !inTheWay()) return openInBrowser(place.owner, { url });
-  await openOutside(url);
+  if (!wantsOwn && browserUrl(url) && (await hasBrowser())) openHere({ url });
+  else await openOutside(url);
 }
 
 async function openOutside(url: string): Promise<void> {
@@ -61,20 +71,14 @@ export const openInOwnBrowser = (url: string): void => void openOutside(url).cat
 
 // ── the menu of a link ──────────────────────────────────────────────────────
 
-/** The profiles a link can open with here, and the one a plain click takes. Null when it can't open in Agetor. */
+/** The profiles a link can open with, and the one a plain click takes. Null when it can't open in Agetor. */
 export async function linkProfiles(url: string): Promise<{ profiles: BrowserProfile[]; standard: string } | null> {
-  const place = browserPlace();
-  if (!place || !browserUrl(url) || dialogs() > (stepAside ? 1 : 0) || !(await hasBrowser())) return null;
+  if (!browserUrl(url) || !(await hasBrowser())) return null;
   const profiles = await api.browserProfiles().catch(() => null);
-  return profiles && { profiles, standard: crewNow(place.crewId)?.browserProfile ?? MAIN_PROFILE };
+  return profiles && { profiles, standard: crewNow(browserPlace()?.crewId ?? null)?.browserProfile ?? MAIN_PROFILE };
 }
 
-/** Never in the user's own browser instead: that one doesn't have the accounts that were asked for. */
-export function openLinkAs(url: string, profile: string): void {
-  const place = browserPlace();
-  if (!place || inTheWay()) return void toast.error("The page would open behind this window. Finish or clear what you are writing here first.");
-  openInBrowser(place.owner, { url, profile });
-}
+export const openLinkAs = (url: string, profile: string): void => openHere({ url, profile });
 
 export interface LinkAsked {
   url: string;

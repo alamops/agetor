@@ -1519,7 +1519,7 @@ function GeneralSection({
             />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            In Agetor, a link opens beside the task or project it is in. Right-click it to choose the profile. {isMacPlatform() ? "Cmd" : "Ctrl"}+click always uses your browser, and so do pages where you sign in to an agent or make a token.
+            In Agetor, a link opens beside the task or project it is in, or in a window over a dialog or a pipeline. Right-click it to choose the profile. {isMacPlatform() ? "Cmd" : "Ctrl"}+click always uses your browser, and so do pages where you sign in to an agent or make a token.
           </p>
         </section>
         <section className="space-y-1">

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
-import { type BrowserLine, lastTab, openBrowserLine, useLinks } from "@/lib/browser";
+import { type BrowserLine, lastTab, openBrowserLine, useBrowserInWindow, useLinks } from "@/lib/browser";
 import { problemText } from "@/lib/browser-input";
 import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
@@ -34,6 +35,8 @@ interface Props {
   crewId: string | null;
   /** Nobody sees it while something covers it: its page is then not filmed. */
   active: boolean;
+  /** It is the one in the window (`BrowserWindow`), which covers the others. */
+  inWindow?: boolean;
   onClose: () => void;
 }
 
@@ -47,8 +50,10 @@ const failed = (e: unknown) => void toast.error(e instanceof Error ? e.message :
  * address and the page, which a Chrome without a window draws in the core.
  * Mount it under a key of its owner.
  */
-export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
+export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = false, onClose }: Props) {
   const key = browserOwnerKey(owner);
+  const covered = useBrowserInWindow() !== null && !inWindow;
+  const active = uncovered && !covered;
   // The same one for as long as the panel lives, whatever its parent hands down on each of its renders.
   const [theOwner] = useState(owner);
   const pageId = useId();
@@ -177,7 +182,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   }, [theOwner]);
 
   // Not before the tabs are known: the last one shown would come over the link's.
-  useLinks(key, ready && tabs !== null, (link) => send({ t: "open", ...link }));
+  useLinks(key, ready && tabs !== null && !covered, (link) => send({ t: "open", ...link }));
 
   // Which page, and how large it is here. An empty answer to `shown` also stops the one before.
   useEffect(() => {
@@ -194,8 +199,10 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   const empty = tabs !== null && shown === null;
   useEffect(() => {
     // An agent can close the last tab while the user writes elsewhere.
-    if (empty && active && !isWritingOutside(panel.current)) address.current?.focus();
-  }, [empty, active]);
+    // In the window a link is on its way, and until the user goes to the page an Escape closes it again.
+    // A dialog that is still open keeps the keyboard.
+    if (empty && active && !inWindow && hasDialogKeyboard(panel.current!) && !isWritingOutside(panel.current)) address.current?.focus();
+  }, [empty, active, inWindow]);
   // Its page lists them, as they are now.
   useEffect(() => {
     if (empty && active && ready) send({ t: "devices" });
@@ -246,7 +253,7 @@ export function BrowserPanel({ owner, crewId, active, onClose }: Props) {
   // Incognito keeps nothing that a window could go on with.
   const canGoToWindow = tab !== null && !device && !tested && tab.url !== "" && tab.profile !== INCOGNITO && tab.problem?.kind !== "window";
   const toWindow = () => tab && send({ t: "window", tab: tab.id, open: true });
-  const uncommentable = tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size && !device ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : device && device.power !== "on" ? "It is still starting" : ask ? "Answer the page first" : null);
+  const uncommentable = inWindow ? "Comment on it beside its task: close this window and open the browser there." : tested ? "A test has this page. Comment on it when the test is over, in the Tests tab." : tab?.size && !device ? "Fit the page to the panel first" : !target ? "Nobody here takes comments. Open the browser of a task." : target.blocked ?? (!tab || problem || waiting ? "Open a page first" : device && device.power !== "on" ? "It is still starting" : ask ? "Answer the page first" : null);
   const comments = commenting && uncommentable === null && size !== null;
   const stopCommenting = () => {
     setCommenting(false);

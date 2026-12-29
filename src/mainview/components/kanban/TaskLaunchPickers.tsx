@@ -26,6 +26,7 @@ import { LaunchSection } from "./LaunchSection";
 import { ModeControl, ModeVariantPicker } from "./ModeControl";
 import { showsSpeedPicker, SpeedPicker } from "./SpeedPicker";
 import type { LaunchSurface } from "@/lib/panel-collapse";
+import { renderLinkified } from "@/lib/linkify";
 
 // The launch state itself — fetching, seeding, the per-kind pick cache, the
 // remembered picks, the model catalog — lives in `lib/use-task-launch.ts` and
@@ -117,7 +118,7 @@ export function TaskLaunchPickers({
       {status && !status.available && !effectiveStackFallback ? (
         <Notice tone="danger" data-testid={`launch-agent-unavailable-hint${testIdSuffix}`}>
           <div className="font-medium">{status.reason}</div>
-          {status.installHint && <div className="font-mono opacity-80">{status.installHint}</div>}
+          {status.installHint && <div className="font-mono opacity-80">{renderLinkified(status.installHint)}</div>}
         </Notice>
       ) : null}
       <HarnessAuthHint status={status} />

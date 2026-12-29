@@ -58,8 +58,13 @@ function besideThePage(): void {
     const watch = new MutationObserver(renamed);
     const begin = () => {
       renamed();
+      watch.disconnect();
       if (doc.head) watch.observe(doc.head, { childList: true, subtree: true, characterData: true });
+      // A page can also get a new head.
+      heads.disconnect();
+      for (const parent of [doc, doc.documentElement]) if (parent) heads.observe(parent, { childList: true });
     };
+    const heads = new MutationObserver(begin);
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", begin, { once: true });
     else begin();
   }

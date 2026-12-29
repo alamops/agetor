@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { api } from "@/lib/api";
+import { linkTo } from "@/lib/open-link";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import {
@@ -260,7 +261,7 @@ export function GitHubSetupDialog({ open, onClose }: { open: boolean; onClose: (
               size="sm"
               variant="link"
               className="h-auto p-0"
-              onClick={() => void api.openExternal(GITHUB_URLS.tokenDocs)}
+              {...linkTo(GITHUB_URLS.tokenDocs)}
             >
               GitHub's token documentation
             </Button>

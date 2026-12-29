@@ -9,6 +9,7 @@ import remarkGfm from "remark-gfm";
 import type { Handoff } from "../../../shared/types.ts";
 import { ASSISTANT_MD_COMPONENTS, MD_URL_TRANSFORM } from "@/components/kanban/md-components";
 import { classifyHandoffArtifact } from "@/lib/handoff-artifacts";
+import { renderLinkified } from "@/lib/linkify";
 import { HandoffArtifactChips } from "./HandoffArtifactChips";
 import { useHandoffView } from "./handoff-context";
 
@@ -55,7 +56,7 @@ export const HandoffDetails = memo(function HandoffDetails({ handoff }: { handof
           <ol data-testid="handoff-dialog-questions" className="list-decimal space-y-1 pl-5 text-sm">
             {handoff.openQuestions.map((q, i) => (
               <li key={i} className="whitespace-pre-wrap break-words">
-                {q}
+                {renderLinkified(q)}
               </li>
             ))}
           </ol>

@@ -6,10 +6,8 @@ import { ExternalLink } from "../components/kanban/md-components.tsx";
  * Render plain (non-markdown) text with any bare `http(s)://` URL turned
  * into a clickable `ExternalLink`, everything else left as ordinary text — used for
  * surfaces that are never markdown, so `ReactMarkdown`'s link handling
- * doesn't apply: fx's recovery notices (`RecoveryNotice`/
- * `PausedRecoveryNotice` in `RunPanel.tsx`) and plain transcript `status`
- * lines, both of which can carry a raw Gateway URL straight from fx's own
- * message text.
+ * doesn't apply: fx's recovery notices, `status` and error lines, prompts,
+ * questions, notes and what an agent wants to post.
  *
  * `ExternalLink` is imported from `./md-components.tsx` (its export is
  * shared with `ReactMarkdown`'s `a` renderer) rather than duplicated here,
