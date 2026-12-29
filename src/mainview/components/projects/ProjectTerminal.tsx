@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ChevronDown, TerminalSquare } from "lucide-react";
+import { useFontSize } from "@/components/font-size-provider";
 import { TerminalView } from "@/components/kanban/TerminalView";
 import { Button } from "@/components/ui/button";
 import { ResizeHandle } from "@/components/ui/resize-handle";
@@ -55,20 +56,23 @@ export function ProjectTerminalButton({ terminal: { open, offered, set }, classN
 }
 
 function usePanelHeight() {
+  const scale = useFontSize().percent / 100;
+  const clamp = (height: number) => clampTerminalHeight(height, window.innerHeight, scale);
   // What the user chose: a smaller window lowers what is shown, never this.
   const chosen = useRef(0);
   const [height, setHeight] = useState(() => {
     chosen.current = readTerminalHeight();
-    return clampTerminalHeight(chosen.current, window.innerHeight);
+    return clamp(chosen.current);
   });
   useEffect(() => {
-    const fit = () => setHeight(clampTerminalHeight(chosen.current, window.innerHeight));
+    const fit = () => setHeight(clampTerminalHeight(chosen.current, window.innerHeight, scale));
+    fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  }, []);
+  }, [scale]);
   const choose = (next: number) => {
     chosen.current = next;
-    setHeight(clampTerminalHeight(next, window.innerHeight));
+    setHeight(clamp(next));
     writeTerminalHeight(next);
   };
   return {
@@ -76,7 +80,7 @@ function usePanelHeight() {
     handle: {
       value: height,
       min: PROJECT_TERMINAL.min,
-      max: clampTerminalHeight(PROJECT_TERMINAL.max, window.innerHeight),
+      max: clamp(PROJECT_TERMINAL.max),
       onChange: setHeight,
       onCommit: choose,
       onReset: () => choose(PROJECT_TERMINAL.fallback),

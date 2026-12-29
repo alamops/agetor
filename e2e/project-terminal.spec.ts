@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp, waitForTerminalReady } from "./helpers";
+import { gotoApp, putPreference, waitForTerminalReady } from "./helpers";
 import type { Crew } from "../src/shared/crew.ts";
 
 /** The terminal of a project (docs/architecture/crews.md#the-terminal), with real shells. */
@@ -38,7 +38,10 @@ const screen = (page: Page): Locator => panel(page).locator('[data-testid="termi
 /** What the shell of each system says a file with. */
 const SAY_WHERE = `${process.platform === "win32" ? "type" : "cat"} where.txt`;
 
+/** Types into the shell on the screen, once it has the keyboard: a new one gets it a moment after its tab. */
 async function run(page: Page, line: string): Promise<void> {
+  const shown = panel(page).locator('[data-testid="terminal-pane"][data-ready="true"].z-10');
+  await expect(shown.locator(".xterm-helper-textarea")).toBeFocused();
   await page.keyboard.type(line);
   await page.keyboard.press("Enter");
 }
@@ -110,6 +113,17 @@ test.describe("The terminal of a project", () => {
     await expect(panel(page)).toHaveCount(0);
   });
 
+  test("in a low window with large text the chat's box stays free", async ({ page, request, freshBackend }) => {
+    await project(freshBackend, "Storefront", ["storefront"]);
+    await putPreference(request, freshBackend, "fontSize", "150");
+    await page.setViewportSize({ width: 1280, height: 700 });
+    await gotoApp(page, freshBackend.bootBase);
+    await toggle(page).click();
+    await waitForTerminalReady(panel(page));
+    const send = (await page.getByTestId("send-textarea").boundingBox())!;
+    expect(send.y + send.height).toBeLessThanOrEqual((await panel(page).boundingBox())!.y);
+  });
+
   test("with several folders you choose where, on a board too, and archiving closes them", async ({ page, freshBackend }) => {
     const crew = await project(freshBackend, "Shop", ["web", "api"], true);
     await gotoApp(page, freshBackend.bootBase);
@@ -127,9 +141,33 @@ test.describe("The terminal of a project", () => {
     await where.selectOption("web");
     await panel(page).getByTestId("terminal-open").click();
     await expect(tabs(page)).toHaveText(["Terminal 1api", "Terminal 2web"]);
+    // A shell that ends by itself takes no focus from elsewhere: the words must not go to another shell.
+    await run(page, process.platform === "win32" ? "ping -n 3 127.0.0.1 >nul & exit" : "sleep 2; exit");
+    await page.getByRole("textbox", { name: "Search tasks" }).focus();
+    await expect(tabs(page)).toHaveText(["Terminal 1api"]);
+    await page.waitForTimeout(300);
+    await expect(page.getByRole("textbox", { name: "Search tasks" })).toBeFocused();
+    await where.selectOption("web");
+    await panel(page).getByTestId("terminal-open").click();
+    await expect(tabs(page)).toHaveText(["Terminal 1api", "Terminal 3web"]);
     // The first one stays as it was.
     await tabs(page).first().getByRole("button", { name: /Terminal 1/ }).click();
     await expect(screen(page)).toContainText("in-api");
+
+    // Closing the last one while another is on its way leaves the panel for it.
+    await tabs(page).last().getByTitle("Close terminal").click();
+    await page.route("**/crews/*/terminals", async (route) => {
+      await new Promise((r) => setTimeout(r, 1000));
+      await route.continue();
+    });
+    await panel(page).getByTestId("terminal-open").click();
+    await tabs(page).getByTitle("Close terminal").click();
+    await expect(tabs(page)).toHaveText(["Terminal 1web"]);
+    // While the list is on its way nothing can be opened that would be lost to it.
+    await toggle(page).click();
+    await toggle(page).click();
+    await expect(panel(page).getByTestId("terminal-open").first()).toBeDisabled();
+    await expect(tabs(page)).toHaveText(["Terminal 1web"]);
 
     await call(freshBackend, "PATCH", `/crews/${crew.id}`, { archived: true });
     await expect(panel(page)).toHaveCount(0);
