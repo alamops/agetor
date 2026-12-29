@@ -46,7 +46,7 @@ const leadOf = async (backend: E2EBackend, crew: Crew): Promise<Task | undefined
 const chat = (page: Page): Locator => page.getByTestId("project-chat");
 const box = (page: Page): Locator => chat(page).getByTestId("send-textarea");
 const log = (page: Page): Locator => chat(page).getByTestId("transcript-log");
-const harnessPicker = (page: Page): Locator => chat(page).getByTestId("lead-harness-trigger");
+const harnessPicker = (page: Page): Locator => page.getByTestId("lead-harness-trigger");
 const harnessOption = (page: Page, id: string): Locator => page.getByTestId("lead-harness-popover").locator(`[data-value="${id}"]`);
 const pickHarness = async (page: Page, id: string): Promise<void> => {
   await harnessPicker(page).click();
@@ -63,7 +63,7 @@ test.describe("A project's chat", () => {
     await gotoApp(page, freshBackend.bootBase);
 
     await expect(chat(page).getByTestId("project-chat-empty")).toContainText("Talk about Storefront");
-    await chat(page).getByTestId("lead-model").selectOption("sonnet-5");
+    await page.getByTestId("lead-model").selectOption("sonnet-5");
     await expect.poll(async () => (await leadOf(freshBackend, crew))?.model).toBe("sonnet-5");
 
     // What is typed is kept when the tab changes.
@@ -108,7 +108,7 @@ test.describe("A project's chat", () => {
 
     await row(page, "Storefront").click();
     await expect(log(page).locator("[data-interaction-id]")).toBeVisible();
-    await chat(page).getByTestId("lead-stop").click();
+    await page.getByTestId("lead-stop").click();
     await expect(row(page, "Storefront").getByRole("img", { name: "Waits for you" })).toHaveCount(0);
   });
 
@@ -166,7 +166,7 @@ test.describe("A project's chat", () => {
     await expect(card).toContainText("One clear bug.");
     const panel = page.getByTestId("task-group-backlog").locator("[data-task-id]");
     await expect(panel).toContainText("Fix the prices");
-    await expect(chat(page).getByTestId("lead-stop")).toHaveCount(0);
+    await expect(page.getByTestId("lead-stop")).toHaveCount(0);
 
     await card.getByRole("button", { name: "Run" }).click();
     const news = log(page).getByTestId("project-news-block");
@@ -274,13 +274,13 @@ test.describe("A project's chat", () => {
     await box(page).press("Enter");
     // The new one got the conversation with its brief, folded away.
     await expect(log(page).getByTestId("project-brief-block")).toHaveCount(2);
-    await expect(chat(page).getByTestId("lead-stop")).toBeVisible();
+    await expect(page.getByTestId("lead-stop")).toBeVisible();
 
     await pickHarness(page, "claude-code");
-    await expect(chat(page).getByTestId("project-chat-bar")).toContainText("after this turn");
+    await expect(page.getByTestId("project-chat-bar")).toContainText("after this turn");
     expect((await leadOf(freshBackend, crew))?.agent).toBe(work.id);
-    await chat(page).getByTestId("lead-stop").click();
-    await expect(chat(page).getByTestId("project-chat-bar")).not.toContainText("after this turn");
+    await page.getByTestId("lead-stop").click();
+    await expect(page.getByTestId("project-chat-bar")).not.toContainText("after this turn");
     await expect(harnessPicker(page)).toHaveAttribute("data-value", "claude-code");
     await expect(log(page)).toContainText("The conversation goes on with Claude Code");
   });

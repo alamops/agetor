@@ -1,5 +1,6 @@
 import { isImeKey } from "@/lib/ime-key";
 import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ComponentProps, type ComponentType } from "react";
+import { createPortal } from "react-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
@@ -1094,6 +1095,7 @@ interface ProjectChatMode {
   crew: Crew;
   /** Shown in place of a transcript before the first message. */
   empty: React.ReactNode;
+  barSlot: HTMLElement | null;
 }
 
 export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "agents" | "harnesses" | "agentModels" | "harnessModels" | "onRefreshModels" | "onTaskFieldsChanged" | "homeDir"> {
@@ -1103,6 +1105,8 @@ export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "ag
   /** No task panel is over the chat: the keys and the reply box are the chat's. */
   active: boolean;
   empty: React.ReactNode;
+  /** Where the project's header has room for `ProjectChatBar`; null until it is there. */
+  barSlot: HTMLElement | null;
 }
 
 const NO_STACKS: HarnessStack[] = [];
@@ -1115,10 +1119,10 @@ const doNothing = (): void => {};
  * same conversation and send box as a task's panel, without what only a task
  * has. Mount it under `key={lead.id}`.
  */
-export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty, ...shared }: ProjectChatProps) {
+export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty, barSlot, ...shared }: ProjectChatProps) {
   const activeRef = useRef(active);
   activeRef.current = active;
-  const chat = useMemo(() => ({ crew, empty }), [crew, empty]);
+  const chat = useMemo(() => ({ crew, empty, barSlot }), [crew, empty, barSlot]);
   return (
     <div data-project-chat="" className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="project-chat">
       <RunPanelBody
@@ -1144,7 +1148,11 @@ export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty
   );
 });
 
-/** The line above a project's chat: who leads it, what it is doing, and the search. */
+/**
+ * The chat's part of the project's header: who leads it, what it is doing, and
+ * the search. `ProjectMain` gives the header its one line and the widths (of
+ * the header, in rem) at which things here give way to keep it.
+ */
 function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harnesses, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
   crew: Crew;
   lead: Task;
@@ -1189,14 +1197,16 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   };
   const says = status.kind === "waiting" || status.kind === "running" || status.kind === "failed" || status.kind === "stopped";
   return (
-    <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-5 py-1.5" data-testid="project-chat-bar">
-      <div className="flex min-w-0 items-center gap-1.5 [&>div]:min-w-0">
+    <div data-project-chat="" className="flex min-w-0 flex-1 items-center gap-1.5" data-testid="project-chat-bar">
+      {/* The effort gives way before the model: its list is wider than most of what is picked in it. */}
+      <div className="flex min-w-0 items-center gap-1.5 [&>div:last-of-type]:shrink-[3] [&>div]:min-w-0">
         <span id={harnessLabelId} className="sr-only">Harness of the orchestrator</span>
         <HarnessPicker
           testId="lead-harness"
           labelId={harnessLabelId}
-          className="max-w-[11rem]"
+          className="max-w-[11rem] shrink-0"
           triggerClassName="h-7 gap-1.5 bg-transparent px-2 text-xs"
+          triggerLabelClassName="[@container_(max-width:66rem)]:sr-only"
           popoverMinWidth={240}
           value={agent}
           disabled={archived}
@@ -1211,7 +1221,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
         <Select
           aria-label="Model of the orchestrator"
           data-testid="lead-model"
-          className="h-7 max-w-[13rem] text-xs"
+          className="h-7 max-w-[13rem] text-ellipsis pl-2 pr-6 text-xs"
           value={model}
           disabled={archived}
           onChange={(e) => pickModel(e.target.value)}
@@ -1222,7 +1232,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           <Select
             aria-label="Effort of the orchestrator"
             data-testid="lead-effort"
-            className="h-7 max-w-[9rem] text-xs"
+            className="h-7 max-w-[9rem] text-ellipsis pl-2 pr-6 text-xs"
             value={effort}
             disabled={archived}
             onChange={(e) => void save({ effort: e.target.value })}
@@ -1230,22 +1240,28 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
             {effortRows.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
           </Select>
         )}
-        <span role="status" className="shrink-0 text-xs text-muted-foreground">{waits ? "after this turn" : ""}</span>
+        <span role="status" className="min-w-0 truncate text-xs text-muted-foreground">{waits ? "after this turn" : ""}</span>
       </div>
-      <div className="ml-auto flex items-center gap-1.5">
+      <div className="ml-auto flex shrink-0 items-center gap-1.5">
         {crew.leadStarts > 0 && (
           <span
             data-testid="lead-starts"
             className={cn("whitespace-nowrap text-xs tabular-nums", crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "text-warning" : "text-muted-foreground")}
             title="Tasks the orchestrator started since you last wrote to it"
           >
-            {crew.leadStarts}{crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`} started
+            {crew.leadStarts}{crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}<span className="[@container_(max-width:66rem)]:sr-only"> started</span>
           </span>
         )}
-        {says && <TaskStatusPill status={status} todo={null} />}
+        {/* On less room the bar under the header says alone that something waits. */}
+        {says && <TaskStatusPill
+          status={status}
+          todo={null}
+          className={cn("pt-0", status.kind === "waiting" && "[@container_(max-width:52rem)]:sr-only")}
+          labelClassName={status.since != null ? "[@container_(max-width:52rem)]:sr-only" : undefined}
+        />}
         {onStop && (
-          <Button size="sm" variant="outline" className="h-7 gap-1.5 text-danger hover:text-danger" onClick={onStop} data-testid="lead-stop">
-            <Square className="size-3" aria-hidden /> Stop
+          <Button size="sm" variant="outline" title="Stop" className="h-7 gap-1.5 px-2 text-danger hover:text-danger" onClick={onStop} data-testid="lead-stop">
+            <Square className="size-3" aria-hidden /> <span className="[@container_(max-width:66rem)]:sr-only">Stop</span>
           </Button>
         )}
         <Tooltip align="end" label="Search this chat">
@@ -1254,7 +1270,6 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           </Button>
         </Tooltip>
       </div>
-      {CREW_LEAD_LOOSE[kind] && <p className="basis-full text-xs text-warning" data-testid="lead-loose">{CREW_LEAD_LOOSE[kind]}</p>}
     </div>
   );
 }
@@ -5633,22 +5648,31 @@ function RunPanelBody({
     requestAnimationFrame(() => searchInputRef.current?.focus());
   };
 
+  // Of the harness the lists show, which may still wait for the end of the turn.
+  const looseText = chat ? CREW_LEAD_LOOSE[harnessKindOf(chat.crew.leadNext?.agent ?? task.agent, harnesses)] : undefined;
+
   return (
     <>
       {chat ? (
-        <ProjectChatBar
-          crew={chat.crew}
-          lead={task}
-          status={panelStatus}
-          onStop={canControl && activeStream === "main" ? stop : null}
-          searchOpen={searchOpen}
-          onSearch={toggleSearch}
-          harnesses={harnesses}
-          agents={agents}
-          agentModels={agentModels}
-          harnessModels={harnessModels}
-          onTaskFieldsChanged={onTaskFieldsChanged}
-        />
+        <>
+          {chat.barSlot && createPortal(
+            <ProjectChatBar
+              crew={chat.crew}
+              lead={task}
+              status={panelStatus}
+              onStop={canControl && activeStream === "main" ? stop : null}
+              searchOpen={searchOpen}
+              onSearch={toggleSearch}
+              harnesses={harnesses}
+              agents={agents}
+              agentModels={agentModels}
+              harnessModels={harnessModels}
+              onTaskFieldsChanged={onTaskFieldsChanged}
+            />,
+            chat.barSlot,
+          )}
+          {looseText && <p className="shrink-0 border-b border-border/60 px-5 py-1.5 text-xs text-warning" data-testid="lead-loose">{looseText}</p>}
+        </>
       ) : (
       <header className="border-b border-border/60 px-4 pb-2.5 pt-3" data-testid="task-panel-header">
         <div className="flex items-start gap-2">
@@ -7724,12 +7748,17 @@ function ElapsedSince({ since }: { since: number }) {
  * for you, Ready for review…), and while it runs, the step of its to-do list
  * the agent is on.
  */
-function TaskStatusPill({ status, todo }: { status: TaskPanelStatus; todo: TodoProgress | null }) {
+function TaskStatusPill({ status, todo, className, labelClassName }: {
+  status: TaskPanelStatus;
+  todo: TodoProgress | null;
+  className?: string;
+  labelClassName?: string;
+}) {
   const step = todo && todo.total > 0 && todo.completed < todo.total
     ? { n: todo.completed + 1, total: todo.total, text: todo.activeForm }
     : null;
   return (
-    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 pt-1">
+    <div className={cn("flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1 pt-1", className)}>
       <span
         data-testid="task-panel-status"
         data-status={status.kind}
@@ -7740,7 +7769,7 @@ function TaskStatusPill({ status, todo }: { status: TaskPanelStatus; todo: TodoP
         ) : (
           <span className="size-1.5 rounded-full bg-current" aria-hidden />
         )}
-        {status.label}
+        <span className={labelClassName}>{status.label}</span>
         {status.since != null && <ElapsedSince since={status.since} />}
       </span>
       {step && (

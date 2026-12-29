@@ -78,7 +78,7 @@ The lead is a row of `tasks` with `crewLeadOf` set to its project. So it has eve
 
 The Conversation tab of a project is the lead's transcript and send box. `ProjectChat` is `RunPanelBody` with its `chat` prop, so cards, steering, queued messages, quoting, dictation, drafts and history are the task panel's own. [run-panel.md](run-panel.md#a-projects-chat) says what it leaves out.
 
-- **Above the transcript** (`ProjectChatBar`): the harness, the model and the effort, what the lead is doing, Stop, and the search. A harness that waits for the end of the turn is shown at once, with "after this turn" beside it.
+- **In the project's header** (`ProjectChatBar`, [crews.md](crews.md#the-header)): the harness, the model and the effort, what the lead is doing, Stop, and the search. A harness that waits for the end of the turn is shown at once, with "after this turn" beside it.
 - **The brief** in front of the first message is folded away in the chat, as an Agent's instructions are, is a `brief›` line in `agetor logs`, and is left out of the message history.
 - **Reading it is seeing it.** While the tab is open, the lead counts as the open task (`shownLead` in `App.tsx`): no toast and no notification for a reply, and its unread mark is cleared when the chat opens and when it closes.
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
@@ -314,7 +314,7 @@ A question, a permission request, a plan or a trust card of any task of the proj
 - **One place at a time.** While the task is open its panel has the card, and the chat doesn't. What was chosen or typed and not sent goes along (`useCardDraft`), and is forgotten when the card closes.
 - **What comes meanwhile doesn't disturb.** The card that is being answered stays where it is, above the chat and in it ([run-panel.md](run-panel.md#answering-while-messages-come)).
 - **Answered in one place, gone in the other**, also when the CLI or a phone answered it, or the task was stopped.
-- **No toast** says that such a task waits while its project's chat is on the screen. The OS notification comes as always. The Conversation tab has its dot for these cards too.
+- **No toast** says that such a task waits, or that its pipeline needs a review, while its project's chat is on the screen, where the toast would lie over the buttons. The OS notification comes as always. The Conversation tab has its dot for these cards too.
 - **The lead can't answer them.** Its news says what is asked, and that the user has the card in front of them, so it does not ask the same again.
 - With the orchestrator off there is no chat, and the cards are in the tasks only.
 

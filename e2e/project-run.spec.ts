@@ -69,7 +69,7 @@ test.describe("An orchestrator that works by itself", () => {
     await expect(page.getByTestId("project-stop-all")).toHaveCount(0);
     await say(page, `${start(dir, "k1", "Fix the prices", HANG)} ${start(dir, "k2", "Add a coupon")}`);
     await expect(page.getByTestId("task-group-running").locator("[data-task-id]")).toContainText("Fix the prices");
-    await expect(chat(page).getByTestId("lead-starts")).toHaveText("1 of 1 started");
+    await expect(page.getByTestId("lead-starts")).toHaveText("1 of 1 started");
     await expect(inPanel(page, "Add a coupon").getByTestId("task-card-held")).toHaveText("Waits for your OK");
 
     await page.getByTestId("project-stop-all").click();
@@ -80,7 +80,7 @@ test.describe("An orchestrator that works by itself", () => {
 
     await say(page, "Go on.");
     await expect(page.getByTestId("lead-paused")).toHaveCount(0);
-    await expect(chat(page).getByTestId("lead-starts")).toHaveCount(0);
+    await expect(page.getByTestId("lead-starts")).toHaveCount(0);
     // Pressing Run is the OK.
     await inPanel(page, "Add a coupon").getByRole("button", { name: "Run" }).click();
     await expect(inPanel(page, "Add a coupon").getByTestId("task-card-held")).toHaveCount(0);

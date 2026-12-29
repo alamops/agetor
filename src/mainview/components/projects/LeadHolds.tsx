@@ -262,6 +262,8 @@ function Ask({ ask: { card, task, step }, place, onResolved, onOpen }: { ask: Ta
 
 /** A step of a task's pipeline where the person decides. */
 function Review({ task, gate, onOpen }: { task: Task; gate: PipelineHumanStep; onOpen: () => void }) {
+  // As for `Ask`.
+  useEffect(() => dismissPending(task.id), [task.id]);
   const { saving, failed, save } = useSaving();
   const graph = task.pipelineRun?.snapshot?.graph;
   const step = graph?.steps.find((s) => s.id === gate.stepId);

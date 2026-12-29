@@ -1264,6 +1264,12 @@ function AppInner() {
     });
   }, [openPipelineAttention]);
 
+  /** The task is of the project whose chat is on the screen, which shows what waits in it (`LeadHolds`). */
+  const shownInChat = useCallback((taskId: string): boolean => {
+    const chatOf = tasksRef.current.find((t) => t.id === shownLeadRef.current)?.crewLeadOf;
+    return chatOf != null && tasksRef.current.find((t) => t.id === taskId)?.crewId === chatOf;
+  }, []);
+
   /** The human-gate alert: one per event that first announces a gate, naming
    *  how many gates are pending. Lands on the run view with the gate focused. */
   const raisePipelineReview = useCallback((parentId: string, gateSeq: number, pendingGates = 1) => {
@@ -1273,7 +1279,8 @@ function AppInner() {
       title: parent?.title || `Pipeline ${parentId.slice(0, 7)}`,
       subtitle: humanReviewSubtitle(pendingGates),
       isSelected:
-        parentId === selectedIdRef.current
+        shownInChat(parentId)
+        || parentId === selectedIdRef.current
         || (viewRef.current.kind === "pipeline-run" && viewRef.current.taskId === parentId),
       isFocused: document.hasFocus(),
       onOpen: () => {
@@ -1284,7 +1291,7 @@ function AppInner() {
         void api.focusWindow();
       },
     });
-  }, [openPipelineReview]);
+  }, [openPipelineReview, shownInChat]);
 
   // "Pipeline needs you" alerts a step's retargeted "Waiting on you" toast
   // suppressed or displaced (see OwedPipelineAlerts). Once no question is left
@@ -1676,10 +1683,7 @@ function AppInner() {
         // task the tracker is keyed on the PARENT (via `target`), so several
         // steps' prompts on one pipeline still alert once per pipeline.
         const tracker = pendingInputRef.current;
-        // The chat of its project shows the card too (`LeadHolds`).
-        const chatOf = tasksRef.current.find((t) => t.id === shownLeadRef.current)?.crewLeadOf;
-        const shownInChat = chatOf != null && tasksRef.current.find((t) => t.id === target.taskId)?.crewId === chatOf;
-        const waiting = { ...target, isSelected: target.isSelected || shownInChat };
+        const waiting = { ...target, isSelected: target.isSelected || shownInChat(target.taskId) };
         if (ev.state === "pending") {
           if (tracker.add(target.taskId, ev.interactionId)) {
             // A step's question takes the parent's one toast slot. If the run
@@ -1968,7 +1972,7 @@ function AppInner() {
     // directly — see `viewRef`'s doc comment above) — listing them doesn't
     // cause a resubscribe, it just keeps this effect honest about what it
     // closes over.
-  }, [openTask, openPipelineStep, openPipelineAttention, mergeTaskFields, raisePipelineNeedsYou, raisePipelineReview, settleOwedPipelineAlert, refresh]);
+  }, [openTask, openPipelineStep, openPipelineAttention, mergeTaskFields, raisePipelineNeedsYou, raisePipelineReview, shownInChat, settleOwedPipelineAlert, refresh]);
 
   // Hidden pipeline STEP tasks never count toward anything user-facing (D11,
   // `docs/plans/pipelines.md`) — the board filter row's "N of M tasks" count and the

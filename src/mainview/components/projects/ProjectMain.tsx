@@ -27,7 +27,7 @@ interface Props {
   /** The project's board, which stands in the place of its conversation while its orchestrator is off. */
   board: React.ReactNode;
   /** What the conversation needs from the app. */
-  chat: Omit<ProjectConversationProps, "crew" | "onOpenSetup" | "agents" | "harnesses" | "homeDir">;
+  chat: Omit<ProjectConversationProps, "crew" | "barSlot" | "onOpenSetup" | "agents" | "harnesses" | "homeDir">;
   /** Raised to bring the conversation up, from a notification for one. */
   chatRequest: number;
   /** The orchestrator whose chat is on the screen, null when none is. */
@@ -47,7 +47,8 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   const openSetup = useCallback(() => setTab("setup"), []);
   const { lead } = chat;
   const { leadOff } = crew;
-  const shownLead = tab === "chat" && !leadOff ? lead?.id ?? null : null;
+  const chatShown = tab === "chat" && !leadOff;
+  const shownLead = chatShown ? lead?.id ?? null : null;
   useEffect(() => {
     onChatShown(shownLead);
     return () => onChatShown(null);
@@ -58,6 +59,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
   const [browserOwner] = useState<BrowserOwner>({ kind: "crew", id: crew.id });
   const browserOpen = useBrowserOpen(browserOwner);
   useBrowserPlace(browserOwner, crew.id);
+  const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
   const [chatWidth, setChatWidth] = useState(readChatWidth);
   const main = (
     <section
@@ -65,40 +67,46 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
       style={browserOpen ? { flexBasis: chatWidth } : undefined}
       className={cn("relative flex min-h-0 flex-col", browserOpen ? "min-w-80 shrink grow-0 border-r border-border/60" : "min-w-0 flex-1")}
     >
-      <header className="shrink-0 border-b border-border/60 px-5 pt-4">
-        <div className="flex items-baseline justify-between gap-3">
-          <h1 className="min-w-0 truncate text-base font-semibold" title={crew.name}>
+      {/* One line, as high as the headers of the panels beside it. On less room the chat's controls and the name give way
+          (`ProjectChatBar`), and under 42rem, as beside the browser, the controls get a line of their own. */}
+      <header className="shrink-0 border-b border-border/60 [container-type:inline-size]" data-testid="project-header">
+        <div className={cn("flex min-h-[calc(2.75rem-1px)] items-center gap-x-3 gap-y-1.5 px-5 py-1.5", chatShown && "flex-wrap [@container_(min-width:42rem)]:flex-nowrap")}>
+          <h1
+            className={cn("min-w-0 truncate text-base font-semibold", chatShown && "max-w-[calc(100%-17rem)] [@container_(min-width:42rem)]:max-w-[15%] [@container_(min-width:42rem)]:shrink-0 [@container_(min-width:66rem)]:max-w-none [@container_(min-width:66rem)]:shrink-[99] [@container_(min-width:42rem)_and_(max-width:47.99rem)]:sr-only [@container_(min-width:66rem)]:min-w-16")}
+            title={crew.name}
+          >
             {crew.name}
             {crew.archivedAt !== null && <span className="ml-2 text-xs font-normal text-muted-foreground">Archived</span>}
           </h1>
-          <span className="flex shrink-0 items-center gap-2">
-            <span role="status" className="text-xs text-muted-foreground">{saving ? "Saving…" : ""}</span>
+          <Tabs<Tab>
+            id={tabsId}
+            value={tab}
+            onChange={setTab}
+            aria-label="Project"
+            className="shrink-0 flex-nowrap gap-0.5 [&>button]:h-7 [&>button]:px-2 [@container_(min-width:66rem)]:[&>button]:px-3"
+            items={[
+              {
+                value: "chat",
+                label: leadOff ? "Board" : "Conversation",
+                badge: tab !== "chat" && (asks || lead?.unread) ? (
+                  <span role="img" aria-label={asks ? "Waits for you" : "New reply"} className={cn("inline-block size-2 rounded-full", asks ? "bg-warning" : "bg-info")} />
+                ) : undefined,
+              },
+              { value: "setup", label: "Setup" },
+              { value: "settings", label: "Settings" },
+            ]}
+          />
+          {chatShown && <div ref={setBarSlot} className="order-last flex min-w-0 basis-full [@container_(min-width:42rem)]:order-none [@container_(min-width:42rem)]:flex-auto" />}
+          <span className={cn("flex shrink-0 items-center gap-2", chatShown ? "ml-auto [@container_(min-width:42rem)]:-ml-1.5" : "ml-auto")}>
+            <span role="status" className={cn("text-xs text-muted-foreground empty:-mr-2", chatShown && "[@container_(max-width:41.99rem)]:sr-only")}>{saving ? "Saving…" : ""}</span>
             <BrowserButton owner={browserOwner} className="size-7" />
           </span>
         </div>
-        <Tabs<Tab>
-          id={tabsId}
-          value={tab}
-          onChange={setTab}
-          aria-label="Project"
-          className="-ml-2 py-2"
-          items={[
-            {
-              value: "chat",
-              label: leadOff ? "Board" : "Conversation",
-              badge: tab !== "chat" && (asks || lead?.unread) ? (
-                <span role="img" aria-label={asks ? "Waits for you" : "New reply"} className={cn("inline-block size-2 rounded-full", asks ? "bg-warning" : "bg-info")} />
-              ) : undefined,
-            },
-            { value: "setup", label: "Setup" },
-            { value: "settings", label: "Settings" },
-          ]}
-        />
       </header>
       {error && tab !== "setup" && <Notice tone="danger" className="mx-5 mt-3" data-testid="project-save-error">Not saved: {error}</Notice>}
       {tab === "chat" ? (
         <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
-          {leadOff ? <><TaskHolds crew={crew} />{board}</> : <ProjectConversation {...chat} crew={crew} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
+          {leadOff ? <><TaskHolds crew={crew} />{board}</> : <ProjectConversation {...chat} crew={crew} barSlot={barSlot} harnesses={harnesses} agents={agentStatuses} homeDir={homeDir} onOpenSetup={openSetup} />}
         </TabPanel>
       ) : tab === "settings" ? (
         <TabPanel tabsId={tabsId} value={tab} tabIndex={-1} className="flex min-h-0 flex-1 flex-col">
