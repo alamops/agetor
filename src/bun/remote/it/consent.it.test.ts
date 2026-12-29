@@ -35,7 +35,7 @@ const sources: ContentSources = {
   fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "a" }], mode: "auto" }),
   gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
-  crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, mode: "auto" }),
+  crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode: "auto" }),
   crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
   taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [], browser: true }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
 };

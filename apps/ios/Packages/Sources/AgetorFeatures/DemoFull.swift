@@ -34,7 +34,7 @@
             blocked["humanSteps"] = []
             blocked["blocked"] = [["taskId": "test", "stepId": "Test", "kind": "step-failed", "message": "The step failed: 3 of 41 tests don't pass."]]
             add(
-                "gifts", "Sell gift cards", "running", harness: "Pipeline", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 18,
+                "gifts", "Sell gift cards", "blocked", harness: "Pipeline", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 18,
                 ["pipelineId": "ship", "pipelineRun": .object(blocked)])
 
             add(
@@ -43,7 +43,7 @@
                 says: [("user", "Write a banner for the winter sale."), ("assistant", "I have two ideas. Let me look at last year's first.")])
 
             add(
-                "newsletter", "Send the newsletter on Mondays", "backlog", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 4,
+                "newsletter", "Send the newsletter on Mondays", "backlog", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 4,
                 ["crewQueuedAt": JSONValue(now - 4 * minute), "runId": nil, "hasOpenableRun": false])
 
             add(
@@ -105,9 +105,13 @@
             case .crewAction(let task, let project, let action):
                 [
                     "kind": "crew-action", "taskId": .string(task), "crewId": .string(project), "actionId": .string(action), "mode": "Ask", "project": "Blog",
+                    "words": [
+                        "asker": "The orchestrator", "wants": "push and open a pull request in demo/blog", "because": "this project asks you first",
+                        "details": ["Title: Find posts by tag", "Branch: agetor/tags", "Into: main"],
+                    ],
                     "action": [
                         "id": .string(action), "taskId": .string(task), "kind": "git", "title": "Open a pull request: Find posts by tag", "text": "", "step": nil, "decision": nil, "next": [], "seq": nil,
-                        "git": ["act": "open_pull", "dir": "/Users/demo/blog", "repo": "demo/blog", "taskId": "tags", "base": "main", "title": "Find posts by tag", "text": "Closes issue 12."], "byLead": true, "held": "git",
+                        "git": ["act": "open_pull", "dir": "/Users/demo/blog", "repo": "demo/blog", "taskId": "tags", "branch": "agetor/tags", "base": "main", "title": "Find posts by tag", "text": "Every tag of a post is a link now, and opens the list of the posts that have it.\n\nCloses issue 12."], "byLead": true, "held": "git",
                         "createdAt": 1,
                     ],
                 ]

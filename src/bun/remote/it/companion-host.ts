@@ -34,6 +34,12 @@ const core = await startCore({
   env: { AGETOR_FX_DRIVER: "fake", AGETOR_FX_BIN: fx },
 });
 await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
+// What the pictures of the app show, in place of the name of the machine that takes them.
+const name = "Studio Mac";
+const named = await fetch(`http://127.0.0.1:${core.port}/preferences/remoteMacName`, {
+  method: "PUT", headers: { authorization: `Bearer ${core.token}`, "content-type": "application/json" }, body: JSON.stringify({ value: name }),
+});
+if (!named.ok) throw new Error(`the core didn't take its name: ${named.status}`);
 
 // ── pairing ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -55,6 +61,7 @@ helper.pairBegin = async (args) => {
 setServedRoutes({ "/tasks": { GET: () => Response.json({ tasks: [] }) } });
 setKeyHelperForTests(helper);
 await preferences.set("remoteAccess", "on");
+await preferences.set("remoteMacName", name);
 const gateway = await startRemoteGateway({
   mode: "app",
   notificationPolicy: { registerSink: () => () => undefined },

@@ -113,7 +113,7 @@ jobs:
       matrix:
         include:
           - device: iPhone 18 Pro
-            tests: -only-testing:UITests/DemoTests -only-testing:UITests/ScreenTests -skip-testing:UITests/ScreenTests/testSideBySide
+            tests: -only-testing:UITests/DemoTests -only-testing:UITests/ScreenTests -skip-testing:UITests/ScreenTests/testSideBySide -skip-testing:UITests/ScreenTests/testDark
           - device: iPad Pro 11-inch (M5)
             tests: -only-testing:UITests/ScreenTests/testSideBySide
     runs-on: xcode-27
@@ -151,6 +151,13 @@ jobs:
             xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
             -only-testing:UITests/CoreTests
+      - name: Go through it in the dark
+        if: ${{ !cancelled() && startsWith(matrix.device, 'iPhone') }}
+        run: |
+          xcrun simctl ui "$SIMULATOR" appearance dark
+          xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/dark.xcresult" \
+            -only-testing:UITests/ScreenTests/testDark
       - name: Take the pictures out
         if: always()
         run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1500 55

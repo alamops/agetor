@@ -13,6 +13,10 @@ public struct DecisionContent: Sendable, Equatable {
         case start(Start)
         /// A text from outside: what it is, where it is, who wrote it, and the tasks that start with it.
         case outside(label: String, url: String?, authors: [String], project: String, starts: [String])
+        /// Something that an orchestrator, or a task in Git, wants to do.
+        case action(Action)
+        /// Work that stopped after a failure, to go on with. `whole`: every field of it.
+        case paused(message: String, whole: String)
         /// Anything else, field by field.
         case facts(String)
     }
@@ -22,6 +26,47 @@ public struct DecisionContent: Sendable, Equatable {
         public let step: String
         public let handoff: Handoff?
         public let comment: String?
+    }
+
+    /// The Mac's words for it, what would be sent word for word, and every field of it.
+    public struct Action: Sendable, Equatable {
+        public struct Comment: Sendable, Equatable {
+            /// "mika commented on pull request 42 of acme/shop"
+            public let title: String
+            public let url: String?
+            public let text: String
+        }
+
+        public let project: String
+        /// "The orchestrator wants to merge pull request 42 of acme/shop"
+        public let title: String
+        public let because: String
+        public let details: [String]
+        /// The issue, the pull request or the comment that it is about.
+        public let about: (title: String, url: String)?
+        public let text: String
+        public let comments: [Comment]
+        public let whole: String
+
+        public static func == (a: Self, b: Self) -> Bool { a.whole == b.whole && a.title == b.title && a.because == b.because && a.details == b.details && a.project == b.project }
+
+        /// Nil without the words, which an older Mac doesn't send.
+        fileprivate init?(_ json: JSONValue) {
+            guard let words = json["words"], let action = json["action"], let asker = words["asker"]?.stringValue, let wants = words["wants"]?.stringValue,
+                let because = words["because"]?.stringValue, let details = words["details"]?.arrayValue
+            else { return nil }
+            project = (json["project"]?.stringValue ?? "?").visible
+            title = "\(asker) wants to \(wants)".visible
+            self.because = because.visible
+            self.details = details.map { ($0.stringValue ?? "?").visible } + (action["next"]?.arrayValue.flatMap { $0.isEmpty ? nil : ["Goes on with: " + $0.map { ($0.stringValue ?? "?").visible }.joined(separator: ", ")] } ?? [])
+            let git = action["git"]
+            about = git?["about"].flatMap { about in about["title"]?.stringValue.map { ($0.visible, (about["url"]?.stringValue ?? "").visible) } }
+            text = [action["text"], git?["text"]].compactMap { $0?.stringValue?.visible }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+            comments = (action["comments"]?.arrayValue ?? []).map {
+                Comment(title: "\($0["by"]?["name"]?.stringValue ?? "?") \($0["did"]?.stringValue ?? "?")".visible, url: $0["url"]?.stringValue?.visible, text: ($0["text"]?.stringValue ?? "?").visible)
+            }
+            whole = action.readable
+        }
     }
 
     /// All that decides what runs.
@@ -106,7 +151,7 @@ public struct DecisionContent: Sendable, Equatable {
     /// It names its project, account and mode itself.
     public var isWhole: Bool {
         switch body {
-        case .start, .outside: true
+        case .start, .outside, .action: true
         default: false
         }
     }
@@ -158,6 +203,9 @@ public struct DecisionContent: Sendable, Equatable {
                     label: (try field("outside")["label"]?.stringValue ?? "?").visible, url: try field("outside")["url"]?.stringValue?.visible,
                     authors: (try field("outside")["authors"]?.arrayValue ?? []).map { ($0["name"]?.stringValue ?? "?").visible }, project: try text("project").visible,
                     starts: try list("starts").map { ($0.stringValue ?? "?").visible })
+            case "crew-action" where Action(json) != nil: .action(Action(json)!)
+            case "fx-resume" where json["recovery"]?["message"]?.stringValue != nil:
+                .paused(message: json["recovery"]!["message"]!.stringValue!.visible, whole: json["recovery"]!.readable)
             default: .facts(json.without("kind").without("mode").without("taskId").readable)
             }
     }

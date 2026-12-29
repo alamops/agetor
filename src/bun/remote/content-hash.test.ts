@@ -10,7 +10,7 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "allow-once" }], mode: "ask" }),
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
-    crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
+    crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode: "auto" }),
     crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
     taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [], browser: true }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
     ...over,
@@ -88,7 +88,7 @@ describe("content bytes and hashes", () => {
 
   test("an action of a project covers its words, the project and the mode, and builds nothing for another task", async () => {
     const base = await buildContent(T.crewAction!, sources());
-    const at = (project: string, text: string, mode: string) => sources({ crewAction: async () => ({ project, action: { taskId: "t1", text }, mode }) });
+    const at = (project: string, text: string, mode: string) => sources({ crewAction: async () => ({ project, action: { taskId: "t1", text }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode }) });
     for (const s of [at("Shop", "Delete the tests", "auto"), at("Other", "Run the tests again", "auto"), at("Shop", "Run the tests again", "ask")]) {
       expect((await buildContent(T.crewAction!, s))!.hash).not.toBe(base!.hash);
     }

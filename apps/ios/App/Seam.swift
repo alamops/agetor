@@ -57,7 +57,7 @@
             let folder = folder.appending(path: "test-\(UUID().uuidString)")
             return AppServices(
                 store: try Store(folder: folder, secrets: secrets), keyring: Keyring(secrets: secrets, maker: SoftwareKeys { _ in }),
-                addresses: Addresses(relay: relay, push: nil),
+                addresses: Addresses(relay: relay, push: Self.has("-ask-notifications") ? "http://127.0.0.1:1" : nil),
                 biometrics: AppServices.Biometrics(
                     isReady: { true }, enrollment: { nil }, confirm: { if Self.has("-locked"), $0 == "Open Agetor" { throw ApprovalError.cancelled } }),
                 version: version, notifications: Self.has("-ask-notifications") ? NotAsked() : nil)

@@ -57,7 +57,7 @@ struct AgentList: View {
                 ProblemText(problem: problem)
                 ForEach(library.agents) { agent in
                     Button { place.panelSteps = [.agent(AgentForm(agent, on: place.mac))] } label: {
-                        TitledText(agent.name.oneLine, [library.options?.harness(agent.harness)?.label ?? agent.harness, agent.model].map(\.oneLine).joined(separator: " · "))
+                        TitledText(agent.name.oneLine, library.options?.line(agent.harness, agent.model) ?? agent.harness.oneLine)
                     }
                     .tint(.primary)
                     .swipeActions { Button("Delete", role: .destructive) { deleting = agent } }

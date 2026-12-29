@@ -132,7 +132,7 @@ struct StopRow: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 if let step = stop.step { Text(step.oneLine).font(.body.weight(.medium)) }
-                Label(stop.message.visible, systemImage: "exclamationmark.octagon").font(.callout).foregroundStyle(.red)
+                Label(stop.message.visible, systemImage: "exclamationmark.octagon").labelStyle(.close).font(.callout).foregroundStyle(.red)
             }
             if stop.canRetry || stop.canSkip {
                 HStack {

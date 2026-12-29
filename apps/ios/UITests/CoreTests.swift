@@ -100,12 +100,12 @@ final class CoreTests: AppTestCase {
         continueAfterFailure = true
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let device = info.devices[2]
-        let paired = String(
-            decoding: try JSONEncoder().encode([
-                "id": device.id, "level": device.level, "linkSecret": device.linkSecret, "sessionSecret": device.sessionSecret, "approveSecret": device.approveSecret, "corePub": info.corePub,
-            ]), as: UTF8.self)
+        var paired = [
+            "id": device.id, "level": device.level, "linkSecret": device.linkSecret, "sessionSecret": device.sessionSecret, "approveSecret": device.approveSecret,
+            "corePub": info.corePub,
+        ]
         let app = XCUIApplication()
-        app.launchArguments = ["-relay", info.relay, "-ask-notifications", "-device", paired]
+        app.launchArguments = ["-relay", info.relay, "-ask-notifications", "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         XCTAssertTrue(app.buttons["Turn on notifications"].waitForExistence(timeout: 60))
         keep("70 offer of notifications")
@@ -118,7 +118,9 @@ final class CoreTests: AppTestCase {
         keep("72 forget a computer")
         app.terminate()
 
-        app.launchArguments = ["-relay", "ws://127.0.0.1:1", "-device", paired]
+        // No computer waits behind another secret.
+        paired["linkSecret"] = String(repeating: "0", count: device.linkSecret.count)
+        app.launchArguments = ["-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'leave it awake'")).firstMatch.waitForExistence(timeout: 60))
         keep("73 the computer is away")

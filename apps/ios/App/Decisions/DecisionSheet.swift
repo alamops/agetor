@@ -40,6 +40,7 @@ struct DecisionSheet: View {
             case .resume: "Go on"
             case .start: "Run a task"
             case .trust: "Text from outside"
+            case .action: "Asks you"
             default: "Permission"
             }
         case .gate: "Review"
@@ -172,9 +173,40 @@ private struct ContentView: View {
                     AgentBox { ForEach(Array(starts.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) } }
                 }
             }
+        case .action(let action):
+            VStack(alignment: .leading, spacing: 12) {
+                Text(action.title).font(.headline)
+                if let about = action.about {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(about.title).font(.callout)
+                        if !about.url.isEmpty { Text(about.url).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                    }
+                }
+                ForEach(Array(action.details.enumerated()), id: \.offset) { Text($0.element).font(.callout) }
+                if !action.text.isEmpty { AgentBox { CodeText(action.text) } }
+                ForEach(Array(action.comments.enumerated()), id: \.offset) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.element.title).font(.subheadline.weight(.semibold))
+                        if let url = item.element.url { Text(url).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                        CodeText(item.element.text)
+                    }
+                }
+                LabeledContent("Project", value: action.project)
+                Label("It asks because \(action.because).", systemImage: "hand.raised").font(.callout)
+                whole(action.whole)
+            }
+        case .paused(let message, let all):
+            AgentBox { Text(message).font(.callout) }
+            Text("It goes on where it stopped.").font(.callout)
+            whole(all)
         case .facts(let text):
             AgentBox { CodeText(text) }
         }
+    }
+
+    /// Every field, for whoever wants to check.
+    private func whole(_ text: String) -> some View {
+        DisclosureGroup("All of its details") { CodeText(text).padding(.top, 6) }.font(.footnote)
     }
 
     @ViewBuilder private func options(_ choices: [String]) -> some View {
@@ -214,7 +246,7 @@ private struct StartView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let name = item.element.name { Text(name).font(.subheadline.weight(.semibold)) }
                     Facts(facts: item.element.facts)
-                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").font(.footnote).foregroundStyle(.orange) }
+                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
                     if !item.element.instructions.isEmpty {
                         Text("Its instructions").font(.caption).foregroundStyle(.secondary)
                         CodeText(item.element.instructions)

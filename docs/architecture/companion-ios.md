@@ -63,7 +63,7 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
 - **The words say "computer", the code says `Mac`.** A phone pairs with Agetor on macOS, Windows and Linux, and does not know which it is.
 - **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
-- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
+- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side. For what an orchestrator wants to do, and for going on after a failure, it shows the words first and every field that is signed under **All of its details**.
 - **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.
 - **Managing** stands in one panel over the lists (`Panel`, `App/Manage/`). What the user types is in a form of `AgetorFeatures` (`TaskForm`, `ProjectForm`, `PipelineForm`, `AgentForm`), which `Place` holds, so it outlives the lock. A form is saved with a button, never while typing.
   - **A form sends what the user changed and nothing else**, after it looked that nobody changed that on the Mac meanwhile. A pipeline and an Agent are saved whole, so those check `updatedAt`. What is already there counts as saved: the answer to an earlier try was lost. A new project also says how its tasks start, as the form showed it.
@@ -119,7 +119,7 @@ bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packa
 
 `ManageCoreTests` is the same for the forms: it makes, changes and deletes one of everything. It runs by itself, because the other one restarts the core.
 
-**Pictures of every screen.** Each run of the UI tests keeps pictures of the main screens. For all of them, write `[screens]` in the text of the pull request before a push: two more jobs then go through the app on an iPhone and an iPad (`ScreenTests`, with the demo that `-demo-full` fills in `DemoFull.swift`, and only in a debug build), and keep the pictures as an artifact and, smaller, in the log.
+**Pictures of every screen.** Each run of the UI tests keeps pictures of the main screens. For all of them, write `[screens]` in the text of the pull request before a push: two more jobs then go through the app on an iPhone and an iPad (`ScreenTests`, with the demo that `-demo-full` fills in `DemoFull.swift`, and only in a debug build), the iPhone also in the dark, and keep the pictures as an artifact and, smaller, in the log.
 
 The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 

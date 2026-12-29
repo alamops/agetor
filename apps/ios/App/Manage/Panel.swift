@@ -234,7 +234,7 @@ struct LaunchFields: View {
                 if mode == nil { Text(launch.mode?.oneLine ?? "The account's own").tag(launch.mode) }
             }
             if let hint = mode?.hint { Text(hint.visible).font(.footnote).foregroundStyle(.secondary) }
-            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").font(.footnote).foregroundStyle(.orange) }
+            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
         }
     }
 }

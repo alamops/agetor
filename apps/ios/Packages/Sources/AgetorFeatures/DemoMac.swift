@@ -213,9 +213,12 @@ final class DemoMac: MacClient {
     private func make(_ body: JSONObject) -> JSONValue {
         let new = state.withLock { state in
             state.drafts += 1
+            // Named as the Mac would name them.
+            let harness = state.setup.harnesses.first { $0["id"] == body["agent"] } ?? state.setup.harnesses[0]
+            func label(_ list: String, _ id: JSONValue?) -> String? { harness[list]?.arrayValue?.first { $0["id"] == id }?["label"]?.stringValue }
             var (id, row) = Self.task(
-                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: "Claude Code", kind: body["agent"]?.stringValue ?? "claude-code",
-                model: body["model"]?.stringValue ?? "Opus 5.6", mode: body["mode"]?.stringValue ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
+                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: harness["label"]?.stringValue ?? "Claude Code",
+                kind: harness["kind"]?.stringValue ?? "claude-code", model: label("models", body["model"]) ?? "Opus 5.6", mode: label("modes", body["mode"]) ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
                 ["runId": nil, "hasOpenableRun": false])
             for name in ["prompt", "crewId", "taskType"] { row[name] = body[name] ?? row[name] }
             state.tasks[id] = row
@@ -452,7 +455,7 @@ final class DemoMac: MacClient {
                 task(
                     "images", "Make the product pictures smaller", "running", harness: "Claude Code", kind: "claude-code", model: "Sonnet 5.6", mode: "Ask",
                     minutes: 6, ["pendingInteractionCount": 1]),
-                task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 1, ["todoProgress": ["completed": 2, "total": 4]]),
+                task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 1, ["todoProgress": ["completed": 2, "total": 4]]),
                 task(
                     "lead-demo", "Orchestrator", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 14, ["crewLeadOf": .string(project)]),
                 task(
@@ -465,7 +468,7 @@ final class DemoMac: MacClient {
                     "build", "One page checkout: Build", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false,
                     minutes: 40, ["pipelineParentId": "checkout", "pipelineStepId": "Build"]),
                 task(
-                    "test", "One page checkout: Test", "done", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 20,
+                    "test", "One page checkout: Test", "done", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 20,
                     ["pipelineParentId": "checkout", "pipelineStepId": "Test"]),
                 task("cart", "Keep the cart for a week", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false, minutes: 80),
                 task("reviews", "Let people review products", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 85, ["runId": nil, "hasOpenableRun": false]),
@@ -533,7 +536,7 @@ final class DemoMac: MacClient {
                 "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a")]],
                 "profiles": [
                     "a": ["name": "Builder", "harnessKind": "claude-code", "harnessLabel": "Claude Code", "model": "Opus 5.6"],
-                    "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "gpt-6"],
+                    "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "GPT-6"],
                 ],
             ],
             "history": [

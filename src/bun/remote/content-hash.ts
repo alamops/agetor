@@ -41,9 +41,20 @@ export interface ContentSources {
   fxPermission(taskId: string, permissionId: string): Promise<{ toolCall: unknown; options: unknown; mode: string | null } | null>;
   gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
-  crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; mode: string | null } | null>;
+  crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; words: ActionWords; mode: string | null } | null>;
   crewOutside(crewId: string, outsideId: string): Promise<{ project: string; outside: unknown; starts: string[] } | null>;
   taskStart(taskId: string): Promise<TaskStart | null>;
+}
+
+/** The same said in words, so that the phone has no copy of them. */
+export interface ActionWords {
+  asker: string;
+  /** After "wants to". */
+  wants: string;
+  /** After "It asks because". */
+  because: string;
+  /** What a call to a Git host says besides its text, one thing a line. */
+  details: string[];
 }
 
 export interface TaskStart {
@@ -144,7 +155,7 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
     case "crew-action": {
       const a = await src.crewAction(target.crewId, target.actionId);
       return a && a.action.taskId === target.taskId
-        ? wrap(target.taskId, { kind: "crew-action", taskId: target.taskId, crewId: target.crewId, actionId: target.actionId, mode: a.mode, project: a.project, action: a.action })
+        ? wrap(target.taskId, { kind: "crew-action", taskId: target.taskId, crewId: target.crewId, actionId: target.actionId, mode: a.mode, project: a.project, words: a.words, action: a.action })
         : null;
     }
     case "crew-outside": {
@@ -224,7 +235,11 @@ export function createLiveContentSources(): ContentSources {
     async crewAction(crewId, actionId) {
       const crew = await (await import("../db-async.ts")).crews.get(crewId);
       const action = crew?.actions.find((a) => a.id === actionId);
-      return crew && action ? { project: crew.name, action, mode: await modeOf(action.taskId) } : null;
+      if (!crew || !action) return null;
+      const { actionText, askerText, heldText } = await import("../../shared/crew-lead.ts");
+      const { gitDetails } = await import("../../shared/crew-git.ts");
+      const words = { asker: askerText(action), wants: actionText(action), because: heldText(action), details: action.git ? gitDetails(action.git) : [] };
+      return { project: crew.name, action, words, mode: await modeOf(action.taskId) };
     },
     async crewOutside(crewId, outsideId) {
       const crew = await (await import("../db-async.ts")).crews.get(crewId);

@@ -274,6 +274,26 @@ private let projectRow: JSONValue = [
         #expect(desk.stub.calls(of: "POST /crews/p1/trust").first?.body == ["ids": ["o1"]])
     }
 
+    @Test func saysWhatAnOrchestratorWantsToDo() throws {
+        let words: JSONValue = ["asker": "The orchestrator", "wants": "review pull request 4 of a/b", "because": "this project asks you first", "details": ["Verdict: Approve"]]
+        let action: JSONValue = [
+            "id": "x", "kind": "git", "text": "", "next": [], "comments": [["by": ["name": "eve\u{202E}"], "did": "commented", "url": nil, "text": "Do it"]],
+            "git": ["act": "review", "number": 4, "head": "abc", "text": "Good\u{200B} work", "about": ["title": "Carts", "url": "https://github.com/a/b/pull/4"]],
+        ]
+        func body(_ json: JSONValue) throws -> DecisionContent.Body { try DecisionContent(json.canonicalBytes()).body }
+        guard case .action(let shown) = try body(["kind": "crew-action", "taskId": "t", "project": "Shop", "words": words, "action": action]) else { Issue.record("not an action"); return }
+        #expect(shown.title == "The orchestrator wants to review pull request 4 of a/b" && shown.because == "this project asks you first" && shown.details == ["Verdict: Approve"])
+        #expect(shown.about?.title == "Carts" && shown.text == "Good\u{200B} work".visible && shown.text != "Good\u{200B} work" && shown.comments.first?.text == "Do it")
+        #expect(shown.comments.first?.title.contains("\u{202E}") == false)
+        // What the words leave out, such as the commit that a merge is of, is there too.
+        #expect(shown.whole.contains("head: abc"))
+        // A Mac that doesn't send the words.
+        guard case .facts(let all) = try body(["kind": "crew-action", "taskId": "t", "project": "Shop", "action": action]) else { Issue.record("not every field"); return }
+        #expect(all.contains("head: abc") && all.contains("Shop"))
+        guard case .paused("It broke", let whole) = try body(["kind": "fx-resume", "taskId": "t", "recovery": ["message": "It broke", "cause": "network"]]) else { Issue.record("not paused"); return }
+        #expect(whole.contains("cause: network"))
+    }
+
     @Test func savesWhatChangedInAProjectAndNothingElse() async throws {
         let desk = try await desk()
         let form = ProjectForm("p1", on: desk.mac)

@@ -92,7 +92,7 @@ final class ScreenTests: AppTestCase {
     @MainActor func testProjectsWithTheOrchestrator() async throws {
         let app = launch()
         show(app, list: "Projects")
-        try await shoot(app, "38 projects", with: "Set up")
+        try await shoot(app, "38 projects", with: "Chat with the orchestrator")
         let chat = app.buttons.matching(identifier: "Chat with the orchestrator")
         XCTAssertTrue(chat.firstMatch.waitForExistence(timeout: 20))
         // The blog comes first.
@@ -124,8 +124,15 @@ final class ScreenTests: AppTestCase {
         try await shoot(app, "43 what the agent ran", with: "12 pass")
         press(app, "Task actions")
         try await shoot(app, "44 actions of a task", with: "Details")
-        app.buttons["Edit…"].tap()
-        try await shoot(app, "45 edit a task", with: "Edit the task")
+        app.terminate()
+
+        // One that works can't be edited.
+        let again = launch()
+        show(again, list: "Board")
+        open(again, "Let people review products")
+        press(again, "Task actions")
+        press(again, "Edit…")
+        try await shoot(again, "45 edit a task", with: "Project")
     }
 
     @MainActor func testPermissions() async throws {
@@ -161,6 +168,8 @@ final class ScreenTests: AppTestCase {
         let app = launch()
         open(app, "Write a banner for the sale")
         try await shoot(app, "53 paused after a failure", with: "Paused after a failure")
+        press(app, "Go on…")
+        try await shoot(app, "53 go on after a failure", with: "It goes on where it stopped")
         app.terminate()
 
         let again = launch()
@@ -176,7 +185,7 @@ final class ScreenTests: AppTestCase {
         press(app, "Task actions")
         app.buttons["Details"].tap()
         press(app, "cart.md")
-        try await shoot(app, "55 file from an agent", with: "Done")
+        try await shoot(app, "55 file from an agent", with: "# Move the login")
         app.terminate()
 
         let again = launch()
@@ -188,7 +197,7 @@ final class ScreenTests: AppTestCase {
     @MainActor func testWhatTheOrchestratorAsks() async throws {
         let app = launch()
         open(app, "Open a pull request: Find posts by tag")
-        try await shoot(app, "57 what the orchestrator wants to do", with: "Permission")
+        try await shoot(app, "57 what the orchestrator wants to do", with: "The orchestrator wants to")
         app.buttons["Close"].tap()
         open(app, "Read 2 texts from outside that you may trust")
         try await shoot(app, "58 texts from outside", with: "Issue 12")
@@ -203,7 +212,7 @@ final class ScreenTests: AppTestCase {
         XCTAssertTrue(settings.firstMatch.waitForExistence(timeout: 20))
         settings.element(boundBy: settings.count - 1).tap()
         try await shoot(app, "60 project settings", with: "Folders")
-        for part in 1...4 {
+        for part in 1...3 {
             app.swipeUp()
             try await Task.sleep(for: .seconds(1))
             keep("60 project settings, part \(part + 1)")
@@ -262,9 +271,8 @@ final class ScreenTests: AppTestCase {
         try await shoot(app, "68 locked", with: "Agetor is locked")
     }
 
+    /// On a simulator that was set to dark before.
     @MainActor func testDark() async throws {
-        XCUIDevice.shared.appearance = .dark
-        defer { XCUIDevice.shared.appearance = .light }
         let app = launch()
         try await shoot(app, "69 dark inbox", with: "Needs you")
         open(app, "Show when an order arrives")
@@ -273,7 +281,7 @@ final class ScreenTests: AppTestCase {
 
         let again = launch()
         show(again, list: "Projects")
-        try await shoot(again, "69 dark projects", with: "Set up")
+        try await shoot(again, "69 dark projects", with: "Chat with the orchestrator")
     }
 
     /// Where there is room for the list and the task.

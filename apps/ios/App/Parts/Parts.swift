@@ -107,10 +107,25 @@ struct StatusLabel: View {
 
     var body: some View {
         Label(status.label, systemImage: look.icon)
+            .labelStyle(.close)
             .font(.caption.weight(.medium))
             // No color of its own can be read on the row that is selected.
             .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(look.color))
     }
+}
+
+/// An icon right beside its words. A list gives the icon a column of its own, which leaves a gap in a line of small text.
+struct CloseLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon
+            configuration.title
+        }
+    }
+}
+
+extension LabelStyle where Self == CloseLabelStyle {
+    static var close: CloseLabelStyle { CloseLabelStyle() }
 }
 
 /// What Agetor knows of a task: whose it is, who works on it, and whether it asks before it acts.
@@ -144,7 +159,7 @@ struct FactsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(mode.visible)
                             if task.phone?.runsWithoutAsking == true {
-                                Label("Acts without asking you", systemImage: "bolt.fill").font(.caption).foregroundStyle(.orange)
+                                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
                             }
                         }
                     }

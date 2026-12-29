@@ -148,6 +148,7 @@ private struct NeedRow: View {
         let layout = isLarge ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
         layout {
             Image(systemName: icon)
+                .frame(minWidth: 24)
                 .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(.orange))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
@@ -203,7 +204,7 @@ struct TaskRow: View {
         StatusLabel(status: TaskStatus(task))
         Text(mac.project(of: task)?.name ?? task.folderName).lineLimit(1).font(.caption).foregroundStyle(.secondary)
         if let progress = task.todoProgress, progress.total > 0 {
-            Label("\(progress.completed) of \(progress.total)", systemImage: "checklist").font(.caption).foregroundStyle(.secondary)
+            Label("\(progress.completed) of \(progress.total)", systemImage: "checklist").labelStyle(.close).font(.caption).foregroundStyle(.secondary)
         }
         Ago(date: Date(timeIntervalSince1970: Double(task.updatedAt) / 1000), mac: mac).font(.caption).foregroundStyle(.secondary)
     }

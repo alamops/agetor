@@ -47,6 +47,14 @@ public struct Launch: Sendable, Equatable {
 
 extension LaunchOptions {
     public func harness(_ id: String?) -> LaunchHarness? { harnesses.first { $0.id == id } }
+
+    /// An account and a model by their names, for a line of text.
+    public func line(_ harness: String, _ model: String?) -> String {
+        let known = self.harness(harness)
+        let name = model.map { id in known?.models.first { $0.id == id }?.label ?? id }
+        return [known?.label ?? harness, name].compactMap { $0?.oneLine }.joined(separator: " · ")
+    }
+
     public var usable: [LaunchHarness] { harnesses.filter(\.enabled) }
 }
 
