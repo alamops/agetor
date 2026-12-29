@@ -474,16 +474,16 @@ export function TerminalView({
   }, []);
 
   const openTerminal = useCallback(async (at: string | null) => {
-    takesFocus.current = true;
     opening.current = true;
     setBusy(true);
     try {
       const tab = await api.createTerminal({ kind, id: ownerId }, at);
       changes.current++;
       setTabs((cur) => (cur.some((t) => t.id === tab.id) ? cur : [...cur, tab]));
+      // Only now: a tab picked in the meantime would have used it up.
+      takesFocus.current = true;
       setActiveId(tab.id);
     } catch (e) {
-      takesFocus.current = false;
       toast.error(e instanceof ApiError ? e.message : "Could not open terminal");
     } finally {
       opening.current = false;

@@ -114,7 +114,7 @@ test.describe("The terminal of a project", () => {
   });
 
   test("in a low window with large text the chat's box stays free", async ({ page, request, freshBackend }) => {
-    await project(freshBackend, "Storefront", ["storefront"]);
+    const crew = await project(freshBackend, "Storefront", ["storefront"]);
     await putPreference(request, freshBackend, "fontSize", "150");
     await page.setViewportSize({ width: 1280, height: 700 });
     await gotoApp(page, freshBackend.bootBase);
@@ -122,6 +122,44 @@ test.describe("The terminal of a project", () => {
     await waitForTerminalReady(panel(page));
     const send = (await page.getByTestId("send-textarea").boundingBox())!;
     expect(send.y + send.height).toBeLessThanOrEqual((await panel(page).boundingBox())!.y);
+
+    // Only that box takes room from the terminal: what scrolls above it, however long, takes none.
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const height = async () => (await panel(page).boundingBox())!.height;
+    await expect.poll(height).toBe(280);
+    for (const tab of ["Setup", "Settings", "Conversation"]) {
+      await page.getByRole("tab", { name: tab }).click();
+      expect(await height()).toBe(280);
+    }
+    await page.getByTestId("send-textarea").fill(Array.from({ length: 80 }, (_, i) => `line ${i}`).join("\n"));
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    await expect(page.getByTestId("conversation-pane")).toContainText("line 79");
+    await expect(page.getByTestId("send-textarea")).toHaveValue("");
+    await expect.poll(height).toBe(280);
+
+    // Many questions of its tasks scroll, and push neither the box nor the terminal out of the window.
+    await page.setViewportSize({ width: 1600, height: 900 });
+    for (const title of ["One", "Two", "Three", "Four"]) {
+      const task = await call<{ id: string }>(freshBackend, "POST", "/tasks", { title, prompt: "__agetor_fake_claude_ask__", workdir: crew.folders[0]!.path, isolation: "none", crewId: crew.id });
+      await call(freshBackend, "POST", `/tasks/${task.id}/start`);
+    }
+    const holds = page.getByTestId("lead-holds");
+    await expect(holds.getByTestId("task-ask")).toHaveCount(4, { timeout: 20_000 });
+    const edges = async (of: Locator) => {
+      const { y, height: h } = (await of.boundingBox())!;
+      return [y, y + h] as const;
+    };
+    await expect.poll(async () => (await edges(panel(page)))[1]).toBe(900);
+    const [asksTop, asksEnd] = await edges(holds);
+    const [boxTop, boxEnd] = await edges(page.getByTestId("send-textarea"));
+    expect(asksEnd - asksTop).toBeGreaterThan(200);
+    expect(asksEnd).toBeLessThanOrEqual(boxTop);
+    expect(boxEnd).toBeLessThanOrEqual((await edges(panel(page)))[0]);
+    // The handle starts from the height on the screen, not from the higher one that was chosen.
+    const shown = Math.round(await height());
+    expect(shown).toBeLessThan(280);
+    await panel(page).getByTestId("project-terminal-resize").press("ArrowDown");
+    await expect.poll(height).toBe(Math.max(140, shown - 16));
   });
 
   test("with several folders you choose where, on a board too, and archiving closes them", async ({ page, freshBackend }) => {
