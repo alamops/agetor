@@ -694,14 +694,16 @@ public struct LiveOpenMessage: Sendable, Equatable, ProtocolMessage {
 public struct LiveShowMessage: Sendable, Equatable, ProtocolMessage {
     public static let type = MessageType.liveShow
     public var live: String
+    public var n: Int64
     public var tab: String?
     public var width: Int64
     public var height: Int64
     public var scale: Int64
     public var wide: Bool
 
-    public init(live: String, tab: String?, width: Int64, height: Int64, scale: Int64, wide: Bool) {
+    public init(live: String, n: Int64, tab: String?, width: Int64, height: Int64, scale: Int64, wide: Bool) {
         self.live = live
+        self.n = n
         self.tab = tab
         self.width = width
         self.height = height
@@ -710,8 +712,9 @@ public struct LiveShowMessage: Sendable, Equatable, ProtocolMessage {
     }
 
     public init(strict json: JSONValue, at location: String) throws {
-        let object = try StrictObject(json, fields: ["live", "tab", "width", "height", "scale", "wide"], at: location)
+        let object = try StrictObject(json, fields: ["live", "n", "tab", "width", "height", "scale", "wide"], at: location)
         live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
         tab = try Strict.nullable(try object.required("tab")) { try Strict.string($0, 1...64, .id, at: "\(location).tab") }
         width = try Strict.integer(try object.required("width"), 100...4000, at: "\(location).width")
         height = try Strict.integer(try object.required("height"), 100...4000, at: "\(location).height")
@@ -722,6 +725,7 @@ public struct LiveShowMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["live"] = .string(live)
+        object["n"] = JSONValue(n)
         object["tab"] = tab.map { .string($0) } ?? .null
         object["width"] = JSONValue(width)
         object["height"] = JSONValue(height)
@@ -769,12 +773,12 @@ public enum LiveActMoveTo: String, Sendable, Hashable, CaseIterable {
 }
 
 public enum LiveAct: Sendable, Equatable {
-    case tap(x: Int64, y: Int64)
-    case touch(phase: LiveActTouchPhase, x: Int64, y: Int64)
-    case scroll(x: Int64, y: Int64, dx: Int64, dy: Int64)
-    case text(text: String)
-    case key(key: LiveKey)
-    case press(button: LiveButton)
+    case tap(tab: String, x: Int64, y: Int64)
+    case touch(tab: String, phase: LiveActTouchPhase, x: Int64, y: Int64)
+    case scroll(tab: String, x: Int64, y: Int64, dx: Int64, dy: Int64)
+    case text(tab: String, text: String)
+    case key(tab: String, key: LiveKey)
+    case press(tab: String, button: LiveButton)
     case go(tab: String, address: String)
     case move(tab: String, to: LiveActMoveTo)
     case open(address: String)
@@ -786,34 +790,40 @@ public enum LiveAct: Sendable, Equatable {
     public init(strict json: JSONValue, at location: String) throws {
         switch json["kind"]?.stringValue {
         case "tap":
-            let object = try StrictObject(json, fields: ["kind", "x", "y"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "x", "y"], at: location)
             self = .tap(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
                 y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"))
         case "touch":
-            let object = try StrictObject(json, fields: ["kind", "phase", "x", "y"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "phase", "x", "y"], at: location)
             self = .touch(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 phase: try Strict.choice(try object.required("phase"), at: "\(location).phase"),
                 x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
                 y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"))
         case "scroll":
-            let object = try StrictObject(json, fields: ["kind", "x", "y", "dx", "dy"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "x", "y", "dx", "dy"], at: location)
             self = .scroll(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
                 y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"),
                 dx: try Strict.integer(try object.required("dx"), -20000...20000, at: "\(location).dx"),
                 dy: try Strict.integer(try object.required("dy"), -20000...20000, at: "\(location).dy"))
         case "text":
-            let object = try StrictObject(json, fields: ["kind", "text"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
             self = .text(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 text: try Strict.string(try object.required("text"), 1...10000, .any, at: "\(location).text"))
         case "key":
-            let object = try StrictObject(json, fields: ["kind", "key"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "key"], at: location)
             self = .key(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 key: try Strict.choice(try object.required("key"), at: "\(location).key"))
         case "press":
-            let object = try StrictObject(json, fields: ["kind", "button"], at: location)
+            let object = try StrictObject(json, fields: ["kind", "tab", "button"], at: location)
             self = .press(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
                 button: try Strict.choice(try object.required("button"), at: "\(location).button"))
         case "go":
             let object = try StrictObject(json, fields: ["kind", "tab", "address"], at: location)
@@ -854,18 +864,18 @@ public enum LiveAct: Sendable, Equatable {
 
     public var json: JSONValue {
         switch self {
-        case .tap(let x, let y):
-            ["kind": "tap", "x": JSONValue(x), "y": JSONValue(y)]
-        case .touch(let phase, let x, let y):
-            ["kind": "touch", "phase": .string(phase.rawValue), "x": JSONValue(x), "y": JSONValue(y)]
-        case .scroll(let x, let y, let dx, let dy):
-            ["kind": "scroll", "x": JSONValue(x), "y": JSONValue(y), "dx": JSONValue(dx), "dy": JSONValue(dy)]
-        case .text(let text):
-            ["kind": "text", "text": .string(text)]
-        case .key(let key):
-            ["kind": "key", "key": .string(key.rawValue)]
-        case .press(let button):
-            ["kind": "press", "button": .string(button.rawValue)]
+        case .tap(let tab, let x, let y):
+            ["kind": "tap", "tab": .string(tab), "x": JSONValue(x), "y": JSONValue(y)]
+        case .touch(let tab, let phase, let x, let y):
+            ["kind": "touch", "tab": .string(tab), "phase": .string(phase.rawValue), "x": JSONValue(x), "y": JSONValue(y)]
+        case .scroll(let tab, let x, let y, let dx, let dy):
+            ["kind": "scroll", "tab": .string(tab), "x": JSONValue(x), "y": JSONValue(y), "dx": JSONValue(dx), "dy": JSONValue(dy)]
+        case .text(let tab, let text):
+            ["kind": "text", "tab": .string(tab), "text": .string(text)]
+        case .key(let tab, let key):
+            ["kind": "key", "tab": .string(tab), "key": .string(key.rawValue)]
+        case .press(let tab, let button):
+            ["kind": "press", "tab": .string(tab), "button": .string(button.rawValue)]
         case .go(let tab, let address):
             ["kind": "go", "tab": .string(tab), "address": .string(address)]
         case .move(let tab, let to):
@@ -1560,13 +1570,15 @@ public enum LiveAsk: Sendable, Equatable {
 public struct LiveStateMessage: Sendable, Equatable, ProtocolMessage {
     public static let type = MessageType.liveState
     public var live: String
+    public var shows: Int64
     public var tabs: [LiveTab]
     public var shown: String?
     public var ask: LiveAsk?
     public var typing: Bool
 
-    public init(live: String, tabs: [LiveTab], shown: String?, ask: LiveAsk?, typing: Bool) {
+    public init(live: String, shows: Int64, tabs: [LiveTab], shown: String?, ask: LiveAsk?, typing: Bool) {
         self.live = live
+        self.shows = shows
         self.tabs = tabs
         self.shown = shown
         self.ask = ask
@@ -1574,8 +1586,9 @@ public struct LiveStateMessage: Sendable, Equatable, ProtocolMessage {
     }
 
     public init(strict json: JSONValue, at location: String) throws {
-        let object = try StrictObject(json, fields: ["live", "tabs", "shown", "ask", "typing"], at: location)
+        let object = try StrictObject(json, fields: ["live", "shows", "tabs", "shown", "ask", "typing"], at: location)
         live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        shows = try Strict.integer(try object.required("shows"), 0...9007199254740991, at: "\(location).shows")
         tabs = try Strict.array(try object.required("tabs"), max: 50, at: "\(location).tabs") { try LiveTab(strict: $0, at: "\(location).tabs") }
         shown = try Strict.nullable(try object.required("shown")) { try Strict.string($0, 1...64, .id, at: "\(location).shown") }
         ask = try Strict.nullable(try object.required("ask")) { try LiveAsk(strict: $0, at: "\(location).ask") }
@@ -1585,6 +1598,7 @@ public struct LiveStateMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["live"] = .string(live)
+        object["shows"] = JSONValue(shows)
         object["tabs"] = .array(tabs.map { $0.json })
         object["shown"] = shown.map { .string($0) } ?? .null
         object["ask"] = ask.map { $0.json } ?? .null

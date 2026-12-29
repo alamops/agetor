@@ -30,9 +30,9 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   "push-register": { id: "p-1", pushRef: "opaque-ref", sendKey: h(32, "44") },
   "revoke-self": { id: "x-1" },
   "live-open": { id: "l-1", live: "v1", taskId: "t1" },
-  "live-show": { live: "v1", tab: "tab-1", width: 390, height: 700, scale: 3, wide: false },
+  "live-show": { live: "v1", n: 3, tab: "tab-1", width: 390, height: 700, scale: 3, wide: false },
   "live-drawn": { live: "v1", n: 7 },
-  "live-act": { live: "v1", act: { kind: "tap", x: 120, y: 48 } },
+  "live-act": { live: "v1", act: { kind: "tap", tab: "tab-1", x: 120, y: 48 } },
   "live-close": { live: "v1" },
   "pairing-result": { deviceId: DEVICE, linkSecret: h(32, "66"), level: "respond" },
   hello: {
@@ -49,7 +49,7 @@ export const EXAMPLES: Record<MessageType, unknown> = {
   "unlock-ok": { id: "u-1", expiresAt: 1795560600000 },
   ok: { id: "x-1" },
   "live-state": {
-    live: "v1",
+    live: "v1", shows: 3,
     tabs: [
       { id: "tab-1", title: "Shop", address: "http://localhost:3000/", accounts: "Main", agents: true, loading: false, canGoBack: true, canGoForward: false, problem: null, watchOnly: false, device: null },
       { id: "tab-2", title: "iPhone 17", address: "", accounts: null, agents: false, loading: true, canGoBack: false, canGoForward: false, problem: null, watchOnly: false, device: { platform: "ios", os: "iOS 27.0", buttons: ["home", "turn"] } },
@@ -87,9 +87,10 @@ export const INVALID: Array<{ type: MessageType; why: string; value: unknown }> 
   { type: "unlock", why: "a payload of another kind", value: { id: "u", payload: { kind: "decision" }, sig: h(64) } },
   { type: "live-open", why: "no task", value: { id: "l-1", live: "v1", taskId: "" } },
   { type: "live-act", why: "an act the phone doesn't have", value: { live: "v1", act: { kind: "trust", tab: "tab-1" } } },
-  { type: "live-act", why: "a key outside the list", value: { live: "v1", act: { kind: "key", key: "F1" } } },
+  { type: "live-act", why: "a key outside the list", value: { live: "v1", act: { kind: "key", tab: "tab-1", key: "F1" } } },
   { type: "live-act", why: "an act with a path", value: { live: "v1", act: { kind: "answer", ask: "a1", accept: true, choice: null, text: null, paths: ["/etc/passwd"] } } },
-  { type: "live-act", why: "a place off the page", value: { live: "v1", act: { kind: "tap", x: -1, y: 0 } } },
+  { type: "live-act", why: "a tap that names no tab", value: { live: "v1", act: { kind: "tap", x: 1, y: 1 } } },
+  { type: "live-act", why: "a place off the page", value: { live: "v1", act: { kind: "tap", tab: "tab-1", x: -1, y: 0 } } },
   { type: "live-show", why: "no size", value: { ...(EXAMPLES["live-show"] as object), width: 0 } },
   { type: "live-picture", why: "a part with nothing in it", value: { ...(EXAMPLES["live-picture"] as object), partWidth: 0 } },
   { type: "hello", why: "a level outside the vocabulary", value: { ...(EXAMPLES.hello as object), level: "full" } },

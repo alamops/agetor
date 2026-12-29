@@ -15,9 +15,9 @@ The tabs can be signed in to the user's accounts, so this is more than reading a
 - **The level.** Looking and touching both need `operate`. A phone below it is refused (`level`), and its app shows no button.
 - **The unlock window.** Opening the view needs it: one Face ID. So does everything the user does in it: a tap, a key, an address, another tab. When the ten minutes are over the picture stays, and the next thing done is refused (`unlock`) until the user unlocks again. No other tab comes by itself then either, not even the one an agent just opened (`mayTurn`): what the user could see when the window ended is all there is to see. Two things need no window: another size of the same tab, and lifting a finger that went down in time.
 - **How often.** What makes the computer work (an address, a tab, a device, the list of them) counts as a request does; a touch doesn't.
-- **What stays on the computer**, because the phone has no message for it: choosing a file for a page, trusting a certificate, profiles and which accounts a tab has, a Chrome window, downloading a program, the settings of a device, how many devices may run, copying out of a page, comments. A tab a test runs in can only be looked at.
+- **What stays on the computer**, because the phone has no message for it: choosing a file for a page, trusting a certificate, profiles and which accounts a tab has, a Chrome window, downloading a program, the settings of a device, how many devices may run, copying out of a page, comments. A tab a test runs in can only be looked at and closed.
 - **Addresses** are `http` and `https` alone (`addressFrom`), as in the panel.
-- **It ends** with the session, and so with a revoke, Revoke all and Remote access off, when the relay says that the phone is gone, and when the app leaves the screen. A finger or a button that is down then is lifted. Closing is a removal and is never refused as busy.
+- **It ends** with the session, and so with a revoke, Revoke all and Remote access off, when the relay says that the phone is gone, when the app leaves the screen, and when the task or project is deleted. A finger or a button that is down in a tab is lifted when that tab leaves the screen, whoever turned to another one. Closing is a removal and is never refused as busy.
 - **The computer says so.** Opening raises `remote_action` (`live-opened`) with a toast and a notification, and the tab that a phone looks at has a phone beside its title for as long as it does.
 - **The log** gets `live-open` with the task or project before anything is sent, `live-use` with the tab the first time something is done in it and then once in ten minutes, and `live-close`. What is typed, what a page shows and its address are in no log.
 - **Nothing raises a right.** The view is no route, so it is in no HTTP scope. It carries keys to a page or a device, never to a terminal or an agent.
@@ -31,14 +31,14 @@ They are in `packages/remote-protocol/src/messages.ts`, as strict as the others.
 | From the phone | |
 |---|---|
 | `live-open {id, live, taskId}` | answered with `ok`. The computer finds the browser: that of the pipeline for a step, that of the project for its orchestrator. A session has one view: another one replaces it |
-| `live-show {live, tab, width, height, scale, wide}` | the tab, and how large the phone draws it. `wide`: as large as on a computer |
+| `live-show {live, n, tab, width, height, scale, wide}` | the tab, and how large the phone draws it. `wide`: as large as on a computer |
 | `live-drawn {live, n}` | picture `n` is on the screen |
-| `live-act {live, act}` | one thing done: `tap`, `touch`, `scroll`, `text`, `key`, `press`, `go`, `open`, `move`, `close`, `answer`, `devices`, `device` |
+| `live-act {live, act}` | one thing done. What is about the shown tab names it, and is dropped when an agent or the page has brought another one meanwhile: `tap`, `touch`, `scroll`, `text`, `key`, `press`, `go`, `open`, `move`, `close`, `answer`, `devices`, `device` |
 | `live-close {live}` | |
 
 | From the computer | |
 |---|---|
-| `live-state` | the tabs, which one is shown, what its page asks, whether a field has the cursor |
+| `live-state` | the tabs, `shows` (the `n` of the newest `live-show` it knows of), which tab is shown, what its page asks, whether a field has the cursor |
 | `live-devices` | the answer to `devices` |
 | `live-note` | something to say once |
 | `live-picture` | a picture, or the part of it that changed |
@@ -53,7 +53,7 @@ The relay lets 2 MB through in ten seconds, and the other messages need some of 
 
 - **`Shrinker`** is an empty page in the incognito Chrome, without any account, that takes each picture of the tab, turns it upright, and gives back what changed since the last one as a WebP. The Bun of the app has no picture functions on macOS and Linux, and this takes the work off the main thread. A blinking cursor costs a few hundred bytes in place of a whole picture.
 - **Rough while it moves, sharp when it stands.** A large change is sent at half the size while more come. `SETTLE_MS` after the last one the rough parts are sent again as they are.
-- **The phone sets the pace.** At most two pictures are under way and not drawn, and none is made while the session still has something to send. What came meanwhile is skipped, never queued.
+- **The phone sets the pace.** At most two pictures are under way and not drawn, and none is made while the session still has something to send. What came meanwhile is skipped, never queued. The same goes for `live-state`: a page can change its title without an end.
 - **Without a Chrome** there are no pictures, for a device too, and the view says so.
 
 ## Sizes
@@ -69,12 +69,15 @@ The relay lets 2 MB through in ten seconds, and the other messages need some of 
 `LiveModel` (`AgetorFeatures`) holds what is on the screen.
 
 - **`LiveCanvas`** puts the parts together, away from the main thread. It takes WebP alone, and no picture that is larger than its part says. The Mac is told `live-drawn` for each one, also for one that isn't shown any more, or it would wait.
-- **The user's choice counts until the Mac has it.** After `select` the tabs that the Mac still tells of from before change nothing (`wanted`).
+- **The user's choice counts until the Mac has it.** A state whose `shows` is older than the phone's last `live-show` tells of the tab before, so only its list of tabs is taken. After a refusal the last state counts again, with the last picture: nothing changed on the Mac, which therefore says nothing new.
+- **Nothing is touched that isn't on the screen.** Until a tab has its picture, no finger does anything in it.
 - **Without the unlock window** a touch asks for Face ID and is not done afterwards: the page may be another one by then. A bar over the picture says that it can only be looked at.
 - **The keyboard** comes when a field gets the cursor within three seconds of the user's tap, never when an agent puts it there. The page keeps its size and moves up (`LiveFrame.lift`), so that what was tapped isn't covered.
-- **Scrolling** is collected for 50 ms, and rolls on after the finger left (`fling`) until a finger comes down.
+- **Scrolling** is collected for 50 ms, and rolls on after the finger left (`fling`) until a finger comes down, and that finger does nothing else.
 
-`LivePadView` (`App/Live/`) turns fingers into acts: on a page a tap, a scroll, and held down a drag; on a device the finger as it is; two fingers enlarge the picture on the phone alone. The rest of `App/Live/` is the screen around it: the bar with the ways through a page, the buttons of a device or the keys a phone's keyboard doesn't have, the tabs, and what a page asks. The words of a page stand under "The page says".
+`LivePadView` (`App/Live/`) turns fingers into acts: on a page a tap, a scroll, and held down a drag; on a device the finger as it is; two fingers enlarge the picture on the phone alone. The rest of `App/Live/` is the screen around it: the bar with the ways through a page, the buttons of a device or the keys a phone's keyboard doesn't have, the tabs, and what a page asks. The words of a page stand under "The page says", and an address too long for its place is cut at the front, because its end says whose it is.
+
+**What it can't do yet.** The keyboard is a `UIKeyInput`, so languages that compose their letters (Chinese, Japanese) can't be written with it, and it doesn't know that a field is for a password.
 
 ## Tests
 

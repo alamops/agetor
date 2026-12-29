@@ -432,6 +432,8 @@ public actor MacLink {
     /// Opens a task's browser and devices, in place of the view that was open. It takes the unlock window, so it ends with the session.
     public func openLive(task: String) async throws -> LiveLine {
         let session = try current()
+        // The Mac says it too, by a name that nobody listens for any more.
+        live?.updates.yield(.over(.replaced))
         endLive()
         counter += 1
         let name = "l\(counter)"

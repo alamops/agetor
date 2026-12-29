@@ -298,8 +298,8 @@ public actor Session {
 
     func send(_ command: LiveCommand, in name: String) throws {
         switch command {
-        case .show(let tab, let width, let height, let scale, let wide):
-            try send(LiveShowMessage(live: name, tab: tab, width: width, height: height, scale: scale, wide: wide), id: name)
+        case .show(let n, let tab, let width, let height, let scale, let wide):
+            try send(LiveShowMessage(live: name, n: n, tab: tab, width: width, height: height, scale: scale, wide: wide), id: name)
         case .drawn(let n): try send(LiveDrawnMessage(live: name, n: n), id: name)
         case .act(let act): try send(LiveActMessage(live: name, act: act), id: name)
         }

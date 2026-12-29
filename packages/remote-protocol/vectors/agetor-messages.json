@@ -109,6 +109,7 @@
       "direction": "phone",
       "value": {
         "live": "v1",
+        "n": 3,
         "tab": "tab-1",
         "width": 390,
         "height": 700,
@@ -129,6 +130,7 @@
         "live": "v1",
         "act": {
           "kind": "tap",
+          "tab": "tab-1",
           "x": 120,
           "y": 48
         }
@@ -258,6 +260,7 @@
       "direction": "core",
       "value": {
         "live": "v1",
+        "shows": 3,
         "tabs": [
           {
             "id": "tab-1",
@@ -632,6 +635,7 @@
         "live": "v1",
         "act": {
           "kind": "key",
+          "tab": "tab-1",
           "key": "F1"
         }
       }
@@ -655,11 +659,24 @@
     },
     {
       "type": "live-act",
+      "why": "a tap that names no tab",
+      "value": {
+        "live": "v1",
+        "act": {
+          "kind": "tap",
+          "x": 1,
+          "y": 1
+        }
+      }
+    },
+    {
+      "type": "live-act",
       "why": "a place off the page",
       "value": {
         "live": "v1",
         "act": {
           "kind": "tap",
+          "tab": "tab-1",
           "x": -1,
           "y": 0
         }
@@ -670,6 +687,7 @@
       "why": "no size",
       "value": {
         "live": "v1",
+        "n": 3,
         "tab": "tab-1",
         "width": 0,
         "height": 700,

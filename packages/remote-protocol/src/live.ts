@@ -4,12 +4,12 @@ export type LiveKey = "Enter" | "Backspace" | "Delete" | "Tab" | "Escape" | "Arr
 export type LiveButton = "home" | "back" | "recents" | "turn";
 
 export type LiveAct =
-  | { kind: "tap"; x: number; y: number }
-  | { kind: "touch"; phase: "down" | "move" | "up"; x: number; y: number }
-  | { kind: "scroll"; x: number; y: number; dx: number; dy: number }
-  | { kind: "text"; text: string }
-  | { kind: "key"; key: LiveKey }
-  | { kind: "press"; button: LiveButton }
+  | { kind: "tap"; tab: string; x: number; y: number }
+  | { kind: "touch"; tab: string; phase: "down" | "move" | "up"; x: number; y: number }
+  | { kind: "scroll"; tab: string; x: number; y: number; dx: number; dy: number }
+  | { kind: "text"; tab: string; text: string }
+  | { kind: "key"; tab: string; key: LiveKey }
+  | { kind: "press"; tab: string; button: LiveButton }
   | { kind: "go"; tab: string; address: string }
   | { kind: "move"; tab: string; to: "back" | "forward" | "reload" | "stop" }
   /** A new tab, with nothing in it when the address is empty. */
@@ -41,11 +41,11 @@ export type LiveAsk =
 
 export interface LiveMessages {
   "live-open": { id: string; live: string; taskId: string };
-  "live-show": { live: string; tab: string | null; width: number; height: number; scale: number; wide: boolean };
+  "live-show": { live: string; n: number; tab: string | null; width: number; height: number; scale: number; wide: boolean };
   "live-drawn": { live: string; n: number };
   "live-act": { live: string; act: LiveAct };
   "live-close": { live: string };
-  "live-state": { live: string; tabs: LiveTab[]; shown: string | null; ask: LiveAsk | null; typing: boolean };
+  "live-state": { live: string; shows: number; tabs: LiveTab[]; shown: string | null; ask: LiveAsk | null; typing: boolean };
   "live-devices": { live: string; systems: { platform: "ios" | "android"; missing: string | null; devices: { id: string; name: string; os: string; running: boolean }[] }[] };
   "live-note": { live: string; text: string };
   "live-picture": {

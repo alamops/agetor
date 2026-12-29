@@ -19,6 +19,12 @@
             "kind": {
               "const": "tap"
             },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
             "x": {
               "type": "integer",
               "minimum": 0,
@@ -32,6 +38,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "x",
             "y"
           ],
@@ -42,6 +49,12 @@
           "properties": {
             "kind": {
               "const": "touch"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
             },
             "phase": {
               "type": "string",
@@ -64,6 +77,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "phase",
             "x",
             "y"
@@ -75,6 +89,12 @@
           "properties": {
             "kind": {
               "const": "scroll"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
             },
             "x": {
               "type": "integer",
@@ -99,6 +119,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "x",
             "y",
             "dx",
@@ -112,6 +133,12 @@
             "kind": {
               "const": "text"
             },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
             "text": {
               "type": "string",
               "maxLength": 10000,
@@ -120,6 +147,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "text"
           ],
           "additionalProperties": false
@@ -129,6 +157,12 @@
           "properties": {
             "kind": {
               "const": "key"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
             },
             "key": {
               "type": "string",
@@ -147,6 +181,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "key"
           ],
           "additionalProperties": false
@@ -156,6 +191,12 @@
           "properties": {
             "kind": {
               "const": "press"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
             },
             "button": {
               "type": "string",
@@ -169,6 +210,7 @@
           },
           "required": [
             "kind",
+            "tab",
             "button"
           ],
           "additionalProperties": false

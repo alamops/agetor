@@ -438,6 +438,8 @@ export interface PhonePanel {
   name: string;
   /** Whether another tab may come to its screen now. */
   mayTurn(): boolean;
+  /** Its task or project was deleted. */
+  gone(): void;
 }
 
 /** The browser on somebody's screen, over the tabs of one owner. */
@@ -456,6 +458,8 @@ export class Panel {
   #drawing = false;
   #next: Uint8Array<ArrayBuffer> | null = null;
   #telling = false;
+  /** The mouse button or the finger that is down in the tab that is shown. */
+  #held: Extract<BrowserClientMessage, { t: "mouse" }> | null = null;
   #pinning: ReturnType<typeof setTimeout> | null = null;
   /** The pins it was told last. */
   #pinned = "[]";
@@ -550,7 +554,10 @@ export class Panel {
     const before = this.shown;
     this.shown = tab;
     this.#next = null;
+    // Whose phone looks at which tab is in it.
+    if (before !== tab) changed(this.#owner);
     if (before && before !== tab) {
+      this.#letGo(before);
       before.usedAt = Date.now();
       if (!onScreen(before)) {
         before.picture = null;
@@ -558,7 +565,6 @@ export class Panel {
         void before.page?.show(null, this.phone ? START_VIEW : undefined).catch(() => {});
         before.device?.screen?.show(null);
       } else if (!this.phone && !onComputer(before)) for (const p of this.#owner.panels) if (p.shown === before) p.again();
-      changed(this.#owner);
     }
     // What the one before asked, and what is pinned on it, is not about the one that comes.
     this.line.send({ t: "ask", ask: tab?.page?.ask ?? null });
@@ -576,12 +582,24 @@ export class Panel {
     this.refresh();
   }
 
+  /** What is down in a tab that leaves the screen comes up: nothing that follows is about it. */
+  #letGo({ page, device }: Tab): void {
+    const up = this.#held && ({ ...this.#held, type: "up", buttons: 0 } as const);
+    this.#held = null;
+    if (!up) return;
+    if (device) device.screen?.input(up);
+    else void page?.input(up).catch(() => {});
+  }
+
   receive(m: BrowserClientMessage): void {
+    // A tab of one that was deleted would be nobody's.
+    if (!loaded.has(this.#owner)) return;
     const find = (id: string) => this.#owner.tabs.find((t) => t.id === id);
     const done = (work: Promise<unknown> | undefined) => void work?.catch(() => {});
     const about = "tab" in m && m.tab !== null ? find(m.tab) : this.shown;
     // The page is the test's.
     if (about?.profile === TEST_PROFILE && !WHILE_TESTED.has(m.t)) return;
+    if (m.t === "mouse") this.#held = m.type === "down" ? m : m.buttons > 0 && this.#held ? { ...this.#held, x: m.x, y: m.y } : null;
     if (about?.device && this.#toDevice(m, about, about.device)) return;
     const page = this.shown?.page;
     const pointer = page ?? this.shown?.device?.pointer;
@@ -715,6 +733,7 @@ export class Panel {
     const there = id && (await findDevice(id));
     const found = there && chosenDevice(fresh === true ? { ...there, fresh } : there);
     if (!found) return this.line.send({ t: "notice", text: "This device is not on this computer any more.", url: null });
+    if (!loaded.has(this.#owner)) return;
     const tab = this.#owner.tabs.find((t) => t.id === tabId);
     if (tab) return tab.device ? setDevice(tab, found) : undefined;
     if (this.#isFull()) return;
@@ -975,4 +994,5 @@ export async function closeBrowserOf(owner: BrowserOwner, { forget }: { forget: 
   loaded.delete(o);
   if (o.saving) clearTimeout(o.saving);
   o.tabs = [];
+  for (const p of [...o.panels]) p.phone?.gone();
 }
