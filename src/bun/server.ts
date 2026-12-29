@@ -7330,7 +7330,11 @@ export function startApiServer(
           }
           if (before.crewLeadOf && Object.keys(patch).some((k) => !CREW_LEAD_PATCH_FIELDS.has(k))) return crewLeadRefusal(req);
           // The user says yes to what they read, and the task may still wait in line then: an agent on the command line can't make it another one.
-          if (callerOf(req) === "cli" && waitsForYes(before) && Object.keys(patch).some((k) => !HELD_PATCH_FIELDS.has(k))) return desktopOnlyResponse(req, corsHeaders);
+          // A phone may, as long as nobody said yes: what it signs is read after that.
+          if (waitsForYes(before) && Object.keys(patch).some((k) => !HELD_PATCH_FIELDS.has(k))) {
+            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+            if (callerOf(req) === "device" && before.crewQueuedAt != null) return json({ error: "it waits in line as you approved it: take it out of the line first", code: "waits" }, { status: 409, headers: corsHeaders(req) });
+          }
           // A pipeline step task's `column` is managed entirely by the
           // pipeline runner (D9, docs/plans/pipelines.md) — it flips as the
           // step's own run settles, and letting a direct PATCH drag it to a
@@ -8026,6 +8030,8 @@ export function startApiServer(
       "/tasks/:id/repositories/:name": {
         DELETE: authed(async (req) => {
           server.timeout(req, 0);
+          const task = await tasks.get(req.params.id);
+          if (callerOf(req) === "cli" && task && waitsForYes(task)) return desktopOnlyResponse(req, corsHeaders);
           const result = await removeTaskRepository(req.params.id, req.params.name);
           if ("task" in result) return json({ task: await withRunningSubagents(result.task) }, { headers: corsHeaders(req) });
           return result.status === 404
@@ -9574,6 +9580,7 @@ export function startApiServer(
           if (task.archivedAt != null) {
             return json({ error: "task is archived" }, { status: 409, headers: corsHeaders(req) });
           }
+          if (callerOf(req) === "cli" && waitsForYes(task)) return desktopOnlyResponse(req, corsHeaders);
           const updated = await tasks.setAgentProfile(req.params.id, null, null);
           return updated
             ? json(await withRunningSubagents(updated), { headers: corsHeaders(req) })

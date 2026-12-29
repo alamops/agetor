@@ -68,7 +68,8 @@ public struct DecisionContent: Sendable, Equatable {
                     name: agent["name"]?.stringValue?.visible,
                     facts: fact("Account", try text(agent, "harness")) + fact("Model", agent["model"]?.stringValue?.visible) + fact("Effort", agent["effort"]?.stringValue?.visible)
                         + (agent["speed"] == "off" ? [] : fact("Speed", agent["speed"]?.stringValue?.visible)) + (agent["maxMode"] == true ? fact("Max mode", "on") : [])
-                        + fact("Mode", agent["mode"]?.stringValue?.visible) + fact("Skills", try list(agent, "skills").compactMap(\.stringValue?.visible).joined(separator: ", ")),
+                        + fact("Mode", agent["mode"]?.stringValue?.visible) + fact("Skills", try list(agent, "skills").compactMap(\.stringValue?.visible).joined(separator: ", "))
+                        + (agent["browser"] == false ? fact("Browser", "off") : []),
                     // What isn't said counts as one that doesn't ask.
                     runsWithoutAsking: agent["runsWithoutAsking"] != false, instructions: try text(agent, "instructions"))
             }
@@ -82,7 +83,10 @@ public struct DecisionContent: Sendable, Equatable {
                 return Step(
                     name: try text(step, "name"),
                     facts: fact("Done by", step["review"] == true ? "You, as a review" : who(step["agent"])) + (step["first"] == true ? fact("Starts", "first") : [])
+                        + (step["waitsForAll"] == true ? fact("Waits", "for all the steps before it") : [])
                         + fact("Helpers", try list(step, "helpers").map { who($0) }.joined(separator: ", "))
+                        + fact("Helpers at once", step["helperCap"]?.intValue.map { "\($0) at most" })
+                        + (step["browser"] == false ? fact("Browser", "off") : [])
                         + fact("Then", next.isEmpty ? "it ends" : next.joined(separator: step["startsAll"] == true ? " and " : " or ")), instructions: try text(step, "instructions"))
             }
             facts =

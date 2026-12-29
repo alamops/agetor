@@ -81,6 +81,7 @@ export interface StartAgent {
   runsWithoutAsking: boolean;
   instructions: string;
   skills: string[];
+  browser: boolean;
 }
 
 export interface StartStep {
@@ -91,8 +92,12 @@ export interface StartStep {
   first: boolean;
   agent: number | null;
   instructions: string;
-  /** Whom it may give work to. */
-  helpers: number[];
+  /** Whom it may give work to, null for an Agent that is gone, and how many of them at once. */
+  helpers: (number | null)[];
+  helperCap: number | null;
+  /** Whether it waits for all the steps before it. */
+  waitsForAll: boolean;
+  browser: boolean;
   /** The steps it leads to, and whether all of them start. */
   next: { step: string; label: string }[];
   startsAll: boolean;
@@ -226,12 +231,16 @@ export function createLiveContentSources(): ContentSources {
       const outside = crew?.outside.find((o) => o.id === outsideId);
       if (!crew || !outside) return null;
       // With nothing else to trust, what it held goes on by itself (`trustOutside`), so the user signs for that too.
-      const last = crew.autonomy === "run" && crew.outside.every((o) => o.id === outsideId);
-      const held = last ? await (await import("../db-async.ts")).op("crew.heldTasks", [crewId, ["outside"]]) : [];
+      const last = crew.outside.every((o) => o.id === outsideId);
+      const runs = last && crew.autonomy === "run";
+      const held = runs ? await (await import("../db-async.ts")).op("crew.heldTasks", [crewId, ["outside"]]) : [];
       const all = await tasks();
       const waiting = (await Promise.all(held.map((id) => all.get(id)))).flatMap((t) => (t ? [t.title] : []));
-      const actions = last ? crew.actions.filter((a) => a.held === "outside" && a.kind !== "comment").map((a) => a.title) : [];
-      return { project: crew.name, outside, starts: [...new Set([...waiting, ...actions])] };
+      const { gitDetails, gitWants } = await import("../../shared/crew-git.ts");
+      // What is for Git goes by its own permission, also where the user starts every task.
+      const actions = crew.actions.filter((a) => a.held === "outside" && a.kind !== "comment" && (a.git ? last : runs)).map((a) =>
+        [a.git ? gitWants(a.git) : `${a.kind}: ${a.title}`, ...(a.git ? gitDetails(a.git) : []), ...(a.text ? [a.text] : [])].join("\n"));
+      return { project: crew.name, outside, starts: [...waiting, ...actions] };
     },
     async taskStart(taskId) {
       const { crews, pipelines, agentProfiles } = await import("../db-async.ts");
@@ -253,7 +262,7 @@ export function createLiveContentSources(): ContentSources {
         const known = places.get(id);
         if (known !== undefined) return known;
         const p = snapshot?.profiles[id] ?? (await agentProfiles.get(id));
-        const place = p ? await add(p) : null;
+        const place = p ? await add({ ...p, browser: !p.browserOff }) : null;
         places.set(id, place);
         return place;
       };
@@ -261,18 +270,18 @@ export function createLiveContentSources(): ContentSources {
       const nameOf = new Map((graph?.steps ?? []).map((s) => [s.id, s.name]));
       const first = new Set(graph ? resolveStartSteps(graph).map((s) => s.id) : []);
       for (const s of graph?.steps ?? []) {
-        const helpers: number[] = [];
-        for (const id of s.subagents.profileIds) helpers.push((await profile(id)) ?? -1);
+        const helpers: (number | null)[] = [];
+        for (const id of s.subagents.profileIds) helpers.push(await profile(id));
         steps.push({
           name: s.name, review: s.type === "human", first: first.has(s.id), agent: s.agentProfileId ? await profile(s.agentProfileId) : null, instructions: s.instructions,
-          helpers: helpers.filter((place) => place >= 0),
+          helpers, helperCap: s.subagents.cap, waitsForAll: s.join === "all", browser: !s.browserOff,
           next: graph!.edges.filter((e) => e.from === s.id).map((e) => ({ step: nameOf.get(e.to) ?? e.to, label: e.label })), startsAll: s.transition === "all",
         });
       }
       let agent: number | null = null;
       if (!t.pipelineId) {
         const own = await effectiveAgentProfile(t);
-        agent = await add(own?.profile ?? { name: null, harness: t.agent, model: t.model, effort: t.effort, speed: t.speed, maxMode: t.maxMode, mode: t.mode, instructions: "", skills: [] });
+        agent = await add(own ? { ...own.profile, browser: !own.profile.browserOff } : { name: null, harness: t.agent, model: t.model, effort: t.effort, speed: t.speed, maxMode: t.maxMode, mode: t.mode, instructions: "", skills: [], browser: true });
       }
       const from = (r: { baseBranch?: string | null; baseRef: string | null; branch: string | null; branchSource: "created" | "existing" }): string | null =>
         r.branchSource === "existing" && r.branch ? r.branch : [r.baseBranch, r.baseRef].filter(Boolean).join(" at ") || null;
@@ -299,7 +308,7 @@ async function asLaunched(who: Omit<StartAgent, "runsWithoutAsking">): Promise<S
     mode: (harness ? AGENT_OPTIONS[harness.kind].modes.find((m) => m.id === mode)?.label : null) ?? mode,
     // A mode or an account that nobody knows counts as one that doesn't ask.
     runsWithoutAsking: runsWithoutAsking({ agent: harness?.kind ?? who.harness, mode: mode ?? who.mode }),
-    instructions: who.instructions, skills: who.skills,
+    instructions: who.instructions, skills: who.skills, browser: who.browser,
   };
 }
 

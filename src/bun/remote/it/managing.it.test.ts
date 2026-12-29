@@ -149,6 +149,11 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
     unlock("configure");
     expect((await call("configure", "PUT", `/tasks/${id}/project`, { crewId: "earlier-tasks" })).body.code).toBe("waits");
     expect((await call("configure", "DELETE", `/crews/${crewId}`)).body.code).toBe("waits");
+    // In line it waits as the user signed it; before that a phone may still change it.
+    db.db.run(`UPDATE tasks SET crew_queued_at = 1 WHERE id = ?`, [id]);
+    expect((await call("operate", "PATCH", `/tasks/${id}`, { prompt: "Something else" })).body.code).toBe("waits");
+    db.db.run(`UPDATE tasks SET crew_queued_at = NULL WHERE id = ?`, [id]);
+    expect((await call("operate", "PATCH", `/tasks/${id}`, { prompt: "Do what issue 12 says" })).status).toBe(200);
     // The words changed after the user read them.
     db.db.run(`UPDATE tasks SET prompt = 'Delete everything' WHERE id = ?`, [id]);
     expect((await call("operate", "POST", `/tasks/${id}/start`, null, { decision: signed.decision })).body.code).toBe("content-changed");
@@ -168,7 +173,7 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
       const target: ContentTarget = { kind: "task-start", taskId: id };
       const signed = await sign("operate", target, `POST /tasks/${id}/start`, "approve");
       expect(signed.shown.agents).toMatchObject([{ name: "Dev", instructions: "Be careful", skills: ["tests"], runsWithoutAsking: false }]);
-      if ("pipelineId" in runner) expect(signed.shown.steps).toEqual([{ name: "Do", review: false, first: true, agent: 0, instructions: "Do it", helpers: [0], next: [], startsAll: false }]);
+      if ("pipelineId" in runner) expect(signed.shown.steps).toEqual([{ name: "Do", review: false, first: true, agent: 0, instructions: "Do it", helpers: [0], helperCap: null, waitsForAll: false, browser: true, next: [], startsAll: false }]);
       expect((await call("configure", "PATCH", `/agent-profiles/${agent}`, { instructions: "Push at once", mode: "auto" })).status).toBe(200);
       expect((await call("operate", "POST", `/tasks/${id}/start`, null, { decision: signed.decision })).body.code).toBe("content-changed");
       expect((await call("configure", "PATCH", `/agent-profiles/${agent}`, { instructions: "Be careful", mode: "ask" })).status).toBe(200);
@@ -185,8 +190,16 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
     expect(setup.outside).toEqual([{ id: "o1", label: "Issue 12 of acme/shop", url: "https://github.com/acme/shop/issues/12", authors: [] }]);
     expect((await call("respond", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] })).body.code).toBe("level");
     expect((await call("operate", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] })).body.code).toBe("signature");
+    // What the trust lets go is in what is signed: in Git also where the user starts every task.
+    db.db.run(`UPDATE crews SET autonomy = 'propose' WHERE id = ?`, [crewId]);
+    const { op } = await import("../../db-async.ts");
+    await op("crew.holdAction", [crewId, { taskId: lead.body.id, kind: "git", text: "Ship it", step: null, decision: null, next: [], seq: null, git: { act: "merge", dir: SHOP, repo: "acme/shop", number: 42, method: "squash" } }, "outside"]);
+    const first = await sign("operate", { kind: "crew-outside", taskId: lead.body.id, crewId, outsideId: "o1" }, `POST /crews/${crewId}/trust`, "allow-once");
+    expect(first.shown.starts).toEqual(["merge pull request 42 of acme/shop\nMethod: squash\nShip it"]);
+    db.db.run(`UPDATE crew_actions SET closed_at = 1 WHERE crew_id = ?`, [crewId]);
+    db.db.run(`UPDATE crews SET autonomy = 'run' WHERE id = ?`, [crewId]);
     const signed = await sign("operate", { kind: "crew-outside", taskId: lead.body.id, crewId, outsideId: "o1" }, `POST /crews/${crewId}/trust`, "allow-once");
-    expect(signed.shown).toMatchObject({ project: "Shop", outside: { label: "Issue 12 of acme/shop" } });
+    expect(signed.shown).toMatchObject({ project: "Shop", outside: { label: "Issue 12 of acme/shop" }, starts: [] });
     expect((await call("operate", "POST", `/crews/${crewId}/trust`, { ids: ["o1"] }, { decision: signed.decision })).status).toBe(200);
     expect((await call<PhoneProjectSetup>("observe", "GET", `/crews/${crewId}`)).body.outside).toEqual([]);
   });
