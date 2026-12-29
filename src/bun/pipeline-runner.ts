@@ -114,6 +114,7 @@ import {
   resolveStartSteps,
   stepNameById,
   validatePipelineGraph,
+  wasLeftOut,
   composeReviewReturnMessage,
   PIPELINE_CONTROL_CHAR_RE,
   type DelegationParseResult,
@@ -299,14 +300,25 @@ function arriveAtJoin(run: PipelineRunState, graph: PipelineGraph, stepId: strin
  * become one that won't come. `start` launches or holds the join.
  */
 async function startJoinsLeftWaiting(run: PipelineRunState, start: (step: PipelineStep, previous: PreviousArrival[]) => unknown): Promise<void> {
-  for (const stepId of Object.keys(run.joins)) {
+  const startJoin = async (stepId: string) => {
     const step = run.snapshot?.graph.steps.find((s) => s.id === stepId);
-    if (!step || !joinHasAllThatComes(run, stepId)) continue;
+    if (!step) return;
     const { arrivals } = run.joins[stepId]!;
     delete run.joins[stepId];
     run.blocked = run.blocked.filter((b) => !(b.stepId === stepId && b.kind === "join-incomplete"));
     await start(step, arrivals.map(joinArrivalToPrevious));
+  };
+  let started = false;
+  for (const stepId of Object.keys(run.joins)) {
+    if (!joinHasAllThatComes(run, stepId)) continue;
+    await startJoin(stepId);
+    started = true;
   }
+  if (started) return;
+  // Two joins with a way back before both wait for each other when nothing
+  // else is left to do. The first one goes on, and the other waits for it.
+  const waiting = Object.keys(run.joins).filter((stepId) => !run.joins[stepId]!.arrivals.every((a) => a.carried));
+  if (waiting[0] && waiting.every((stepId) => joinHasAllThatComes(run, stepId, false))) await startJoin(waiting[0]);
 }
 
 /** After every settle/advance, decide whether any `join: "all"` step is
@@ -2376,13 +2388,13 @@ export async function advancePipeline(
 
     // m13: a manual-advance handoff goes through the SAME normalize/cap
     // pipeline a parsed one does (`normalizeHandoff`); `next` defaults to
-    // the target step's NAME (matching what `resolveNextSteps` itself
-    // matches against), not its id — an explicit `opts.handoff.next` still
+    // the target step's NAME, or the names of several (matching what
+    // `resolveNextSteps` itself matches against), not its id — an explicit `opts.handoff.next` still
     // wins when given.
-    const fallbackNextName = nextStepIds.length === 1 ? stepNameById(graph, nextStepIds[0]!) : null;
+    const nextNames = nextStepIds.map((id) => stepNameById(graph, id));
     const handoffInput: Record<string, unknown> = { reason: "manually advanced", ...opts.handoff };
     if (!(typeof handoffInput.next === "string" && handoffInput.next.trim().length > 0)) {
-      handoffInput.next = fallbackNextName;
+      handoffInput.next = nextNames.length > 1 ? nextNames : nextNames[0] ?? null;
     }
     const handoff = normalizeHandoff(handoffInput);
 
@@ -2414,7 +2426,15 @@ export async function advancePipeline(
       const targetStep = graph.steps.find((s) => s.id === nid);
       if (!targetStep) continue;
       if (targetStep.join === "all") {
-        const arrivals = arriveAtJoin(run, graph, nid, { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff });
+        const entry = { fromStepId: activeEntry.stepId, seq: activeEntry.seq, handoff };
+        const waiting = run.joins[nid]?.arrivals ?? [];
+        let arrivals = arriveAtJoin(run, graph, nid, entry);
+        // Sent past the join's sources: it starts now, with what has come to
+        // it. Left behind, that would start it a second time.
+        if (arrivals && run.joins[nid]) {
+          arrivals = addJoinArrival(waiting, entry);
+          delete run.joins[nid];
+        }
         if (arrivals) {
           await launchTarget(
             parentRow,
@@ -2454,7 +2474,8 @@ function handedOn(run: PipelineRunState, last: PipelineRunState["history"][numbe
  * after `fromStepId` waits for every incoming source, but a source outside the
  * part that runs again never arrives, so its last finished result is carried
  * over from the round before. A source that never finished is left out: the
- * join then blocks as incomplete, which is true.
+ * join then blocks as incomplete, which is true. So is one that the last pick
+ * of a `"choose-some"` step left out, for which the join doesn't wait.
  */
 function carriedJoins(run: PipelineRunState, graph: PipelineGraph, fromStepId: string): PipelineRunState["joins"] {
   const next = reachableStepIds(graph, fromStepId);
@@ -2465,7 +2486,7 @@ function carriedJoins(run: PipelineRunState, graph: PipelineGraph, fromStepId: s
     const again = reachableStepIds(graph, fromStepId, step.id);
     const arrivals: PipelineJoinArrival[] = [];
     for (const source of joinSources(graph, step.id)) {
-      if (again.has(source)) continue;
+      if (again.has(source) || wasLeftOut(run, graph, source, step.id)) continue;
       const last = run.history.findLast(
         (h) => h.stepId === source && (h.outcome === "succeeded" || h.outcome === "advanced-manually"),
       );

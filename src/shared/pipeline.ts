@@ -773,41 +773,63 @@ export function joinSources(g: PipelineGraph, joinStepId: string): Set<string> {
 
 /**
  * Whether a waiting `join: "all"` step has everything that will come: each
- * source it still misses was left out by a `"choose-some"` step, and nothing
- * the run still has to do leads to it. A source that is missing for another
- * reason, such as a `"choose"` step that went the other way, keeps the join
- * waiting: the runner then blocks it as `join-incomplete`.
+ * source it still misses was left out by a `"choose-some"` step
+ * ({@link wasLeftOut}), and nothing the run still has to do leads to any of its
+ * sources. A source that is missing for another reason, such as a `"choose"`
+ * step that went the other way, keeps the join waiting: the runner then blocks
+ * it as `join-incomplete`. `pastJoins: false` doesn't count the other waiting
+ * joins as work, for two that wait for each other.
  */
-export function joinHasAllThatComes(run: PipelineRunState, joinStepId: string): boolean {
+export function joinHasAllThatComes(run: PipelineRunState, joinStepId: string, pastJoins = true): boolean {
   const g = run.snapshot?.graph;
   const arrivals = run.joins[joinStepId]?.arrivals ?? [];
   // Only results of an earlier round: this one never came to the join.
   if (!g || arrivals.every((a) => a.carried)) return false;
-  const missing = [...joinSources(g, joinStepId)].filter((id) => !arrivals.some((a) => a.fromStepId === id));
+  const sources = [...joinSources(g, joinStepId)];
+  const missing = sources.filter((id) => !arrivals.some((a) => a.fromStepId === id));
   if (!missing.every((id) => wasLeftOut(run, g, id, joinStepId))) return false;
   const toDo = [
     ...run.active,
     ...pendingHumanSteps(run),
-    ...run.blocked.filter((b) => b.taskId === null),
+    ...run.blocked.filter((b) => b.taskId === null && b.kind !== "join-incomplete"),
   ].flatMap((s) => s.stepId ?? []);
-  for (const [id, join] of Object.entries(run.joins)) if (join.arrivals.some((a) => !a.carried)) toDo.push(id);
+  if (pastJoins) for (const [id, join] of Object.entries(run.joins)) if (join.arrivals.some((a) => !a.carried)) toDo.push(id);
   const coming = reachableStepIds(g, toDo, joinStepId);
-  return !missing.some((id) => coming.has(id));
+  return !sources.some((id) => coming.has(id));
 }
 
-/** Whether `stepId` brings nothing to the join because a `"choose-some"` step,
- *  the last time it ran, picked other ways than the ones that lead there. */
-function wasLeftOut(run: PipelineRunState, g: PipelineGraph, stepId: string, joinStepId: string): boolean {
-  return g.steps.some((s) => {
-    if (s.transition !== "choose-some") return false;
-    const last = run.history.findLast((h) => h.stepId === s.id && (h.outcome === "succeeded" || h.outcome === "advanced-manually"));
-    if (!last) return false;
-    const targets = outgoingSteps(g, s.id).map((o) => o.step.id);
-    const leftOut = targets.filter((id) => !last.nextStepIds.includes(id));
-    if (s.id === stepId) return leftOut.includes(joinStepId);
-    return reachableStepIds(g, leftOut, s.id, joinStepId).has(stepId)
-      && !reachableStepIds(g, last.nextStepIds, s.id, joinStepId).has(stepId);
-  });
+/**
+ * Whether `stepId` brings nothing to `joinStepId` because a `"choose-some"`
+ * step left it out. Goes back from the join over the steps that could have led
+ * to it. A step that ran answers for itself: it left the way out, or it is not
+ * the reason. One that didn't run, or that a later pick made out of date, is
+ * left out when a step before it left it out. One such step is enough, also
+ * where a `"choose"` step went elsewhere too.
+ */
+export function wasLeftOut(run: PipelineRunState, g: PipelineGraph, stepId: string, joinStepId: string): boolean {
+  // An execution that a review returned had to go back to that review. That is
+  // not a pick, so the one before it still counts.
+  const lastPick = (id: string) => run.history.findLast(
+    (h) => h.stepId === id && (h.outcome === "succeeded" || h.outcome === "advanced-manually") && !h.returnToStepId,
+  );
+  // `pick` is of a later round than `ran`: the run came from there back to it,
+  // or was sent back in between. Otherwise the two ran beside each other.
+  const outdates = (pick: PipelineStepRecord, ran: PipelineStepRecord) => pick.seq > ran.seq
+    && (reachableStepIds(g, ran.stepId, joinStepId).has(pick.stepId)
+      || run.history.some((h) => h.sendBack && h.seq > ran.seq && h.seq <= pick.seq));
+  const seen = new Set<string>();
+  // `ran`: the last execution on the way back from the join to `from`.
+  const leftOut = (from: string, to: string, ran: PipelineStepRecord | null): boolean => {
+    const key = JSON.stringify([from, to, ran?.seq]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    const pick = lastPick(from) ?? null;
+    if (pick && !pick.nextStepIds.includes(to) && g.steps.find((s) => s.id === from)?.transition === "choose-some"
+      && (!ran || outdates(pick, ran))) return true;
+    const last = pick && (!ran || pick.seq > ran.seq) ? pick : ran;
+    return incomingSteps(g, from).some(({ step }) => step.id !== joinStepId && leftOut(step.id, from, last));
+  };
+  return leftOut(stepId, joinStepId, null);
 }
 
 /** Every outgoing edge of `stepId`, paired with its target step, in edge
@@ -937,10 +959,15 @@ function fitHandoffToBudget(handoff: Handoff): void {
 }
 
 /** The names in a `next` that is a list. Nothing longer than a label or an id
- *  names a step, so the cap loses nothing and bounds what is stored. */
+ *  names a step, so the cap loses nothing and bounds what is stored. An entry
+ *  that isn't a name is kept as its JSON: it matches no step, so the list is
+ *  refused and not followed in part. */
 function normalizeNextSteps(x: unknown): string[] {
   if (!Array.isArray(x)) return [];
-  const names = x.flatMap((v) => (typeof v === "string" && v.trim() ? [capField(v.trim(), PIPELINE_LIMITS.id)] : []));
+  const names = x.flatMap((v) => {
+    const name = (typeof v === "string" ? v : v == null ? "" : JSON.stringify(v)).trim();
+    return name ? [capField(name, PIPELINE_LIMITS.id)] : [];
+  });
   return capArray(dedupeStrings(names));
 }
 

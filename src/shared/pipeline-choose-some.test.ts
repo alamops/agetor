@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  composeHandoffReminder, joinHasAllThatComes, newStep, normalizeHandoff, parseHandoffInner, resolveNextSteps, validatePipelineGraph,
+  composeHandoffReminder, joinHasAllThatComes, newStep, normalizeHandoff, parseHandoffInner, resolveNextSteps, validatePipelineGraph, wasLeftOut,
 } from "./pipeline.ts";
 import { PIPELINE_LIMITS, type PipelineGraph, type PipelineRunState, type PipelineStep } from "./types.ts";
 
@@ -17,14 +17,14 @@ function graphOf(edges: string[], steps: Record<string, Partial<PipelineStep>>, 
 
 describe("a list in next", () => {
   test("is kept as nextSteps, with next as the same names in one line", () => {
-    const h = normalizeHandoff({ next: [" Docs ", "Tests", "Docs", 3, ""] });
+    const h = normalizeHandoff({ next: [" Docs ", "Tests", "Docs", null, ""] });
     expect(h.next).toBe("Docs, Tests");
     expect(h.nextSteps).toEqual(["Docs", "Tests"]);
     expect(normalizeHandoff(h)).toEqual(h);
   });
 
   test("is absent for a plain name, null and a list without a name", () => {
-    for (const next of ["Docs", null, [], [1]]) expect("nextSteps" in normalizeHandoff({ next })).toBe(false);
+    for (const next of ["Docs", null, [], [null, " "]]) expect("nextSteps" in normalizeHandoff({ next })).toBe(false);
     expect(normalizeHandoff({ next: [] }).next).toBeNull();
   });
 
@@ -49,6 +49,7 @@ describe("resolveNextSteps of a choose-some step", () => {
 
   test("starts nothing when one name is wrong or none is given", () => {
     expect(next(["B", "Nope"])).toEqual({ kind: "unknown", next: "Nope", candidates: ["B", "C", "D"] });
+    expect(next(["B", { name: "C" }])).toEqual({ kind: "unknown", next: '{"name":"C"}', candidates: ["B", "C", "D"] });
     expect(next(null).kind).toBe("ambiguous");
     expect(next([]).kind).toBe("ambiguous");
   });
@@ -140,5 +141,46 @@ describe("joinHasAllThatComes", () => {
     const carried = run(two, past, ["D"]);
     carried.joins.J!.arrivals[0]!.carried = true;
     expect(joinHasAllThatComes(carried, "J")).toBe(false);
+  });
+
+  test("a way back that a review did not take does not count as a way to the join", () => {
+    const g = graphOf(["A>P", "P>S", "P>Docs", "S>Code", "S>Docs", "Code>R", "R>P", "R>J", "Docs>J"], { P: some, S: some, J: join }, "A");
+    const past: [string, string[]][] = [["A", ["P"]], ["P", ["S"]], ["S", ["Code"]], ["Code", ["R"]], ["R", ["J"]]];
+    expect(joinHasAllThatComes(run(g, past, ["R"]), "J")).toBe(true);
+  });
+
+  test("a step that ran and went elsewhere was not left out, whoever left out another way to it", () => {
+    const g = graphOf(["A>S", "A>Q", "S>B", "S>C", "C>D", "Q>D", "Q>Y", "D>J", "D>X", "B>J"], { A: { transition: "all" }, S: some, J: join }, "A");
+    const late: [string, string[]][] = [["A", ["S", "Q"]], ["S", ["B"]], ["Q", ["D"]], ["B", ["J"]], ["D", ["X"]]];
+    const early: [string, string[]][] = [["A", ["S", "Q"]], ["Q", ["D"]], ["D", ["X"]], ["S", ["B"]], ["B", ["J"]]];
+    for (const past of [late, early]) expect(joinHasAllThatComes(run(g, past, ["B"]), "J")).toBe(false);
+  });
+
+  test("an execution that a review returned is no pick, and a round that was sent back is a new one", () => {
+    const g = graphOf(["S>B", "S>H", "S>C", "B>J", "B>X", "H>J", "C>J"], { S: some, H: { type: "human" }, J: join });
+    const returned = run(g, [["S", ["B", "H"]], ["B", ["X"]], ["S", ["H"]], ["H", ["J"]]], ["H"]);
+    returned.history[2]!.returnToStepId = "H";
+    expect(joinHasAllThatComes(returned, "J")).toBe(false);
+
+    const again = run(fan, [["S", ["B", "C"]], ["B", ["J"]], ["C", ["J"]], ["J", []], ["S", ["B"]], ["B", ["J"]]], ["B"]);
+    again.history[4]!.sendBack = { message: "again", by: "user" };
+    expect(wasLeftOut(again, fan, "C", "J")).toBe(true);
+    expect(wasLeftOut(again, fan, "B", "J")).toBe(false);
+  });
+
+  test("waits for a source that arrived and is about to arrive again", () => {
+    const g = graphOf(["S>B", "S>C", "S>D", "B>M", "C>M", "M>J", "D>J"], { S: some, J: join });
+    const past: [string, string[]][] = [["S", ["B", "C"]], ["B", ["M"]], ["C", ["M"]], ["M", ["J"]]];
+    expect(joinHasAllThatComes(run(g, past, ["M"], active("M")), "J")).toBe(false);
+    expect(joinHasAllThatComes(run(g, past, ["M"]), "J")).toBe(true);
+  });
+
+  test("is quick in a graph with a great many ways", () => {
+    const layers = Array.from({ length: 12 }, (_, l) => [0, 1, 2, 3].map((n) => `L${l}N${n}`));
+    const edges = layers.slice(1).flatMap((layer, l) => layers[l]!.flatMap((from) => layer.map((to) => `${from}>${to}`)));
+    const g = graphOf(["S>B", "S>L0N0", "B>J", "L11N0>J", ...edges], { S: { transition: "all" }, J: join });
+    const began = performance.now();
+    expect(joinHasAllThatComes(run(g, [["S", ["B", "L0N0"]], ["B", ["J"]], ["L0N0", []]], ["B"]), "J")).toBe(false);
+    expect(performance.now() - began).toBeLessThan(500);
   });
 });

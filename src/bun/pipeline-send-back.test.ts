@@ -212,6 +212,78 @@ suite("sending a finished pipeline back to a step", () => {
   });
 });
 
+suite("joins after a choose-some step", () => {
+  const some = { transition: "choose-some" } as const;
+  const promptOf = async (task: Task, step: PipelineStep, nth = -1) => {
+    const { tasks } = await import("./db.ts");
+    return tasks.get(task.pipelineRun!.history.filter((h) => h.stepId === step.id).at(nth)!.taskId!)!.prompt;
+  };
+
+  test("work that is sent back does not bring the join what the last pick left out", async () => {
+    const { sendBackPipeline } = await import("./pipeline-runner.ts");
+    const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+    const { S, B, C, J } = await steps((await profile()).id, { S: { ...some, ends: "B+C" }, B: {}, C: {}, J: { join: "all" } }) as Record<"S" | "B" | "C" | "J", PipelineStep>;
+    const task = await finished({ steps: [S, B, C, J], edges: [edge(S, B), edge(S, C), edge(B, J), edge(C, J)], startStepId: S.id });
+    const send = async (stepId: string, message: string) => {
+      const sent = await sendBackPipeline(task.id, { stepId, message, by: "user" });
+      if ("error" in sent) throw new Error(sent.error);
+      const after = await until(task.id, (run) => run.status !== "running");
+      expect(after.pipelineRun!.status).toBe("done");
+      return after;
+    };
+    expect(ran(await send(S.id, `only B ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:B`)).slice(4)).toEqual(["S", "B", "J"]);
+    const last = await send(B.id, "again");
+    expect(ran(last).slice(7)).toEqual(["B", "J"]);
+    expect(await promptOf(last, J)).toContain('From "B"');
+    expect(await promptOf(last, J)).not.toContain('From "C"');
+  });
+
+  test("an Advance straight to the join starts it once, with what has come to it", async () => {
+    const { advancePipeline } = await import("./pipeline-runner.ts");
+    const { A, S, B, C, X, J } = await steps((await profile()).id, {
+      A: { transition: "all" }, S: { ...some, ends: "missing" }, B: {}, C: {}, X: {}, J: { join: "all" },
+    }) as Record<"A" | "S" | "B" | "C" | "X" | "J", PipelineStep>;
+    const task = await finished(
+      { steps: [A, S, B, C, X, J], edges: [edge(A, B), edge(A, S), edge(S, C), edge(S, X), edge(B, J), edge(C, J)], startStepId: A.id },
+      { meanwhile: async (id) => {
+        await until(id, (run) => run.status === "blocked" && run.active.length === 1);
+        const advanced = await advancePipeline(id, { nextStepIds: [J.id] });
+        if ("error" in advanced) throw new Error(advanced.error);
+      } },
+    );
+    expect(ran(task).filter((name) => name === "J")).toHaveLength(1);
+    expect(task.pipelineRun!.blocked).toEqual([]);
+    expect(await promptOf(task, J)).toContain('From "B"');
+    expect(await promptOf(task, J)).toContain('From "S"');
+  });
+
+  test("an Advance to several steps keeps their names", async () => {
+    const { advancePipeline } = await import("./pipeline-runner.ts");
+    const { S, B, C, D } = await steps((await profile()).id, { S: { ...some, ends: "missing" }, B: {}, C: {}, D: {} }) as Record<"S" | "B" | "C" | "D", PipelineStep>;
+    const task = await finished({ steps: [S, B, C, D], edges: [edge(S, B), edge(S, C), edge(S, D)], startStepId: S.id }, {
+      meanwhile: async (id) => {
+        await until(id, (run) => run.status === "blocked");
+        const advanced = await advancePipeline(id, { nextStepIds: [B.id, D.id] });
+        if ("error" in advanced) throw new Error(advanced.error);
+      },
+    });
+    expect(task.pipelineRun!.history[0]!.handoff).toMatchObject({ next: "B, D", nextSteps: ["B", "D"] });
+  });
+
+  test("two joins with a way back before both do not wait for each other for ever", async () => {
+    const { S, B, C, D, E, J, K, R, End } = await steps((await profile()).id, {
+      S: { ...some, ends: "B+D" }, B: {}, C: {}, D: {}, E: {}, J: { join: "all" }, K: { join: "all" }, R: { ends: "End" }, End: {},
+    }) as Record<"S" | "B" | "C" | "D" | "E" | "J" | "K" | "R" | "End", PipelineStep>;
+    const task = await finished({
+      steps: [S, B, C, D, E, J, K, R, End],
+      edges: [edge(S, B), edge(S, C), edge(S, D), edge(S, E), edge(B, K), edge(C, K), edge(D, J), edge(E, J), edge(K, R), edge(J, R), edge(R, S), edge(R, End)],
+      startStepId: S.id,
+    });
+    expect(ran(task).sort()).toEqual(["B", "D", "End", "End", "J", "K", "R", "R", "S"]);
+    expect(task.pipelineRun!.joins).toEqual({});
+  });
+});
+
 suite("a pipeline that was never saved", () => {
   test("a task runs from its own steps, restarts from them, and can be sent back", async () => {
     const { startPipelineRun, sendBackPipeline } = await import("./pipeline-runner.ts");
