@@ -20,7 +20,7 @@ interface Announced {
   token: string | null;
   /** What `adb` calls it. */
   serial: string;
-  /** The program was started with another way to prove who asks, as Android Studio does, and the command line without a flag for it. */
+  /** Only its own way to prove who asks is taken, as when Android Studio starts it. From a command line without a flag for it, it takes a token too. */
   locked: boolean;
 }
 
@@ -76,7 +76,7 @@ export class EmulatorError extends Error {}
 /** It runs, and takes orders only from those who started it. `serial`: for `adb`. */
 export class LockedEmulator extends EmulatorError {
   constructor(readonly serial: string) {
-    super("It runs already, started by a command or by Android Studio, and can't be shown here. Close it there, and open it here again.");
+    super("It runs already, started by Android Studio or a command, and can't be shown here. Close it there, and open it here again.");
   }
 }
 

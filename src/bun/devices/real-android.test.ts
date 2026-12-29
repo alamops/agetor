@@ -27,7 +27,7 @@ afterAll(async () => {
 
 test.skipIf(!name)("a real one: its picture, taps upright and on its side, typing, copying, and its end", async () => {
   const { findDevices, openScreen, settingsOf, stopDevices, useDevice } = await import("./devices.ts");
-  const { emulatorOf, LockedEmulator } = await import("./emulator.ts");
+  const { emulatorOf } = await import("./emulator.ts");
   const { listAvds } = await import("./android-sdk.ts");
   const t0 = Date.now();
   const say = (...what: unknown[]) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)} s]`, ...what);
@@ -173,7 +173,7 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("its end in the list", async () => !(await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
   say("it ended");
 
-  // Those somebody starts in a shell, with a window and without: what they say about themselves, and whether they can be used here.
+  // Those somebody starts in a shell, with a window and without: they can be used here, and go on afterwards.
   const { announceFolders } = await import("./emulator.ts");
   const { findAndroidSdk } = await import("./android-sdk.ts");
   const sdk = findAndroidSdk()!;
@@ -187,14 +187,18 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
     try {
       await until(`the one of the shell, ${how}`, runs);
       for (const folder of announceFolders(process.platform, process.env, homedir(), process.getuid!())) {
-        for (const file of existsSync(folder) ? readdirSync(folder) : []) say(how, file, readFileSync(path.join(folder, file), "utf8").replace(/(token=).+/g, "$1…"));
+        for (const file of existsSync(folder) ? readdirSync(folder).filter((f) => f.endsWith(".ini")) : []) say(how, file, readFileSync(path.join(folder, file), "utf8").replace(/(token=).+/g, "$1…"));
       }
-      const got = await useDevice({ device: { id: plainId }, user: "test" }).catch((e: unknown) => e as Error);
-      say(`from a shell, ${how}:`, got instanceof Error ? String(got) : `it can be used, as ${got.running.name}`);
-      if (!(got instanceof Error)) got.leave();
+      const got = await useDevice({ device: { id: plainId }, user: "test" });
+      const serial = got.running.name;
+      const seen = got.running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
+      await until(`the one of the shell to have started, ${how}`, () => seen.ready, 300_000);
+      say(`from a shell, ${how}: it can be used, as ${serial}`);
+      got.leave();
       await stopDevices();
-      say("after Agetor let go of it", inShell.exitCode);
-      const serial = got instanceof LockedEmulator ? got.serial : got instanceof Error ? "emulator-5554" : got.running.name;
+      // It is not Agetor's to end.
+      expect(inShell.exitCode).toBeNull();
+      expect(await runs()).toBe(true);
       await until("it to be ended", async () => (await Bun.spawn([sdk.adb, "-s", serial, "emu", "kill"], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0);
       // At once, as an agent might: it is waited for the other one to be gone.
       const { running } = await useDevice({ device: { id: plainId }, user: "test" });

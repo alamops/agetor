@@ -125,12 +125,14 @@ withPhone("an agent that made a device itself opens it here by that name, and en
     for (const end = Date.now() + 10_000; !is(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("never");
   };
   const other = await working("Its own phone");
-  const start = () => Bun.spawn([path.join(ANDROID_HOME, "emulator", "emulator"), "-avd", "Made_by_agent"], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env } });
-  let inShell = start();
+  const start = (...flags: string[]) => Bun.spawn([path.join(ANDROID_HOME, "emulator", "emulator"), "-avd", "Made_by_agent", ...flags], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env } });
+  const { stopDevices } = await import("./devices.ts");
+  // As Android Studio does it.
+  let inShell = start("-grpc-use-jwt");
   try {
     await until(() => runningAvds().has("Made_by_agent"));
     const refused = await use("open", { device: "Made_by_agent" }, other);
-    expect(refused).toStartWith("ERROR Not done: Made by agent runs already, started from a shell");
+    expect(refused).toStartWith("ERROR Not done: Made by agent runs already, started by Android Studio or from a shell");
     expect(refused).toContain("`adb -s emulator-5554 emu kill`");
 
     // Asked for while the other one still ends.
@@ -140,12 +142,18 @@ withPhone("an agent that made a device itself opens it here by that name, and en
     const opened = await use("open", { device: "Made_by_agent" }, other);
     expect(opened).toContain("Device: Made by agent, Android 16\nFor commands in your shell its serial is emulator-5554");
     expect(await use("act", { steps: [{ do: "close" }] }, other)).toBe("1. close: done.");
-    await (await import("./devices.ts")).stopDevices();
+    await stopDevices();
     await until(() => !runningAvds().has("Made_by_agent"));
 
-    // One that was killed says that it is there, and isn't.
+    // One from a command line is shown as it is, and goes on when it is closed here.
     inShell = start();
     await until(() => runningAvds().has("Made_by_agent"));
+    expect(await use("open", { device: "Made_by_agent" }, other)).toContain("its serial is emulator-5554");
+    expect(await use("act", { steps: [{ do: "close" }] }, other)).toBe("1. close: done.");
+    await stopDevices();
+    expect(inShell.exitCode).toBeNull();
+
+    // One that was killed says that it is there, and isn't.
     inShell.kill("SIGKILL");
     await inShell.exited;
     expect(runningAvds().has("Made_by_agent")).toBe(true);

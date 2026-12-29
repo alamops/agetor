@@ -134,7 +134,7 @@ async function start(agent: BrowserAgent, device: AgentDevice): Promise<Used> {
   const { running, screen } = await whenOn(device).catch((e: unknown) => {
     const { name } = DEVICE_TOOLS.open;
     if (e instanceof LockedEmulator) {
-      return refuse(`${titleOfDevice(device.device)} runs already, started from a shell or by Android Studio, and can't be shown here. If you started it yourself, end it with \`adb -s ${e.serial} emu kill\`, wait until \`adb devices\` doesn't list it any more, and call ${name} again. If not, leave it alone and call ${name} with its name and fresh: true, for one like it with nothing on it`);
+      return refuse(`${titleOfDevice(device.device)} runs already, started by Android Studio or from a shell, and can't be shown here. If you started it yourself, end it with \`adb -s ${e.serial} emu kill\`, wait until \`adb devices\` doesn't list it any more, and call ${name} again. If not, leave it alone and call ${name} with its name and fresh: true, for one like it with nothing on it`);
     }
     if (e instanceof DeviceLimitError) return refuse(`the user allows ${e.limit === 1 ? "one device" : `${e.limit} devices`} at once, and no more can start now. Don't start one in your shell instead: go on without it, or ask the user to close one or to raise the limit`);
     throw e;

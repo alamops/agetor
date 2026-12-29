@@ -126,7 +126,7 @@ const slow = path.join(process.env.ANDROID_AVD_HOME ?? path.join(HOME, "avd"), `
 async function announce(): Promise<void> {
   while (existsSync(slow)) await Bun.sleep(50);
   mkdirSync(folder, { recursive: true });
-  writeFileSync(announcement, `avd.id=${avd}\navd.name=${avd}\nport.serial=5554\ngrpc.port=${(server.address() as { port: number }).port}\n${args.includes("-grpc-use-token") ? `grpc.token=${token}` : `grpc.jwks=${folder}`}\n`);
+  writeFileSync(announcement, `avd.id=${avd}\navd.name=${avd}\nport.serial=5554\ngrpc.port=${(server.address() as { port: number }).port}\n${args.includes("-grpc-use-jwt") ? "" : `grpc.token=${token}\n`}${args.includes("-grpc-use-token") ? "" : `grpc.jwks=${folder}\n`}`);
   note(`started ${args.join(" ")}`);
 }
 server.listen(0, "127.0.0.1", () => void announce());

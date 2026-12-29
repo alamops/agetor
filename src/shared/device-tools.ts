@@ -43,7 +43,7 @@ export const DEVICE_TOOLS = {
  */
 export const DEVICE_INSTRUCTIONS =
   `When you need a phone or tablet, an iOS simulator or an Android emulator, start it with \`${DEVICE_TOOLS.open.name}\`, and not in your shell with \`emulator\`, \`simctl boot\`, \`open -a Simulator\` or a script that does so. `
-  + "An emulator that is started in a shell opens a window on top of what the user does, and can't be shown beside this conversation. "
+  + "An emulator that is started in a shell opens a window on top of what the user does. "
   + `\`${DEVICE_TOOLS.open.name}\` opens the phones and tablets that are set up on this computer, by their names, also one you made yourself with \`avdmanager\` or \`simctl create\`. `
   + "Its answer has the serial or id of the device, for adb, simctl, Gradle and tests in your shell. If the device is gone later, call it again: the serial can be another one then. "
   + "Only for what it can't do, such as an option of the emulator, a watch, a television or a car, use your shell, and then always `emulator -no-window`. "
