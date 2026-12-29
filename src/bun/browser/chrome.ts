@@ -122,8 +122,6 @@ function pipesOf(proc: Bun.Subprocess): [to: Socket, from: Socket] {
   }) as [Socket, Socket];
 }
 
-const zzLog = (what: string): string[] => ["--enable-logging", "--v=0", "--vmodule=*cookie*=3,*os_crypt*=3,*sqlite*=3,*network_context*=2,*browser_process*=1,*shutdown*=2", `--log-file=/tmp/zzlog/${Date.now()}-${what}.log`];
-
 const isRunning = (proc: Bun.Subprocess): boolean => proc.exitCode === null && proc.signalCode === null;
 
 /** What a Chrome has started. Asked before it is told to close: afterwards nothing says any more whose they were. */
@@ -226,7 +224,7 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, ...zzLog("window"), "--new-window", url], {
+  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], {
     stdio: ["ignore", "ignore", "ignore"],
     cwd: profileDir,
     // Windows ends what a program started together with it: a window that is asked to close as Agetor quits has to finish that.
@@ -269,7 +267,7 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
   let proc: Bun.Subprocess;
   try {
     proc = coreSpawn(
-      [found.bin, ...FLAGS, ...rootFlags(), ...zzLog("headless"), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
+      [found.bin, ...FLAGS, ...rootFlags(), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
       { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], cwd: profileDir },
     );
   } catch (e) {

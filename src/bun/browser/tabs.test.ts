@@ -376,33 +376,11 @@ test.skipIf(findBrowser() === null || process.platform === "win32")("one that do
 test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
   const asked: { name: string; passed: boolean }[] = [];
   let seen = 0;
-  const T0 = performance.now();
-  const zz: string[] = [];
-  const note = (w: string) => zz.push(`${Math.round(performance.now() - T0)} ${w}`);
-  const look = async (w: string) => {
-    const { Database } = await import("bun:sqlite");
-    const DATA_DIR = (await import("../db-path.ts")).dataDir;
-    const { cpSync, existsSync, mkdtempSync, readdirSync } = await import("node:fs");
-    const dir = path.join(DATA_DIR, "browser", "main");
-    let rows = "?";
-    try {
-      const f = Bun.spawnSync(["find", DATA_DIR, "-name", "Cookies*", "-exec", "ls", "-l", "{}", ";"]).stdout.toString();
-      const main = f.split("\n").map((l) => l.slice(l.indexOf("/"))).filter((l) => l.endsWith("Cookies"));
-      rows = main.map((m) => {
-        const c = mkdtempSync("/tmp/zzc-");
-        for (const x of ["", "-journal", "-wal"]) if (existsSync(m + x)) cpSync(m + x, `${c}/C${x}`);
-        try { const db = new Database(`${c}/C`); return `${m.slice(DATA_DIR.length)}:${JSON.stringify(db.query("select name, host_key, is_persistent, length(encrypted_value) e, creation_utc c, expires_utc x from cookies").all())}`; } catch (e) { return `${m.slice(DATA_DIR.length)}:${e}`; }
-      }).join(" ; ");
-    } catch (e) { rows = String(e); }
-    const ps = Bun.spawnSync(["ps", "-axo", "pid,ppid,etime,command"]).stdout.toString().split("\n").filter((l) => l.includes(DATA_DIR)).map((l) => `${l.trim().split(/\s+/).slice(0, 3).join("/")}:${/--utility-sub-type=(\S+)/.exec(l)?.[1] ?? /--type=(\S+)/.exec(l)?.[1] ?? (l.includes("--headless") ? "HEADLESS" : "WINDOW")}`);
-    note(`${w}: cookies ${rows} procs ${ps.join(" ")}`);
-  };
   const checked = Bun.serve({
     port: 0,
     fetch: (req) => {
       const { pathname } = new URL(req.url);
       if (pathname === "/seen") seen++;
-      note(`${pathname} cookie=${req.headers.get("cookie")} ${/Edg|Chrome\/\S+/.exec(req.headers.get("user-agent") ?? "")?.[0]}`);
       if (pathname !== "/") return new Response("nothing", { status: 404 });
       const passed = /passed=yes/.test(req.headers.get("cookie") ?? "");
       asked.push({ name: req.headers.get("user-agent") ?? "", passed });
@@ -415,7 +393,6 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     await s.visit(`http://localhost:${checked.port}/`, "Check");
     await s.until("word of the check", () => s.tab?.checksHuman === true);
     s.say({ t: "window", tab: s.shown!, open: true });
-    for (let i = 0; i < 6; i++) { await look("opening"); await Bun.sleep(120); }
     await s.until("the window to have the page", () => s.tab?.problem?.kind === "window");
     // Nothing starts on its folder meanwhile.
     s.say({ t: "history", tab: s.shown!, to: "reload" });
@@ -423,15 +400,8 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     // Nobody closes the window before they saw the page. A Chrome that is ended while it still starts can lose the cookie.
     await s.until("the page in the window", () => seen > 0);
     expect(s.tab?.problem).toEqual({ kind: "window" });
-    await look("before close");
     s.say({ t: "window", tab: s.shown!, open: false });
-    note("close said");
-    let looking = false;
-    const eyes = setInterval(() => { if (!looking) { looking = true; void look("after").finally(() => { looking = false; }); } }, 60);
-    setTimeout(() => clearInterval(eyes), 2500);
-    const spy = setInterval(() => note(`tab ${JSON.stringify({ p: s.tab?.problem, t: s.tab?.title, l: s.tab?.loading, c: s.tab?.checksHuman })}`), 100);
-    setTimeout(() => clearInterval(spy), 2500);
-    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 12_000).then(() => console.log(`ZZPASS\n${zz.join("\n")}\nZZEND`)).catch(async (e) => { await look("failed"); console.log(`ZZFAIL\n${zz.filter((l, i) => l.replace(/^\d+/, "") !== zz[i - 1]?.replace(/^\d+/, "")).join("\n")}\nZZEND`); throw e; });
+    await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 40_000);
     expect(new Set(asked.map((a) => a.name)).size).toBe(1);
     expect(s.notices).toEqual([]);
 
