@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        how: [alone, alone2, file]
+        how: [alone, file]
     env:
       CI: "true"
     steps:
@@ -27,11 +27,19 @@ jobs:
         run: |
           if [ ${{ matrix.how }} != file ]; then for h in 1 2 3; do (while :; do :; done) & done; fi
           set +e; bad=0; end=$((SECONDS + 420))
+          mkdir -p /tmp/zzlog
           for i in $(seq 1 40); do
             if [ ${{ matrix.how }} != file ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
             c=$?
             echo "run $i exit $c $(grep -a '(fail)\|somebody is human\|while its Chrome ends\|leaves nothing' /tmp/run.log | tr '\n' ' ')"
-            if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); fi; if grep -qa '(fail)' /tmp/run.log || [ $i -le 2 ]; then sed -n '/ZZ\(PASS\|FAIL\)/,/ZZEND/p' /tmp/run.log | cut -c1-900; fi
-            if [ $bad -ge 6 ] || [ $SECONDS -gt $end ]; then break; fi
+            show=no
+            if grep -qa "(fail)" /tmp/run.log; then bad=$((bad+1)); show=yes; fi
+            if [ $i -le 2 ]; then show=yes; fi
+            if [ $show = yes ]; then
+              awk '/^ZZ(PASS|FAIL)/{p=1} p{print substr($0,1,900)} /^ZZEND/{p=0}' /tmp/run.log
+              for f in /tmp/zzlog/*; do echo "=== $f"; grep -aviE "gpu|metal|viz|sandbox|font|audio|segmentation|gcm|history_embed" "$f" | cut -c1-330 | head -60; done
+            fi
+            rm -rf /tmp/zzlog; mkdir -p /tmp/zzlog
+            if [ $bad -ge 3 ] || [ $SECONDS -gt $end ]; then break; fi
           done
           kill $(jobs -p) || true
