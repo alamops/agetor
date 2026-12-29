@@ -10,10 +10,11 @@ tabs.ts ── Panel (phone) ── LiveView ── Shrinker (a page in a Chrome
 
 ## Who may do what
 
-The tabs can be signed in to the user's accounts, so this is more than reading a task. The rules are in `live-view.ts` and nowhere else.
+The tabs can be signed in to the user's accounts, so this is more than reading a task. The rules are in `live-session.ts` and nowhere else.
 
 - **The level.** Looking and touching both need `operate`. A phone below it is refused (`level`), and its app shows no button.
-- **The unlock window.** Opening the view needs it: one Face ID. So does everything the user does in it: a tap, a key, an address, another tab. When the ten minutes are over the picture stays, and the next thing done is refused (`unlock`) until the user unlocks again. What only the size of the phone changes needs nothing.
+- **The unlock window.** Opening the view needs it: one Face ID. So does everything the user does in it: a tap, a key, an address, another tab. When the ten minutes are over the picture stays, and the next thing done is refused (`unlock`) until the user unlocks again. No other tab comes by itself then either, not even the one an agent just opened (`mayTurn`): what the user could see when the window ended is all there is to see. Two things need no window: another size of the same tab, and lifting a finger that went down in time.
+- **How often.** What makes the computer work (an address, a tab, a device, the list of them) counts as a request does; a touch doesn't.
 - **What stays on the computer**, because the phone has no message for it: choosing a file for a page, trusting a certificate, profiles and which accounts a tab has, a Chrome window, downloading a program, the settings of a device, how many devices may run, copying out of a page, comments. A tab a test runs in can only be looked at.
 - **Addresses** are `http` and `https` alone (`addressFrom`), as in the panel.
 - **It ends** with the session, and so with a revoke, Revoke all and Remote access off, when the relay says that the phone is gone, and when the app leaves the screen. A finger or a button that is down then is lifted. Closing is a removal and is never refused as busy.
@@ -29,7 +30,7 @@ They are in `packages/remote-protocol/src/messages.ts`, as strict as the others.
 
 | From the phone | |
 |---|---|
-| `live-open {id, live, owner}` | answered with `ok`. A session has one view: another one replaces it |
+| `live-open {id, live, taskId}` | answered with `ok`. The computer finds the browser: that of the pipeline for a step, that of the project for its orchestrator. A session has one view: another one replaces it |
 | `live-show {live, tab, width, height, scale, wide}` | the tab, and how large the phone draws it. `wide`: as large as on a computer |
 | `live-drawn {live, n}` | picture `n` is on the screen |
 | `live-act {live, act}` | one thing done: `tap`, `touch`, `scroll`, `text`, `key`, `press`, `go`, `open`, `move`, `close`, `answer`, `devices`, `device` |
@@ -42,7 +43,7 @@ They are in `packages/remote-protocol/src/messages.ts`, as strict as the others.
 | `live-note` | something to say once |
 | `live-picture` | a picture, or the part of it that changed |
 | `live-over` | it ended, and why |
-| `error` with `id` = `live` | an act was refused |
+| `error` with `id` = `live` | an act was refused. One on a view that is closed gets `live-over` with `gone` |
 
 **`live-picture` has bytes.** A message is JSON, and a picture as text in it would be a third larger, twice, because the envelope is base64 already. A type with `bytes` in `MESSAGES` is a JSON head, a line feed and then the raw bytes. Canonical JSON has no line feed, so the first one ends the head.
 
@@ -57,6 +58,25 @@ The relay lets 2 MB through in ten seconds, and the other messages need some of 
 
 ## Sizes
 
-- **A page is as large as the phone** (`wide` off), at two pixels for each point, so a site lays itself out for it. `wide` gives it `START_VIEW`, and the user zooms into the picture.
+- **A page is as large as the phone** (`wide` off), at two pixels for each point, so a site lays itself out for it. `wide` gives it `START_VIEW`, and the user zooms into the picture. The app starts wide in a tab that an agent opened, because the agent works in that size. When the phone leaves, the computer gives the page its `START_VIEW` back, or an agent would find it narrow.
 - **The computer comes first.** While a panel there shows the same tab, the phone takes the page as it is. When that panel goes, the phone's size comes back (`viewer` in `tabs.ts`).
 - Places are in the page's own pixels, or in the points of a device, from the top left of the picture as it is held.
+
+## On the phone
+
+`LiveLine` (`AgetorSession`) is the open view. It belongs to one session, so it ends with it, and the user opens it again with another Face ID. What the phone says goes through one stream in the order it was said: a finger that comes up before it went down is another thing.
+
+`LiveModel` (`AgetorFeatures`) holds what is on the screen.
+
+- **`LiveCanvas`** puts the parts together, away from the main thread. It takes WebP alone, and no picture that is larger than its part says. The Mac is told `live-drawn` for each one, also for one that isn't shown any more, or it would wait.
+- **The user's choice counts until the Mac has it.** After `select` the tabs that the Mac still tells of from before change nothing (`wanted`).
+- **Without the unlock window** a touch asks for Face ID and is not done afterwards: the page may be another one by then. A bar over the picture says that it can only be looked at.
+- **The keyboard** comes when a field gets the cursor within three seconds of the user's tap, never when an agent puts it there. The page keeps its size and moves up (`LiveFrame.lift`), so that what was tapped isn't covered.
+- **Scrolling** is collected for 50 ms, and rolls on after the finger left (`fling`) until a finger comes down.
+
+`LivePadView` (`App/Live/`) turns fingers into acts: on a page a tap, a scroll, and held down a drag; on a device the finger as it is; two fingers enlarge the picture on the phone alone. The rest of `App/Live/` is the screen around it: the bar with the ways through a page, the buttons of a device or the keys a phone's keyboard doesn't have, the tabs, and what a page asks. The words of a page stand under "The page says".
+
+## Tests
+
+- `src/bun/remote/live/live-view.test.ts` runs a view over a real Chrome and the stand-in for an iPhone simulator. `src/bun/remote/it/live.it.test.ts` goes from a test phone over a relay to a real core, with the rules about who may do what.
+- `LiveTests.swift` has the fingers, the pictures, the window and the keyboard with a Mac that says what the test wants, `LinkTests.swift` the order and the end of a line, and `CoreTests.swift` opens one on a real core. The demo has a page and a simulator that stand still (`DemoBrowser`), and the UI tests keep pictures of them.

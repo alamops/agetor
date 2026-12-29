@@ -204,6 +204,8 @@ One WebSocket per panel, never an event stream (WKWebView's connection budget). 
 
 Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`).
 
+A phone has no line of its own: its panel is made in the core ([live-view.md](live-view.md)). While it looks at a tab, that tab shows an eye with the phone's name (`BrowserTab.phone`), and a panel on the computer decides the size of the page.
+
 When the line drops, the app sets it up again with growing pauses. The tabs live in the core, so nothing is lost but the picture. An address the user enters meanwhile, or before the line stands for the first time, is sent once it does.
 
 ## The panel
