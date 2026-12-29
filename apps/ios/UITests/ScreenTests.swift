@@ -29,6 +29,10 @@ final class ScreenTests: AppTestCase {
         let element = app.staticTexts[text].firstMatch
         XCTAssertTrue(scroll(app, to: element), "no “\(text)”")
         guard element.exists else { return }
+        // A row at the end of the screen is under the bar with the search field, which takes the tap.
+        if element.frame.maxY > app.frame.maxY - 140 {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)))
+        }
         element.tap()
     }
 
@@ -132,7 +136,7 @@ final class ScreenTests: AppTestCase {
         open(again, "Let people review products")
         press(again, "Task actions")
         press(again, "Edit…")
-        try await shoot(again, "45 edit a task", with: "Project")
+        try await shoot(again, "45 edit a task", with: "Who does it")
     }
 
     @MainActor func testPermissions() async throws {
