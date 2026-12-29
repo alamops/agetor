@@ -1,13 +1,13 @@
 // An Android device in a tab, over a stand-in for Google's emulator.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseDeviceId } from "../../shared/device.ts";
 import { canPlantDevices, plantAndroid } from "../../test-devices.ts";
 import { rmTestDataDir, snapshotTestEnv } from "../test-data-dir.ts";
-import { androidVersion, avdFrom, findAndroidSdk, parseIni, sdkCandidates } from "./android-sdk.ts";
+import { androidVersion, avdFrom, findAndroidSdk, listAvds, parseIni, sdkCandidates } from "./android-sdk.ts";
 import { bytes, double, floats, int, Message, messageReader, text } from "./grpc.ts";
 import { Looker, until } from "../../test-device-looker.ts";
 import { InTurn, pixelsFor, WheelFinger } from "./screen.ts";
@@ -244,6 +244,18 @@ test("a device is what its files say it is", () => {
   expect(sdkCandidates("darwin", { ANDROID_HOME: "/x" }, "/Users/a").slice(0, 2)).toEqual(["/x", "/Users/a/Library/Android/sdk"]);
   expect(findAndroidSdk({ ANDROID_HOME: DATA_DIR, PATH: "" })?.home).not.toBe(DATA_DIR);
   expect([parseDeviceId("android:Pixel_9"), parseDeviceId("android:../x"), parseDeviceId("tv:x"), parseDeviceId(3)]).toEqual(["android:Pixel_9", null, null, null]);
+});
+
+test("a phone comes before a device that is like none", () => {
+  const folder = mkdtempSync(path.join(tmpdir(), "agetor-avds-"));
+  const image = "image.sysdir.1=system-images/android-35/google_apis/x86_64/\n";
+  for (const [name, size] of [["A_plain", ""], ["B_phone", "hw.lcd.width=1080\nhw.lcd.height=2400\n"]] as const) {
+    mkdirSync(path.join(folder, `${name}.avd`));
+    writeFileSync(path.join(folder, `${name}.avd`, "config.ini"), image + size);
+    writeFileSync(path.join(folder, `${name}.ini`), "");
+  }
+  expect(listAvds(folder).map((a) => a.name)).toEqual(["B_phone", "A_plain"]);
+  rmSync(folder, { recursive: true });
 });
 
 test("an emulator is found by what it says about itself", () => {
