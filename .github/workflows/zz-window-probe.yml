@@ -26,7 +26,7 @@ jobs:
       - name: loop
         run: |
           for h in 1 2 3; do (while :; do :; done) & done
-          bad=0; end=$((SECONDS + 720))
+          set +e; bad=0; end=$((SECONDS + 720))
           for i in $(seq 1 40); do
             if [ ${{ matrix.how }} = alone ]; then bun test src/bun/browser/tabs.test.ts -t "somebody is human" > /tmp/run.log 2>&1; else bun test src/bun/browser/tabs.test.ts > /tmp/run.log 2>&1; fi
             c=$?
