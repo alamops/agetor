@@ -35,6 +35,8 @@ export interface Chrome {
   /** A place of its own for accounts and site data, kept in memory only. */
   makeContext(): Promise<string>;
   dropContext(context: string): void;
+  /** Whether the page of this session says that a program works on it (`navigator.webdriver`), and its frames of other sites too. */
+  drive(sessionId: string, on: boolean): Promise<void>;
   /** A line of its own for a test: what it attaches to and hears of is its alone. `onEvent` gets that as Chrome says it. */
   share(onEvent: (e: CdpEvent) => void): Promise<SharedChrome>;
   close(): void;
@@ -49,9 +51,12 @@ export interface SharedChrome {
   close(): void;
 }
 
+/** What a page of it is given. */
+export type PageSender = Pick<Chrome, "send" | "version" | "drive">;
+
 interface Hooks {
   /** What it sends before it first waits takes effect before the page loads anything. A page another page opened comes the same way. */
-  onPage: (chrome: Pick<Chrome, "send" | "version">, page: ChromePage) => Promise<void>;
+  onPage: (chrome: PageSender, page: ChromePage) => Promise<void>;
   onPageGone: (targetId: string) => void;
   onEvent: (e: CdpEvent) => void;
 }
@@ -133,6 +138,12 @@ function foundBrowser(): FoundBrowser {
   return found;
 }
 
+/**
+ * Chrome says of every page behind a debugging pipe that a program works on it. In the browser the user browses in that is so only
+ * where an agent does, and there it is said (`Chrome.drive`).
+ */
+const NOT_DRIVEN = "--disable-blink-features=AutomationControlled";
+
 interface BrowserName {
   major: string;
   userAgent: string;
@@ -182,7 +193,7 @@ export async function startBrowsing(profileDir: string, hooks: Hooks): Promise<C
   const { bin } = foundBrowser();
   let name = names.get(bin) ?? (await expectedName(bin));
   for (;;) {
-    const chrome = await startChrome(profileDir, hooks, name?.userAgent);
+    const chrome = await startChrome(profileDir, hooks, [NOT_DRIVEN, ...(name ? [`--user-agent=${name.userAgent}`] : [])]);
     const major = majorOf(chrome.version);
     if (name?.major === major) {
       names.set(bin, name);
@@ -239,14 +250,13 @@ export function openChromeWindow(profileDir: string, url: string): ChromeWindow 
   };
 }
 
-/** With `userAgent`, it tells every site that this is what it is. */
-export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: string): Promise<Chrome> {
+export async function startChrome(profileDir: string, hooks: Hooks, flags: string[] = []): Promise<Chrome> {
   const found = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   let proc: Bun.Subprocess;
   try {
     proc = coreSpawn(
-      [found.bin, ...FLAGS, ...rootFlags(), ...(userAgent ? [`--user-agent=${userAgent}`] : []), `--user-data-dir=${profileDir}`],
+      [found.bin, ...FLAGS, ...rootFlags(), ...flags, `--user-data-dir=${profileDir}`],
       { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], cwd: profileDir },
     );
   } catch (e) {
@@ -260,10 +270,11 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
     (text) => void toChrome.write(text),
     (event) => {
       for (const line of shared) if (line(event)) return;
-      if (event.method === "Target.attachedToTarget") return onAttached(event.params as never);
+      if (event.method === "Target.attachedToTarget") return onAttached(event.params as never, event.sessionId);
       if (event.method === "Target.detachedFromTarget") {
         const { sessionId } = event.params as { sessionId: string };
         conn.endSession(sessionId);
+        driven.delete(sessionId);
         for (const [targetId, { page }] of pages) {
           if (page.sessionId !== sessionId) continue;
           pages.delete(targetId);
@@ -277,13 +288,30 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
   );
   /** Those take the events of their own sessions. */
   const shared = new Set<(e: CdpEvent) => boolean>();
+  /** The pages an agent works on, and their frames. */
+  const driven = new Set<string>();
   let version = "";
   let agent = "";
   let closing = false;
   const send: Chrome["send"] = (method, params, sessionId) => conn.send(method, params, sessionId);
 
-  function onAttached({ sessionId, targetInfo }: { sessionId: string; targetInfo: { targetId: string; type: string; url: string; openerId?: string } }): void {
+  const drive: Chrome["drive"] = async (sessionId, on) => {
+    if (on) driven.add(sessionId);
+    else driven.delete(sessionId);
+    await Promise.all([
+      send("Emulation.setAutomationOverride", { enabled: on }, sessionId),
+      // A frame of another site is a program of its own, and is told by itself. One that isn't attached any more forgets it.
+      send("Target.setAutoAttach", { autoAttach: on, waitForDebuggerOnStart: on, flatten: true, ...(on ? { filter: [{ type: "iframe" }] } : {}) }, sessionId),
+    ]);
+  };
+
+  function onAttached({ sessionId, targetInfo }: { sessionId: string; targetInfo: { targetId: string; type: string; url: string; openerId?: string } }, by?: string): void {
     const go = () => send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
+    if (by && driven.has(by)) {
+      // Before it runs, and a frame in it is told the same.
+      void drive(sessionId, true).catch(() => {});
+      return void go();
+    }
     // Asked for by `share`.
     if (targetInfo.type === "browser") return;
     if (targetInfo.type !== "page") {
@@ -291,7 +319,7 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
       return;
     }
     const page = { targetId: targetInfo.targetId, sessionId, ours: targetInfo.url.startsWith(OURS), openerId: targetInfo.openerId ?? null };
-    const setUp = hooks.onPage({ send, version }, page);
+    const setUp = hooks.onPage({ send, version, drive }, page);
     // Not after it is done: some of it is answered only once the page runs.
     void go();
     const ready = setUp.catch((e: Error) => console.warn(`[agetor:browser] a page was not set up: ${e.message}`));
@@ -341,6 +369,7 @@ export async function startChrome(profileDir: string, hooks: Hooks, userAgent?: 
     version,
     userAgent: agent,
     send,
+    drive,
     gone,
     ended,
     async makeContext() {
