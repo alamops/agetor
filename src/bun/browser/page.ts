@@ -5,13 +5,12 @@ import { randomUUID } from "node:crypto";
 import type { BrowserAsk, BrowserClientMessage, BrowserPicked, BrowserProblem, BrowserRect, BrowserSpot } from "../../shared/browser.ts";
 import { browserUrl } from "../../shared/browser.ts";
 import type { PageSpot } from "../../shared/page-comment.ts";
-import type { Chrome, ChromePage } from "./chrome.ts";
+import type { Chrome, ChromePage, PageSender } from "./chrome.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { COMPONENTS_OF, type Described, MAKE_POINTER } from "./pointer.ts";
 import type { Recorder } from "./recorder.ts";
 import { chooseExpression, IS_TYPING, PAGE_BINDING, PAGE_SCRIPT, PAGE_WORLD, type PageReport, SELECTED_TEXT } from "./page-script.ts";
 
-type Sender = Pick<Chrome, "send" | "version">;
 type Input = Extract<BrowserClientMessage, { t: "mouse" | "wheel" | "key" | "compose" | "text" }> & { commands?: string[] };
 
 export interface PageView {
@@ -81,10 +80,13 @@ const withoutHash = (url: string): string => url.split("#", 1)[0]!;
 
 const isEmpty = (url: string): boolean => /^about:blank(#|$)/.test(url);
 
+/** How long a page has to take in who works on it. */
+const TELL_MS = 1000;
+
 export const START_VIEW: PageView = { width: 1280, height: 800, scale: 1 };
 
 /** Sent all at once, so that it is in place before the page loads anything. */
-export async function setUpPage({ send }: Sender, { sessionId }: ChromePage): Promise<void> {
+export async function setUpPage({ send }: PageSender, { sessionId }: ChromePage): Promise<void> {
   const ask = (method: string, params?: Record<string, unknown>) => send(method, params, sessionId);
   await Promise.all([
     ask("Emulation.setFocusEmulationEnabled", { enabled: true }),
@@ -99,7 +101,7 @@ export async function setUpPage({ send }: Sender, { sessionId }: ChromePage): Pr
 }
 
 /** One a test works on is only watched: nothing it could notice is set. */
-export const setUpWatched = ({ send }: Sender, { sessionId }: ChromePage): Promise<unknown> => send("Page.enable", {}, sessionId);
+export const setUpWatched = ({ send }: PageSender, { sessionId }: ChromePage): Promise<unknown> => send("Page.enable", {}, sessionId);
 
 /** Its screen is as large as the page: the one of a Chrome without a window is smaller than most pages, and sites measure it. */
 const metrics = (v: PageView) => ({ width: v.width, height: v.height, screenWidth: v.width, screenHeight: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
@@ -121,7 +123,11 @@ export class LivePage {
   readonly targetId: string;
   readonly #sessionId: string;
   readonly #send: Chrome["send"];
+  readonly #drive: Chrome["drive"];
   readonly #hooks: PageHooks;
+  #driven = false;
+  /** Until it took that in: whether it did, for as long as anybody waits for it. */
+  #telling: Promise<boolean> | null = null;
   /** A test has it: its size and the answers to its questions are the test's. */
   readonly #watched: boolean;
   #mainFrame: string | null = null;
@@ -180,16 +186,40 @@ export class LivePage {
   /** Makes a video of it. */
   #recorder: Recorder | null = null;
 
-  constructor(chrome: Sender, page: ChromePage, hooks: PageHooks, watched = false) {
+  constructor(chrome: PageSender, page: ChromePage, hooks: PageHooks, watched = false) {
     this.#watched = watched;
     this.targetId = page.targetId;
     this.#sessionId = page.sessionId;
     this.#send = chrome.send;
+    this.#drive = chrome.drive;
     this.#hooks = hooks;
   }
 
   send<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
     return this.#send<T>(method, params, this.#sessionId);
+  }
+
+  /** Whether an agent works on it, which sites can ask. */
+  async setDriven(on: boolean): Promise<void> {
+    if (on === this.#driven) return void (await this.#telling);
+    this.#driven = on;
+    await this.#tell();
+  }
+
+  /** One that is stuck, crashed or asks something takes it in later or never, and nobody waits long for that. */
+  #tell(): Promise<boolean> {
+    const told = this.#drive(this.#sessionId, this.#driven).then(() => true, () => false);
+    const telling = Promise.race([this.unlessAsking(told).then((is) => is === true), Bun.sleep(TELL_MS).then(() => false)]);
+    this.#telling = telling;
+    void told.then((is) => {
+      if (is && this.#telling === telling) this.#telling = null;
+    });
+    return telling;
+  }
+
+  /** An agent works on it, and it didn't take that in. */
+  async #isUntold(): Promise<boolean> {
+    return this.#telling !== null && !(await this.#telling) && this.#driven;
   }
 
   owns(e: CdpEvent): boolean {
@@ -498,7 +528,21 @@ export class LivePage {
       if (this.#dropping?.id === id) this.#dropped();
       if (visit !== this.#visits) return;
     }
-    const { errorText } = await this.send<{ errorText?: string }>("Page.navigate", { url: to });
+    const load = async (address: string) => (await this.send<{ errorText?: string }>("Page.navigate", { url: address })).errorText;
+    let errorText: string | undefined;
+    // What it loads would not say it from the start. An empty page takes it in.
+    if (await this.#isUntold()) {
+      errorText = await load("about:blank");
+      if (!errorText) {
+        // While that loads, Chrome can drop the next one.
+        await this.#until(() => !this.state.loading, 2000);
+        await this.#tell();
+        this.state.loading = true;
+      }
+      this.state.url = to;
+    }
+    if (visit !== this.#visits) return;
+    errorText ||= await load(to);
     if (!errorText || visit !== this.#visits) return;
     if (errorText === "net::ERR_ABORTED") {
       this.state.loading = false;
@@ -514,18 +558,20 @@ export class LivePage {
 
   async move(to: "back" | "forward" | "reload" | "stop"): Promise<void> {
     if (to === "stop") return void (await this.send("Page.stopLoading"));
+    const visit = this.#visits;
+    const untold = await this.#isUntold();
+    // A new address meanwhile is what the user wants now.
+    if (visit !== this.#visits) return;
     if (to === "reload") {
       // The page that says what is wrong would only load itself again.
-      return this.state.problem ? this.go(this.state.url) : void (await this.send("Page.reload"));
+      return this.state.problem || untold ? this.go(this.state.url) : void (await this.send("Page.reload"));
     }
-    const visit = this.#visits;
     let history = await this.send<PageHistory>("Page.getNavigationHistory");
     // For a moment after a refusal Chrome is still on the way to that entry. A move from there back to the page it shows does nothing.
     for (const end = Date.now() + 2000; this.#refused && this.#refused.entry === history.currentIndex && Date.now() < end; ) {
       await Bun.sleep(10);
       history = await this.send<PageHistory>("Page.getNavigationHistory");
     }
-    // A new address meanwhile is what the user wants now.
     if (visit !== this.#visits) return;
     const next = this.#placeIn(history) + (to === "back" ? -1 : 1);
     const entry = history.entries[next];
@@ -535,6 +581,7 @@ export class LivePage {
       this.state.problem = this.#failure;
       return void (await this.#reread());
     }
+    if (untold) return this.go(entry.url);
     this.#wanted = { entry: next, url: entry.url };
     await this.send("Page.navigateToHistoryEntry", { entryId: entry.id });
   }

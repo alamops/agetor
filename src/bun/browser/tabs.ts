@@ -15,7 +15,7 @@ import type { DeviceScreen } from "../devices/screen.ts";
 import { downloadTool, toolDownload, ToolMissing } from "../devices/tools.ts";
 import type { CdpEvent } from "./cdp.ts";
 import { chromeOf, type ChromeHooks, closeUnused, closeWindow, emptyProfile, isInWindow, openWindow, ProfileInWindow } from "./browsers.ts";
-import type { Chrome, ChromePage } from "./chrome.ts";
+import type { Chrome, ChromePage, PageSender } from "./chrome.ts";
 import { downloadBrowser, downloadState } from "./download.ts";
 import { needsDownload } from "./find.ts";
 import { Recorder } from "./recorder.ts";
@@ -41,6 +41,10 @@ interface Tab {
   context: Context | null;
   /** An agent opened it. */
   agents: boolean;
+  /** Who did something in it last. Its page says so (`isDriven`). */
+  hand: "user" | "agent";
+  /** What agents do in it right now. */
+  driving: number;
   /** Of the page a test had last. */
   testSize: { width: number; height: number } | null;
   /** A phone or tablet, which it then has in place of a page. */
@@ -131,7 +135,7 @@ tidy.unref();
 /** Where the pictures for a phone are made small, in a page that has nobody's accounts. */
 export const chromeForPhones = (): Promise<Chrome> => chromeOf(INCOGNITO, hooks);
 
-async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">, made: ChromePage): Promise<void> {
+async function onPage(profile: string, chrome: PageSender, made: ChromePage): Promise<void> {
   const setUp = setUpPage(chrome, made);
   if (made.ours) return setUp;
   // A page opened this one: it becomes the tab next to it.
@@ -139,8 +143,11 @@ async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">,
   if (!opener || opener.owner.tabs.length >= BROWSER_LIMITS.tabs) return void chrome.send("Target.closeTarget", { targetId: made.targetId }).catch(() => {});
   const tab = addTab(opener.owner, "", profile, besideOf(opener));
   tab.agents = opener.agents;
+  tab.hand = isDriven(opener) ? "agent" : "user";
   joinContext(tab, opener.context);
-  givePage(tab, new LivePage(chrome, made, hooksOf(tab)));
+  const page = new LivePage(chrome, made, hooksOf(tab));
+  if (tab.hand === "agent") void page.setDriven(true);
+  givePage(tab, page);
   void setUp.then(() => tab.page?.begin()).catch(() => {});
   for (const p of opener.owner.panels) if (p.shown === opener && p.mayTurn) p.bring(tab);
 }
@@ -183,6 +190,8 @@ function losePage(tab: Tab, problem: BrowserProblem | null = null): void {
   tab.page = null;
   tab.picture = null;
   tab.problem = problem;
+  // An agent that comes back to it says so.
+  tab.hand = "user";
   changed(tab.owner);
 }
 
@@ -287,6 +296,7 @@ async function makePage(tab: Tab): Promise<LivePage> {
       leaveContext(tab);
       throw new Error("the tab was closed, or changed its profile");
     }
+    if (isDriven(tab)) void page.setDriven(true);
     givePage(tab, page);
     if (tab.url) void page.go(tab.url).catch(() => {});
     else await page.begin();
@@ -334,7 +344,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
       const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, closed: [], comments: [] };
-      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, testSize: null, device: t.device && inTab(t.device) }));
+      o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, hand: "user", driving: 0, testSize: null, device: t.device && inTab(t.device) }));
       loaded.add(o);
       return o;
     });
@@ -347,7 +357,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
 const besideOf = (tab: Tab): number => tab.owner.tabs.indexOf(tab) + 1;
 
 function addTab(owner: Owner, url: string, profile: string, at = owner.tabs.length): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: false, testSize: null, device: null };
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: false, hand: "user", driving: 0, testSize: null, device: null };
   owner.tabs.splice(at, 0, tab);
   save(owner);
   changed(owner);
@@ -455,6 +465,13 @@ function tell(tab: Tab, message: BrowserServerMessage): void {
 
 /** What the user can still do in a tab a test runs in. */
 const WHILE_TESTED: ReadonlySet<BrowserClientMessage["t"]> = new Set(["show", "drawn", "open", "close", "closeOthers", "reopen", "download"]);
+
+/** An agent works on it. What it has begun counts as its own until it is done, also when the user does something meanwhile. */
+const isDriven = (tab: Tab): boolean => tab.driving > 0 || tab.hand === "agent";
+
+/** Something the user does in a page, and not only over it. */
+const isByHand = (m: BrowserClientMessage): boolean =>
+  m.t === "mouse" ? m.type === "down" : m.t === "key" ? m.down : m.t === "history" ? m.to !== "stop" : ["go", "text", "compose", "answer", "trust"].includes(m.t);
 
 /** One that is on a phone. */
 export interface PhonePanel {
@@ -624,6 +641,11 @@ export class Panel {
     if (about?.profile === TEST_PROFILE && !WHILE_TESTED.has(m.t)) return;
     if (m.t === "mouse") this.#held = m.type === "down" ? m : m.buttons > 0 && this.#held ? { ...this.#held, x: m.x, y: m.y } : null;
     if (about?.device && this.#toDevice(m, about, about.device)) return;
+    // Without a page there is nothing in it to click or type on yet.
+    if (about && isByHand(m) && (about.page || m.t === "go" || m.t === "history")) {
+      about.hand = "user";
+      if (!isDriven(about)) void about.page?.setDriven(false);
+    }
     const page = this.shown?.page;
     const pointer = page ?? this.shown?.device?.pointer;
     switch (m.t) {
@@ -849,6 +871,8 @@ export interface AgentTab {
   title: string;
   /** Its page, made now when it sleeps. Somebody uses it from then on. */
   page(): Promise<LivePage>;
+  /** Whatever an agent does in it goes through this: the page says that a program works on it, from before that until the user goes on in it. */
+  drive(work: () => Promise<void>): Promise<void>;
   /** Begin a video of it. Whoever asked takes the video from the recorder and then tells the page. */
   record(): Promise<Recorder>;
   close(): void;
@@ -861,7 +885,24 @@ const forAgent = (tab: Tab): AgentTab => ({
   title: tab.title,
   page: () => {
     if (!tab.owner.tabs.includes(tab)) return Promise.reject(new Error("the tab was closed"));
-    return wake(tab);
+    // One that crashed doesn't take in anything any more, not even who works on it.
+    const crashed = tab.page?.state.problem?.kind === "crashed";
+    if (crashed) putToSleep(tab);
+    if (!tab.page && !tab.waking) tab.hand = "agent";
+    const page = wake(tab);
+    if (crashed) for (const p of tab.owner.panels) if (p.shown === tab) p.again();
+    return page;
+  },
+  drive: async (work) => {
+    tab.hand = "agent";
+    tab.driving++;
+    try {
+      await tab.page?.setDriven(true);
+      await work();
+    } finally {
+      tab.driving--;
+      if (!isDriven(tab)) void tab.page?.setDriven(false);
+    }
   },
   record: async () => {
     const page = await wake(tab);
@@ -880,6 +921,7 @@ export async function openAgentTab(owner: BrowserOwner, url: string, profile: st
   if (o.tabs.length >= BROWSER_LIMITS.tabs) return null;
   const tab = addTab(o, url, profile);
   tab.agents = true;
+  tab.hand = "agent";
   for (const p of o.panels) if (p.mayTurn && (!p.shown || p.shown.agents)) p.bring(tab);
   return forAgent(tab);
 }
@@ -950,7 +992,7 @@ export async function openAgentDevice(owner: BrowserOwner, device: ChosenDevice)
 /** The tab in which the user sees the pages of a run, one after the other. */
 export interface TestTab {
   /** A page the test opened. It is on the screen until the next one. */
-  watch(chrome: Pick<Chrome, "send" | "version">, made: ChromePage, onPicture: (jpeg: string, view: PageView) => void): LivePage;
+  watch(chrome: PageSender, made: ChromePage, onPicture: (jpeg: string, view: PageView) => void): LivePage;
   gone(page: LivePage): void;
   close(): void;
 }

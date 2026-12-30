@@ -244,12 +244,14 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
   lastTab.set(agent.speaker.id, tab.id);
   return inTurn(tab.id, async () => {
     const page = await tab.page();
-    if (size !== undefined) await page.unlessAsking(page.setSize(SIZES[size] ?? null));
-    if (named !== undefined) await filmed(page, async () => {
-      await page.unlessAsking(page.go(url));
-      await page.settled();
+    await tab.drive(async () => {
+      if (size !== undefined) await page.unlessAsking(page.setSize(SIZES[size] ?? null));
+      if (named !== undefined) await filmed(page, async () => {
+        await page.unlessAsking(page.go(url));
+        await page.settled();
+      });
+      else await page.settled();
     });
-    else await page.settled();
     return toolText(await describe(agent, tab, page));
   });
 }
@@ -498,6 +500,8 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
   const tab = await tabFor(agent, text(args.tab, "tab"));
   return inTurn(tab.id, async () => {
     const page = await tab.page();
+    // One that was made just now is still empty.
+    if (page.state.loading) await page.settled();
     const before = new Set((await agentTabs(agent.owner)).map((t) => t.id));
     const done: string[] = [];
     let failed = false;
@@ -513,7 +517,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
         return toolText([...done, `${i + 1}. close: done. Tab ${nameOf(tab)} is gone.`].join("\n"));
       }
       try {
-        await filmed(page, () => doStep(page, step));
+        await tab.drive(() => filmed(page, () => doStep(page, step)));
         done.push(`${i + 1}. ${wordsOf(step)}: done`);
       } catch (e) {
         failed = true;
