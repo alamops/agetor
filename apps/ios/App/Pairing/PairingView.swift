@@ -20,6 +20,7 @@ struct PairingView: View {
         NavigationStack {
             step
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { Sky() }
                 .navigationTitle("Pair a computer")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -51,9 +52,9 @@ struct PairingView: View {
         case .scanning: Scanning(model: model)
         case .naming: Naming(model: model)
         case .connecting:
-            VStack(spacing: 16) {
-                ProgressView().controlSize(.large)
-                Text("Connecting to your computer")
+            VStack(spacing: 22) {
+                Emblem(works: 2).frame(width: 190)
+                Text("Connecting to your computer").font(.headline)
             }
         case .code(let code): Code(code: code, until: model.expiresAt)
         case .failed(let text):
@@ -62,11 +63,14 @@ struct PairingView: View {
             } description: {
                 Text(text)
             } actions: {
-                Button("Scan a new code") { model.again() }.buttonStyle(.borderedProminent)
+                Button("Scan a new code") { model.again() }.buttonStyle(.main)
             }
         case .done(let mac):
             ContentUnavailableView {
-                Label("Paired", systemImage: "checkmark.circle")
+                VStack(spacing: 20) {
+                    Orbit().frame(width: 170).overlay { Drawn(icon: "checkmark") }
+                    Text("Paired").font(.place)
+                }
             } description: {
                 Text("This phone can now \(mac.level.words). To change that, pair it again and choose another level on your computer.")
             } actions: {
@@ -76,9 +80,25 @@ struct PairingView: View {
                 } label: {
                     Text("Go to the inbox")
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
             }
         }
+    }
+}
+
+/// A sign that springs up when something went well.
+private struct Drawn: View {
+    let icon: String
+    @State private var isThere = false
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: 52, weight: .bold))
+            .foregroundStyle(Color.good)
+            .scaleEffect(isThere ? 1 : 0.3)
+            .opacity(isThere ? 1 : 0)
+            .onAppear { withAnimation(.spring(duration: 0.6, bounce: 0.5)) { isThere = true } }
+            .sensoryFeedback(.success, trigger: isThere)
     }
 }
 
@@ -92,8 +112,8 @@ private struct Scanning: View {
             switch isAllowed {
             case true?:
                 ScannerView { model.scanned($0) }
-                    .clipShape(.rect(cornerRadius: 16))
-                    .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.5)) }
+                    .clipShape(.rect(cornerRadius: 28, style: .continuous))
+                    .overlay { Finder() }
                     .accessibilityLabel("Camera")
                     .accessibilityHint("Point it at the code on your computer")
             case false?:
@@ -107,7 +127,7 @@ private struct Scanning: View {
             case nil: ProgressView().frame(maxHeight: .infinity)
             }
             if let hint = model.hint {
-                Label(hint, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.red)
+                Label(hint, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(Color.bad)
             }
             Text("On your computer, choose Pair a Phone in the Agetor menu, which is in the menu bar of a Mac and in the system tray on Windows and Linux. Point the camera at the code.")
                 .font(.callout)
@@ -123,6 +143,37 @@ private struct Scanning: View {
             isAllowed = await AVCaptureDevice.requestAccess(for: .video)
         }
         .onChange(of: model.hint) { if let hint = model.hint { UIAccessibility.post(notification: .announcement, argument: hint) } }
+    }
+}
+
+/// Where to hold the code, with a light that looks for it.
+private struct Finder: View {
+    @Environment(\.isLively) private var isLively
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !isLively)) { context in
+            Canvas { canvas, size in
+                let side = min(size.width, size.height) * 0.68
+                let frame = CGRect(x: (size.width - side) / 2, y: (size.height - side) / 2, width: side, height: side)
+                let arm = side * 0.16
+                var corners = Path()
+                for corner in [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.maxY), CGPoint(x: frame.minX, y: frame.maxY)] {
+                    let across = corner.x < frame.midX ? arm : -arm
+                    let down = corner.y < frame.midY ? arm : -arm
+                    corners.move(to: CGPoint(x: corner.x + across, y: corner.y))
+                    corners.addQuadCurve(to: CGPoint(x: corner.x, y: corner.y + down), control: corner)
+                }
+                canvas.stroke(corners, with: .color(.white), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                if isLively {
+                    let turn = 0.5 - 0.5 * cos(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 86_400) * 1.6)
+                    let line = CGRect(x: frame.minX, y: frame.minY + side * turn, width: side, height: 2)
+                    let light = Tone.works.light
+                    canvas.fill(Path(line), with: .linearGradient(Gradient(colors: [light.opacity(0), light, light.opacity(0)]), startPoint: CGPoint(x: line.minX, y: 0), endPoint: CGPoint(x: line.maxX, y: 0)))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -149,21 +200,33 @@ private struct Naming: View {
                 Text("Face ID or Touch ID comes next: this phone approves with it from now on.")
             }
         }
+        .formLook()
     }
 }
 
 private struct Code: View {
     let code: String
     let until: Date
+    @State private var start = Date.now
 
     var body: some View {
-        VStack(spacing: 20) {
-            Text("Type these digits on your computer").font(.headline)
-            Text(code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code)
-                .font(.system(size: 54, weight: .bold, design: .rounded).monospacedDigit())
-                .minimumScaleFactor(0.5)
-                .lineLimit(1)
-                .accessibilityLabel(code.map(String.init).joined(separator: " "))
+        VStack(spacing: 24) {
+            Text("Type these digits on your computer").font(.place).multilineTextAlignment(.center)
+            HStack(spacing: 7) {
+                ForEach(Array(code.enumerated()), id: \.offset) { item in
+                    Text(String(item.element))
+                        .font(.system(size: 40, weight: .bold).width(.expanded).monospacedDigit())
+                        .minimumScaleFactor(0.5)
+                        .lineLimit(1)
+                        .frame(maxWidth: 58, minHeight: 72)
+                        .card(.accent, radius: 16)
+                        .padding(.leading, item.offset == 3 && code.count == 6 ? 9 : 0)
+                        .enters(item.offset, since: start)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(code.map(String.init).joined(separator: " "))
+            .accessibilityAddTraits(.isStaticText)
             HStack(spacing: 4) {
                 Text("Time left")
                 Text(timerInterval: Date.now...max(until, .now), countsDown: true).monospacedDigit()

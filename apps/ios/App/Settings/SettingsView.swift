@@ -65,6 +65,7 @@ struct SettingsView: View {
                 LabeledContent("Addresses", value: addressVersion.map { "\($0)" } ?? "None yet")
             }
         }
+        .formLook()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
@@ -92,8 +93,8 @@ private struct MacRow: View {
 
     var body: some View {
         AsyncButton { await app.select(record.id) } label: {
-            HStack {
-                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Tile(icon: "desktopcomputer", tone: app.mac?.id == record.id ? .accent : .quiet, base: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(record.name.visible).foregroundStyle(Color.primary)
                     Text(state).font(.caption).foregroundStyle(.secondary)

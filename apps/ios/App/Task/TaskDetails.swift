@@ -30,6 +30,7 @@ struct TaskDetails: View {
                     if !task.prompt.isEmpty { Section("First message") { Text(task.prompt.visible).font(.callout).textSelection(.enabled) } }
                 }
             }
+            .formLook()
             .navigationTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) } }

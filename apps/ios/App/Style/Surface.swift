@@ -21,6 +21,9 @@ extension View {
         }
     }
 
+    /// A form or a list of settings.
+    func formLook() -> some View { scrollContentBackground(.hidden).background { Sky() } }
+
     /// Stays at an edge while the rest scrolls under it, and what comes near it fades.
     @ViewBuilder func bar(_ edge: VerticalEdge, @ViewBuilder content: () -> some View) -> some View {
         if #available(iOS 26, *) {

@@ -83,3 +83,14 @@ struct Orbit: View {
         return path
     }
 }
+
+/// The logo in its ring, where the app speaks for itself.
+struct Emblem: View {
+    var works = 0
+
+    var body: some View {
+        Orbit(works: works)
+            .overlay { GeometryReader { proxy in Image(.logo).resizable().scaledToFit().frame(width: proxy.size.width * 0.36).position(x: proxy.size.width / 2, y: proxy.size.height / 2) } }
+            .accessibilityHidden(true)
+    }
+}

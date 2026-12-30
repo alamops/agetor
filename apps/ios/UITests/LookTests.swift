@@ -59,6 +59,39 @@ final class LookTests: AppTestCase {
         try await shoot("9 board")
     }
 
+    @MainActor func testMorePictures() async throws {
+        var app = launch("-still")
+        app.buttons["Settings"].firstMatch.tap()
+        try await shoot("10 settings")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "One page checkout")
+        try await shoot("11 pipeline")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "Sell gift cards")
+        try await shoot("12 blocked pipeline")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "Find products by color")
+        app.buttons["Task actions"].firstMatch.tap()
+        app.buttons["Details"].firstMatch.tap()
+        try await shoot("13 details")
+        app.terminate()
+
+        for (name, more) in [("14 welcome", []), ("15 lock", ["-locked"])] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-still", "-clean"] + more
+            app.launch()
+            try await Task.sleep(for: .seconds(3))
+            try await shoot(name)
+            app.terminate()
+        }
+    }
+
     @MainActor func testTourOfLists() async throws {
         let app = launch()
         try await Task.sleep(for: .seconds(3))
