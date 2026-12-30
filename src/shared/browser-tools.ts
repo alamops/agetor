@@ -14,6 +14,7 @@ export const BROWSER_TOOLS = {
     name: "browser_look",
     description:
       "Look at an open page: its text and controls, a picture of it, or the errors and failed requests since it was loaded. "
+      + "With tab: user it is the page the user has open, as when you have none of your own: they are asked first when it is in a browser profile of theirs. "
       + "Pictures can be taken as on a phone, a tablet and a desktop, in light and dark, and stay with the task for the user.",
   },
   act: {
