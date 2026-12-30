@@ -256,7 +256,7 @@ struct PickLabel: View {
             Image(systemName: several ? (isPicked ? "checkmark.square.fill" : "square") : (isPicked ? "checkmark.circle.fill" : "circle"))
                 .font(.body.weight(.semibold))
                 .contentTransition(.symbolEffect(.replace))
-                .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             VStack(alignment: .leading, spacing: 2) {
                 Text(text).fontWeight(isPicked ? .semibold : .regular)
                 if let more, !more.isEmpty { Text(more).font(.footnote).foregroundStyle(.secondary) }

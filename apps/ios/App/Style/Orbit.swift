@@ -8,7 +8,8 @@ struct Orbit: View {
     @Environment(\.isLively) private var isLively
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !isLively || (asks == 0 && works == 0))) { context in
+        // The glow is slow, and a phone can lie there with it for long.
+        TimelineView(.animation(minimumInterval: works > 0 ? 1 / 30 : 1 / 10, paused: !isLively || (asks == 0 && works == 0))) { context in
             let time = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 86_400)
             Canvas { canvas, size in draw(on: canvas, size, at: time) }
         }

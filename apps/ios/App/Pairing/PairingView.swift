@@ -90,12 +90,13 @@ struct PairingView: View {
 private struct Drawn: View {
     let icon: String
     @State private var isThere = false
+    @Environment(\.isLively) private var isLively
 
     var body: some View {
         Image(systemName: icon)
             .font(.system(size: 52, weight: .bold))
             .foregroundStyle(Color.good)
-            .scaleEffect(isThere ? 1 : 0.3)
+            .scaleEffect(isThere || !isLively ? 1 : 0.3)
             .opacity(isThere ? 1 : 0)
             .onAppear { withAnimation(.spring(duration: 0.6, bounce: 0.5)) { isThere = true } }
             .sensoryFeedback(.success, trigger: isThere)

@@ -9,15 +9,16 @@ struct MainView: View {
     @Bindable var place: Place
     @Binding var showsSettings: Bool
     @State private var isPairing = false
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $place.column) {
             ZStack { list }
                 .bar(.top) { if app.isDemo { DemoBanner(app: app) } }
-                .bar(.bottom) { Dock(tab: $place.tab, asks: place.mac.inbox.needsYou.count) }
+                .bar(.bottom) { if !place.isFiltering { Dock(tab: $place.tab, asks: place.mac.inbox.needsYou.count) } }
                 .background { Sky(asks: !place.mac.inbox.needsYou.isEmpty) }
-                // A keyboard comes over it.
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+                // A keyboard comes over it, but not over what the user filters.
+                .ignoresSafeArea(place.isFiltering ? [] : .keyboard, edges: .bottom)
             .navigationTitle(place.mac.record.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
@@ -25,6 +26,7 @@ struct MainView: View {
         } detail: {
             detail
         }
+        .environment(\.isWide, width == .regular)
         .sheet(item: $place.sheet) { DecisionSheet(item: $0).id($0.id).endsDictation() }
         .sheet(item: $place.panel) { panel in
             // A panel that opens while another one closes would take over its rows, and what these show is not in its form.

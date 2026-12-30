@@ -37,7 +37,7 @@ struct Tone {
     static let good = Tone(ink: .good, light: Color(light: 0x1DBF85, dark: 0x55DBA6))
     static let bad = Tone(ink: .bad, light: Color(light: 0xF2495C, dark: 0xFF8092))
     static let accent = Tone(ink: .accentColor, light: Color(light: 0x3D82F6, dark: 0x5B9DFF))
-    static let quiet = Tone(ink: .secondary, light: Color(light: 0x7D8CA8, dark: 0x8796B4))
+    static let quiet = Tone(ink: Color(light: 0x55617A, dark: 0xA9B4CA), light: Color(light: 0x7D8CA8, dark: 0x8796B4))
 }
 
 extension UIColor {

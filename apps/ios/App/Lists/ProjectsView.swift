@@ -93,10 +93,11 @@ private struct ProjectCard: View {
         let tasks = mac.tasks.values.filter { $0.crewId == project.id && $0.isOnBoard }
         let running = tasks.count { $0.column == .running }
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 13) {
+            let head = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10)) : AnyLayout(HStackLayout(spacing: 13))
+            head {
                 Monogram(name: project.name.visible)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(project.name.visible).font(.title3.weight(.bold).width(.expanded)).lineLimit(2).accessibilityAddTraits(.isHeader)
+                    Text(project.name.visible).font(.title3.weight(.bold).width(.expanded)).lineLimit(size.isAccessibilitySize ? nil : 2).accessibilityAddTraits(.isHeader)
                     HStack(spacing: 6) {
                         if running > 0 {
                             Spinner().frame(width: 12, height: 12)
@@ -107,7 +108,7 @@ private struct ProjectCard: View {
                     }
                     .font(.subheadline.weight(.medium))
                 }
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if project.pausedAt == nil, running > 0 || !project.leadOff {
                     AsyncButton(role: .destructive) { await attempt { () throws(Problem) in try await mac.stop(project: project) } } label: {
                         Image(systemName: "stop.fill").font(.footnote.weight(.bold)).foregroundStyle(Color.bad)
@@ -135,7 +136,8 @@ private struct ProjectCard: View {
             }
             let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                shortcut("Tasks", tasks.isEmpty ? "checklist" : "\(min(tasks.count, 50)).square.fill", says: running > 0 ? "Tasks, \(tasks.count), \(running) running" : "Tasks, \(tasks.count)") { place.showTasks(of: project) }
+                // There are signs for the numbers up to 50.
+                shortcut(tasks.count > 50 ? "\(tasks.count) tasks" : "Tasks", (1...50).contains(tasks.count) ? "\(tasks.count).square.fill" : "checklist", says: running > 0 ? "Tasks, \(tasks.count), \(running) running" : "Tasks, \(tasks.count)") { place.showTasks(of: project) }
                     .accessibilityHint("Shows them on the board")
                 if place.canMakeTasks, mac.takesTasks(project) {
                     shortcut("New task", "square.and.pencil") { place.panel = .task(TaskForm(on: mac, project: project.id)) }.disabled(!mac.isConnected)

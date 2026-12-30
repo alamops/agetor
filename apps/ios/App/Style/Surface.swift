@@ -70,14 +70,14 @@ private struct Card: ViewModifier {
 struct CardForm<Content: View>: View {
     @ViewBuilder let content: Content
 
-    var body: some View { Form { Group { content }.listRowBackground(Color.card).listRowSeparatorTint(.hairline).tint(.accentColor) }.formLook() }
+    var body: some View { Form { Group { content }.listRowBackground(Color.card).listRowSeparatorTint(.hairline) }.formLook() }
 }
 
 /// A list of settings and choices, of cards.
 struct CardRows<Content: View>: View {
     @ViewBuilder let content: Content
 
-    var body: some View { List { Group { content }.listRowBackground(Color.card).listRowSeparatorTint(.hairline).tint(.accentColor) }.formLook() }
+    var body: some View { List { Group { content }.listRowBackground(Color.card).listRowSeparatorTint(.hairline) }.formLook() }
 }
 
 /// Behind the lists: the canvas with a light at its top, warmer while something waits for the user.

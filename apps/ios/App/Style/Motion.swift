@@ -4,6 +4,8 @@ import SwiftUI
 extension EnvironmentValues {
     /// Whether something may move without end: not when the user wants less motion or saves power, nor behind another app.
     @Entry var isLively = true
+    /// Whether the window has room for a task beside the lists. A column can't tell: it is always a narrow one.
+    @Entry var isWide = false
 }
 
 extension View {
@@ -88,16 +90,27 @@ private struct Arrives: ViewModifier {
 
 /// Gives way under the finger.
 struct PressStyle: ButtonStyle {
+    /// Not for a button that draws itself what it is like when it is off.
+    var fades = true
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? 0.965 : 1)
-            .opacity(configuration.isPressed ? 0.85 : 1)
+            .opacity(fades && !isEnabled ? 0.4 : configuration.isPressed ? 0.85 : 1)
             .animation(.spring(duration: 0.28, bounce: 0.4), value: configuration.isPressed)
     }
 }
 
 extension ButtonStyle where Self == PressStyle {
     static var press: PressStyle { PressStyle() }
+}
+
+extension AnyTransition {
+    /// Grows out of a place, or only fades in for who wants less motion.
+    static func grows(_ isLively: Bool, _ scale: Double, from anchor: UnitPoint = .center) -> AnyTransition {
+        isLively ? .scale(scale: scale, anchor: anchor).combined(with: .opacity) : .opacity
+    }
 }
 
 /// A light that runs along an edge while an agent works.

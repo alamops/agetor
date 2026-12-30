@@ -6,16 +6,17 @@ import SwiftUI
 struct BoardView: View {
     @Bindable var place: Place
     @State private var filter = ""
+    @FocusState private var isFiltering: Bool
     @SceneStorage("board.closed") private var closed = ""
 
     var body: some View {
         let project = place.shownProject
         let columns = Board(place.mac.tasks.values, of: project?.id, filter: filter).columns.filter { !$0.tasks.isEmpty }
-        List {
+        List(selection: $place.task) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField("Filter by title", text: $filter).submitLabel(.done).autocorrectionDisabled()
+                    TextField("Filter by title", text: $filter).focused($isFiltering).submitLabel(.done).autocorrectionDisabled()
                     if !filter.isEmpty {
                         Button("Clear", systemImage: "xmark.circle.fill") { filter = "" }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
                     }
@@ -35,6 +36,7 @@ struct BoardView: View {
                 }
             }
             .bareRow(above: 10)
+            .selectionDisabled()
             ForEach(columns) { column in
                 let isOpen = isOpen(column.title)
                 Button { withAnimation(.snappy) { isOpen.wrappedValue.toggle() } } label: {
@@ -47,14 +49,15 @@ struct BoardView: View {
                 .buttonStyle(.plain)
                 .accessibilityValue(isOpen.wrappedValue ? "Open" : "Closed")
                 .bareRow(above: 14)
+                .selectionDisabled()
                 if isOpen.wrappedValue {
                     ForEach(column.tasks) { task in
-                        TaskLink(place: place, id: task.id) { TaskRow(task: task, mac: place.mac, isChosen: $0) }.bareRow()
+                        TaskLink(place: place, id: task.id) { TaskRow(task: task, mac: place.mac, isChosen: $0) }.bareRow().tag(task.id)
                     }
                 }
             }
             if filter.isEmpty, place.mac.isConnected {
-                Button("Archived", systemImage: "archivebox") { place.panel = .archive }.buttonStyle(.other).bareRow(above: 18, below: 16)
+                Button("Archived", systemImage: "archivebox") { place.panel = .archive }.buttonStyle(.other).bareRow(above: 18, below: 16).selectionDisabled()
             }
         }
         .cardList()
@@ -72,6 +75,8 @@ struct BoardView: View {
             }
         }
         .scrollDismissesKeyboard(.immediately)
+        .onChange(of: isFiltering) { place.isFiltering = isFiltering }
+        .onDisappear { place.isFiltering = false }
         .refreshable { await place.mac.refresh() }
     }
 

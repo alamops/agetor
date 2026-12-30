@@ -82,25 +82,27 @@ private struct ChatScreen: View {
     private static let end = Transcript.Row.ID(event: .max, part: 0)
     private static let space = "chat"
 
-    /// The last event that was there when the chat came on screen. What comes after it moves in.
+    /// The last event that the user has had before them for a moment. What comes after it moves in.
     @State private var known: Int64?
+    @Environment(\.isLively) private var isLively
+
+    /// What `known` waits for: that nothing new came for a moment.
+    private struct Rest: Equatable {
+        let event: Int64?
+        let isConnected: Bool
+    }
 
     var body: some View { ScrollViewReader { proxy in chat(proxy) } }
 
     private func chat(_ proxy: ScrollViewProxy) -> some View {
-        let rows = model.rows
-        let joined = Set(zip(rows, rows.dropFirst()).lazy.filter { $0.isActivity && $1.isActivity }.map(\.1.id))
-        return ScrollView {
+        ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model.hasOlder {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .task(id: Older(first: rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
+                        .task(id: Older(first: model.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
-                ForEach(rows) { row in
-                    TranscriptRow(row: row, model: model, isJoined: joined.contains(row.id))
-                        .arrives(known.map { row.id.event > $0 } ?? false, from: row.isUsers ? .bottomTrailing : .bottomLeading)
-                }
+                Rows(model: model, known: known)
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .animation(.spring(duration: 0.45, bounce: 0.2), value: model.cards.map(\.id))
                     .id(Self.end)
@@ -138,7 +140,7 @@ private struct ChatScreen: View {
                 .accessibilityLabel("Jump to the latest")
                 .padding(.trailing, 16)
                 .padding(.bottom, 8)
-                .transition(.scale(scale: 0.5).combined(with: .opacity))
+                .transition(.grows(isLively, 0.5))
             }
         }
         .animation(.spring(duration: 0.3, bounce: 0.3), value: isAway)
@@ -152,12 +154,14 @@ private struct ChatScreen: View {
             let last = place.positions[model.id] ?? Self.end
             position = last
             follow = ChatFollow(isAtEnd: last == Self.end)
-            known = known ?? model.transcript.lastId
+            // What was written meanwhile is not new to the eye: it is there when the screen is.
+            known = nil
         }
-        // The history is read a moment after the screen comes.
-        .task {
-            try? await Task.sleep(for: .seconds(1.5))
-            known = known ?? model.transcript.lastId ?? 0
+        .task(id: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected)) {
+            // After a break everything comes at once.
+            guard model.mac.isConnected else { return known = nil }
+            try? await Task.sleep(for: .seconds(0.8))
+            if !Task.isCancelled { known = model.transcript.lastId }
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
             #if DEBUG
@@ -197,13 +201,28 @@ private struct ChatScreen: View {
             Text("Tell the orchestrator what you want to get done. It plans the work, makes tasks for it, and asks you when it needs you.").foregroundStyle(.secondary)
         }
         StartCard(model: model, place: place)
-        ForEach(model.cards, id: \.id) { CardView(card: $0, place: place).transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)) }
+        ForEach(model.cards, id: \.id) { CardView(card: $0, place: place).transition(.grows(isLively, 0.92, from: .bottom)) }
         if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
         ForEach(task.queuedInputs?.filter { !$0.hidden } ?? []) { input in
             Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
         }
         if model.isWorking { Working().transition(.opacity) }
+    }
+}
+
+/// A view of its own, so that a chat of thousands of rows isn't gone through for each one that scrolls by.
+private struct Rows: View {
+    let model: TaskModel
+    let known: Int64?
+
+    var body: some View {
+        let rows = model.rows
+        let joined = Set(zip(rows, rows.dropFirst()).lazy.filter { $0.isActivity && $1.isActivity }.map(\.1.id))
+        ForEach(rows) { row in
+            TranscriptRow(row: row, model: model, isJoined: joined.contains(row.id))
+                .arrives(known.map { row.id.event > $0 } ?? false, from: row.isUsers ? .bottomTrailing : .bottomLeading)
+        }
     }
 }
 
@@ -372,7 +391,7 @@ private struct Composer: View {
                         .background { Circle().fill(Color.inset).overlay { Circle().fill(.steel).scaleEffect(isReady ? 1 : 0.2).opacity(isReady ? 1 : 0) } }
                         .animation(.spring(duration: 0.35, bounce: 0.4), value: isReady)
                 }
-                .buttonStyle(.press)
+                .buttonStyle(PressStyle(fades: false))
                 .accessibilityLabel("Send")
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!model.canSend)

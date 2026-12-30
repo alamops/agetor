@@ -44,7 +44,7 @@ private struct UserMessage: View {
                         Label(line.title, systemImage: "text.alignleft").labelStyle(.close).font(.footnote.weight(.semibold))
                     }
                 case .machine, .tag:
-                    (Text(line.label.visible + " ").foregroundStyle(.white.opacity(0.75)) + Text(line.text.visible)).font(.footnote.monospaced())
+                    (Text(line.label.visible + " ").foregroundStyle(.white.opacity(0.92)) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
             }
         }
@@ -154,6 +154,7 @@ private struct ToolRow: View {
     /// What kind of thing it did, by the names that coding agents give their tools.
     private var icon: String {
         if tool.result?.isError == true { return "xmark" }
+        if isOpenEnded { return "ellipsis" }
         let name = tool.name.lowercased()
         let kinds = [
             ("terminal", ["bash", "shell", "exec", "command", "terminal"]), ("pencil", ["edit", "write", "patch"]), ("magnifyingglass", ["grep", "glob", "search", "find"]),
@@ -161,7 +162,9 @@ private struct ToolRow: View {
         ]
         return kinds.first { $0.1.contains(where: name.contains) }?.0 ?? "wrench.adjustable"
     }
-    private var state: String { tool.result == nil ? "Running" : tool.result?.isError == true ? "Failed" : "Done" }
+    /// It waits for the user, or was stopped before it was done.
+    private var isOpenEnded: Bool { tool.result == nil && !model.isWorking }
+    private var state: String { isOpenEnded ? "Not finished" : tool.result == nil ? "Running" : tool.result?.isError == true ? "Failed" : "Done" }
 }
 
 private struct ToolResult: View {

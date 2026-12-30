@@ -65,7 +65,8 @@ private struct StepRow: View {
     let step: PipelineOverview.Step
     let isLast: Bool
     let opens: Bool
-    @ScaledMetric private var size = 34.0
+    @ScaledMetric private var scale = 1.0
+    @Environment(\.dynamicTypeSize) private var type
 
     private var look: (icon: String, tone: Tone) {
         switch step.state {
@@ -83,6 +84,7 @@ private struct StepRow: View {
 
     var body: some View {
         let look = look
+        let size = 34 * min(scale, 1.5)
         HStack(alignment: .top, spacing: 13) {
             Image(systemName: look.icon)
                 .font(.system(size: size * 0.4, weight: .bold))
@@ -96,12 +98,11 @@ private struct StepRow: View {
                 Text(step.name.visible).font(.body.weight(.semibold))
                 Text(step.harness?.visible ?? "You").font(.caption).foregroundStyle(.secondary)
                 if case .blocked(let message) = step.state { Text(message.visible).font(.footnote).foregroundStyle(Color.bad) }
+                // Beside the name there is no room for it then.
+                if type.isAccessibilitySize { state(look.tone) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(step.state.label).font(.footnote.weight(.medium)).foregroundStyle(look.tone.ink)
-                if step.rounds > 1 { Text("Round \(step.rounds)").font(.caption2).foregroundStyle(.secondary) }
-            }
+            if !type.isAccessibilitySize { VStack(alignment: .trailing, spacing: 2) { state(look.tone) } }
             if opens { Image(systemName: "chevron.right").font(.footnote.weight(.bold)).foregroundStyle(.tertiary).padding(.top, 3).accessibilityHidden(true) }
         }
         .padding(.bottom, isLast ? 0 : 22)
@@ -109,5 +110,10 @@ private struct StepRow: View {
             if !isLast { Capsule().fill(look.tone.light.opacity(0.35)).frame(width: 2).padding(.top, size + 4).padding(.bottom, 4).padding(.leading, size / 2 - 1) }
         }
         .contentShape(.rect)
+    }
+
+    @ViewBuilder private func state(_ tone: Tone) -> some View {
+        Text(step.state.label).font(.footnote.weight(.medium)).foregroundStyle(tone.ink)
+        if step.rounds > 1 { Text("Round \(step.rounds)").font(.caption2).foregroundStyle(.secondary) }
     }
 }

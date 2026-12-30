@@ -92,24 +92,10 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **`Orbit`** is the ring of the logo as an instrument: a dot for each task that works, and it glows while something waits.
   `Emblem` has the logo in it, for the welcome, the lock and the pairing, and `Waiting` says under it what is being read or opened.
 - **Forms** are a `CardForm`, lists of settings and choices a `CardRows`, and lists whose rows are cards of their own take `.cardList()` and `.bareRow()`. A field on a card is `.dictates(into:)` first and then `.field()`, so that the microphone is inside of it.
-- **Motion** (`Motion.swift`) says that something happened: a row comes in, a message arrives, a button gives way. What moves without an end (`Beam`, `Spinner`, `Orbit`) does so only while an agent works and `isLively` is true. That is off for Reduce Motion, in Low Power Mode, and while the window is not in front.
+- **Motion** (`Motion.swift`) says that something happened: a row comes in, a message arrives, a button gives way. What moves without an end (`Beam`, `Spinner`, `Orbit`) does so only while an agent works, or for the slow glow of `Orbit` while something waits, and only while `isLively` is true. That is off for Reduce Motion, in Low Power Mode, and while the window is not in front.
 - **`Dock`** changes between the inbox, the board and the projects. It is glass from iOS 26 on and a material before that.
 - **In a chat** the lines about what an agent did are joined to one that opens; what it wrote and what waits for an answer never are.
 - **The seam `-still`** ends all endless motion, because a UI test waits for a screen that is at rest.
-
-## Dictation
-
-`.dictates(into:)` (`App/Parts/DictationField.swift`) puts a microphone beside a text field. The message field, the answers and comments, and every field for longer text have it. Names, titles, numbers, addresses, the filter and the editor of a plan don't.
-
-- **Nothing that is said leaves the phone.** `PhoneSpeech` uses Apple's `SpeechAnalyzer`, which works on the phone only; Agetor's own servers, the computer and Apple get no sound, and none is kept. What it may load from Apple is the model of a language, once. The older `SFSpeechRecognizer` can send sound to Apple, so nothing uses it.
-- **iOS 26 and later.** On an older iOS, and where Apple offers no language, there is no microphone (`Dictation.isAvailable`); the one of the keyboard still works there.
-- **Two transcribers.** `SpeechTranscriber` where it knows the language and the phone can run it, else `DictationTranscriber`, which knows more languages and gets a list of words that people say to coding agents.
-- **The microphone starts before the transcriber is ready** and what it hears waits, so the first words aren't lost. "Listening" shows when it is on, never earlier.
-- **`Dictation` runs one recording at a time.** The words appear at the end of the field while the user speaks and are replaced as they get better. Typing meanwhile ends the recording and keeps the text as it is.
-- **A button that sends or saves a field** is an `AsyncButton(sendsText: true)`: it ends the recording, waits for the last words and then does its work. When words may be missing (`cutOff`), it does nothing and the field says so.
-- **It ends** with a tap, when the field or the app leaves the screen, when a sheet covers it (`.endsDictation()` on what the sheet shows), when a call comes in, and after 10 minutes.
-- **The language** is the first one of the phone that can be written down, or the one chosen in the settings (`Dictation.match`).
-- **In a test** `Seam` brings somebody who always says the same: a simulator can't listen. What `PhoneSpeech` and `Microphone` do is checked on a phone only.
 
 ## Dictation
 

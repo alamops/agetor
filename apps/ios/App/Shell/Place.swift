@@ -14,6 +14,8 @@ import SwiftUI
     var tab = Tab.inbox
     /// The project that the board shows only the tasks of.
     var project: Project.ID?
+    /// The user writes in the filter of the board.
+    var isFiltering = false
     /// The task that was chosen in the list, and the steps opened from it.
     var task: String? {
         didSet {

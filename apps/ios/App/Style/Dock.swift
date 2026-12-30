@@ -6,12 +6,13 @@ struct Dock: View {
     /// How many things wait for the user.
     let asks: Int
     @Namespace private var space
+    @Environment(\.isLively) private var isLively
 
     var body: some View {
         HStack(spacing: 2) {
             ForEach(Place.Tab.allCases) { item in
                 let isChosen = item == tab
-                Button { withAnimation(.spring(duration: 0.38, bounce: 0.26)) { tab = item } } label: {
+                Button { withAnimation(isLively ? .spring(duration: 0.38, bounce: 0.26) : nil) { tab = item } } label: {
                     VStack(spacing: 3) {
                         Image(systemName: isChosen ? item.icon + ".fill" : item.icon)
                             .font(.system(size: 19, weight: .semibold))

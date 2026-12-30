@@ -24,9 +24,10 @@ struct ActivityMark: View {
     var isJoined = false
     var isRunning = false
     var hasFailed = false
-    @ScaledMetric(relativeTo: .footnote) private var size = 28.0
+    @ScaledMetric(relativeTo: .footnote) private var scale = 1.0
 
     var body: some View {
+        let size = 28 * min(scale, 1.5)
         let tone: Tone = hasFailed ? .bad : isRunning ? .works : .accent
         Image(systemName: icon)
             .font(.system(size: size * 0.42, weight: .semibold))

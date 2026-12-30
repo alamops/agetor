@@ -16,16 +16,21 @@ struct InboxView: View {
         let mac = place.mac
         let inbox = mac.inbox
         let isEmpty = inbox.needsYou.isEmpty && inbox.running.isEmpty && inbox.review.isEmpty
-        List {
-            if !isEmpty { Overview(inbox: inbox).bareRow(above: 10, below: 8).enters(0, since: start) }
-            if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications).bareRow() }
+        let says = app.isDemo ? nil : app.notifications
+        // Over the list there is no room for both.
+        let hasNotice = says?.shouldExplain == true || says?.areOff == true || mac.historyChanged || inbox.unreadable > 0
+        List(selection: $place.task) {
+            if !isEmpty { Overview(inbox: inbox).bareRow(above: 10, below: 8).selectionDisabled().enters(0, since: start) }
+            if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications).bareRow().selectionDisabled() }
             if mac.historyChanged {
                 Label("The activity log on your computer isn't the one this phone knew. If you didn't reset Agetor there, check which phones it lists.", systemImage: "exclamationmark.shield")
                     .font(.footnote)
                     .padding(16)
                     .card(.bad)
                     .bareRow()
+                    .selectionDisabled()
             }
+            if isEmpty, hasNotice { nothing.frame(maxWidth: .infinity).padding(.vertical, 36).bareRow().selectionDisabled() }
             if !inbox.needsYou.isEmpty {
                 title("Needs you", inbox.needsYou.count, .asks)
                 ForEach(Array(inbox.needsYou.enumerated()), id: \.element.id) { item in
@@ -39,46 +44,44 @@ struct InboxView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .bareRow(above: 14)
+                    .selectionDisabled()
             }
             if let notifications = app.notifications, notifications.areOff, !app.isDemo {
-                VStack(alignment: .leading, spacing: 6) {
-                    NotificationSwitch(notifications: notifications)
-                    Text("You hear from your computer only while this app is open.").font(.footnote).foregroundStyle(.secondary)
-                }
-                .bareRow(above: 14)
+                NotificationSwitch(notifications: notifications).bareRow(above: 14, below: 3).selectionDisabled()
+                Text("You hear from your computer only while this app is open.").font(.footnote).foregroundStyle(.secondary).bareRow(above: 0).selectionDisabled()
             }
         }
         .cardList()
         .animation(.spring(duration: 0.45, bounce: 0.15), value: inbox.needsYou.map(\.id) + inbox.running.map(\.id) + inbox.review.map(\.id))
-        .overlay {
-            if isEmpty {
-                NothingToShow(mac: mac) {
-                    ContentUnavailableView {
-                        VStack(spacing: 18) {
-                            Orbit().frame(width: 132).overlay { Image(systemName: "checkmark").font(.system(size: 34, weight: .bold)).foregroundStyle(Color.good) }
-                            Text("Nothing needs you").font(.place)
-                        }
-                    } description: {
-                        Text("Your agents will show here when they do.")
-                    }
+        .overlay { if isEmpty, !hasNotice { nothing } }
+        .refreshable { await mac.refresh() }
+    }
+
+    private var nothing: some View {
+        NothingToShow(mac: place.mac) {
+            ContentUnavailableView {
+                VStack(spacing: 18) {
+                    Orbit().frame(width: 132).overlay { Image(systemName: "checkmark").font(.system(size: 34, weight: .bold)).foregroundStyle(Color.good) }
+                    Text("Nothing needs you").font(.place)
                 }
+            } description: {
+                Text("Your agents will show here when they do.")
             }
         }
-        .refreshable { await mac.refresh() }
     }
 
     @ViewBuilder private func need(_ entry: Inbox.Entry) -> some View {
         let mac = place.mac
         if case .action(let action, let project) = entry.need {
-            ActionRow(entry: entry, action: action, project: project, place: place)
+            ActionRow(entry: entry, action: action, project: project, place: place).selectionDisabled()
         } else if case .outside(_, let project) = entry.need {
-            Button { place.panel = .outside(ProjectForm(project.id, on: mac)) } label: { NeedRow(entry: entry, mac: mac) }.buttonStyle(.press)
+            Button { place.panel = .outside(ProjectForm(project.id, on: mac)) } label: { NeedRow(entry: entry, mac: mac) }.buttonStyle(.press).selectionDisabled()
         } else {
-            TaskLink(place: place, id: entry.taskId) { NeedRow(entry: entry, mac: mac, isChosen: $0) }
+            TaskLink(place: place, id: entry.taskId) { NeedRow(entry: entry, mac: mac, isChosen: $0) }.tag(entry.taskId)
         }
     }
 
-    private func title(_ text: String, _ count: Int, _ tone: Tone) -> some View { PartTitle(text: text, count: count, tone: tone).bareRow(above: 16, below: 5) }
+    private func title(_ text: String, _ count: Int, _ tone: Tone) -> some View { PartTitle(text: text, count: count, tone: tone).bareRow(above: 16, below: 5).selectionDisabled() }
 
     @ViewBuilder private func section(_ name: String, _ tasks: [BoardTask], _ tone: Tone, after index: Int) -> some View {
         if !tasks.isEmpty {
@@ -86,6 +89,7 @@ struct InboxView: View {
             ForEach(Array(tasks.enumerated()), id: \.element.id) { item in
                 TaskLink(place: place, id: item.element.id) { TaskRow(task: item.element, mac: place.mac, isChosen: $0) }
                     .bareRow()
+                    .tag(item.element.id)
                     .enters(index + item.offset + 1, since: start)
             }
         }
@@ -135,11 +139,12 @@ struct TaskLink<Row: View>: View {
     let id: String
     /// Whether the task is the one beside the list.
     @ViewBuilder let row: (Bool) -> Row
-    @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.isWide) private var isWide
 
     var body: some View {
-        let isOpen = place.task == id
-        Button { place.task = id } label: { row(isOpen && width == .regular) }
+        // On a phone the list keeps no task open: it was left.
+        let isOpen = isWide && place.task == id
+        Button { place.task = id } label: { row(isOpen) }
             .buttonStyle(.press)
             .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
