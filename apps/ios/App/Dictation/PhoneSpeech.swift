@@ -13,31 +13,36 @@ struct PhoneSpeech: SpeechSystem {
     }
 
     func listen(in language: String) -> Recording {
-        let microphone = Microphone()
+        let id = UUID()
+        let microphone = Microphone.shared
         let updates = AsyncThrowingStream<Recording.Update, any Error> { updates in
             let work = Task {
                 do {
-                    try await Self.listen(in: language, through: microphone) { updates.yield($0) }
-                    await microphone.turnOff()
+                    try await Self.listen(in: language, as: id) { updates.yield($0) }
+                    await microphone.turnOff(id)
                     updates.finish()
                 } catch {
-                    await microphone.turnOff()
+                    await microphone.turnOff(id)
                     updates.finish(throwing: error)
                 }
             }
-            updates.onTermination = { _ in work.cancel() }
+            updates.onTermination = { _ in
+                work.cancel()
+                // At once, however long the transcriber takes to end.
+                Task { await microphone.turnOff(id) }
+            }
         }
-        return Recording(updates: updates) { Task { await microphone.stop() } }
+        return Recording(updates: updates) { Task { await microphone.stop(id) } }
     }
 
     private static func listen(
-        in language: String, through microphone: Microphone, tell: @escaping @Sendable (Recording.Update) -> Void
+        in language: String, as id: UUID, tell: @escaping @Sendable (Recording.Update) -> Void
     ) async throws {
         guard await AVAudioApplication.requestRecordPermission() else { throw SpeechError.notAllowed }
         let transcriber = try await Transcriber(language)
         try await transcriber.install { tell(.downloading) }
         // The microphone comes first, and what it hears waits: the rest takes a moment, and the user is already speaking.
-        let sounds = try await microphone.start()
+        let sounds = try await Microphone.shared.start(id)
         tell(.listening)
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber.module]) else { throw SpeechError.noMicrophone }
         let analyzer = SpeechAnalyzer(modules: [transcriber.module])
@@ -58,7 +63,15 @@ struct PhoneSpeech: SpeechSystem {
                     try Task.checkCancellation()
                     try await analyzer.finalizeAndFinishThroughEndOfInput()
                 }
-                try await group.waitForAll()
+                do {
+                    for try await _ in group {}
+                } catch {
+                    // The other one would wait for ever.
+                    group.cancelAll()
+                    await Microphone.shared.turnOff(id)
+                    await analyzer.cancelAndFinishNow()
+                    throw error
+                }
             }
         } catch {
             // iOS allows a few at a time only.
@@ -120,8 +133,11 @@ private enum Transcriber {
         var settled = ""
         func take(_ text: AttributedString, _ isFinal: Bool) {
             let text = String(text.characters)
-            tell(settled + text)
-            if isFinal { settled += text }
+            // A phrase can come with its own space or line, or without.
+            let isApart = text.first?.isWhitespace == true || settled.last?.isWhitespace == true
+            let all = isApart ? settled + text : Dictation.join(settled, text)
+            tell(all)
+            if isFinal { settled = all }
         }
         switch self {
         case .speech(let transcriber): for try await result in transcriber.results { take(result.text, result.isFinal) }

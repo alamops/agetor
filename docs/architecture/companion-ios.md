@@ -90,7 +90,7 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **The microphone starts before the transcriber is ready** and what it hears waits, so the first words aren't lost. "Listening" shows when it is on, never earlier.
 - **`Dictation` runs one recording at a time.** The words appear at the end of the field while the user speaks and are replaced as they get better. Typing meanwhile ends the recording and keeps the text as it is.
 - **A button that sends or saves a field** is an `AsyncButton(sendsText: true)`: it ends the recording, waits for the last words and then does its work. When words may be missing (`cutOff`), it does nothing and the field says so.
-- **It ends** with a tap, when the field or the app leaves the screen, when a call comes in, and after 10 minutes.
+- **It ends** with a tap, when the field or the app leaves the screen, when a sheet covers it (`.endsDictation()` on what the sheet shows), when a call comes in, and after 10 minutes.
 - **The language** is the first one of the phone that can be written down, or the one chosen in the settings (`Dictation.match`).
 - **In a test** `Seam` brings somebody who always says the same: a simulator can't listen. What `PhoneSpeech` and `Microphone` do is checked on a phone only.
 

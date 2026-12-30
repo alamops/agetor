@@ -33,7 +33,7 @@ struct TaskScreen: View {
                 TaskMenu(model: model, place: place, showsDetails: $showsDetails)
             }
         }
-        .sheet(isPresented: $showsDetails) { TaskDetails(model: model) }
+        .sheet(isPresented: $showsDetails) { TaskDetails(model: model).endsDictation() }
         .onAppear { Task { await model.open() } }
         .onDisappear { model.close() }
     }
@@ -206,7 +206,7 @@ private struct Composer: View {
                 TextField((model.task?.crewLeadOf == nil ? "Write to the agent" : "Write to the orchestrator") as LocalizedStringKey, text: $model.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($isWriting)
-                    .dictates(into: $model.text)
+                    .dictates(into: $model.text, isEnabled: !model.isSending)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))

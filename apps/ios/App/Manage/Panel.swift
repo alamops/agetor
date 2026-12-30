@@ -91,7 +91,7 @@ struct PanelView: View {
         .darkened()
         // On any screen of it: a swipe closes the whole panel.
         .interactiveDismissDisabled(panel.isUnsaved || place.panelSteps.contains(where: \.isUnsaved))
-        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0).id($0.id) }
+        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0).id($0.id).endsDictation() }
     }
 
     @ViewBuilder private var root: some View {
@@ -133,6 +133,13 @@ struct EditorBar: ViewModifier {
     let save: @MainActor () async -> Void
     let close: @MainActor () -> Void
     @State private var asks = false
+    @Environment(Dictation.self) private var dictation: Dictation?
+
+    /// What is still being said goes with the rest.
+    private func discard() {
+        dictation?.cancel()
+        close()
+    }
 
     func body(content: Content) -> some View {
         content
@@ -142,9 +149,9 @@ struct EditorBar: ViewModifier {
             .darkens(while: asks)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isChanged ? "Cancel" : "Close") { if isChanged { asks = true } else { close() } }
+                    Button(isChanged ? "Cancel" : "Close") { if isChanged { asks = true } else { discard() } }
                         .confirmationDialog("Discard what you changed?", isPresented: $asks, titleVisibility: .visible) {
-                            Button("Discard changes", role: .destructive) { close() }
+                            Button("Discard changes", role: .destructive) { discard() }
                         }
                 }
                 ToolbarItem(placement: .confirmationAction) {

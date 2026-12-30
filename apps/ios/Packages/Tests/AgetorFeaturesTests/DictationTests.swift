@@ -114,6 +114,29 @@ private final class StubSpeech: SpeechSystem {
         #expect(slow.trouble == .cutOff && field.text == "Fix the login")
     }
 
+    @Test func aChangeBeforeTheLastWordsKeepsTheText() async throws {
+        let dictation = await dictation()
+        try await start(dictation)
+        phone.say(.heard("Fix the login"))
+        try await eventually("words") { field.text == "Fix the login" }
+        field.text = "Fix the Login"
+        async let isWritten = dictation.finish()
+        try await eventually("it stops") { phone.calls.last == "stop" }
+        phone.say(.heard("Fix the login page."))
+        phone.end()
+        #expect(await !isWritten)
+        #expect(field.text == "Fix the Login" && dictation.trouble == .cutOff)
+    }
+
+    @Test func aDiscardWritesNothingMore() async throws {
+        let dictation = await dictation()
+        try await start(dictation)
+        dictation.cancel()
+        phone.say(.heard("Fix"))
+        try await eventually("no microphone") { phone.calls.last == "cancelled" }
+        #expect(field.text.isEmpty && dictation.phase == nil && dictation.trouble == nil)
+    }
+
     @Test func saysWhatIsWrong() async throws {
         let dictation = await dictation()
         dictation.start(in: "a", read: { "" }, write: { _ in })

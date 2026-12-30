@@ -164,6 +164,9 @@ public enum SpeechError: Error {
         return trouble == nil || trouble == .nothingHeard
     }
 
+    /// Ends the recording and writes nothing more.
+    public func cancel() { end() }
+
     /// The user changed the field after a recording, so what went wrong with that is old.
     public func changed(_ text: String, in field: String) {
         if phase == nil, self.field == field, text != shown { trouble = nil }
@@ -209,8 +212,12 @@ public enum SpeechError: Error {
             }
         case .heard(let words):
             // Whoever types meanwhile wants the text as it is now.
-            guard read() == shown else { return end() }
             let text = Self.join(before, words)
+            guard read() == shown else {
+                // Somebody waits for the last words, and there is no place for them any more.
+                if phase == .finishing, text != shown { trouble = .cutOff }
+                return end()
+            }
             guard text != shown else { return }
             shown = text
             write(text)
@@ -230,7 +237,7 @@ public enum SpeechError: Error {
     }
 
     /// Puts words behind a text, with a space where the language has one.
-    static func join(_ text: String, _ words: String) -> String {
+    public nonisolated static func join(_ text: String, _ words: String) -> String {
         let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let last = text.unicodeScalars.last, let first = words.unicodeScalars.first else { return text + words }
         let isApart = CharacterSet.whitespacesAndNewlines.contains(last) || "([{¿¡@#/".unicodeScalars.contains(last)
