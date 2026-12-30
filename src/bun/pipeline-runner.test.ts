@@ -7249,3 +7249,86 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a harness whose class flips from API key to Go
     ]);
   });
 });
+
+// ---------------------------------------------------------------------------
+// transition: "choose-some"
+// ---------------------------------------------------------------------------
+
+/** Run S → (B, C, D) → J, where J waits for all of them. */
+async function runChooseSome(label: string, picks: string, human = false) {
+  const { createTask, startTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER: MARK } = await import("./agents.ts");
+  const profile = await makeProfile(label);
+  const agent = (name: string, over = {}) => newStep({ name, agentProfileId: profile.id, instructions: `${MARK}:done`, ...over });
+  const A = agent("A");
+  const S = human ? newStep({ name: "S", type: "human", transition: "choose-some" }) : agent("S", { transition: "choose-some", instructions: `${MARK}:${picks}` });
+  const [B, C, D] = [agent("B"), agent("C"), agent("D")];
+  const J = agent("J", { join: "all" });
+  const ways = [[A, S], [S, B], [S, C], [S, D], [B, J], [C, J], [D, J]] as const;
+  const graph = { steps: [A, S, B, C, D, J], edges: ways.map(([from, to], i) => ({ id: `e${i}`, from: from.id, to: to.id, label: "" })), startStepId: A.id };
+  const pipeline = pipelines.insert({ name: uniqueName(label), graph, maxSteps: 25 });
+  const created = await createTask({ title: label, prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+  if ("error" in created) throw new Error(created.error);
+  const parentId = created.task.id;
+  liveParentIds.push(parentId);
+  const started = await startTask(parentId);
+  if ("error" in started) throw new Error(started.error);
+  const until = (ok: (run: NonNullable<ReturnType<typeof tasks.get>>["pipelineRun"]) => boolean) =>
+    waitFor(() => { const run = tasks.get(parentId)?.pipelineRun; return run && ok(run) ? run : undefined; }, 8000);
+  const names = () => tasks.stepsForParent(parentId).map((t) => graph.steps.find((s) => s.id === t.pipelineStepId)!.name).sort();
+  const promptOf = (step: { id: string }) => tasks.stepsForParent(parentId).find((t) => t.pipelineStepId === step.id)!.prompt;
+  return { parentId, until, names, promptOf, S, B, C, D, J };
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("choose-some: the agent starts two of three, and the join runs once with those two", async () => {
+  const r = await runChooseSome("choose-some-two", "D+B");
+  const run = (await r.until((run) => run!.status === "done"))!;
+  expect(r.names()).toEqual(["A", "B", "D", "J", "S"]);
+  expect(run.history.find((h) => h.stepId === r.S.id)!.nextStepIds).toEqual([r.B.id, r.D.id]);
+  expect(run.joins).toEqual({});
+  expect(run.blocked).toEqual([]);
+  const prompt = r.promptOf(r.J);
+  expect(prompt).toContain('From "B"');
+  expect(prompt).toContain('From "D"');
+  expect(prompt).not.toContain('From "C"');
+  expect(r.promptOf(r.S)).toContain("Choose one or more next steps: B, C, D");
+  await waitUntilIdle(r.parentId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("choose-some: one is enough, and the join runs after it", async () => {
+  const r = await runChooseSome("choose-some-one", "C");
+  await r.until((run) => run!.status === "done");
+  expect(r.names()).toEqual(["A", "C", "J", "S"]);
+  await waitUntilIdle(r.parentId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("choose-some: a wrong name in the list starts nothing and is reminded, then blocks", async () => {
+  const r = await runChooseSome("choose-some-wrong", "B+Nope");
+  const run = (await r.until((run) => run!.status === "blocked"))!;
+  expect(run.blocked[0]!.kind).toBe("handoff-invalid");
+  expect(run.blocked[0]!.message).toContain('"Nope"');
+  expect(run.history.find((h) => h.stepId === r.S.id)!.reminder?.detail).toBe("choose one or more of: B, C, D");
+  expect(r.names()).toEqual(["A", "S"]);
+
+  const { advancePipeline } = await import("./pipeline-runner.ts");
+  const advanced = await advancePipeline(r.parentId, { nextStepIds: [r.B.id, r.C.id] });
+  if ("error" in advanced) throw new Error(advanced.error);
+  await r.until((run) => run!.status === "done");
+  expect(r.names()).toEqual(["A", "B", "C", "J", "S"]);
+  await waitUntilIdle(r.parentId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("choose-some at a human step: the owner has to pick, and picks two", async () => {
+  const { reviewHumanStep } = await import("./pipeline-runner.ts");
+  const r = await runChooseSome("choose-some-human", "", true);
+  const { seq } = (await r.until((run) => (run!.humanSteps ?? []).length > 0))!.humanSteps![0]!;
+  const review = (nextStepIds?: string[]) => reviewHumanStep(r.parentId, { stepId: r.S.id, seq, decision: "accept", ...(nextStepIds ? { nextStepIds } : {}) });
+  expect(await review()).toMatchObject({ status: 400 });
+  expect(await review([r.J.id])).toMatchObject({ status: 400 });
+  expect("task" in (await review([r.B.id, r.C.id]))).toBe(true);
+  await r.until((run) => run!.status === "done");
+  expect(r.names()).toEqual(["A", "B", "C", "J"]);
+  await waitUntilIdle(r.parentId);
+});

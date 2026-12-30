@@ -1540,7 +1540,8 @@ function writeFakeSwapTranscript(args: {
  * selects the outcome — `done` (or no suffix) ⇒ a valid terminal handoff,
  * `missing` ⇒ no `<handoff>` tag at all, `invalid` ⇒ a `<handoff>` tag whose
  * body isn't valid JSON, anything else ⇒ that literal token as the
- * handoff's `next` field (picking a named outgoing step). The **last**
+ * handoff's `next` field (picking a named outgoing step), and tokens joined
+ * with `+` (`Docs+Tests`) ⇒ `next` as a list of them. The **last**
  * occurrence in the prompt wins (`lastFakeHandoffSuffix` below) — the
  * overall goal text can carry a default suffix that a step's own
  * instructions override. This "last occurrence wins" rule is resolved
@@ -1597,7 +1598,7 @@ export const FAKE_CLAUDE_HANDOFF_PROMPT_MARKER = "__agetor_fake_claude_handoff__
  *  (letters/underscores only), so it's safe to splice directly into a
  *  pattern without escaping — mirrors {@link FAKE_CLAUDE_MONITOR_PROMPT_MARKER}'s
  *  own suffix regex below. */
-const FAKE_CLAUDE_HANDOFF_SUFFIX_RE = new RegExp(`${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}(?::([\\w-]+))?`, "g");
+const FAKE_CLAUDE_HANDOFF_SUFFIX_RE = new RegExp(`${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}(?::([\\w+-]+))?`, "g");
 
 /**
  * Companion to {@link FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}: when a pipeline
@@ -1792,7 +1793,7 @@ async function writeFakeRealWatcherFixture(
 }
 
 /** Find the LAST occurrence of {@link FAKE_CLAUDE_HANDOFF_PROMPT_MARKER} in
- *  `prompt` and return its optional `:<token>` suffix (letters/digits/-/_ ;
+ *  `prompt` and return its optional `:<token>` suffix (letters/digits/-/_/+ ;
  *  stops at whitespace/`:`), or `null` when the marker carries no suffix
  *  (bare `done` behavior) or isn't present at all. */
 function lastFakeHandoffSuffix(prompt: string): string | null {
@@ -3172,7 +3173,7 @@ async function makeFakeAgent(
         // reader treats it as quoted text, not a handoff.
         onChunk("assistant", `Done.\n\`\`\`\n${fakeTerminalHandoffText("fake summary for fenced").replace(/^Done\.\n/, "")}\n\`\`\``);
       } else {
-        const next = suffix && suffix !== "done" ? suffix : null;
+        const next = !suffix || suffix === "done" ? null : suffix.includes("+") ? suffix.split("+") : suffix;
         const handoff = {
           schemaVersion: 1,
           purpose: "fake purpose",

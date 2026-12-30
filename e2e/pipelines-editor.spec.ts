@@ -420,6 +420,8 @@ test.describe("pipelines editor", () => {
 
     // ---- Transition/join badges ----
     panel = await openStepPanel(editor, node1);
+    await panel.getByTestId("pipeline-step-transition-choose-some").click();
+    await expect(node1.locator('[aria-label="Chooses one or more next steps"]')).toBeVisible();
     await panel.getByTestId("pipeline-step-transition-all").click();
     await expect(node1.locator('[aria-label="Fans out to all next steps"]')).toBeVisible();
 
