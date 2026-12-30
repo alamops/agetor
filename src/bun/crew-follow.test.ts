@@ -468,10 +468,18 @@ test("what a task did after its pull request was merged keeps it in Review", asy
   // Merged as a squash: the commit itself is on no other branch.
   change({ state: "closed", merged: true, sha: await git(dir, "rev-parse", "HEAD") });
   writeFileSync(path.join(dir, "cart.txt"), "2");
-  expect(await done()).toContain("it changed more after its pull request was merged");
+  expect(await done()).toContain("its checkout has changes that are not committed");
   await git(dir, "commit", "-am", "more");
   expect(await done()).toContain("it changed more after its pull request was merged");
+  // Somebody added a commit on the host that never came here.
+  const { sha } = at;
+  change({ sha: "0123456789abcdef0123456789abcdef01234567" });
+  expect(await done()).toContain("could not be found out whether it changed more");
+  // The host rebased the branch first: another commit with the same change.
   await git(dir, "reset", "--hard", "HEAD~1");
+  const tree = await git(dir, "rev-parse", "HEAD^{tree}");
+  change({ sha: await git(dir, "commit-tree", tree, "-p", `${sha}~1`, "-m", "the cart, rebased") });
+  expect(at.sha).not.toBe(sha);
   expect(await done()).toContain("It is in Done.");
 });
 

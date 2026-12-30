@@ -36,15 +36,16 @@ export const MARK_DONE_ARGS = {
   required: ["taskId", "reason"],
 };
 
-/** Whether the checkout has commits on top of each pull request that was merged. A squash leaves none of its own on the default branch. */
-async function wentOnAfter(checkout: string, dir: string, merged: { url: string }[], crew: Crew): Promise<boolean> {
+/** Whether the checkout has work of its own on top of each pull request that was merged; null when that can't be told. A
+ *  squash leaves no commit of the task on the default branch, so only the pull request knows what went in. */
+async function wentOnAfter(checkout: string, dir: string, merged: { url: string }[], crew: Crew): Promise<boolean | null> {
   if (crew.git.read === "off") return false;
   const more = await Promise.all(merged.map(async ({ url }) => {
     const place = gitPlaceOf(url);
     const pull = place && (await host.pullMergeability({ dir, number: place.number }).catch(() => null));
-    return pull?.ok ? ((await commitsSince(checkout, pull.headSha)) ?? 0) > 0 : false;
+    return pull?.ok ? commitsSince(checkout, pull.headSha) : null;
   }));
-  return more.every(Boolean);
+  return more.includes(0) ? false : more.includes(null) ? null : true;
 }
 
 /** What of a task's work is not merged, in words; null when nothing is left out. */
@@ -64,13 +65,18 @@ async function notMerged(task: Task, crew: Crew): Promise<string | null> {
     const merged = (repo.prs ?? []).filter((pr) => pulls.some((p) => p.url === pr.url && p.state === "merged"));
     const { files, unknown } = await getTaskDiff(task, repos.length > 1 ? repo.name : null);
     // Without its base only what is not committed shows.
-    if (files.length === 0 && (unknown ? merged.length > 0 : repo.baseRef)) continue;
-    if ((await hasUncommittedChanges(repo.worktreePath)) === false) {
+    if (files.length === 0 && !unknown && repo.baseRef) continue;
+    const dirty = await hasUncommittedChanges(repo.worktreePath);
+    // Its checkout is gone, and what it was for is merged.
+    if (dirty === null && merged.length > 0) continue;
+    if (dirty === false) {
       if (await isMergedIntoDefaultBranch(repo.worktreePath)) continue;
-      if (merged.length > 0 && !(await wentOnAfter(repo.worktreePath, repo.path, merged, crew))) continue;
+      const more = merged.length > 0 ? await wentOnAfter(repo.worktreePath, repo.path, merged, crew) : true;
+      if (more === false) continue;
+      if (more === null) return `it could not be found out whether it changed more${where} after its pull request was merged`;
     }
+    if (merged.length > 0) return `${dirty ? "its checkout has changes that are not committed" : "it changed more after its pull request was merged"}${where}`;
     if (files.length === 0) return `it could not be found out what it changed${where}`;
-    if (merged.length > 0) return `it changed more${where} after its pull request was merged`;
     return `it changed ${files.length} file${files.length === 1 ? "" : "s"}${where}, and that is not merged`;
   }
   return null;

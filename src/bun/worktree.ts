@@ -1274,11 +1274,22 @@ async function pushRemote(root: string, branch: string, gitOpts: GitOptions = {}
 export const hasCommit = async (dir: string, sha: string): Promise<boolean> =>
   /^[0-9a-f]{7,64}$/i.test(sha) && (await git(["cat-file", "-e", `${sha}^{commit}`], dir)).ok;
 
-/** How many commits the checkout in `dir` has on top of `sha`; null when the repository doesn't hold that one. */
+/**
+ * How many commits the checkout in `dir` has that `sha` lacks, without merges, those of the default branch, and those
+ * `sha` has in another form (a host can rebase a branch before it merges it). Null when that can't be told: `sha` is not
+ * here, and `origin` doesn't give it.
+ */
 export async function commitsSince(dir: string, sha: string): Promise<number | null> {
-  if (!(await hasCommit(dir, sha))) return null;
-  const res = await git(["rev-list", "--count", `${sha}..HEAD`], dir);
-  return res.ok ? Number(res.stdout.trim()) : null;
+  if (!(await hasCommit(dir, sha)) && !(/^[0-9a-f]{40,64}$/i.test(sha) && (await fetchBranch(dir, sha)).ok)) return null;
+  const list = async (...args: string[]): Promise<string[] | null> => {
+    const res = await git(["rev-list", "--no-merges", ...args], dir);
+    return res.ok ? res.stdout.split("\n").filter(Boolean) : null;
+  };
+  const own = await list("--cherry-pick", "--right-only", `${sha}...HEAD`);
+  if (!own || own.length === 0) return own && 0;
+  const base = await resolveDefaultBranchRef(dir);
+  const notOnBase = base ? await list("HEAD", "--not", base, "--") : own;
+  return notOnBase && own.filter((c) => notOnBase.includes(c)).length;
 }
 
 /** Whether a branch was ever pushed from here or fetched, as far as this repository knows. */
