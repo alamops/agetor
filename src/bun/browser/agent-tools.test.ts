@@ -301,6 +301,98 @@ withChrome("a profile of the user is used only when they allow it", async () => 
   expect(words(await use("open", { url: at("/"), profile: "Boss" }))).toContain('there is no profile "Boss"');
 }, 60_000);
 
+withChrome("a page the user has open in their profile is read as it is once they share it", async () => {
+  const { openPanel, agentTabs, signOutProfile } = await import("./tabs.ts");
+  const { updateProfile } = await import("./profiles.ts");
+  await signOutProfile(MAIN_PROFILE);
+  const other = await newTask("Theirs");
+  const started = await core.startTask(other.id);
+  if ("error" in started) throw new Error(started.error);
+  const until = async <T>(what: string, get: () => T | undefined | Promise<T | undefined>): Promise<T> => {
+    for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(20)) {
+      const got = await get();
+      if (got) return got;
+    }
+    return expect.unreachable(what);
+  };
+  await until("the task to run", () => db.tasks.get(other.id)!.column === "review" || undefined);
+  const owner = { kind: "task", id: other.id } as const;
+  const card = () => until("a card", () => cards.listPendingForTask(other.id).find((c) => c.kind === "fx_permission"));
+  const panel = await openPanel(owner, { send: () => {}, sendFrame: () => queueMicrotask(() => panel.receive({ t: "drawn" })) });
+  try {
+    panel.receive({ t: "open", url: at("/order") });
+    const [theirs] = await until("the user's tab", async () => {
+      const tabs = await agentTabs(owner);
+      return tabs[0]?.isShown ? tabs : undefined;
+    });
+    expect(theirs!.profile).toBe(MAIN_PROFILE);
+    const page = await theirs!.page();
+    await page.settled();
+    await page.send("Runtime.evaluate", { expression: "document.querySelector('#name').value = 'Written by hand'" });
+
+    // Only a look asks for it.
+    expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain('the user has a page open in their browser profile "Main", but it is not shared with you. browser_look with tab: "user" asks');
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+
+    const refused = use("look", { what: ["log"] }, other);
+    const asked = await card();
+    const { title, rawInput } = asked.toolCall;
+    expect(title).toBe("Use your browser profile “Main”");
+    // The site, and not the whole address.
+    expect(rawInput).toBe(`The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\nIt asks to look at a page you have open on localhost:${site.port}.`);
+    cards.answerFxPermission(asked.id, { optionId: "reject" });
+    const no = words(await refused);
+    expect(no).toContain('a page open in their browser profile "Main", but it is not shared with you: they said no');
+    expect(no).not.toContain("no page is open");
+    // It isn't asked for again by itself.
+    expect(words(await use("look", {}, other))).toContain("they said no");
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+
+    // Beside a page of its own it hears that there is another one.
+    const own = words(await use("open", { url: at("/") }, other));
+    const beside = words(await use("look", {}, other));
+    expect(beside).toContain('heading "Shop"');
+    expect(beside).toContain('The user has another page on the screen. To see that one, call this with tab: "user": they are asked first.');
+    const shared = use("look", { tab: "user", what: ["log"] }, other);
+    const again = await card();
+    // Another page of theirs is on the screen by the time they answer: the one that was asked for is read.
+    panel.receive({ t: "open", url: at("/ask") });
+    await until("their other page", async () => (await agentTabs(owner)).find((t) => t.isShown && t.id !== theirs!.id));
+    const joined = use("look", { tab: "user" }, other);
+    // It waits for the same card by then.
+    await Bun.sleep(500);
+    cards.answerFxPermission(again.id, { optionId: "allow" });
+    const log = words(await shared);
+    expect(log).toContain(`Tab ${theirs!.id.slice(0, 6)}: Order`);
+    expect(log).toContain("answered 404");
+    // The same page, not loaded again.
+    expect(words(await joined)).toContain("Written by hand");
+    expect(words(await use("look", { tab: "user" }, other))).toContain('button "Move"');
+    // What is done without a tab goes to its own, once the user's is gone.
+    expect((await use("act", { steps: [{ do: "close" }] }, other)).isError).toBe(false);
+    expect(words(await use("act", { steps: [{ do: "wait", ms: 1 }] }, other))).toContain('heading "Shop"');
+    await use("act", { tab: /Tab (\w+):/.exec(own)![1]!, steps: [{ do: "close" }] }, other);
+    expect(words(await use("act", { steps: [{ do: "close" }] }, other))).toContain("no page of yours is open. The user has ");
+
+    await updateProfile(MAIN_PROFILE, { agents: "never" });
+    expect(words(await use("look", { tab: "user" }, other))).toContain("not shared with you: they keep this profile from agents");
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+  } finally {
+    await updateProfile(MAIN_PROFILE, { agents: "ask" });
+    panel.close();
+  }
+}, 60_000);
+
+withChrome("nothing is done on another tab when the one used last is gone", async () => {
+  const other = await newTask("Gone");
+  const home = /Tab (\w+):/.exec(words(await use("open", { url: at("/") }, other)))![1]!;
+  await use("open", { url: at("/order") }, other);
+  const { agentTabs } = await import("./tabs.ts");
+  (await agentTabs({ kind: "task", id: other.id })).at(-1)!.close();
+  expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain(`the tab you used last was closed or is not shared with you any more. Open are ${home}`);
+  expect(words(await use("look", { tab: home }, other))).toContain('heading "Shop"');
+}, 60_000);
+
 test("which tasks get the tools", async () => {
   const { taskServerOf } = await import("../crew/task-server.ts");
   const { taskTools } = await import("../crew/task-tools.ts");

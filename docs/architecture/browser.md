@@ -160,12 +160,21 @@ Phones and tablets have tools of their own, which come and go with these: [devic
 
 ### The user's accounts
 
-An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
+An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it, or looks at a page the user has open there, and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
 
 - **`ask`** (the default): a card in the task, once. A yes counts for the task and the steps of its pipeline (`browser_grants`, migration 123), until the user signs out of the profile or sets it to `never`: who signs in next may be somebody else. The call waits 40 seconds for it, then tells the agent to go on with something else and ask again. The card is a permission card with `harness: "browser"`, and only the app can say yes: the command line gets `403 desktop-only`, because an agent can run it.
 - **`always`**, for a test account. **`never`**: it is refused, and not offered.
 
-It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight.
+It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight until they share it.
+
+**The page the user has open** (`usersTab`) is what `browser_look` shows with `tab: "user"`, or without a tab when the agent has none it may see: the one of theirs on the screen, or else the last they opened.
+
+- **For a profile on `ask`** it shows the same card, which names the site and not the whole address. After a yes it reads that very tab, not loaded again, with what is typed in its fields and the errors and failed requests since it loaded. While the card is open, calling again is about the tab it names, also when the user is in another one by then.
+- **After a no**, or with a profile on `never`, the answer says that a page is open but not shared, never that none is. After a no only `tab: "user"` asks again.
+- **A look at another page** says when the user has one of their own on the screen, without a word of what it is.
+- **The other tools** don't ask for it: they say that `browser_look` does. They work on a page of the user only when it is named or was looked at.
+
+When the tab an agent used last is gone while it has others, a call that names no tab is refused with their names, so that nothing is done on a page it wasn't meant for.
 
 ### Pictures
 
