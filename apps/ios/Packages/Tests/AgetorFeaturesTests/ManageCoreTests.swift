@@ -91,6 +91,12 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
             #expect(chat.problem == nil && chat.text.isEmpty)
             try await eventually("answer \(count)") { chat.transcript.rows.contains { $0.content == .output("fake response to: Message \(count)") } }
         }
+        // The user locks the phone while they wait, with the chat open.
+        chat.text = "Message 3"
+        await chat.send()
+        await mac.close(finishing: .zero)
+        await mac.open()
+        try await eventually("answer 3") { chat.transcript.rows.contains { $0.content == .output("fake response to: Message 3") } }
         chat.close()
 
         let form = TaskForm(on: mac, project: id)
