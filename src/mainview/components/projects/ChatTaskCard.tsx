@@ -1,8 +1,12 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { ChatAboutButton } from "@/components/kanban/ChatAboutButton";
 import { TaskCard } from "@/components/kanban/TaskCard";
+import { preparedQuote } from "@/lib/card-chat";
 import { queuePlaces } from "@/lib/crews";
+import { useMessageTarget } from "@/lib/message-target";
 import { OwnSteps } from "./OwnSteps";
-import type { CrewTaskNotice } from "../../../shared/crew-lead.ts";
+import { browserOwnerKey } from "../../../shared/browser.ts";
+import { type CrewTaskNotice, isPrepared } from "../../../shared/crew-lead.ts";
 import type { HarnessLimitState, HarnessStack, Task } from "../../../shared/types.ts";
 
 /** What a task card needs from the app, wherever on the project screen it stands. */
@@ -60,6 +64,13 @@ export function ChatTaskCard({ notice }: { notice: CrewTaskNotice }) {
       />
       {task.crewReason && <p className="px-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{task.crewReason}</p>}
       <OwnSteps task={task} />
+      {task.crewId && isPrepared(task) && <ChatAboutTask task={task} crewId={task.crewId} />}
     </div>
   );
+}
+
+/** While the task waits for the user to run it. */
+function ChatAboutTask({ task, crewId }: { task: Task; crewId: string }) {
+  const chat = useMessageTarget(browserOwnerKey({ kind: "crew", id: crewId }));
+  return chat && !chat.blocked && <ChatAboutButton onClick={() => chat.chatAbout(`task:${task.id}`, preparedQuote(task))} />;
 }

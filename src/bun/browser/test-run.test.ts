@@ -167,6 +167,27 @@ running("a run can be stopped, there is one at a time, and one that never got to
   await expect(tests.startTests(task, all)).rejects.toThrow("not installed");
 }, 60_000);
 
+// In CI a Chrome that had not started when the run was stopped did not answer at all.
+test.skipIf(!canRunTests() || process.platform === "win32")("a run that is stopped has no problem, even where its browser never started", async () => {
+  const task = await shop("stop-early");
+  const chrome = process.env.AGETOR_BROWSER_BIN;
+  const broken = path.join(DATA_DIR, "no-chrome");
+  writeFileSync(broken, "#!/bin/sh\nsleep 1\nexit 1\n", { mode: 0o755 });
+  await (await import("./browsers.ts")).stopBrowser();
+  process.env.AGETOR_BROWSER_BIN = broken;
+  try {
+    const { over } = await tests.startTests(task, all);
+    await Bun.sleep(300);
+    await tests.stopTests(task.id);
+    await over;
+    expect((await tests.testsOf(task)).last).toMatchObject({ stopped: true, problem: null });
+    expect((await run(task)).last).toMatchObject({ stopped: false, problem: expect.stringContaining("start") });
+  } finally {
+    if (chrome === undefined) delete process.env.AGETOR_BROWSER_BIN;
+    else process.env.AGETOR_BROWSER_BIN = chrome;
+  }
+}, 60_000);
+
 running("a run is over when its program is, whatever it left behind", async () => {
   const task = await shop("leaves");
   writeFileSync(path.join(task.workdir, "__LEAVES__"), "");

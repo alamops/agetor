@@ -2,6 +2,8 @@
 // so it runs only where it is asked for (.github/workflows/devices.yml):
 //
 //   AGETOR_REAL_ANDROID=<the name of an Android virtual device>
+//   AGETOR_REAL_ANDROID_PLAIN=<one that was made without naming a phone>
+//   AGETOR_REAL_DISPLAY=<where a window can open, such as :99>
 
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync } from "node:fs";
@@ -171,6 +173,45 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await until("its end in the list", async () => !(await findDevices()).flatMap((f) => f.devices).find((d) => d.id === id)?.running);
   say("it ended");
 
+  // Those somebody starts in a shell, with a window and without: they can be used here, and go on afterwards.
+  const { findAndroidSdk } = await import("./android-sdk.ts");
+  const sdk = findAndroidSdk()!;
+  const plain = process.env.AGETOR_REAL_ANDROID_PLAIN ?? name!;
+  const plainAvd = listAvds().find((a) => a.name === plain)!;
+  const plainId = `android:${plain}` as const;
+  const runs = async () => (await findDevices()).flatMap((f) => f.devices).find((d) => d.id === plainId)?.running;
+  const display = process.env.AGETOR_REAL_DISPLAY;
+  for (const [how, args, env] of [["no window", ["-no-window"], {}], ...(display ? [["a window", ["-gpu", "swiftshader_indirect"], { DISPLAY: display }] as const] : [])] as const) {
+    const inShell = Bun.spawn([sdk.emulator, "-avd", plain, "-no-audio", "-no-snapshot", ...args], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, ...env } });
+    try {
+      await until(`the one of the shell, ${how}`, runs);
+      const got = await useDevice({ device: { id: plainId }, user: "test" });
+      const serial = got.running.name;
+      const seen = got.running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
+      await until(`the one of the shell to have started, ${how}`, () => seen.ready, 300_000);
+      say(`from a shell, ${how}: it can be used, as ${serial}`);
+      got.leave();
+      await stopDevices();
+      // It is not Agetor's to end.
+      expect(inShell.exitCode).toBeNull();
+      expect(await runs()).toBe(true);
+      await until("it to be ended", async () => (await Bun.spawn([sdk.adb, "-s", serial, "emu", "kill"], { stdio: ["ignore", "ignore", "ignore"] }).exited) === 0);
+      // As an agent is told: until then it still answers.
+      await until("adb to have forgotten it", async () => !(await new Response(Bun.spawn([sdk.adb, "devices"], { stdout: "pipe" }).stdout).text()).includes(serial));
+      const { running } = await useDevice({ device: { id: plainId }, user: "test" });
+      const one = running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
+      await until("it to have started here", () => one.ready, 300_000);
+      const its = await (await emulatorOf(plainAvd)).shell.run("wm size; wm density");
+      say("a plain one opens here", running.name, its);
+      expect(its).toContain(`${plainAvd.width}x${plainAvd.height}`);
+      expect(its).toContain(String(plainAvd.density));
+      await stopDevices();
+      await until("its end in the list", async () => !(await runs()));
+    } finally {
+      inShell.kill();
+    }
+  }
+
   const { running } = await useDevice({ device: { id, fresh: true }, user: "test" });
   const one = running.open({ onFrame: () => {}, onState: () => {}, onGone: () => {} });
   await until("the fresh one to have started", () => one.ready, 300_000);
@@ -180,4 +221,4 @@ test.skipIf(!name)("a real one: its picture, taps upright and on its side, typin
   await stopDevices();
   await until("its files to be deleted", () => readdirSync(files).length === 0, 120_000);
   say("it is deleted");
-}, 900_000);
+}, 1_500_000);

@@ -798,9 +798,10 @@ test.describe("pipelines run: executing a run", () => {
     const panel = page.locator("aside").last();
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toBeVisible();
     await expect(panel.getByTestId("handoff-reminder-badge")).toHaveCount(0);
-    await expect(panel.getByTestId("transcript-log")).toContainText("auto-continued after background task", {
-      timeout: CONVERGE_TIMEOUT,
-    });
+    // The chat holds what the agent said, and no line about how the turns of the two runs went on or ended.
+    const transcript = panel.getByTestId("transcript-log");
+    await expect(transcript.getByText(/^started — /)).toHaveCount(1, { timeout: CONVERGE_TIMEOUT });
+    await expect(transcript.getByText(/auto-continued|turn complete/)).toHaveCount(0);
 
     await waitForColumn(backend, task.id, "review");
   });

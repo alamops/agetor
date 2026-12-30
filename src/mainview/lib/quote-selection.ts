@@ -57,10 +57,13 @@ export function appendQuote(existing: string, quoted: string): { text: string; c
 }
 
 /** The message that goes out: each reply as its quote (or the place on a page it is about) and what was written about it, then the text of the message box,
- *  a blank line between them. `text` comes back unchanged when there are no replies. */
-export function withReplies(replies: readonly QuotedReply[], text: string): string {
+ *  a blank line between them. The quote of a card stands right before that text, which is about it, and says nothing by itself: with no text, no other
+ *  reply and no file (`files`) there is no message. `text` comes back unchanged when there are no replies. */
+export function withReplies(replies: readonly QuotedReply[], text: string, files = false): string {
   if (replies.length === 0) return text;
-  const parts = replies.map((r) => `${r.page ? formatPageComment(r.page) : formatQuote(r.quote)}\n\n${r.text.trim()}`);
+  const parts = replies.filter((r) => r.card === undefined).map((r) => `${r.page ? formatPageComment(r.page) : formatQuote(r.quote)}\n\n${r.text.trim()}`);
+  if (parts.length === 0 && !text.trim() && !files) return "";
+  parts.push(...replies.filter((r) => r.card !== undefined).map((r) => formatQuote(r.quote)));
   if (text.trim()) parts.push(text.trim());
   return parts.join("\n\n");
 }

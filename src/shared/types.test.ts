@@ -53,6 +53,11 @@ test("isInternalStatusSentinel: true for an fx-recovery status chunk", () => {
   expect(isInternalStatusSentinel(`${FX_RECOVERY_STATUS_PREFIX}{}`)).toBe(true);
 });
 
+test("isInternalStatusSentinel: true for the two lines of the turn-stall watchdog", () => {
+  expect(isInternalStatusSentinel("turn stalled: no transcript activity for 10m while a turn is in flight")).toBe(true);
+  expect(isInternalStatusSentinel("turn resumed: transcript activity picked back up")).toBe(true);
+});
+
 test("isInternalStatusSentinel: false for the plain 'fx turn ended: refused' status line — it's transcript-visible prose, not the sentinel channel", () => {
   expect(isInternalStatusSentinel("fx turn ended: refused")).toBe(false);
 });

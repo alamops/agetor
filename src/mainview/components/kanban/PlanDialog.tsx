@@ -84,10 +84,9 @@ interface Props {
    *  reflecting an approval immediately relies on the endpoint's own
    *  response rather than waiting for the next board poll. */
   onPlanUpdated: (task: Task) => void;
-  /** Close (respecting the dirty-close prompt) and focus the run panel's
-   *  composer — wired to `RunPanelBody`'s `sendRef` via the same
-   *  `requestAnimationFrame` idiom `MessageHistoryPicker` uses. */
-  focusComposer: () => void;
+  /** "Chat about it", once the dialog has closed (respecting the dirty-close
+   *  prompt): quote the plan in the run panel's message box and go on there. Absent where there is none. */
+  onChat?: () => void;
 }
 
 /**
@@ -102,7 +101,7 @@ interface Props {
  * claude: content (edited text wins when present), status badge, no
  * edit/approve/revert affordances, per docs/plans/claude-code-plan-mode-and-todo-tracker.md T4.
  */
-export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focusComposer }: Props) {
+export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, onChat }: Props) {
   const pending = plan.status === "pending";
   const approved = plan.status === "approved";
   // Claude plans are read-only history — approval already happened (or
@@ -194,7 +193,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
   // Dirty-close interception: Escape / backdrop / the header X all route
   // through this. `afterClose`, when set, runs once the user has actually
   // decided to close (immediately if not dirty, or after they pick one of
-  // the two options below) — "Chat about it" uses it to focus the composer
+  // the two options below) — "Chat about it" uses it to go to the composer
   // only once the dialog is really gone.
   const [confirmClose, setConfirmClose] = useState<{ afterClose?: () => void } | null>(null);
   const [closeSaving, setCloseSaving] = useState(false);
@@ -245,7 +244,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
     }
   };
 
-  const chatAboutIt = () => requestClose(focusComposer);
+  const chatAboutIt = () => requestClose(onChat);
 
   // Re-check right before either approve variant delivers — load-bearing
   // recipe from DiffDialog's `doSend`: approving auto-sends a message to a
@@ -476,9 +475,11 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
               Revert Changes
             </Button>
           )}
-          <Button size="sm" variant="secondary" onClick={chatAboutIt} disabled={busy}>
-            Chat about it
-          </Button>
+          {onChat && (
+            <Button size="sm" variant="secondary" onClick={chatAboutIt} disabled={busy}>
+              Chat about it
+            </Button>
+          )}
           {editable && (
             <Button
               size="sm"

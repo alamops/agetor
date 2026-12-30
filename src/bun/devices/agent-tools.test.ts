@@ -3,11 +3,11 @@
 // real-agent.test.ts.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parseBrowserShots, posterOf } from "../../shared/browser-tools.ts";
-import { deviceToolNames } from "../../shared/device-tools.ts";
+import { DEVICE_INSTRUCTIONS, deviceToolNames } from "../../shared/device-tools.ts";
 import { newStep } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { canPlantDevices, plantAgentDevice, plantAndroid } from "../../test-devices.ts";
@@ -77,7 +77,12 @@ afterAll(async () => {
 }, 60_000);
 
 withPhone("the user is asked before a program is downloaded for it", async () => {
-  const waiting = use("open", { device: "android" });
+  // Not for a device alone, which is enough for an agent's shell.
+  const bare = await use("open", { device: "Test Phone" });
+  expect(bare).toStartWith("Device: Test Phone, Android 16\nFor commands in your shell its serial is emulator-5554, as in `ANDROID_SERIAL=emulator-5554`.\nIt is on.");
+  expect(bare).toContain("need agent-device on this computer");
+  expect(cards.listPendingForTask(task.id)).toEqual([]);
+  const waiting = use("look");
   let asked: ReturnType<typeof cards.listPendingForTask>[number] | undefined;
   for (const end = Date.now() + 10_000; !(asked = cards.listPendingForTask(task.id).find((c) => c.kind === "fx_permission")); await Bun.sleep(20)) if (Date.now() > end) throw new Error("no card");
   expect(asked).toMatchObject({ toolCall: { title: "Download agent-device" } });
@@ -109,6 +114,102 @@ withPhone("an agent installs an app, reads its screen, uses it and reads its log
   expect(await use("act", { steps: [{ do: "turn" }, { do: "set", dark: false, size: "normal" }] })).not.toContain("on its side");
 }, 60_000);
 
+withPhone("an agent that made a device itself opens it here by that name, and ends the one it had started in its shell", async () => {
+  const { ANDROID_HOME, ANDROID_USER_HOME } = phone!.env;
+  const { patience, runningAvds } = await import("./emulator.ts");
+  const folder = path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.avd");
+  mkdirSync(folder);
+  writeFileSync(path.join(folder, "config.ini"), readFileSync(path.join(ANDROID_USER_HOME, "avd", "Test_Phone.avd", "config.ini"), "utf8").replace(/^avd\.ini\.displayname.*\n/m, ""));
+  writeFileSync(path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.ini"), `path=${folder}\n`);
+  const until = async (is: () => boolean) => {
+    for (const end = Date.now() + 10_000; !is(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("never");
+  };
+  const other = await working("Its own phone");
+  const start = (...flags: string[]) => Bun.spawn([path.join(ANDROID_HOME, "emulator", "emulator"), "-avd", "Made_by_agent", ...flags], { stdio: ["ignore", "ignore", "ignore"], env: { ...process.env } });
+  const { stopDevices } = await import("./devices.ts");
+  // As Android Studio does it.
+  let inShell = start("-grpc-use-jwt");
+  try {
+    await until(() => runningAvds().has("Made_by_agent"));
+    const refused = await use("open", { device: "Made_by_agent" }, other);
+    expect(refused).toStartWith("ERROR Not done: Made by agent runs already, started by Android Studio or from a shell");
+    expect(refused).toContain("`adb -s emulator-5554 emu kill`");
+
+    // Asked for while the other one still ends.
+    setTimeout(() => inShell.kill(), 500);
+    await Bun.sleep(300);
+    await inShell.exited;
+    const opened = await use("open", { device: "Made_by_agent" }, other);
+    expect(opened).toContain("Device: Made by agent, Android 16\nFor commands in your shell its serial is emulator-5554");
+    expect(await use("act", { steps: [{ do: "close" }] }, other)).toBe("1. close: done.");
+    await stopDevices();
+    await until(() => !runningAvds().has("Made_by_agent"));
+
+    // One from a command line is shown as it is, and goes on when it is closed here.
+    inShell = start();
+    await until(() => runningAvds().has("Made_by_agent"));
+    expect(await use("open", { device: "Made_by_agent" }, other)).toContain("its serial is emulator-5554");
+    expect(await use("act", { steps: [{ do: "close" }] }, other)).toBe("1. close: done.");
+    await stopDevices();
+    expect(inShell.exitCode).toBeNull();
+
+    // One that was killed says that it is there, and isn't.
+    inShell.kill("SIGKILL");
+    await inShell.exited;
+    expect(runningAvds().has("Made_by_agent")).toBe(true);
+    patience.leftMs = 500;
+    expect(await use("open", { device: "Made_by_agent" }, other)).toContain("Device: Made by agent, Android 16");
+  } finally {
+    patience.leftMs = 10_000;
+    inShell.kill();
+    await inShell.exited;
+    rmSync(path.join(ANDROID_USER_HOME, "avd", "Made_by_agent.ini"));
+  }
+}, 60_000);
+
+withPhone("an agent is told what the user's limit means for it, and can close what didn't start", async () => {
+  const { DEVICE_LIMIT_PREF } = await import("../../shared/device.ts");
+  const { devicesInUse, stopDevices, useDevice } = await import("./devices.ts");
+  await stopDevices();
+  const other = await working("One too many");
+  db.preferences.set(DEVICE_LIMIT_PREF, "1");
+  const { leave } = await useDevice({ device: { id: "android:Test_Phone", fresh: true }, user: "somebody" });
+  try {
+    expect(await use("open", { device: "Test Phone" }, other)).toStartWith("ERROR Not done: the user allows one device at once, and no more can start now. Don't start one in your shell instead");
+    expect(await use("act", { steps: [{ do: "close" }] }, other)).toBe("1. close: done.");
+    expect(devicesInUse()).toBe(1);
+  } finally {
+    leave();
+    db.preferences.set(DEVICE_LIMIT_PREF, "");
+    await stopDevices();
+  }
+}, 60_000);
+
+withPhone("the agent of a task is told when it connects to start devices with its tools", async () => {
+  const { handlePipelineMcp } = await import("../pipeline-mcp.ts");
+  const { taskTools } = await import("../crew/task-tools.ts");
+  const hello = async () => {
+    const answer = await handlePipelineMcp({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { stepTaskId: task.id }, { toolsOf: taskTools, requestDelegation: () => expect.unreachable(), helperStatus: () => expect.unreachable() });
+    return ((await answer.json()) as { result: { instructions?: string } }).result.instructions;
+  };
+  expect(await hello()).toBe(DEVICE_INSTRUCTIONS);
+  // Claude Code cuts what is longer.
+  expect(DEVICE_INSTRUCTIONS.length).toBeLessThan(2000);
+  // Google's tools without a device: the agent can make the first one.
+  const home = process.env.ANDROID_USER_HOME;
+  process.env.ANDROID_USER_HOME = path.join(DATA_DIR, "nobody");
+  try {
+    expect(await hello()).toBe(DEVICE_INSTRUCTIONS);
+    expect(await use("open", { device: "android", fresh: true })).toContain("You can make one yourself, with `avdmanager create avd");
+    process.env.ANDROID_HOME = path.join(DATA_DIR, "nothing");
+    const { hasDevices } = await import("./devices.ts");
+    if (!hasDevices()) expect(await hello()).toBeUndefined();
+  } finally {
+    process.env.ANDROID_USER_HOME = home;
+    process.env.ANDROID_HOME = phone!.env.ANDROID_HOME;
+  }
+}, 60_000);
+
 withPhone("an empty field is found by its hint, as the agent was shown it", async () => {
   await use("open", { app: "com.acme.shop" });
   const [typed, steps] = await since(() => use("act", { steps: [{ do: "type", on: "Name", text: "" }, { do: "type", on: "Name", text: "Ben" }] }));
@@ -133,7 +234,7 @@ withPhone("what can't be done is said, and what comes after it is not begun", as
   expect(await use("act", { steps: [{ do: "tap" }] })).toContain("needs on, or at");
   expect(await use("open", { app: "com.acme.nothing" })).toContain("com.acme.nothing is not installed");
   expect(await use("open", { link: "file:///etc/passwd" })).toContain("no file of this computer");
-  expect(await use("look", { device: "Pixel 99" })).toContain("Pixel 99 is not open. Open are Broken Phone, Android 14; Test Phone");
+  expect(await use("look", { device: "Pixel 99" })).toContain("Pixel 99 is not open. Open is Test Phone, Android 16");
   expect(await use("open", { device: "Pixel 99" })).toContain('there is no device Pixel 99. There are "Broken Phone" (Android 14), "Test Phone" (Android 16)');
 }, 60_000);
 
