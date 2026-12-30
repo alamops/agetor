@@ -103,6 +103,8 @@ import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { type BrowserOwner, browserOwnerKey } from "../../../shared/browser.ts";
 import { RUN_PANEL_DEFAULT_WIDTH, RUN_PANEL_MIN_WIDTH, clampPanelWidth, readPanelWidth, writePanelWidth } from "@/lib/panel-width";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
+import { cardReply, interactionQuote, planQuote, turnDown } from "@/lib/card-chat";
+import { ChatAboutButton } from "./ChatAboutButton";
 import { ReplyCards } from "./ReplyCards";
 import type { GitHubPullPrefill } from "./GitHubDialog";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -291,6 +293,13 @@ const ESCAPE_HIGHER_LAYERS = '[role="dialog"][aria-modal="true"], [data-popover-
 function harnessKindOf(harnessId: string, harnesses: Harness[]): AgentKind {
   return harnesses.find((h) => h.id === harnessId)?.kind ?? "claude-code";
 }
+
+/** The kinds with cards whose agent reads a message soon after a card got a no: Claude's turn ends with it, and the others take
+ *  one while they work. Cursor and Rovo read it when the turn has ended. */
+const READS_WHILE_WORKING: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "fx", "opencode", "antigravity"]);
+
+/** Whether a turn waits for the card. A question of a project's orchestrator holds nothing up. */
+const holdsTurn = (it: PendingInteraction): boolean => !(it.kind === "ask_questions" && it.source === "crew");
 
 /**
  * Whether an open card keeps the composer from sending. Claude's host holds a message typed while a question, permission or
@@ -3330,7 +3339,7 @@ function RunPanelBody({
 
   /** The cards a turn waits for. A question of a project's orchestrator holds
    *  nothing up: it works on, and the user can write to it. */
-  const holdingCards = interactions.filter((it) => !(it.kind === "ask_questions" && it.source === "crew")).length;
+  const holdingCards = interactions.filter(holdsTurn).length;
 
   /** Indicator mode for the bottom-pinned heartbeat. A follow-up sent while
    *  the agent is working is folded into the active run (the backend pastes it
@@ -3485,7 +3494,11 @@ function RunPanelBody({
   // go out in front of its text (`messageText`) and are part of the saved draft.
   const [sendReplies, setSendReplies] = useState<QuotedReply[]>([]);
   /** What the composer would send or save: the replies, then the text of the box. */
-  const messageText = withReplies(sendReplies, input);
+  const messageText = withReplies(sendReplies, input, sendRefs.length > 0);
+  // The cards that are quoted above the box and that the agent waits on. It reads nothing until it has an answer, so
+  // sending the message says no to them (`turnDown`), and they don't keep the message back.
+  const talkedAbout = interactions.filter((it) => holdsTurn(it) && sendReplies.some((r) => r.card === it.id));
+  const composerWaits = cardBlocksSend(kind, holdingCards - talkedAbout.length);
   // Whether a button put part of the composer's text there (a quote, a past
   // message, a saved prompt): such a message is not sent as one the person
   // typed (docs/architecture/agent-host.md, "Who typed a message"). Saved with
@@ -4182,9 +4195,8 @@ function RunPanelBody({
   const dictatingMessage = useDictationSelector(
     ({ recording }) => recording.targetEl !== null && recording.targetEl === sendRef.current && recording.taskId === task.id,
   );
-  // "Chat about it" affordance for a plan modal — same `requestAnimationFrame`
-  // + focus idiom as `MessageHistoryPicker`'s insert-and-focus above. No
-  // caret placement needed here (unlike the picker) since we're not inserting
+  // Same `requestAnimationFrame` + focus idiom as `MessageHistoryPicker`'s
+  // insert-and-focus above. No caret placement needed here (unlike the picker) since we're not inserting
   // text, just moving focus into the already-composed (or empty) textarea.
   const focusComposer = useCallback(() => {
     requestAnimationFrame(() => { sendRef.current?.focus(); });
@@ -4221,6 +4233,15 @@ function RunPanelBody({
     },
     [focusComposer],
   );
+  /** There is a message box to go on in. */
+  const canChatAbout = !task.pipelineId && !(archived && !canSend);
+  /** "Chat about it" on a card: quotes it above the message box and goes on there. */
+  const chatAbout = useCallback((card: string, quote: string) => {
+    setSendReplies((prev) => (prev.some((r) => r.card === card) ? prev.map((r) => (r.card === card ? cardReply(card, quote) : r)) : [...prev, cardReply(card, quote)]));
+    setPanelTab("conversation");
+    setActiveStream("main");
+    focusComposer();
+  }, [focusComposer]);
   /** From the browser beside the panel, where the next one may be written: the message box shows it and leaves the keyboard there. */
   const addPageComment = (reply: QuotedReply) => {
     setSendReplies((prev) => [...prev, reply]);
@@ -4580,7 +4601,7 @@ function RunPanelBody({
   /** What Enter does with the text once it is known to be a message: the latest render's state decides. */
   const deliverTypedRef = useRef<(ownRun: OwnCommandRun | null) => void>(() => {});
   deliverTypedRef.current = (ownRun) => {
-    const action = composerEnterAction({ manager: null, canSend, modalPending, archived });
+    const action = composerEnterAction({ manager: null, canSend, modalPending: composerWaits, archived });
     if (action === "send") {
       // A command of the task's own runs where the manager would have opened: said, not asked (owner decision).
       if (ownRun) toast.info(ownRun.own);
@@ -4717,7 +4738,7 @@ function RunPanelBody({
     // already disabled here, but the textarea now stays typable while a prompt
     // is pending — so you can stash a draft — which means Enter can reach this
     // function. Guard it at the source rather than relying on the field.
-    if (modalPending) return;
+    if (composerWaits) return;
     // Don't fire a send while a backlog op (e.g. Save-for-later stashing this
     // same text) is mid-flight — otherwise a fast Enter could both send and
     // save the same message.
@@ -4731,11 +4752,25 @@ function RunPanelBody({
     setSending(true);
     setSendHint(null);
     const body = appendReferences(line, [...sendRefs, ...replyPictures(sendReplies)]);
+    const sayNo = async () => {
+      for (const it of talkedAbout) {
+        await turnDown(it);
+        if (currentTaskIdRef.current === sentTaskId) dismissInteraction(it.id);
+      }
+    };
+    // Claude's host keeps a message while a card is open, so there it goes first and is next when the turn ends. The others take none until then.
+    const queuesFirst = kind === "claude-code";
     try {
+      if (!queuesFirst) await sayNo();
       const res = await deliver(body, { typed: !insertedTextRef.current && sendReplies.length === 0 });
       if (res.delivered) {
         if (currentTaskIdRef.current === sentTaskId) {
           emptyComposer(sendRefs, sendReplies);
+        }
+        if (queuesFirst) {
+          await sayNo().catch((e: unknown) => {
+            if (currentTaskIdRef.current === sentTaskId) setSendHint(`Your message waits until you answer the request: ${e instanceof Error ? e.message : String(e)}`);
+          });
         }
         // The composer is now empty — clear the persisted draft so it can't
         // resurrect on next open. Cancel any pending autosave first, then
@@ -5037,6 +5072,7 @@ function RunPanelBody({
     disabled: sending || backlogBusy,
     projectWords: sendProjectWords,
     add: addPageComment,
+    chatAbout,
     send: sendReplyNow,
   });
 
@@ -6462,6 +6498,7 @@ function RunPanelBody({
                   stickyUserMessages={stickyUserMessages}
                   interactions={interactions}
                   onInteractionResolved={dismissInteraction}
+                  onChatAbout={canChatAbout ? chatAbout : undefined}
                   runStatus={activeRunStatus}
                   indicatorMode={indicatorMode}
                   holdSummary={holdSummary}
@@ -6889,7 +6926,7 @@ function RunPanelBody({
                 <Button
                   data-dictation-submit="send"
                   onClick={() => void send()}
-                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || modalPending || (!messageText.trim() && sendRefs.length === 0 && !dictatingMessage)))}
+                  disabled={sending || backlogBusy || routingSlash || (!managerSlash && (!canSend || composerWaits || (!messageText.trim() && sendRefs.length === 0 && !dictatingMessage)))}
                   aria-label="Send"
                   className="shrink-0 gap-1.5 px-3"
                 >
@@ -6898,7 +6935,7 @@ function RunPanelBody({
                 </Button>
               </Tooltip>
             }
-            aboveInput={<ReplyCards replies={sendReplies} disabled={sending || backlogBusy} onRemove={handleRemoveReply} />}
+            aboveInput={<ReplyCards replies={sendReplies} turnedDown={composerWaits ? [] : talkedAbout.map((it) => it.id)} readsLater={!READS_WHILE_WORKING.has(kind)} disabled={sending || backlogBusy} onRemove={handleRemoveReply} />}
             textareaAriaLabel="Message"
             // The mic sits bottom-right of the box and the history trigger top-
             // right (`inputAdornment`): a 64 px box fits both, and the
@@ -6908,14 +6945,16 @@ function RunPanelBody({
             textareaClassName="h-16 min-h-0 w-full resize-none pr-8 text-sm"
             textareaTestId="send-textarea"
             placeholder={
-              modalPending
+              modalPending && composerWaits
                 ? "Answer the prompt above — or type a message and Save it for later."
-                : claudeCardOpen
+                : claudeCardOpen && talkedAbout.length < holdingCards
                 ? "Answer the prompt above — a message you send now waits in the queue until you do."
                 : importedSession?.kind === "opencode" && importedSession.status === "importing"
                 ? "OpenCode history is still importing — type a message and Save it for later."
                 : importedSession?.kind === "opencode" && importedSession.status === "failed"
                 ? "OpenCode history didn't import — retry it above, or type a message and Save it for later."
+                : sendReplies.some((r) => r.card !== undefined)
+                ? "What do you want to say or ask about it?"
                 : chat && canSend
                 ? task.column === "running"
                   ? "It is working. Your message is added to what it is doing."
@@ -6964,7 +7003,7 @@ function RunPanelBody({
                 // tasks can't stash drafts (server freezes the backlog) —
                 // swallow Enter instead of surfacing a 400. A manager
                 // command goes first: `send()` opens the manager with it.
-                const action = composerEnterAction({ manager: enterManagerSlash(extensions, messageText, sendRefs, shownOwnCommands), canSend, modalPending, archived });
+                const action = composerEnterAction({ manager: enterManagerSlash(extensions, messageText, sendRefs, shownOwnCommands), canSend, modalPending: composerWaits, archived });
                 if (action === "save") void saveForLater();
                 else if (action !== "nothing") void send();
               }
@@ -7014,7 +7053,11 @@ function RunPanelBody({
           agentKind={kind}
           onClose={() => setPlanDialogId(null)}
           onPlanUpdated={(updated) => setPlans(updated.plans)}
-          focusComposer={focusComposer}
+          onChat={canChatAbout ? () => {
+            // The card that asks for the approval of this very plan is the one that is talked about.
+            const asks = openPlan.status === "pending" ? interactions.find((it) => it.kind === "tmux_prompt" && CLAUDE_PLAN_PROMPT_RE.test(it.paneText)) : undefined;
+            chatAbout(asks?.id ?? `plan:${openPlan.id}`, planQuote(openPlan));
+          } : undefined}
         />
       )}
       {/* The Create-all-PRs confirm list. Keyed per task so a switch starts a
@@ -8064,6 +8107,7 @@ const RunEventList = memo(function RunEventList({
   taskId,
   plans = [],
   onOpenPlan,
+  onChatAbout,
   agentKind,
   claudeExt = false,
   ownCommands,
@@ -8129,6 +8173,8 @@ const RunEventList = memo(function RunEventList({
    *  `planDialogId` state exactly like `onInteractionResolved` is wired to
    *  `dismissInteraction`. */
   onOpenPlan?: (planId: string) => void;
+  /** Quote a card in the message box; without it the cards don't offer it. */
+  onChatAbout?: (card: string, quote: string) => void;
   /** This task's agent kind — gates `latestPlanMarkdown`'s fallback scan
    *  below to claude-code only (the only agent whose `TmuxPromptCard` ever
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
@@ -8509,6 +8555,7 @@ const RunEventList = memo(function RunEventList({
           req={it}
           onResolved={onInteractionResolved ?? (() => {})}
           planMarkdown={it.id === latestPlanPromptId ? latestPlanMarkdown : null}
+          onChat={onChatAbout && ((quote) => onChatAbout(it.id, quote))}
         />
       </div>
     );
@@ -8555,7 +8602,7 @@ const RunEventList = memo(function RunEventList({
     // finished") spill out at the bottom.
     out.push(...(interactionByIndex.get(normalised.length) ?? []).map(renderInteraction));
     return out;
-  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun, managerCommands]);
+  }, [normalised, interactionByIndex, resultByToolId, onInteractionResolved, onChatAbout, taskId, pathRoots, planByToolCallId, onOpenPlan, latestPlanMarkdown, latestPlanPromptId, stickyUserMessages, handoffUsageByRun, managerCommands]);
 
   // Scopes every `MdImage` under this list (assistant/user bubbles, tagged
   // segments, the plan-approval preview) to this task's id + roots without
@@ -11209,18 +11256,21 @@ function summarizeToolInput(toolName: string, input: unknown): string {
   return s.length > 120 ? s.slice(0, 120) + "…" : s;
 }
 
-/** The card of whatever an agent asks. `apart`: it stands outside the panel of its task, above the project's chat. */
-export function InteractionCard({ req, onResolved, planMarkdown = null, apart = false }: {
+/** The card of whatever an agent asks. `apart`: it stands outside the panel of its task, above the project's chat. `onChat`
+ *  quotes it in the message box below. */
+export function InteractionCard({ req, onResolved, planMarkdown = null, apart = false, onChat }: {
   req: PendingInteraction;
   onResolved: (id: string) => void;
   planMarkdown?: string | null;
   apart?: boolean;
+  onChat?: (quote: string) => void;
 }) {
+  const chat = onChat && <ChatAboutButton onClick={() => onChat(interactionQuote(req, planMarkdown))} />;
   switch (req.kind) {
-    case "ask_questions": return <AskQuestionsCard req={req} onResolved={onResolved} />;
+    case "ask_questions": return <AskQuestionsCard req={req} onResolved={onResolved} chat={chat} />;
     // A plan's own request holds its text, where there is no transcript to take it from.
-    case "tmux_prompt": return <TmuxPromptCard req={req} onResolved={onResolved} planMarkdown={apart ? req.paneText : planMarkdown} apart={apart} />;
-    case "fx_permission": return <FxPermissionCard req={req} onResolved={onResolved} />;
+    case "tmux_prompt": return <TmuxPromptCard req={req} onResolved={onResolved} planMarkdown={apart ? req.paneText : planMarkdown} apart={apart} chat={chat} />;
+    case "fx_permission": return <FxPermissionCard req={req} onResolved={onResolved} chat={chat} />;
   }
 }
 
@@ -11376,9 +11426,12 @@ export function askAnswerReview(
 export function AskQuestionsCard({
   req,
   onResolved,
+  chat,
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
+  /** The button that quotes the card in the message box. */
+  chat?: React.ReactNode;
 }) {
   // One entry per question. selected = picked option values; custom = the text
   // box (a note beside a pick, or a custom answer when nothing is picked).
@@ -11589,7 +11642,7 @@ export function AskQuestionsCard({
               </div>
             ))}
           </div>
-          <div className="mt-3 flex items-center justify-between">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setPhase("answer")} disabled={submitting}>
                 ← Back
@@ -11599,6 +11652,7 @@ export function AskQuestionsCard({
                   Skip
                 </Button>
               )}
+              {chat}
             </div>
             <Button onClick={() => void submit()} disabled={!canSubmit || submitting} size="sm">
               {submitting ? "Submitting…" : "Submit answers"}
@@ -11685,12 +11739,15 @@ export function AskQuestionsCard({
               </p>
             </div>
           )}
-          <div className="mt-3 flex items-center justify-between">
-            {canSkip ? (
-              <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
-                Skip
-              </Button>
-            ) : <span />}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              {canSkip && (
+                <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
+                  Skip
+                </Button>
+              )}
+              {chat}
+            </div>
             <Button onClick={() => setPhase("review")} disabled={!canSubmit || submitting} size="sm">
               Review answers →
             </Button>
@@ -11721,9 +11778,12 @@ export function TmuxPromptCard({
   onResolved,
   planMarkdown = null,
   apart = false,
+  chat,
 }: {
   req: Extract<PendingInteraction, { kind: "tmux_prompt" }>;
   onResolved: (id: string) => void;
+  /** The button that quotes the card in the message box. */
+  chat?: React.ReactNode;
   /** Full markdown for the plan this modal is asking about to proceed with
    *  — `RunEventList`'s `latestPlanMarkdown` (task's latest pending claude
    *  plan, or the latest `ExitPlanMode` tool_use as a fallback). `null` for
@@ -11770,7 +11830,8 @@ export function TmuxPromptCard({
   // text is shown at decision time.
   // The folder-trust card of a Claude run (§7.3): every repository it waits on, with "Trust" and "Don't trust".
   const trustView = trustCardView(req);
-  if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} />;
+  // In the panel nobody could answer: the agent has not started.
+  if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} chat={apart ? chat : null} />;
   const isPlan = CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
   if (isPlan) {
     const planLabel = (label: string): string => {
@@ -11830,6 +11891,7 @@ export function TmuxPromptCard({
             {submitting === "__reject__" ? "Dismissing…" : "Reject — don’t approve"}
           </Button>
         </div>
+        {chat && <div className="mt-2 flex">{chat}</div>}
         <p className="mt-2 text-[11px] text-muted-foreground">
           Rejecting dismisses the plan; then describe your changes in {apart ? "the task" : "the message box below"}.
         </p>
@@ -11854,6 +11916,7 @@ export function TmuxPromptCard({
           not opened, out of the box above, which the server's own words can fill. */}
       {linkAddress !== null && <div className="mt-2"><ClaudeLinkActions url={linkAddress} /></div>}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {chat && <span className="mr-auto">{chat}</span>}
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't
           // sit at equal weight with the primary one. Anchor the regex
@@ -11904,9 +11967,12 @@ const FX_DISMISS_SUBMIT_KEY = "__fx_dismiss__";
 function FxPermissionCard({
   req,
   onResolved,
+  chat,
 }: {
   req: Extract<PendingInteraction, { kind: "fx_permission" }>;
   onResolved: (id: string) => void;
+  /** The button that quotes the card in the message box. */
+  chat?: React.ReactNode;
 }) {
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -12052,6 +12118,7 @@ function FxPermissionCard({
         </div>
       )}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        {chat && <span className="mr-auto">{chat}</span>}
         {/* Defensive only — the driver guards against fx sending a request
          *  with zero options — but if it ever happens, Dismiss is the only
          *  affordance the card offers. */}

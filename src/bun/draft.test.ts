@@ -205,6 +205,8 @@ test("a draft of replies alone survives; malformed and blank ones are dropped", 
     const page = { url: "http://localhost:5173/", title: "Pay", width: 800, height: 600, what: "button", lines: ["In: body"], picture: "/a/b.png" };
     expect(drafts.set(id, { text: "", references: [], replies: [{ ...good, page }, { ...good, page: { url: 1 } }] as never })!.draft).toEqual({ text: "", references: [], replies: [{ ...good, page }] });
     expect(drafts.set(id, { text: "", references: [], replies: [{ id: "r2", quote: "", text: "x" }] })!.draft).toBeNull();
+    const card = { id: "card:a1", card: "a1", quote: "It wants to merge", text: "" };
+    expect(drafts.set(id, { text: "", references: [], replies: [card, { ...card, quote: " " }] })!.draft).toEqual({ text: "", references: [], replies: [card] });
   } finally {
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
   }
