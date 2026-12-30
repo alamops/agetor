@@ -301,6 +301,10 @@ final class ScreenTests: AppTestCase {
         try await shoot(app, "82 project settings", with: "Notes")
         app.buttons["Close"].firstMatch.tap()
         show(app, list: "Board")
+        // A swipe goes to the middle of the screen, where the chat is. The list is on the left.
+        for _ in 0..<5 where !app.staticTexts["One page checkout"].waitForExistence(timeout: 2) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.4)))
+        }
         open(app, "One page checkout")
         try await shoot(app, "83 board and a pipeline", with: "Waits for your review")
     }
