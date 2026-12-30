@@ -39,6 +39,7 @@ The panel drops them where it builds `displayedEvents` (`dropTurnBookkeeping`, a
 `ProjectChat` (exported by `RunPanel.tsx`) shows a project's orchestrator in the middle of the project screen: `RunPanelBody` with `chat={crew, empty}`, keyed by the orchestrator, outside the slide-over. What it is for is in [crew-lead.md](crew-lead.md#the-chat). In this mode (`inChat`):
 
 - There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar`, in the [project's header](crews.md#the-header), stands in for the header.
+- The orchestrator's tool calls are left out of `displayedEvents`, unless Settings says to show them ([crew-lead.md](crew-lead.md#the-chat)).
 - The Waiting for you bar, the search, subagents, notes, cards, the transcript, the queue, the backlog tray and the send box are the same.
 - **Sending** goes to `POST /crews/:id/messages` (`deliver()`), with or without a run before it, so the message box works from the first message.
 - The line that says how a run started (`started — …`) is left out of the transcript too (`dropTurnBookkeeping`), beside [those no chat shows](#status-lines-no-chat-shows).

@@ -517,6 +517,36 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-B: a line the driver says is its own mes
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("an assistant line that shows nothing (an empty thinking block, an unknown block) opens no run; the next line that shows something does", async () => {
+  // Nothing of such a line is saved, so a restart that reads the transcript again would open a run for it each time.
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    let calls = 0;
+    const prev = setContinuationRunFactory(() => {
+      calls++;
+      return { onChunk: () => {}, onAdopted: () => {} };
+    });
+    const write = (block: object): void => {
+      appendFileSync(jsonlPath, JSON.stringify({ type: "assistant", uuid: crypto.randomUUID(), message: { id: "msg_silent", role: "assistant", content: [block] } }) + "\n");
+      __forTest.flushSync(state);
+    };
+    try {
+      write({ type: "thinking", thinking: "", signature: "c2ln" });
+      write({ type: "a_block_of_a_later_claude" });
+      expect(calls).toBe(0);
+      expect(state.turnQueue.length).toBe(0);
+      write({ type: "tool_use", id: "t1", name: "Read", input: {} });
+      expect(calls).toBe(1);
+    } finally {
+      setContinuationRunFactory(prev);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a task-notification line whose uuid was already seen (reattach replay) does not trigger the factory", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);

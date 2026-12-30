@@ -6,6 +6,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 
 | File | What it holds |
 |---|---|
+| `src/bun/crew/done.ts` | `mark_done`, and what keeps a task in Review |
 | `src/shared/crew-lead.ts` | the tools' names and descriptions, the mode it runs in, the brief's tag, the block of a harness without the tools, the names `@` knows the folders by |
 | `src/bun/crew/lead.ts` | `openLead`, `messageLead`, `followCrewChange`, `deleteCrew` |
 | `src/bun/crew/session.ts` | who leads and in which session: `applyChoice`, `applyNext`, `needsNewSession`, `startSession` |
@@ -35,6 +36,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/agent-mcp.ts` | the JSON-RPC half, shared with a pipeline step's tools |
 | `src/bun/pipeline-mcp.ts`, `pipeline-mcp-registration.ts` | its token, and how a launch registers its server |
 | `src/mainview/components/projects/ProjectConversation.tsx` | the Conversation tab; the chat itself is `ProjectChat` in `RunPanel.tsx` |
+| `src/mainview/lib/lead-tool-calls.ts` | which of its tool calls the chat shows |
 | `src/mainview/components/projects/ChatTaskCard.tsx` | the card of a prepared task in the chat |
 | `src/mainview/components/projects/OwnSteps.tsx` | the steps of such a task under its card, and Save as pipeline |
 | `src/mainview/components/projects/ProjectNotes.tsx` | the notes in the Setup tab |
@@ -82,6 +84,7 @@ The Conversation tab of a project is the lead's transcript and send box. `Projec
 - **In a harness stack** the harness has its position (`1/2`) in the list and on the button, and **Switch to next account** stands beside it, as in the task panel ([harness-stacks.md](harness-stacks.md#switch-to-next-account)). Under the header (`lead-stack`) is a switch that waits for the end of the turn, with Cancel, and what is said while every account is out of quota: the countdown, why each account can't run, **Run now** and **Open Harnesses**. A move that is over is only a line in the conversation.
 - **Run now** is `POST /crews/:id/lead/retry` (`retryLead` → `retryOnStackNow`), only for the app. `POST /tasks/:id/start` refuses a lead, and would start the chat over with its first prompt. This makes the retry that waits at once, also on an account at its limit, and the attempts count anew. It also ends the rest after [Stop all](#stop-all), as a message does. It answers 409, with the reason, when nothing waits any more or no account can run, and the countdown goes on.
 - **The brief** in front of the first message is folded away in the chat, as an Agent's instructions are, is a `brief›` line in `agetor logs`, and is left out of the message history.
+- **Its tool calls are left out** (`dropLeadToolCalls` in `lib/lead-tool-calls.ts`), with their results and the calls it [asks for in a reply](#without-the-tools): it makes one after another, and what comes of them has a line or a card of its own. Settings → General → **Tool calls in the orchestrator's chat** shows them (the preference `orchestratorToolCalls`, `hidden` or `shown`). Questions, plans and files it sends always show, and so do errors of the run. The calls are left out where the panel builds `displayedEvents`, so the search doesn't find them either, and they stay saved. The to-do list is read before that, and **Load earlier messages** goes on to an older page, up to five, while one holds nothing but calls (`fetchPageThatShows`). A task's own conversation, a phone, the command line and the terminal app show the calls as before.
 - **Reading it is seeing it.** While the tab is open, the lead counts as the open task (`shownLead` in `App.tsx`): no toast and no notification for a reply, and its unread mark is cleared when the chat opens and when it closes.
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
 - **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
@@ -156,9 +159,10 @@ The server is `project_tools`, on `POST /mcp/project/:leadTaskId`. The route's p
 |---|---|
 | `list_setup` | the project's instructions, folders, skills, pipelines, Agents and notes, and what each is for: the text written for this project, else the pipeline's or Agent's own |
 | `list_tasks` | id, title, status, what it waits for, who does it, branches and pull requests. By `status` and `search`, 50 at a time, archived ones only when asked |
-| `read_task` | one task: what it was asked, what it asks the user, its pipeline's steps with their handoffs, its last answer, the files it changed |
+| `read_task` | one task: what it was asked, what it asks the user, its pipeline's steps with their handoffs, its last answer, the files it changed, and with `lines` what it changed in them (of one `file`, or as far as 60,000 characters go) |
 | `start_task` | the id of the task it made, and whether it started ([Starting tasks](#starting-tasks)) |
 | `message_task`, `stop_task`, `retry_task`, `decide_review` | that it is done, or waits for the user, or why it can't be ([Managing tasks](#managing-tasks)) |
+| `mark_done` | that a finished task is in Done, or what keeps it in Review ([When a task is done](#when-a-task-is-done)) |
 | `ask_question`, `close_question` | that the card is on the screen, or gone ([Questions](#questions)) |
 | `write_note` | the id of the note it wrote, or that one is gone ([Notes](#notes)) |
 | `search_chat` | old messages of the chat ([Old messages](#old-messages)) |
@@ -186,7 +190,7 @@ A harness can start and never load the tools: a policy of the user's company for
 - **Once for each reply.** The answers are saved as the event `tool-answers:<run>`, and a reply that has one is not read again. A block written just before the app closed is read at the next start.
 - **A block that can't be read** is answered with the description again, three times in a row at most.
 - **It takes more turns,** and each of them counts as a reply, with its notification.
-- In the chat the block is one line, "Asked for list_tasks", with what it wrote behind a fold (`ToolRequestBlock`).
+- In the chat the block, and the news that answers it (`isToolAnswers`), are left out like any [tool call](#the-chat). A block that is empty or can't be read stays, because it may be all that says why no answer comes. While tool calls are shown, the block is one line, "Asked for list_tasks", with what it wrote behind a fold (`ToolRequestBlock`).
 
 ## Starting tasks
 
@@ -286,13 +290,23 @@ A human step is the user's. `CrewPipeline.leadReviews`, the switch in the pipeli
 - **Nobody is alerted** then: the event `pipeline` carries `leadReviews` (`crews.leadReviews`). While the lead rests, was never spoken to, or has read a text nobody trusted, it does not, and the user is asked as always. `leadDecides` in `lib/crews.ts` is the same rule for the screen. They can decide first at any time.
 - **The other reviews stand above the chat**, with what the step before handed over, Accept, and Review for the whole of it.
 
+### When a task is done
+
+A project that goes on for long would fill Review with work nobody has to look at any more. So the lead reviews each task that has finished: it reads what was asked, the answer and the lines that changed (`read_task` with `lines`), has the task go on when something is wrong, and moves it to Done with `mark_done` when it is right and nothing is left to do. A task whose pull requests are all merged still gets there [by itself](#following).
+
+- **The brief says so, and the news too.** While finished tasks stand in Review, each message with news ends with a line about it (`REVIEW_THEM`), because the session of an orchestrator can be older than the brief that says it.
+- **What the lead judges, and what is checked** (`done.ts`). Whether the work is right is the lead's to say, in `reason`, which the task shows, or the last step of its pipeline: "The orchestrator of the project reviewed this task and marked it as done: …". The core refuses a task that is not in Review, works, waits in line, asks something, has a pipeline that is not finished or a card that waits for the user.
+- **Work that is not merged stays in Review:** an open pull request, one whose state can't be read, changes in the task's checkout that are in no merged pull request and not on the default branch, more work after the merge, or changes Git can't tell (`TaskDiff.unknown`). The Git host is asked at that moment (`pullStates`), so it doesn't depend on `Crew.follow`. With `unmerged` the lead says that this is right, because the user is done with it or other work took its place. When its pull request is closed after that, the task stays in Done and nobody is asked about it (`wasMarkedDone`).
+- **While a [text from outside](#text-from-outside) is open** nothing is marked as done, because that text could be what says that the work is right. After [Stop all](#stop-all) neither.
+- **Nothing is deleted or archived.** The checkout, the branch and the conversation stay, an idle Claude session ends as when the user moves the card, and a message to the task has it go on.
+
 ## Text from outside
 
 An issue, a comment or a diff can be written by anybody, and one can hold instructions meant for the agent that reads it. Fences ask an agent not to follow them. This rule doesn't depend on the agent: **after the lead has read a text the user has not trusted, nothing it does starts work or stays behind.**
 
 - **What counts:** the words of somebody who can't write to the repository, when `git_read` answers with them ([whose words](#whose-words-count)), the pages of a site on the internet that the lead [looked at](#looking-at-pages), what a [connected service](connections.md#text-from-outside) answers unless the project trusts it, and what a task writes when it worked on such a text (`worksOnOutside`). That is a task made or written to while a text was open, one that read some itself or is for an issue nobody trusted yet, and one the user made from an issue. The title of the last is the issue's, so wherever the lead reads it, it is told that this is no instruction (`titleOf`).
 - **It is noted before it is handed out** (`noteOutside`), in `crew_outside`, with a digest of its words. The same text is asked about once. A new comment makes it another text, but an issue that was closed or a check that ended doesn't. A task is one entry, whatever it writes. When the user trusted that and the task reads another text later, they are asked again.
-- **While one is open:** each new task is held, in `propose` too, everything it sends to a task, decides, does in Git or changes in a connected service waits on a card, and `write_note` is refused, because a note goes into every later task. The lead is told so with the text, and in `list_setup`.
+- **While one is open:** each new task is held, in `propose` too, everything it sends to a task, decides, does in Git or changes in a connected service waits on a card, and `write_note` is refused, because a note goes into every later task. `mark_done` is refused too. The lead is told so with the text, and in `list_setup`.
 - **Trust it**, in the notice above the chat, starts what was held for it and does the actions that waited (`POST /crews/:id/trust`, in the app, or signed on a paired phone that may operate). It names what was read, with its address and who wrote it. **Always trust** beside it takes the author's words for good, in this project.
 - **What trusting covers:** with no text left open, the tasks made or written to because of one count as trusted too (`tasks.crew_outside` 2). A task that read some itself (1) doesn't: the user has not seen what that was, and is asked about its report.
 - **It stays with the session.** Another message from the user doesn't trust anything, because the text is still in what the agent remembers.
@@ -338,7 +352,7 @@ The lead is told what happened without asking: a task finished, failed, was stop
 - **Not before the first message.** What happened earlier is saved as delivered (`forgetTheOld`): the brief says how to look.
 - **A new session gets them too.** News that comes when the session is full or another harness has taken over starts the new session, with the brief in front. No `@` in it is looked up.
 - **A failed send isn't repeated** by the clock. The next event, or the user's next message, tries again.
-- **The message** is `<project_news id="…">`, one line for each event, then the details with what agents wrote fenced, the open tasks, and `</project_news>`. The app shows the lines, with the rest behind a fold (`ProjectNewsBlock`), and it heads no section of its own. `agetor logs` shows them as `news›`. It is left out of the message history.
+- **The message** is `<project_news id="…">`, one line for each event, then the details with what agents wrote fenced, the open tasks, a word about the ones [in Review](#when-a-task-is-done), and `</project_news>`. The app shows the lines, with the rest behind a fold (`ProjectNewsBlock`), and it heads no section of its own. `agetor logs` shows them as `news›`. It is left out of the message history.
 
 ## Notes
 

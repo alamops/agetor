@@ -1382,12 +1382,14 @@ export async function announceFollow(taskId: string, text: string): Promise<void
   await emitGlobal({ kind: "follow", taskId, text, ts: Date.now() });
 }
 
-/** Move the card of a task that rests, because its pull requests were merged or one was closed. */
-export async function moveRestingTask(taskId: string, column: "done" | "review"): Promise<void> {
-  if (!(await updateColumn(taskId, null, column))) return;
+/** Move the card of a task that rests: its pull requests were merged or one was closed, or the orchestrator of its project
+ *  reviewed it. False when `guard` no longer holds. */
+export async function moveRestingTask(taskId: string, column: "done" | "review", guard?: ColumnMoveGuard): Promise<boolean> {
+  if (!(await updateColumn(taskId, null, column, undefined, guard))) return false;
   await cancelHarnessRetryForTask(taskId);
   // As when the user moves it: a card in Done keeps no idle session.
   if (column === "done") noteSdkTaskColumnChanged(taskId);
+  return true;
 }
 
 /**
@@ -9897,7 +9899,21 @@ async function stopRunWithoutHandle(runId: string, taskId: string): Promise<bool
     await cancelStartingHostsOfTask(taskId);
     return true;
   }
+  // A move to another account, or a retry on the stack, went on with this run's work in a run of its own just before the
+  // Stop arrived: the sender had not seen the new run yet, and what it means to stop is the work.
+  if (currentRunId && currentRunId !== runId && await wentOnInRun(taskId, runId, currentRunId)) {
+    return (await cancelRun(currentRunId)) || endedLinger;
+  }
   return endedLinger;
+}
+
+/** Whether `later` only goes on with the work of `earlier`: it and every run between the two is a move or a retry of the
+ *  harness stack, by itself or with Run now. None is a turn the user began. */
+async function wentOnInRun(taskId: string, earlier: string, later: string): Promise<boolean> {
+  const newestFirst = await runs.listForTask(taskId);
+  const from = newestFirst.findIndex((r) => r.id === later);
+  const to = newestFirst.findIndex((r) => r.id === earlier);
+  return from >= 0 && to > from && newestFirst.slice(from, to).every((r) => r.origin === "harness-swap");
 }
 
 /**
@@ -17434,6 +17450,8 @@ async function bootSdkRun(
   // A run a finished task or a wake-up opened (`origin: "continuation"`) is ended by a `turn` with no ids of ours (§3.4 rule 6): it is
   // re-attached as the continuation it was. Which of its messages started a run is told by the host's log (M19).
   const continuation = (await runs.get(row.id))?.origin === "continuation";
+  // Opened by a line Claude wrote (its opening status line says so): a run that waits for no turn to start.
+  const openedInTurn = continuation && (await runs.firstMainStatusData(row.id)) === CONTINUATION_STATUS_TEXT.assistant;
   // Every message of the run, in any state, oldest first: one of them began the run (the first `cmd` says which, M19),
   // whatever has been delivered since. `sent` above is only what a start over would take.
   const msgIds = (await queuedInputs.list(row.task_id, { includeDelivered: true }))
@@ -17455,6 +17473,7 @@ async function bootSdkRun(
       openedAt: row.started_at,
       onOrphan: () => orphan(row),
       continuation,
+      openedInTurn,
     });
     // A log that cannot be read is no proof the host never took the message (N55): it is asked again, as a host not verified is.
     if (attached.kind === "unreadable") return "wait";
