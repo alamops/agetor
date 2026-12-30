@@ -621,8 +621,8 @@ export class LivePage {
       if (other) this.#sizing--;
     }
     // What is wanted by now: it can have left the screen meanwhile, or be there again. Chrome refuses a second start, and sends no picture for it.
-    // Not before it has its size: the user would click on a page that takes no click yet.
-    if (!this.#filming || this.#rolling || this.#sizing > 0) return;
+    // Not before it has its size: the user would click on a page that takes no click yet. One that asks something gets it only once that is answered.
+    if (!this.#filming || this.#rolling || (this.#sizing > 0 && !this.isAsking)) return;
     this.#rolling = true;
     this.#awaitPicture();
     await this.#roll();
@@ -646,8 +646,8 @@ export class LivePage {
     this.#missing = asked === PICTURE_MS.length ? null : setTimeout(() => {
       this.#awaitPicture(asked + 1);
       this.send("Page.stopScreencast").catch(() => {});
-      // It is gone.
-      this.#roll().catch(() => this.#gotPicture());
+      // Refused also for the moment in which it goes to another address: the next time does it.
+      this.#roll().catch(() => {});
     }, PICTURE_MS[asked]);
   }
 

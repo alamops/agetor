@@ -265,3 +265,24 @@ test("one whose first picture does not come is asked again, until it does or nob
   await Bun.sleep(600);
   expect(began()).toBe(4);
 });
+
+test("one that is refused while it goes to another address is asked again", async () => {
+  const refuse = () => {
+    throw new Error("Page.startScreencast: Not attached to an active page");
+  };
+  const { page, sent } = refusedPage({ "Page.startScreencast": [() => ({}), refuse] });
+  await page.show({ width: 500, height: 400, scale: 1 });
+  await Bun.sleep(1700);
+  expect(sent.filter((m) => m === "Page.startScreencast").length).toBe(3);
+  await page.show(null);
+});
+
+test("one that asks something is shown without its new size, which it gets once that is answered", async () => {
+  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [() => new Promise(() => {})] });
+  page.handle({ method: "Page.javascriptDialogOpening", params: { type: "alert", message: "Hi", url: URL, defaultPrompt: "" }, sessionId: "s" });
+  void page.show({ width: 500, height: 400, scale: 1 });
+  void page.show(null);
+  await page.show({ width: 500, height: 400, scale: 1 });
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  await page.show(null);
+});
