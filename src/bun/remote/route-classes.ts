@@ -210,14 +210,16 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
 
     case "POST /tasks/:id/pipeline/review": {
       // E4: all six fields. The signature covers the gate (its handoffs, step, seq, next steps, mode) through the content hash and the
-      // decision and comment through the payload; the body must repeat the signed decision and comment, and name no next-step subset and
-      // no resume mode (v1 sends everything the gate leads to, fresh).
+      // decision, comment and picked steps through the payload; the body must repeat them as signed. Which steps the gate leads to, and
+      // whether some may be picked, the runner checks. No resume mode: what is sent back starts fresh.
       if (typeof body.stepId !== "string" || typeof body.seq !== "number" || !Number.isSafeInteger(body.seq)) return never(policy, "bad gate");
       if (body.decision !== "accept" && body.decision !== "return") return never(policy, "bad decision");
-      if (body.nextStepIds !== undefined || body.mode !== undefined) return never(policy, "this gate option is not available from a phone");
+      if (body.mode !== undefined) return never(policy, "this gate option is not available from a phone");
+      const picked = body.nextStepIds;
+      if (picked !== undefined && (body.decision !== "accept" || !Array.isArray(picked) || picked.length === 0 || !picked.every(nonEmpty))) return never(policy, "bad next steps");
       const comment = typeof body.comment === "string" ? body.comment : null;
       const target: ContentTarget = { kind: "gate", taskId: input.params.id!, stepId: body.stepId, seq: body.seq };
-      return base(policy, { class: "consent", stepUp: "signed", taskId: input.params.id, target, bound: { decision: body.decision, comment } });
+      return base(policy, { class: "consent", stepUp: "signed", taskId: input.params.id, target, bound: { decision: body.decision, comment, ...(picked === undefined ? {} : { nextStepIds: picked as string[] }) } });
     }
 
     case "POST /tmux-prompts/:id/answer":

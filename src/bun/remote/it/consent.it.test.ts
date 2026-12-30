@@ -33,7 +33,7 @@ const sources: ContentSources = {
   claudePlan: async () => ({ plan, mode: "auto" }),
   tmuxCard: async () => (cardGone ? null : { question: "Allow this command?", choices: [{ key: "1", label: "Yes" }], mode: "auto", answerKind: null }),
   fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "a" }], mode: "auto" }),
-  gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
+  gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, next: [], starts: "all" as const, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
   crewAction: async () => ({ project: "Shop", action: { taskId: "t1" }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode: "auto" }),
   crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
@@ -140,8 +140,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("inv8: consent is signed over the exact con
     gateNext = ["s2", "s-new"];
     expect((await body(await r.call("respond", "POST", "/tasks/:id/pipeline/review", b, stale))).code).toBe("content-changed");
     gateNext = ["s2"];
-    // a phone-chosen subset of next steps, or a resume mode, is not a v1 option
-    expect((await body(await r.call("respond", "POST", "/tasks/:id/pipeline/review", { ...b, nextStepIds: ["s2"] }, await signed()))).code).toBe("not-remote-v1");
+    // the steps sent are exactly the steps signed, or both name none
+    const picks = async (sent: string[] | undefined, over: Parameters<typeof signDecision>[5]) =>
+      r.call("respond", "POST", "/tasks/:id/pipeline/review", { ...b, ...(sent ? { nextStepIds: sent } : {}) }, await signed(over));
+    expect((await picks(["s2", "s3"], { nextStepIds: ["s2", "s3"] })).status).toBe(200);
+    expect((await body(await picks(["s2"], {}))).code).toBe("decision");
+    expect((await body(await picks(undefined, { nextStepIds: ["s2"] }))).code).toBe("decision");
+    expect((await body(await picks(["s2", "s3"], { nextStepIds: ["s2"] }))).code).toBe("decision");
+    expect((await body(await picks(["s3"], { nextStepIds: ["s2"] }))).code).toBe("decision");
+    // a resume mode is not an option of a phone
     expect((await body(await r.call("respond", "POST", "/tasks/:id/pipeline/review", { ...b, mode: "resume" }, await signed()))).code).toBe("not-remote-v1");
   });
 

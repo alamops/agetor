@@ -11,7 +11,7 @@ public protocol MacClient: Sendable {
     func follow(task: String, after event: Int64?, maxBytes: Int64) async -> AsyncStream<TaskUpdate>
     func challenge(_ target: DecisionTarget) async throws -> Challenge
     func decide(
-        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String?, nextSteps: [String]?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) async throws -> Request
     func unlock(with key: any SigningKey) async throws
     func lock() async

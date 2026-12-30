@@ -91,7 +91,7 @@ struct PanelView: View {
         .darkened()
         // On any screen of it: a swipe closes the whole panel.
         .interactiveDismissDisabled(panel.isUnsaved || place.panelSteps.contains(where: \.isUnsaved))
-        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0) }
+        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0).id($0.id) }
     }
 
     @ViewBuilder private var root: some View {

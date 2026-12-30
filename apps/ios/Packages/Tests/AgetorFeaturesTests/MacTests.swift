@@ -206,12 +206,12 @@ import Testing
         let gate = PipelineGate(taskId: "t1", taskTitle: "Ship", stepId: "s", seq: 2, startedAt: 1, arrivals: [])
         let sheet = DecisionModel(.gate(gate), on: desk.mac)
         await sheet.load()
-        guard case .gate(let work, let next) = sheet.content?.body else {
+        guard case .gate(let work, let next, _) = sheet.content?.body else {
             Issue.record("no gate")
             return
         }
         #expect(work.map(\.handoff?.summary) == ["Done"])
-        #expect(next == ["ship"])
+        #expect(next.map(\.name) == ["ship"] && sheet.content?.pick == nil, "a Mac that says no more than the ids")
         // To accept takes having seen all of it; to send it back doesn't.
         #expect(!sheet.mayApprove)
         await sheet.review(accept: true)
@@ -222,6 +222,49 @@ import Testing
         #expect(desk.stub.state.withLock { $0.signed.map(\.comment) } == ["Add tests"])
         #expect(
             desk.stub.calls(of: "POST /tasks/t1/pipeline/review").first?.body == ["stepId": "s", "seq": 2, "decision": "return", "comment": "Add tests"])
+    }
+
+    @Test func aReviewPicksWhatComesNext() async throws {
+        func content(_ starts: JSONValue) -> JSONValue {
+            [
+                "kind": "gate", "taskId": "t1", "stepId": "s", "seq": 2, "mode": nil, "nextStepIds": ["a", "b", "c"], "starts": starts,
+                "next": [["id": "c", "name": "Ship", "label": ""], ["id": "a", "name": "Docs", "label": "when it is new"], ["id": "b", "name": "Test", "label": ""]],
+                "handoffs": [["fromStepId": "7f", "from": "Build", "seq": 1, "handoff": nil, "comment": nil]],
+            ]
+        }
+        let gate = PipelineGate(taskId: "t1", taskTitle: "Ship", stepId: "s", seq: 2, startedAt: 1, arrivals: [])
+        let desk = try await desk(content("choose-some"))
+        let some = DecisionModel(.gate(gate), on: desk.mac)
+        await some.load()
+        guard case .gate(let work, let next, _) = some.content?.body else { Issue.record("no gate"); return }
+        #expect(work.map(\.step) == ["Build"] && next.map(\.name) == ["Ship", "Docs", "Test"] && some.content?.pick?.several == true)
+        some.hasSeenEnd = true
+        #expect(some.lacksPick && !some.mayApprove)
+        for step in ["b", "c", "a", "b", "none"] { some.pick(step) }
+        #expect(some.picked == ["a", "c"] && some.mayApprove)
+        await some.review(accept: true)
+        let review = "POST /tasks/t1/pipeline/review"
+        #expect(desk.stub.calls(of: review).last?.body == ["stepId": "s", "seq": 2, "decision": "accept", "nextStepIds": ["c", "a"]])
+        #expect(desk.stub.state.withLock { $0.picked } == [["c", "a"]], "what is sent is what is signed")
+
+        desk.stub.state.withLock { $0.content = content("choose") }
+        let one = DecisionModel(.gate(gate), on: desk.mac)
+        await one.load()
+        one.hasSeenEnd = true
+        for step in ["a", "b"] { one.pick(step) }
+        #expect(one.picked == ["b"] && one.content?.pick?.several == false)
+        // Sent back, it goes to the step before, whatever was picked.
+        await one.review(accept: false)
+        #expect(desk.stub.calls(of: review).count == 1, "what to change is missing")
+        one.comment = "Shorter"
+        await one.review(accept: false)
+        #expect(desk.stub.calls(of: review).last?.body == ["stepId": "s", "seq": 2, "decision": "return", "comment": "Shorter"])
+
+        desk.stub.state.withLock { $0.content = content("all") }
+        let all = DecisionModel(.gate(gate), on: desk.mac)
+        await all.load()
+        all.hasSeenEnd = true
+        #expect(all.content?.pick == nil && all.mayApprove)
     }
 
     @Test func whatIsApprovedReadsAsWhatItIs() throws {

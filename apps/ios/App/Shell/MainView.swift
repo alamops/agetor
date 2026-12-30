@@ -29,8 +29,11 @@ struct MainView: View {
         } detail: {
             detail
         }
-        .sheet(item: $place.sheet) { DecisionSheet(item: $0) }
-        .sheet(item: $place.panel) { PanelView(place: place, panel: $0) }
+        .sheet(item: $place.sheet) { DecisionSheet(item: $0).id($0.id) }
+        .sheet(item: $place.panel) { panel in
+            // A panel that opens while another one closes would take over its rows, and what these show is not in its form.
+            PanelView(place: place, panel: panel).id(panel)
+        }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }

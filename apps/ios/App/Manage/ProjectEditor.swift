@@ -132,12 +132,20 @@ struct ProjectEditor: View {
         }
     }
 
-    /// The list can get shorter while this is on screen, so it looks for its place each time.
+    /// The list can get shorter while this is on screen, so these look for their place each time.
     private func pipelineReviews(_ id: String) -> Binding<Bool> {
         Binding {
             form.setup.pipelines.first { $0.pipelineId == id }?.leadReviews ?? false
         } set: { on in
             if let index = form.setup.pipelines.firstIndex(where: { $0.pipelineId == id }) { form.setup.pipelines[index].leadReviews = on }
+        }
+    }
+
+    private func gitLevel(_ grant: GitSwitch) -> Binding<String> {
+        Binding {
+            form.setup.git.first { $0.id == grant.id }?.level ?? grant.level
+        } set: { level in
+            if let index = form.setup.git.firstIndex(where: { $0.id == grant.id }) { form.setup.git[index].level = level }
         }
     }
 
@@ -210,9 +218,9 @@ struct ProjectEditor: View {
 
     private var git: some View {
         Section {
-            ForEach($form.setup.git) { $grant in
+            ForEach(form.setup.git) { grant in
                 VStack(alignment: .leading, spacing: 4) {
-                    Picker(grant.label.oneLine, selection: $grant.level) { ForEach(grant.levels) { Text($0.label.oneLine).tag($0.id) } }
+                    Picker(grant.label.oneLine, selection: gitLevel(grant)) { ForEach(grant.levels) { Text($0.label.oneLine).tag($0.id) } }
                     if let hint = grant.hint { Text(hint.visible).font(.footnote).foregroundStyle(.secondary) }
                 }
             }

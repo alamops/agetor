@@ -150,7 +150,8 @@ final class DemoMac: MacClient {
                 return ["kind": "tmux-card", "taskId": .string(task), "mode": "Ask", "question": card["paneText"] ?? "", "choices": card["choices"] ?? []]
             case .gate(let task, _, _):
                 guard let gate = state.gates.first else { throw APIError(status: 404, code: "gone", message: "") }
-                return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Release"]]
+                return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Announce", "Release"],
+                    "next": [["id": "Release", "name": "Release", "label": ""], ["id": "Announce", "name": "Announce", "label": "when customers will notice"]], "starts": "choose-some"]
             case .taskStart(let id):
                 guard let task = state.tasks[id] else { throw APIError(status: 404, code: "gone", message: "") }
                 return [
@@ -178,7 +179,7 @@ final class DemoMac: MacClient {
     }
 
     func decide(
-        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String?, nextSteps: [String]?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) throws -> Request { request }
 
     // MARK: What the user's doing changes
@@ -536,7 +537,7 @@ final class DemoMac: MacClient {
         return [
             "pipelineName": "Build, test, release", "status": "review", "active": [], "blocked": [], "startedAt": JSONValue(start),
             "snapshot": [
-                "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a")]],
+                "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a"), step("Announce", "b")]],
                 "profiles": [
                     "a": ["name": "Builder", "harnessKind": "claude-code", "harnessLabel": "Claude Code", "model": "Opus 5.6"],
                     "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "GPT-6"],

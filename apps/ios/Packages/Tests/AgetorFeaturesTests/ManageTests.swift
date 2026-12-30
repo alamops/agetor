@@ -235,7 +235,7 @@ private let projectRow: JSONValue = [
                 "steps": [
                     [
                         "name": "Build", "review": false, "first": true, "agent": 0, "instructions": "Build it", "helpers": [0],
-                        "next": [["step": "Check", "label": "done"]], "startsAll": false,
+                        "next": [["step": "Check", "label": "done"], ["step": "Lost", "label": ""]], "startsAll": false, "startsSome": true,
                     ],
                     ["name": "Check", "review": true, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
                     ["name": "Lost", "review": false, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
@@ -249,7 +249,7 @@ private let projectRow: JSONValue = [
         #expect(start.facts.map(\.value) == ["Shop", "/a/shop, from main", "on a branch and a copy of its own", "/a/notes.md", "25 at most"])
         let dev = try #require(start.agents.first)
         #expect(dev.name != "Dev\u{202E}" && dev.runsWithoutAsking && dev.instructions == "Be brief" && dev.facts.map(\.value) == ["Claude", "opus", "Auto", "tests"])
-        #expect(start.steps[0].facts.map(\.value) == [dev.name, "first", dev.name, "Check (done)"])
+        #expect(start.steps[0].facts.map(\.value) == [dev.name, "first", dev.name, "one or more of Check (done), Lost"])
         #expect(start.steps[1].facts.map(\.value) == ["You, as a review", "it ends"] && start.steps[2].facts.first?.value == "An Agent that is gone")
         sheet.hasSeenEnd = true
         await sheet.approve()
@@ -407,6 +407,8 @@ private let projectRow: JSONValue = [
         var build = try #require(form.step("b"))
         build.instructions = "Build it"
         build.helpers = ["a2"]
+        #expect(build.starts == .choose)
+        build.starts = .chooseSome
         form.change(build)
         #expect(await form.save())
         let body = try #require(desk.stub.calls(of: "PATCH /pipelines/l1").first?.body)
@@ -416,7 +418,7 @@ private let projectRow: JSONValue = [
         #expect(
             graph["steps"]?.arrayValue?.first == [
                 "id": "b", "name": "Build", "type": "agent", "instructions": "Build it", "agentProfileId": "a1", "position": ["x": 0, "y": 40],
-                "subagents": ["profileIds": ["a2"], "cap": nil], "transition": "choose", "join": "any", "color": "blue",
+                "subagents": ["profileIds": ["a2"], "cap": nil], "transition": "choose-some", "join": "any", "color": "blue",
             ])
 
         desk.stub.answer("GET /pipelines/l1", ["id": "l1", "name": "Ship", "description": "", "graph": ["steps": [], "edges": [], "startStepId": nil], "maxSteps": 1, "updatedAt": 8])

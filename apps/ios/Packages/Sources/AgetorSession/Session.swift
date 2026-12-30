@@ -295,7 +295,7 @@ public actor Session {
 
     /// Signs what the user saw. `shown` is what the screen drew, and it alone decides which hash goes under the signature.
     func decide(
-        _ decision: Decision, comment: String? = nil, on challenge: Challenge, shown: Bytes, route: String, with key: any SigningKey
+        _ decision: Decision, comment: String? = nil, nextSteps: [String]? = nil, on challenge: Challenge, shown: Bytes, route: String, with key: any SigningKey
     ) async throws -> SignedDecision {
         var challenge = challenge
         let hash = Derive.contentHash(shown)
@@ -307,7 +307,7 @@ public actor Session {
         }
         let payload = DecisionPayload(
             deviceId: mac.deviceId, sessionHash: challenge.session, challenge: challenge.value, route: route, target: challenge.target,
-            contentHash: hash, decision: decision, comment: comment, ts: macTime)
+            contentHash: hash, decision: decision, comment: comment, nextStepIds: nextSteps, ts: macTime)
         return SignedDecision(payload: payload, sig: try await key.sign(try payload.json.canonicalBytes()))
     }
 

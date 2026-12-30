@@ -414,11 +414,13 @@ export function createRouter(deps: RouterDeps): Router {
       if (e instanceof DecisionError) return { code: REFUSAL_FOR_DECISION[e.code] ?? "signature", message: e.message };
       throw e;
     }
-    // The signed route must be this call, and a gate's decision and comment must be what the body says.
+    // The signed route must be this call, and a gate's decision, comment and picked steps must be what the body says.
     if (payload.route !== routeLabel) return { code: "signature", message: "the signed route is not this call's" };
     if (cls.bound) {
       if (cls.bound.decision !== undefined && payload.decision !== cls.bound.decision) return { code: "decision", message: "the signed decision is not the one requested" };
       if (cls.bound.comment !== undefined && (payload.comment ?? null) !== (cls.bound.comment ?? null)) return { code: "decision", message: "the signed comment is not the one sent" };
+      const [signed, sent] = [payload.nextStepIds, cls.bound.nextStepIds];
+      if (signed?.length !== sent?.length || signed?.some((id, i) => id !== sent?.[i])) return { code: "decision", message: "the signed next steps are not the ones sent" };
     }
     if (cls.alsoUnlock && (cls.alsoUnlock === "always" || (await needsUnlock())) && !deps.decisions.isUnlocked(principal)) {
       return { code: "unlock", message: "unlock this session first" };

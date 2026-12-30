@@ -105,20 +105,7 @@ private struct QuestionView: View {
             ForEach(question.options.indices, id: \.self) { option in
                 let isPicked = form.answers[index].picks.contains(option)
                 Button { form.pick(option, of: index) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Image(
-                            systemName: question.multiSelect == true
-                                ? (isPicked ? "checkmark.square.fill" : "square") : (isPicked ? "largecircle.fill.circle" : "circle"))
-                            .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(question.options[option].label.visible)
-                            if let description = question.options[option].description, !description.isEmpty {
-                                Text(description.visible).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .contentShape(.rect)
+                    PickLabel(text: question.options[option].label.visible, more: question.options[option].description?.visible, isPicked: isPicked, several: question.multiSelect == true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isPicked ? .isSelected : [])

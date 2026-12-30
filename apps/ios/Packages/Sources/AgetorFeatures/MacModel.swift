@@ -267,12 +267,12 @@ import Observation
 
     /// Sends a call with the user's signature over what the screen showed.
     @discardableResult
-    func sign(_ decision: Decision, comment: String? = nil, on challenge: Challenge, shown: Bytes, for request: Request, reason: String, unlocked: Bool)
+    func sign(_ decision: Decision, comment: String? = nil, nextSteps: [String]? = nil, on challenge: Challenge, shown: Bytes, for request: Request, reason: String, unlocked: Bool)
         async throws(Problem) -> Response
     {
         do {
             if unlocked, !isUnlocked { try await unlock() }
-            let signed = try await client.decide(decision, comment: comment, on: challenge, shown: shown, for: request, with: try signer(reason))
+            let signed = try await client.decide(decision, comment: comment, nextSteps: nextSteps, on: challenge, shown: shown, for: request, with: try signer(reason))
             return try await client.call(signed)
         } catch {
             // The window is over, whatever the app thought: the next try opens a new one.

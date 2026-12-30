@@ -53,14 +53,14 @@ import Testing
         #expect(await settings.save(note: nil))
         #expect(settings.setup.git[1].level == "off" && settings.setup.notes.count == 2)
         #expect(await settings.save() == "demo")
-        #expect(settings.setup.git.map(\.level) == ["allowed", "off", "off"] && !settings.isChanged)
+        #expect(settings.setup.git.map(\.level) == ["allowed", "off", "ask", "ask", "off", "off"] && !settings.isChanged)
 
         let pipeline = PipelineForm(mac.library.pipelines[0], on: mac)
         await pipeline.load()
         #expect(pipeline.obstacle == nil && !pipeline.isChanged)
         pipeline.addStep()
         #expect(await pipeline.save())
-        #expect(mac.library.pipelines[0].graph.steps.count == 5)
+        #expect(mac.library.pipelines[0].graph.steps.count == 6)
     }
 
     /// What the pictures of every screen are taken from.
@@ -125,6 +125,7 @@ import Testing
                 let sheet = DecisionModel(.gate(gate), on: mac)
                 await sheet.load()
                 sheet.hasSeenEnd = true
+                sheet.pick("Release")
                 await sheet.review(accept: true)
                 #expect(sheet.phase == .done)
             case .prepared:
@@ -164,7 +165,7 @@ import Testing
         let pipeline = TaskModel(id: "checkout", on: mac)
         await pipeline.open()
         try await eventually("the steps") { pipeline.steps.count == 2 }
-        #expect(pipeline.pipeline?.steps.map(\.state) == [.done, .done, .review, .waiting])
+        #expect(pipeline.pipeline?.steps.map(\.state) == [.done, .done, .review, .waiting, .waiting])
     }
 }
 

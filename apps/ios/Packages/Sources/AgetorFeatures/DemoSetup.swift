@@ -168,10 +168,10 @@ struct DemoSetup {
             agent("a", "Builder", "claude-code", "opus", purpose: "Writes the code", "Make small changes, and run the tests before you finish."),
             agent("b", "Tester", "codex", "gpt-6", purpose: "Tests what others built", "Try to break it. Write a test for what you find."),
         ]
-        func step(_ id: String, _ profile: JSONValue, at x: Double, _ instructions: String = "") -> JSONValue {
+        func step(_ id: String, _ profile: JSONValue, at x: Double, _ y: Double = 0, _ instructions: String = "", starts: JSONValue = "choose") -> JSONValue {
             [
                 "id": .string(id), "name": .string(id), "type": profile == .null ? "human" : "agent", "agentProfileId": profile, "instructions": .string(instructions),
-                "position": ["x": .number(x), "y": 0], "subagents": ["profileIds": [], "cap": nil], "transition": "choose", "join": "any",
+                "position": ["x": .number(x), "y": .number(y)], "subagents": ["profileIds": [], "cap": nil], "transition": starts, "join": "any",
             ]
         }
         func way(_ from: String, _ to: String, _ label: String = "") -> JSONValue {
@@ -183,10 +183,12 @@ struct DemoSetup {
                 "graph": [
                     "startStepId": "Build",
                     "steps": [
-                        step("Build", "a", at: 0, "Build what the task asks for."), step("Test", "b", at: 320, "Test it on a phone and on a computer."), step("Review", nil, at: 640),
-                        step("Release", "a", at: 960, "Release it."),
+                        step("Build", "a", at: 0, 0, "Build what the task asks for."), step("Test", "b", at: 320, 0, "Test it on a phone and on a computer."), step("Review", nil, at: 640, starts: "choose-some"),
+                        step("Release", "a", at: 960, 0, "Release it."), step("Announce", "b", at: 960, 200, "Write what is new, for customers."),
                     ],
-                    "edges": [way("Build", "Test"), way("Test", "Build", "when a test fails"), way("Test", "Review", "when all is well"), way("Review", "Release")],
+                    "edges": [way("Build", "Test"), way("Test", "Build", "when a test fails"), way("Test", "Review", "when all is well"), way("Review", "Release"),
+                        way("Review", "Announce", "when customers will notice"),
+                    ],
                 ],
             ]
         ]
@@ -199,8 +201,9 @@ struct DemoSetup {
     }
 
     static func project(_ id: String, _ name: String, folders: [String]) -> JSONObject {
-        func grant(_ id: String, _ label: String, _ hint: String, _ level: String) -> JSONValue {
-            let levels: [JSONValue] = [("off", "Off"), ("ask", "Ask me"), ("allowed", "Allowed")].map { ["id": .string($0.0), "label": .string($0.1), "hint": nil] }
+        func grant(_ id: String, _ label: String, _ hint: String, _ level: String, _ choices: [String] = ["off", "ask", "allowed"]) -> JSONValue {
+            let names = ["off": "Off", "ask": "Ask me", "public": "Ask if public", "allowed": "Allowed"]
+            let levels: [JSONValue] = choices.map { ["id": .string($0), "label": .string(names[$0] ?? $0), "hint": nil] }
             return ["id": .string(id), "label": .string(label), "hint": .string(hint), "level": .string(level), "levels": .array(levels)]
         }
         return [
@@ -208,13 +211,18 @@ struct DemoSetup {
             "agents": [], "notes": [], "leadOff": false, "autonomy": "propose", "customPipelines": "ask", "maxParallel": 3, "maxStarts": 10, "maxRetries": 2, "maxAgents": 10,
             "maxRounds": 3, "quotaReserve": 10,
             "git": [
-                grant("read", "Look at issues and pull requests", "Read them with their comments and checks.", "allowed"),
-                grant("push", "Push and open pull requests", "On branches of their own.", "ask"), grant("merge", "Merge", "A pull request whose checks are green.", "off"),
+                grant("read", "Read", "Issues, pull requests, comments, reviews and checks", "allowed", ["off", "allowed"]),
+                grant("push", "Push and open pull requests", "Only the branches of this project's tasks", "ask"),
+                grant("comment", "Comment and review", "Comment, reply, review, resolve a thread, ask for a review, edit a pull request", "ask", ["off", "ask", "public", "allowed"]),
+                grant("issues", "Manage issues", "Create, edit, label, assign and close", "ask", ["off", "ask", "public", "allowed"]),
+                grant("merge", "Merge", "Merge or close a pull request", "off"),
+                grant("remove", "Releases and deletes", "Publish a release, delete a branch or a comment", "off"),
             ],
             "follow": "act",
             "followChoices": [
-                ["id": "off", "label": "Nothing", "hint": "Nobody looks at it."], ["id": "tell", "label": "Tell me", "hint": "Only you hear of it."],
-                ["id": "act", "label": "Tasks act", "hint": "The task gets the comments and failing checks, and goes on."],
+                ["id": "off", "label": "Off", "hint": "Nobody looks at the pull requests of this project."],
+                ["id": "tell", "label": "Tell me", "hint": "You get a notification, and no task goes to work because of it."],
+                ["id": "act", "label": "Tasks act", "hint": "A task gets the comments, reviews, failing checks and conflicts on its pull request and goes on, also when it had finished."],
             ],
             "outside": [], "updatedAt": 1, "archivedAt": nil,
         ]

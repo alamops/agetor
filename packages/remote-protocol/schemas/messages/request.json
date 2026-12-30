@@ -402,6 +402,16 @@
                     }
                   ]
                 },
+                "nextStepIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 128,
+                    "minLength": 1,
+                    "pattern": "^[A-Za-z0-9._:~-]+$"
+                  },
+                  "maxItems": 100
+                },
                 "ts": {
                   "type": "integer",
                   "minimum": 0,

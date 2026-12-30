@@ -211,9 +211,10 @@ public struct DecisionPayload: Sendable, Equatable {
     public var contentHash: String
     public var decision: Decision
     public var comment: String?
+    public var nextStepIds: [String]?
     public var ts: Int64
 
-    public init(deviceId: Bytes, sessionHash: Bytes, challenge: Bytes, route: String, target: DecisionTarget, contentHash: String, decision: Decision, comment: String?, ts: Int64) {
+    public init(deviceId: Bytes, sessionHash: Bytes, challenge: Bytes, route: String, target: DecisionTarget, contentHash: String, decision: Decision, comment: String?, nextStepIds: [String]? = nil, ts: Int64) {
         self.deviceId = deviceId
         self.sessionHash = sessionHash
         self.challenge = challenge
@@ -222,11 +223,12 @@ public struct DecisionPayload: Sendable, Equatable {
         self.contentHash = contentHash
         self.decision = decision
         self.comment = comment
+        self.nextStepIds = nextStepIds
         self.ts = ts
     }
 
     public init(strict json: JSONValue, at location: String) throws {
-        let object = try StrictObject(json, fields: ["v", "kind", "deviceId", "sessionHash", "challenge", "route", "target", "contentHash", "decision", "comment", "ts"], at: location)
+        let object = try StrictObject(json, fields: ["v", "kind", "deviceId", "sessionHash", "challenge", "route", "target", "contentHash", "decision", "comment", "nextStepIds", "ts"], at: location)
         _ = try Strict.literal(try object.required("v"), 1, at: "\(location).v")
         _ = try Strict.literal(try object.required("kind"), "decision", at: "\(location).kind")
         deviceId = try Strict.hex(try object.required("deviceId"), bytes: 16, at: "\(location).deviceId")
@@ -237,6 +239,7 @@ public struct DecisionPayload: Sendable, Equatable {
         contentHash = try Strict.string(try object.required("contentHash"), 71...71, .contentHash, at: "\(location).contentHash")
         decision = try Strict.choice(try object.required("decision"), at: "\(location).decision")
         comment = try Strict.nullable(try object.required("comment")) { try Strict.string($0, 0...4000, .any, at: "\(location).comment") }
+        nextStepIds = try object["nextStepIds"].map { try Strict.array($0, max: 100, at: "\(location).nextStepIds") { try Strict.string($0, 1...128, .id, at: "\(location).nextStepIds") } }
         ts = try Strict.integer(try object.required("ts"), 0...253402300799999, at: "\(location).ts")
     }
 
@@ -252,6 +255,7 @@ public struct DecisionPayload: Sendable, Equatable {
         object["contentHash"] = .string(contentHash)
         object["decision"] = .string(decision.rawValue)
         object["comment"] = comment.map { .string($0) } ?? .null
+        if let value = nextStepIds { object["nextStepIds"] = .array(value.map { .string($0) }) }
         object["ts"] = JSONValue(ts)
         return .object(object)
     }

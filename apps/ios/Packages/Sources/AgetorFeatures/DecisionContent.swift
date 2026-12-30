@@ -8,7 +8,7 @@ public struct DecisionContent: Sendable, Equatable {
         case plan(name: String?, text: String)
         case prompt(question: String, choices: [String])
         case permission(title: String?, details: String, options: [String])
-        case gate([Work], next: [String])
+        case gate([Work], next: [Next], starts: PipelineTransition)
         /// A task to run.
         case start(Start)
         /// A text from outside: what it is, where it is, who wrote it, and the tasks that start with it.
@@ -26,6 +26,20 @@ public struct DecisionContent: Sendable, Equatable {
         public let step: String
         public let handoff: Handoff?
         public let comment: String?
+    }
+
+    /// A step that a review leads to. Its label says when.
+    public struct Next: Sendable, Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let label: String
+
+        fileprivate init(_ json: JSONValue) throws {
+            guard let id = json.stringValue ?? json["id"]?.stringValue else { throw ParseError("DecisionContent.next: a step without an id") }
+            self.id = id
+            name = (json["name"]?.stringValue ?? id).oneLine
+            label = (json["label"]?.stringValue ?? "").oneLine
+        }
     }
 
     /// The Mac's words for it, what would be sent word for word, and every field of it.
@@ -131,7 +145,7 @@ public struct DecisionContent: Sendable, Equatable {
                         + fact("Helpers", try list(step, "helpers").map { who($0) }.joined(separator: ", "))
                         + fact("Helpers at once", step["helperCap"]?.intValue.map { "\($0) at most" })
                         + (step["browser"] == false ? fact("Browser", "off") : [])
-                        + fact("Then", next.isEmpty ? "it ends" : next.joined(separator: step["startsAll"] == true ? " and " : " or ")), instructions: try text(step, "instructions"))
+                        + fact("Then", next.isEmpty ? "it ends" : (step["startsSome"] == true ? "one or more of " : "") + next.joined(separator: step["startsAll"] == true ? " and " : step["startsSome"] == true ? ", " : " or ")), instructions: try text(step, "instructions"))
             }
             facts =
                 fact("Project", json["project"]?.stringValue?.visible) + fact("Issue", json["issue"]?.stringValue?.visible)
@@ -153,6 +167,12 @@ public struct DecisionContent: Sendable, Equatable {
         case .start, .outside: true
         default: false
         }
+    }
+
+    /// The steps of which the user picks what comes next, and whether that may be several.
+    public var pick: (steps: [Next], several: Bool)? {
+        guard case .gate(_, let next, let starts) = body, next.count > 1, starts != .all else { return nil }
+        return (next, starts == .chooseSome)
     }
 
     public let bytes: Bytes
@@ -195,9 +215,11 @@ public struct DecisionContent: Sendable, Equatable {
                         // A handoff that can't be read must not look like one that isn't there.
                         let handoff = try arrival["handoff"].flatMap { $0.isNull ? nil : try Handoff(json: $0) }
                         return Work(
-                            step: (arrival["fromStepId"]?.stringValue ?? "?").oneLine, handoff: handoff?.visible,
+                            step: (arrival["from"]?.stringValue ?? arrival["fromStepId"]?.stringValue ?? "?").oneLine, handoff: handoff?.visible,
                             comment: arrival["comment"]?.stringValue?.visible)
-                    }, next: try list("nextStepIds").compactMap(\.stringValue?.oneLine))
+                    },
+                    next: try (json["next"] ?? json["nextStepIds"])?.arrayValue.map { try $0.map(Next.init) } ?? [],
+                    starts: json["starts"]?.stringValue.map(PipelineTransition.init) ?? .all)
             case "task-start":
                 .start(try Start(json))
             case "crew-outside":

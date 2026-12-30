@@ -215,3 +215,25 @@ struct UnlockChip: View {
         }
     }
 }
+
+/// One of several things to pick from, for the label of a button.
+struct PickLabel: View {
+    let text: String
+    var more: String?
+    let isPicked: Bool
+    /// Whether more than one may be picked.
+    let several: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Image(systemName: several ? (isPicked ? "checkmark.square.fill" : "square") : (isPicked ? "largecircle.fill.circle" : "circle"))
+                .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text)
+                if let more, !more.isEmpty { Text(more).font(.footnote).foregroundStyle(.secondary) }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(.rect)
+    }
+}

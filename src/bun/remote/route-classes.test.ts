@@ -179,12 +179,17 @@ describe("consent routes", () => {
     expect(await call("POST", "/tasks/:id/fx-resume", { id: "t1" })).toMatchObject({ class: "consent", target: { kind: "fx-resume", taskId: "t1" } });
     expect(await call("POST", "/tasks/:id/switch-account", { id: "t1" }, {}, "", POLICY({ level: "operate", stepUp: "none" }))).toMatchObject({ class: "action", level: "operate", stepUp: "none" });
   });
-  test("a gate review binds the decision and comment, and refuses a next-step subset or a resume mode", async () => {
+  test("a gate review binds the decision, the comment and the picked steps, and refuses a resume mode", async () => {
     const body = { stepId: "g", seq: 2, decision: "return", comment: "redo the tests" };
     expect(await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, body)).toMatchObject({
       class: "consent", stepUp: "signed", target: { kind: "gate", taskId: "t1", stepId: "g", seq: 2 }, bound: { decision: "return", comment: "redo the tests" },
     });
-    expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { ...body, nextStepIds: ["s2"] })).class).toBe("never");
+    expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { ...body, decision: "accept", nextStepIds: ["s2", "s3"] })).bound).toEqual({
+      decision: "accept", comment: "redo the tests", nextStepIds: ["s2", "s3"],
+    });
+    // Sending back goes to the step before, and a pick is a list of steps.
+    for (const bad of [{ nextStepIds: ["s2"] }, { decision: "accept", nextStepIds: [] }, { decision: "accept", nextStepIds: "s2" }, { decision: "accept", nextStepIds: [2] }])
+      expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { ...body, ...bad })).class).toBe("never");
     expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { ...body, mode: "resume" })).class).toBe("never");
     expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { ...body, decision: "maybe" })).class).toBe("never");
     expect((await call("POST", "/tasks/:id/pipeline/review", { id: "t1" }, { stepId: "g", seq: 1.5, decision: "accept" })).class).toBe("never");

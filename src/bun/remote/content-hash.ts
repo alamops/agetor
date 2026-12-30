@@ -13,7 +13,8 @@
  *   claude-plan    the plan Claude's ExitPlanMode modal asks about, plus WHICH row (auto mode or manual approval) and the task's mode
  *   tmux-card      the question text, the choices and the task's mode
  *   fx-permission  the tool call, the options and the task's mode
- *   gate           the gate's handoffs, step id, seq, next steps (the graph's edges out of the gate) and the task's mode (all six, E4);
+ *   gate           the gate's handoffs, step id, seq, next steps (the graph's edges out of the gate, by id, name and label, and how many
+ *                  of them start) and the task's mode (all six, E4);
  *                  the decision and the comment are in the signed payload itself
  *   fx-resume      the task's recovery record
  *   crew-action    what an orchestrator (or a task, in Git) of a v2 project waits to do: the whole row, the project's name and the task's mode
@@ -24,6 +25,7 @@ import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
 import { contentHashOf } from "@agetor/remote-protocol/decision";
 import type { CrewAction } from "../../shared/crew.ts";
+import type { PipelineTransition } from "../../shared/types.ts";
 import type { ContentTarget } from "./types.ts";
 
 export interface BuiltContent {
@@ -39,7 +41,7 @@ export interface ContentSources {
   claudePlan(taskId: string, promptId: string): Promise<{ plan: string; mode: string | null } | null>;
   tmuxCard(taskId: string, promptId: string): Promise<{ question: string; choices: Array<{ key: string; label: string }>; mode: string | null; answerKind: string | null } | null>;
   fxPermission(taskId: string, permissionId: string): Promise<{ toolCall: unknown; options: unknown; mode: string | null } | null>;
-  gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
+  gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; next: GateNext[]; starts: PipelineTransition; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
   crewAction(crewId: string, actionId: string): Promise<{ project: string; action: Pick<CrewAction, "taskId">; words: ActionWords; mode: string | null } | null>;
   crewOutside(crewId: string, outsideId: string): Promise<{ project: string; outside: unknown; starts: string[] } | null>;
@@ -116,6 +118,13 @@ export interface StartStep {
   startsSome?: true;
 }
 
+/** A step that a review leads to. */
+export interface GateNext {
+  id: string;
+  name: string;
+  label: string;
+}
+
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
   const bytes = canonicalBytes(obj);
   return { bytes, hash: contentHashOf(bytes), taskId };
@@ -147,7 +156,7 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
     case "gate": {
       const g = await src.gate(target.taskId, target.stepId, target.seq);
       return g
-        ? wrap(target.taskId, { kind: "gate", taskId: target.taskId, stepId: target.stepId, seq: target.seq, mode: g.mode, nextStepIds: [...g.nextStepIds].sort(), handoffs: g.handoffs })
+        ? wrap(target.taskId, { kind: "gate", taskId: target.taskId, stepId: target.stepId, seq: target.seq, mode: g.mode, nextStepIds: [...g.nextStepIds].sort(), next: g.next, starts: g.starts, handoffs: g.handoffs })
         : null;
     }
     case "fx-resume": {
@@ -226,9 +235,14 @@ export function createLiveContentSources(): ContentSources {
       const run = t?.pipelineRun;
       const gate = run?.humanSteps?.find((g) => g.stepId === stepId && g.seq === seq);
       if (!t || !run || !gate) return null;
-      const edges = run.snapshot?.graph.edges ?? [];
-      const nextStepIds = edges.filter((e) => e.from === stepId).map((e) => e.to);
-      return { handoffs: gate.arrivals.map((a) => ({ fromStepId: a.fromStepId, seq: a.seq, handoff: a.handoff, comment: a.comment ?? null })), nextStepIds, mode: await modeOf(taskId) };
+      const graph = run.snapshot?.graph;
+      const steps = new Map((graph?.steps ?? []).map((s) => [s.id, s]));
+      const nameOf = (id: string): string => steps.get(id)?.name ?? id;
+      const next = (graph?.edges ?? []).filter((e) => e.from === stepId).map((e) => ({ id: e.to, name: nameOf(e.to), label: e.label }));
+      const nextStepIds = next.map((n) => n.id);
+      // With one way it is taken, whatever the step says.
+      const starts = next.length > 1 ? (steps.get(stepId)?.transition ?? "choose") : "all";
+      return { next, starts, handoffs: gate.arrivals.map((a) => ({ fromStepId: a.fromStepId, from: nameOf(a.fromStepId), seq: a.seq, handoff: a.handoff, comment: a.comment ?? null })), nextStepIds, mode: await modeOf(taskId) };
     },
     async fxResume(taskId) {
       const t = await (await tasks()).get(taskId);

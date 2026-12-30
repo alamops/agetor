@@ -63,6 +63,14 @@ final class DemoTests: AppTestCase {
         app.buttons["Review the work…"].tap()
         XCTAssertTrue(app.buttons["Accept"].waitForExistence(timeout: 20))
         keep("9 review")
+        let release = app.buttons.containing(.staticText, identifier: "Release").firstMatch
+        XCTAssertTrue(release.waitForExistence(timeout: 20))
+        for _ in 0..<6 where !release.isHittable { app.swipeUp() }
+        app.swipeUp()
+        XCTAssertFalse(app.buttons["Accept"].isEnabled, "nothing was picked yet")
+        release.tap()
+        XCTAssertTrue(app.buttons["Accept"].isEnabled)
+        keep("9 review, what comes next")
         app.buttons["Close"].tap()
         if !app.segmentedControls.firstMatch.isHittable { back(app) }
         app.segmentedControls.buttons["Board"].tap()
