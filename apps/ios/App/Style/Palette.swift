@@ -12,11 +12,11 @@ extension Color {
     static let hairline = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: 0.09) : UIColor(red: 0.06, green: 0.12, blue: 0.24, alpha: 0.09) })
 
     /// Each says one thing: it waits for you, it works, it is ready for a look, it went well, it went wrong.
-    static let asks = Color(light: 0x945500, dark: 0xFFBD59)
-    static let works = Color(light: 0x00708F, dark: 0x5FD4F4)
-    static let shows = Color(light: 0x6A3BD1, dark: 0xBBA2FF)
-    static let good = Color(light: 0x0A7550, dark: 0x55DBA6)
-    static let bad = Color(light: 0xBF2C47, dark: 0xFF8799)
+    static let asks = Color(light: 0x874C00, dark: 0xFFBD59)
+    static let works = Color(light: 0x00637C, dark: 0x5FD4F4)
+    static let shows = Color(light: 0x6636CC, dark: 0xBBA2FF)
+    static let good = Color(light: 0x086846, dark: 0x55DBA6)
+    static let bad = Color(light: 0xAB2340, dark: 0xFF8799)
 
     private init(light: UInt32, dark: UInt32) { self.init(uiColor: UIColor { UIColor(hex: $0.userInterfaceStyle == .dark ? dark : light) }) }
 
@@ -32,7 +32,7 @@ extension UIColor {
 
 extension ShapeStyle where Self == LinearGradient {
     /// The blue of the logo, for white words on it.
-    static var steel: LinearGradient { LinearGradient(colors: [Color(hex: 0x2A72F2), Color(hex: 0x1449B8)], startPoint: .topLeading, endPoint: .bottomTrailing) }
+    static var steel: LinearGradient { LinearGradient(colors: [Color(hex: 0x276CE8), Color(hex: 0x1449B8)], startPoint: .topLeading, endPoint: .bottomTrailing) }
     /// What waits for the user, for `Color.onAmber` on it.
     static var amber: LinearGradient { LinearGradient(colors: [Color(hex: 0xFFCB6B), Color(hex: 0xF59A1B)], startPoint: .topLeading, endPoint: .bottomTrailing) }
 }

@@ -77,7 +77,19 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **The live view** (`App/Live/`, `LiveModel`) shows a task's browser and devices and lets the user use them. It opens from the task's menu when the phone may operate, covers the whole window (`Place.live`), and ends when the app leaves the screen. All of it is in [live-view.md](live-view.md#on-the-phone).
 - **The terminal** (`App/Terminal/`, `TerminalModel`) is a shell of the computer in the folder of a task or a project, for a phone that may do everything (`Place.canUseTerminals`): [phone-terminal.md](phone-terminal.md#on-the-phone).
 - **The demo** (`DemoMac`, with `DemoSetup` for its projects, pipelines, Agents and accounts) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
-- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
+- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` `-device <json>` (a Mac that is paired already) and `-still` (nothing moves without an end). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
+
+## The look
+
+`App/Style/` holds it, and a screen takes its colors, cards and motion from there, never a color of its own.
+
+- **Colors** (`Palette.swift`). Everything stands on `canvas`, in a `card`, with an `inset` for what is set into one. Five tones each say one thing: `asks` (waits for the user), `works`, `shows` (ready for a look), `good`, `bad`. Each is readable (4.5:1) also on a light tint of itself. `steel`, the logo's blue, is for what the user does or wrote; `amber` is for what waits.
+- **The wide letters** (`Font.place`, `Font.part`) are for names of places in the app, never for what somebody wrote.
+- **`Orbit`** is the ring of the logo as an instrument: a dot for each task that works, and it glows while something waits.
+- **Motion** (`Motion.swift`) says that something happened: a row comes in, a message arrives, a button gives way. What moves without an end (`Beam`, `Spinner`, `Orbit`) does so only while an agent works and `isLively` is true. That is off for Reduce Motion, in Low Power Mode, and while the window is not in front.
+- **`Dock`** changes between the inbox, the board and the projects. It is glass from iOS 26 on and a material before that.
+- **In a chat** the lines about what an agent did are joined to one that opens; what it wrote and what waits for an answer never are.
+- **The seam `-still`** ends all endless motion, because a UI test waits for a screen that is at rest.
 
 ## Notifications
 
