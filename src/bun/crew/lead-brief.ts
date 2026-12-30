@@ -117,7 +117,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + "When a service is missing that the work needs, say so: the user connects it in the project's Setup, under MCP servers.\n"
       + "- You may also have tools of MCP servers that the user set up in your harness for all their work. Use them too when they help. When a service is in both, use the project's, and never use another way to what the project's settings turned off.\n"
       + (browses
-        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
+        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it, or with \`tab: user\` on the page the user has open there. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")
       + (devices ? "- Tasks can run phone apps in the iOS simulators and Android emulators of this computer, take pictures of them and make videos.\n" : "")
       + `- The agent of a task can write to you while it works, when something has to be decided or when its brief asks for it. So when the user wants to follow some work, write into the brief when to report. Answer with \`${LEAD_TOOLS.messageTask.name}\`. An agent on Gemini can't do this.\n`
