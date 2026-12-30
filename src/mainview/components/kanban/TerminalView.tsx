@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
 import { Plus, X, TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, type TerminalOwner } from "@/lib/api";
 import { openLink, showLinkMenu } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import { useFontSize } from "../font-size-provider.tsx";
 import { useTheme } from "../theme-provider.tsx";
 import { TERMINAL_FONT_FAMILY, terminalFontSize } from "@/lib/font-size";
@@ -84,10 +85,13 @@ const XTERM_THEME_LIGHT: ITheme = {
 function TerminalPane({
   terminalId,
   visible,
+  takesFocus,
   onExit,
 }: {
   terminalId: string;
   visible: boolean;
+  /** Set by what the person does here: the next one to come into view gets the focus, once. */
+  takesFocus: RefObject<boolean>;
   /** Called when the backend reports the shell exited, so the tab can be
    *  removed (the PTY is gone server-side — reconnecting would be pointless). */
   onExit: (id: string) => void;
@@ -212,6 +216,8 @@ function TerminalPane({
             const msg = JSON.parse(ev.data) as { t?: string; code?: number | null };
             if (msg.t === "exit") {
               disposed = true; // server-side exit — don't reconnect
+              // Who typed `exit` goes on in the next one. Who is elsewhere stays there.
+              if (host.contains(document.activeElement)) takesFocus.current = true;
               onExit(terminalId);
             }
           } catch { /* ignore */ }
@@ -277,7 +283,7 @@ function TerminalPane({
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [terminalId, onExit]);
+  }, [terminalId, onExit, takesFocus]);
 
   // Re-apply the xterm theme in place when the resolved theme changes, so an
   // already-open terminal repaints without remounting (which would tear down
@@ -327,10 +333,12 @@ function TerminalPane({
     if (!visible) return;
     const id = requestAnimationFrame(() => {
       try { fitRef.current?.fit(); } catch { /* ignore */ }
+      if (!takesFocus.current) return;
+      takesFocus.current = false;
       termRef.current?.focus();
     });
     return () => cancelAnimationFrame(id);
-  }, [visible]);
+  }, [visible, takesFocus]);
 
   return (
     <div
@@ -348,61 +356,69 @@ function TerminalPane({
 
 const ARCHIVED_HINT = "Unarchive this task to open a terminal";
 
+/** Where a new terminal can start. */
+export interface TerminalPlace {
+  /** What the core is told: a repository's name or a folder's path. `null` is a task's workspace root. */
+  value: string | null;
+  label: string;
+}
+
 /**
- * Terminal tab strip + the active terminal, for the task details sidebar.
- * Tabs are backed by per-task PTYs on the bun side (`src/bun/terminals.ts`).
- * An archived task can't open one (archive closes its terminals and tears
- * its worktree down; `createTerminal` refuses it), so `archived` disables
- * the open affordances instead of letting them fail with a toast.
+ * Terminal tab strip + the active terminal, of a task (the run panel's
+ * Terminal tab) or a project (`ProjectTerminal`). Tabs are backed by PTYs on
+ * the bun side (`src/bun/terminals.ts`). An archived task can't open one
+ * (archive closes its terminals and tears its worktree down; `createTerminal`
+ * refuses it), so `archived` disables the open affordances instead of letting
+ * them fail with a toast.
  */
 export function TerminalView({
-  taskId,
+  owner: { kind, id: ownerId },
   archived = false,
-  repositories,
-  activeRepo = null,
+  places,
+  activePlace = null,
+  opensAtOnce = false,
+  onEmptied,
+  actions,
 }: {
-  taskId: string;
+  owner: TerminalOwner;
   archived?: boolean;
-  /** Workspace names for a multi-repository task (issue #291) — the header
-   *  then offers a cwd selector instead of always using the task workspace
-   *  root. Passed only for a multi task (`isMultiRepoTask`), so its presence
-   *  decides: a multi task left with one repository keeps the selector. */
-  repositories?: string[];
-  /** The run panel's selected repository tab, or `null` for the workspace
-   *  root. A new terminal opens in this cwd; the local selector below can
-   *  override it until the tab changes again. */
-  activeRepo?: string | null;
+  /** Where a new terminal can start, the default first. With them the header
+   *  offers a selector. A multi-repository task (issue #291) has its
+   *  workspace root and its repositories, a project with several folders has
+   *  those. Left out where there is no choice. */
+  places?: readonly TerminalPlace[];
+  /** The place picked outside, as by the run panel's repository tab. A new
+   *  terminal opens there; the local selector below can override it until
+   *  this changes again. */
+  activePlace?: string | null;
+  /** The person asked for a terminal, not only for a look at those that are
+   *  open: with none open and no place to choose, one opens. Without it the
+   *  terminals leave the focus where it is until one is clicked or opened. */
+  opensAtOnce?: boolean;
+  /** The last terminal was closed, or its shell ended. */
+  onEmptied?: () => void;
+  /** At the end of the header. */
+  actions?: ReactNode;
 }) {
-  const multiRepo = repositories !== undefined;
   const [tabs, setTabs] = useState<TerminalTab[]>([]);
-  // `null` = the task workspace root, where the agent runs and every
-  // repository is visible — the documented default (T5/T11). Selecting a
-  // repository only changes where a NEW shell starts; existing tabs keep
+  // Picking a place only changes where a NEW shell starts; existing tabs keep
   // their own cwd.
-  const [rawRepo, setRepo] = useState<string | null>(activeRepo);
-  // A repository removed from the task (issue #291) falls back to the
-  // workspace root instead of opening a shell in a checkout that is gone.
-  const repo = rawRepo && repositories?.includes(rawRepo) ? rawRepo : null;
+  const [rawPlace, setPlace] = useState<string | null>(activePlace);
+  // A place that is gone, such as a repository removed from the task (issue
+  // #291), falls back to the default: a task's workspace root, where the agent
+  // runs and every repository is visible, or a project's first folder.
+  const place = places?.some((p) => p.value === rawPlace) ? rawPlace : places?.[0]?.value ?? null;
   const [activeId, setActiveId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Before the list is there, opening one could end up beside another or be lost to it.
+  const [loaded, setLoaded] = useState(false);
+  const opening = useRef(false);
+  const takesFocus = useRef(kind === "task" || opensAtOnce);
 
   // Follow the run panel's repository tab (issue #291): picking a repository
   // there also points new terminals at that worktree; switching back (or to
   // another task) resets to the workspace root.
-  useEffect(() => { setRepo(activeRepo); }, [activeRepo]);
-
-  const refresh = useCallback(async () => {
-    try {
-      const list = await api.listTerminals(taskId);
-      setTabs(list);
-      setActiveId((cur) => {
-        if (cur && list.some((t) => t.id === cur)) return cur;
-        return list.length ? list[list.length - 1]!.id : null;
-      });
-    } catch { /* transient — the 2s task poll keeps the badge honest */ }
-  }, [taskId]);
-
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => { setPlace(activePlace); }, [activePlace]);
 
   // Drop a tab locally (its pane unmounts → WebSocket closes). Stable identity
   // so it can be a TerminalPane effect dep without re-running on every render.
@@ -411,24 +427,60 @@ export function TerminalView({
     setActiveId((cur) => (cur === id ? null : cur));
   }, []);
 
-  const openTerminal = useCallback(async () => {
+  const openTerminal = useCallback(async (at: string | null) => {
+    opening.current = true;
     setBusy(true);
     try {
-      const tab = await api.createTerminal(taskId, repo);
-      setTabs((cur) => [...cur, tab]);
+      const tab = await api.createTerminal({ kind, id: ownerId }, at);
+      setTabs((cur) => (cur.some((t) => t.id === tab.id) ? cur : [...cur, tab]));
+      // Only now: a tab picked in the meantime would have used it up.
+      takesFocus.current = true;
       setActiveId(tab.id);
     } catch (e) {
       toast.error(e instanceof ApiError ? e.message : "Could not open terminal");
     } finally {
+      opening.current = false;
       setBusy(false);
     }
-  }, [taskId, repo]);
+  }, [kind, ownerId]);
+
+  const openFirst = useRef(opensAtOnce && !archived && !places);
+  useEffect(() => {
+    let gone = false;
+    void (async () => {
+      try {
+        const list = await api.listTerminals({ kind, id: ownerId });
+        if (gone) return;
+        setTabs(list);
+        setLoaded(true);
+        setActiveId((cur) => {
+          if (cur && list.some((t) => t.id === cur)) return cur;
+          return list.length ? list[list.length - 1]!.id : null;
+        });
+        if (openFirst.current && list.length === 0) await openTerminal(null);
+        openFirst.current = false;
+      } catch {
+        // transient — the 2s task poll keeps the badge honest
+        if (!gone) setLoaded(true);
+      }
+    })();
+    return () => { gone = true; };
+  }, [kind, ownerId, openTerminal]);
+
+  const hadTabs = useRef(false);
+  const onEmptiedRef = useRef(onEmptied);
+  onEmptiedRef.current = onEmptied;
+  useEffect(() => {
+    if (hadTabs.current && tabs.length === 0 && !opening.current) onEmptiedRef.current?.();
+    hadTabs.current = tabs.length > 0;
+  }, [tabs]);
 
   const closeTab = useCallback(async (id: string) => {
+    if (id === activeId && tabs.length > 1) takesFocus.current = true;
     // Optimistic: drop locally first so the pane unmounts before the round-trip.
     removeTab(id);
     try { await api.closeTerminal(id); } catch { /* best-effort */ }
-  }, [removeTab]);
+  }, [removeTab, activeId, tabs.length]);
 
   // Keep an active selection as tabs change.
   useEffect(() => {
@@ -450,7 +502,7 @@ export function TerminalView({
                   : "text-muted-foreground hover:bg-accent/40",
               )}
             >
-              <button type="button" className="flex items-center gap-1" onClick={() => setActiveId(t.id)}>
+              <button type="button" className="flex items-center gap-1" onClick={() => { if (t.id !== activeId) takesFocus.current = true; setActiveId(t.id); }}>
                 <TerminalSquare className="size-3" />
                 {t.title}
                 {t.repoName && <span className="font-mono text-[10px] opacity-70">{t.repoName}</span>}
@@ -466,18 +518,17 @@ export function TerminalView({
             </div>
           ))}
         </div>
-        {multiRepo && (
+        {places && (
           <select
             data-testid="terminal-repo-select"
             aria-label="Working directory for new terminals"
             title="Where the next terminal starts"
-            value={repo ?? ""}
-            onChange={(e) => setRepo(e.target.value || null)}
+            value={place ?? ""}
+            onChange={(e) => setPlace(e.target.value || null)}
             className="h-6 max-w-[9rem] shrink-0 appearance-none rounded border border-border/60 bg-transparent px-1 text-[11px] text-muted-foreground hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            <option value="">Workspace</option>
-            {repositories!.map((name) => (
-              <option key={name} value={name}>{name}</option>
+            {places.map((p) => (
+              <option key={p.value ?? ""} value={p.value ?? ""}>{p.label}</option>
             ))}
           </select>
         )}
@@ -486,24 +537,36 @@ export function TerminalView({
           className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent/40 disabled:opacity-50"
           title={archived ? ARCHIVED_HINT : "New terminal"}
           data-testid="terminal-open"
-          disabled={busy || archived}
-          onClick={() => void openTerminal()}
+          disabled={busy || !loaded || archived}
+          onClick={() => void openTerminal(place)}
         >
           <Plus className="size-4" />
         </button>
+        {actions}
       </div>
 
       <div className="relative min-h-0 flex-1 bg-background">
-        {tabs.length === 0 ? (
+        {tabs.length === 0 && kind === "crew" && places ? (
+          <div className="flex h-full flex-col items-center gap-2 overflow-y-auto p-3 text-xs text-muted-foreground">
+            <span className="mt-auto">Open a terminal in</span>
+            <div className="mb-auto flex max-w-xl flex-wrap justify-center gap-1.5">
+              {places.map((p) => (
+                <Button key={p.value} size="sm" variant="outline" title={p.value ?? undefined} data-testid="terminal-open-in" disabled={busy || !loaded} onClick={() => { setPlace(p.value); void openTerminal(p.value); }}>
+                  {p.label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : tabs.length === 0 ? (
           <button
             type="button"
             className="flex h-full w-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground hover:text-foreground disabled:cursor-default disabled:hover:text-muted-foreground"
             data-testid="terminal-open"
-            disabled={busy || archived}
-            onClick={() => void openTerminal()}
+            disabled={busy || !loaded || archived}
+            onClick={() => void openTerminal(place)}
           >
             <TerminalSquare className="size-6" />
-            <span>{archived ? ARCHIVED_HINT : "Open a terminal in this task's worktree"}</span>
+            <span>{archived ? ARCHIVED_HINT : kind === "task" ? "Open a terminal in this task's worktree" : "Open a terminal in the project's folder"}</span>
           </button>
         ) : (
           tabs.map((t) => (
@@ -511,6 +574,7 @@ export function TerminalView({
               key={t.id}
               terminalId={t.id}
               visible={t.id === activeId}
+              takesFocus={takesFocus}
               onExit={removeTab}
             />
           ))

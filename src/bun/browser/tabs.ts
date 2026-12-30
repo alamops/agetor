@@ -121,9 +121,15 @@ const tidy = setInterval(() => {
   // A fresh device would lose what is on it.
   for (const tab of allTabs()) if ((tab.page || (tab.device?.screen && !tab.device.fresh)) && tab.usedAt < before && !onScreen(tab)) putToSleep(tab);
   if (opening > 0) return;
-  closeUnused(new Set(allTabs().filter((t) => t.page || t.context).map((t) => t.profile)));
+  const used = new Set(allTabs().filter((t) => t.page || t.context).map((t) => t.profile));
+  // It makes the pictures for them.
+  if ([...loaded].some((o) => [...o.panels].some((p) => p.phone))) used.add(INCOGNITO);
+  closeUnused(used);
 }, 60_000);
 tidy.unref();
+
+/** Where the pictures for a phone are made small, in a page that has nobody's accounts. */
+export const chromeForPhones = (): Promise<Chrome> => chromeOf(INCOGNITO, hooks);
 
 async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">, made: ChromePage): Promise<void> {
   const setUp = setUpPage(chrome, made);
@@ -136,7 +142,7 @@ async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">,
   joinContext(tab, opener.context);
   givePage(tab, new LivePage(chrome, made, hooksOf(tab)));
   void setUp.then(() => tab.page?.begin()).catch(() => {});
-  for (const p of opener.owner.panels) if (p.shown === opener) p.bring(tab);
+  for (const p of opener.owner.panels) if (p.shown === opener && p.mayTurn) p.bring(tab);
 }
 
 function onPageGone(targetId: string): void {
@@ -356,7 +362,7 @@ function removeTab(tab: Tab): void {
   putToSleep(tab);
   leaveContext(tab);
   save(owner);
-  for (const p of owner.panels) if (p.shown === tab) p.bring(owner.tabs[at] ?? owner.tabs[at - 1] ?? null);
+  for (const p of owner.panels) if (p.shown === tab) p.bring((p.mayTurn ? owner.tabs[at] ?? owner.tabs[at - 1] : null) ?? null);
   changed(owner);
 }
 
@@ -380,17 +386,21 @@ function save(owner: Owner): void {
   }, SAVE_MS);
 }
 
-const shape = ({ id, url, title, profile, page, waking, problem, agents, testSize, device }: Tab): BrowserTab => ({
-  id, url, title, profile, agents,
-  recording: page?.recorder != null || device?.filmed === true,
-  size: device ? device.screen?.size ?? null : testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
-  loading: page ? page.state.loading : (waking !== null || device?.opening != null || device?.screen?.ready === false) && problem === null,
-  canGoBack: page?.state.canGoBack ?? false,
-  canGoForward: page?.state.canGoForward ?? false,
-  problem: page ? page.state.problem : problem,
-  checksHuman: page?.state.checksHuman ?? false,
-  device: device && { ...chosenDevice(device), power: device.screen ? (device.screen.ready ? "on" : "starting") : device.opening ? "starting" : "off", landscape: device.screen?.landscape ?? false },
-});
+const shape = (tab: Tab): BrowserTab => {
+  const { id, url, title, profile, page, waking, problem, agents, testSize, device } = tab;
+  return {
+    id, url, title, profile, agents,
+    phone: [...tab.owner.panels].find((p) => p.phone && p.shown === tab)?.phone?.name ?? null,
+    recording: page?.recorder != null || device?.filmed === true,
+    size: device ? device.screen?.size ?? null : testSize ?? (page?.size ? { width: page.size.width, height: page.size.height } : null),
+    loading: page ? page.state.loading : (waking !== null || device?.opening != null || device?.screen?.ready === false) && problem === null,
+    canGoBack: page?.state.canGoBack ?? false,
+    canGoForward: page?.state.canGoForward ?? false,
+    problem: page ? page.state.problem : problem,
+    checksHuman: page?.state.checksHuman ?? false,
+    device: device && { ...chosenDevice(device), power: device.screen ? (device.screen.ready ? "on" : "starting") : device.opening ? "starting" : "off", landscape: device.screen?.landscape ?? false },
+  };
+};
 
 /** The same address with other accounts. */
 function setProfile(tab: Tab, profile: string): void {
@@ -435,6 +445,7 @@ function changed(owner: Owner): void {
 }
 
 const onScreen = (tab: Tab): boolean => [...tab.owner.panels].some((p) => p.shown === tab);
+const onComputer = (tab: Tab): boolean => [...tab.owner.panels].some((p) => p.shown === tab && !p.phone);
 
 function tell(tab: Tab, message: BrowserServerMessage): void {
   for (const p of tab.owner.panels) if (p.shown === tab) p.line.send(message);
@@ -445,10 +456,20 @@ function tell(tab: Tab, message: BrowserServerMessage): void {
 /** What the user can still do in a tab a test runs in. */
 const WHILE_TESTED: ReadonlySet<BrowserClientMessage["t"]> = new Set(["show", "drawn", "open", "close", "closeOthers", "reopen", "download"]);
 
+/** One that is on a phone. */
+export interface PhonePanel {
+  name: string;
+  /** Whether another tab may come to its screen now. */
+  mayTurn(): boolean;
+  /** Its task or project was deleted. */
+  gone(): void;
+}
+
 /** The browser on somebody's screen, over the tabs of one owner. */
 export class Panel {
   shown: Tab | null = null;
   readonly line: PanelLine;
+  readonly phone: PhonePanel | null;
   readonly #owner: Owner;
   #profiles: BrowserProfile[] = [];
   /** What a new tab starts with. */
@@ -460,13 +481,16 @@ export class Panel {
   #drawing = false;
   #next: Uint8Array<ArrayBuffer> | null = null;
   #telling = false;
+  /** The mouse button or the finger that is down in the tab that is shown. */
+  #held: Extract<BrowserClientMessage, { t: "mouse" }> | null = null;
   #pinning: ReturnType<typeof setTimeout> | null = null;
   /** The pins it was told last. */
   #pinned = "[]";
 
-  constructor(owner: Owner, line: PanelLine) {
+  constructor(owner: Owner, line: PanelLine, phone: PhonePanel | null = null) {
     this.#owner = owner;
     this.line = line;
+    this.phone = phone;
     owner.panels.add(this);
     this.refresh();
     this.downloads();
@@ -480,6 +504,11 @@ export class Panel {
 
   downloads(): void {
     this.line.send({ t: "download", download: downloadState(needsDownload()) });
+  }
+
+  /** Whether what others do may bring another tab to it. */
+  get mayTurn(): boolean {
+    return this.phone?.mayTurn() ?? true;
   }
 
   /** Its tab lost its page and is to get a new one. */
@@ -548,13 +577,17 @@ export class Panel {
     const before = this.shown;
     this.shown = tab;
     this.#next = null;
+    // Whose phone looks at which tab is in it.
+    if (before !== tab) changed(this.#owner);
     if (before && before !== tab) {
+      this.#letGo(before);
       before.usedAt = Date.now();
       if (!onScreen(before)) {
         before.picture = null;
-        void before.page?.show(null).catch(() => {});
+        // An agent goes on in it, and is not to find it as narrow as a phone.
+        void before.page?.show(null, this.phone ? START_VIEW : undefined).catch(() => {});
         before.device?.screen?.show(null);
-      }
+      } else if (!this.phone && !onComputer(before)) for (const p of this.#owner.panels) if (p.shown === before) p.again();
     }
     // What the one before asked, and what is pinned on it, is not about the one that comes.
     this.line.send({ t: "ask", ask: tab?.page?.ask ?? null });
@@ -562,20 +595,34 @@ export class Panel {
     if (!tab) return;
     if (tab.picture) this.picture(tab.picture);
     const view = this.#view;
+    // A page has one size, and that of the computer comes first.
+    const mine = () => this.shown === tab && (!this.phone || !onComputer(tab));
     if (view && tab.device) {
       // One that failed waits for "Try again": a start takes long.
       if (tab.problem) return this.refresh();
-      wakeDevice(tab, tab.device).then((screen) => this.shown === tab && screen.show(view)).catch(() => {});
-    } else if (view) wake(tab).then((page) => (this.shown === tab ? page.show(view) : undefined)).catch(() => {});
+      wakeDevice(tab, tab.device).then((screen) => mine() && screen.show(view)).catch(() => {});
+    } else if (view) wake(tab).then((page) => (mine() ? page.show(view) : undefined)).catch(() => {});
     this.refresh();
   }
 
+  /** What is down in a tab that leaves the screen comes up: nothing that follows is about it. */
+  #letGo({ page, device }: Tab): void {
+    const up = this.#held && ({ ...this.#held, type: "up", buttons: 0 } as const);
+    this.#held = null;
+    if (!up) return;
+    if (device) device.screen?.input(up);
+    else void page?.input(up).catch(() => {});
+  }
+
   receive(m: BrowserClientMessage): void {
+    // A tab of one that was deleted would be nobody's.
+    if (!loaded.has(this.#owner)) return;
     const find = (id: string) => this.#owner.tabs.find((t) => t.id === id);
     const done = (work: Promise<unknown> | undefined) => void work?.catch(() => {});
     const about = "tab" in m && m.tab !== null ? find(m.tab) : this.shown;
     // The page is the test's.
     if (about?.profile === TEST_PROFILE && !WHILE_TESTED.has(m.t)) return;
+    if (m.t === "mouse") this.#held = m.type === "down" ? m : m.buttons > 0 && this.#held ? { ...this.#held, x: m.x, y: m.y } : null;
     if (about?.device && this.#toDevice(m, about, about.device)) return;
     const page = this.shown?.page;
     const pointer = page ?? this.shown?.device?.pointer;
@@ -623,7 +670,7 @@ export class Panel {
         if (!kept) return;
         const others = this.#owner.tabs.filter((t) => t !== kept && m.others.includes(t.id));
         // First, so that none of those that go is shown, and loaded, in between.
-        for (const p of this.#owner.panels) if (p.shown && others.includes(p.shown)) p.bring(kept);
+        for (const p of this.#owner.panels) if (p.shown && others.includes(p.shown)) p.bring(p.mayTurn ? kept : null);
         return others.forEach(closeTab);
       }
       case "duplicate": {
@@ -735,6 +782,7 @@ export class Panel {
     const there = id && (await findDevice(id));
     const found = there && chosenDevice(fresh === true ? { ...there, fresh } : there);
     if (!found) return this.line.send({ t: "notice", text: "This device is not on this computer any more.", url: null });
+    if (!loaded.has(this.#owner)) return;
     const tab = this.#owner.tabs.find((t) => t.id === tabId);
     if (tab) return tab.device ? setDevice(tab, found) : undefined;
     if (this.#isFull()) return;
@@ -832,7 +880,7 @@ export async function openAgentTab(owner: BrowserOwner, url: string, profile: st
   if (o.tabs.length >= BROWSER_LIMITS.tabs) return null;
   const tab = addTab(o, url, profile);
   tab.agents = true;
-  for (const p of o.panels) if (!p.shown || p.shown.agents) p.bring(tab);
+  for (const p of o.panels) if (p.mayTurn && (!p.shown || p.shown.agents)) p.bring(tab);
   return forAgent(tab);
 }
 
@@ -886,7 +934,7 @@ export async function openAgentDevice(owner: BrowserOwner, device: ChosenDevice)
   const tab = addTab(o, "", DEVICE_PROFILE);
   tab.agents = true;
   setDevice(tab, device);
-  for (const p of o.panels) if (!p.shown || p.shown.agents) p.bring(tab);
+  for (const p of o.panels) if (p.mayTurn && (!p.shown || p.shown.agents)) p.bring(tab);
   return deviceForAgent(tab, tab.device!);
 }
 
@@ -914,7 +962,7 @@ export async function openTestTab(owner: BrowserOwner, byUser: boolean): Promise
     if (page) for (const p of o.panels) if (p.shown === tab) p.again();
     changed(o);
   };
-  for (const p of o.panels) if (!p.shown || p.shown.agents || byUser) p.bring(tab);
+  for (const p of o.panels) if (p.mayTurn && (!p.shown || p.shown.agents || byUser)) p.bring(tab);
   return {
     watch(chrome, made, onPicture) {
       const page = new LivePage(chrome, made, { ...hooksOf(tab), onWatched: onPicture }, true);
@@ -954,10 +1002,10 @@ async function getTool(tool: DeviceTool): Promise<void> {
   }
 }
 
-export async function openPanel(owner: BrowserOwner, line: PanelLine): Promise<Panel> {
+export async function openPanel(owner: BrowserOwner, line: PanelLine, phone: PhonePanel | null = null): Promise<Panel> {
   const [o, profiles, standard, comments] = await Promise.all([ownerOf(owner), saved.profiles(), saved.standardOf(owner), owner.kind === "task" ? shownComments(owner.id) : []]);
   o.comments = comments;
-  const panel = new Panel(o, line);
+  const panel = new Panel(o, line, phone);
   panel.setProfiles(profiles, standard);
   return panel;
 }
@@ -1006,4 +1054,5 @@ export async function closeBrowserOf(owner: BrowserOwner, { forget }: { forget: 
   loaded.delete(o);
   if (o.saving) clearTimeout(o.saving);
   o.tabs = [];
+  for (const p of [...o.panels]) p.phone?.gone();
 }

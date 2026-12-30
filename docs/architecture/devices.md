@@ -141,7 +141,7 @@ A project's end-to-end tests with e2e's mobile engine run on the device in the t
 
 ## The panel
 
-In a tab with a device the toolbar has the device's picker and the buttons of its case (`DeviceBar`, `buttonsOf`) in place of the address. The device lies in the middle of the panel, whole and never larger than it is. The keyboard goes to it as to a page; Cmd/Ctrl+L leaves it for the picker. `PageComment` counts in the points of the device, however small it is drawn (`fit`).
+In a tab with a device the toolbar has the device's picker and the buttons of its case (`DeviceBar`, `buttonsOf`) in place of the address. The device lies in the middle of the panel, whole and never larger than it is. The keyboard goes to it as to a page; Cmd/Ctrl+L leaves it for the picker. `PageComment` counts in the points of the device, however small it is drawn (`fit`). On the iPhone app a device is shown and used through [the live view](live-view.md).
 
 ## Tests
 

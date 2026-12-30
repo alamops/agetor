@@ -123,6 +123,61 @@ extension Mutex<[LinkUpdate]> {
         }
     }
 
+    // MARK: The live view
+
+    @Test func aLiveViewSpeaksInOrderAndHearsItsOwn() async throws {
+        let mac = FakeMac()
+        try await withLink(mac) { link, _ in
+            _ = try await link.call(.get("/tasks"))
+            await #expect(throws: APIError(status: 0, code: "unlock", message: "")) { try await link.openLive(task: "t1") }
+            try await link.unlock(with: mac.approveKey)
+            let line = try await link.openLive(task: "t1")
+            let heard = Mutex<[LiveUpdate]>([])
+            let listener = Task { for await update in line.updates { heard.withLock { $0.append(update) } } }
+
+            line.send(.show(n: 1, tab: nil, width: 390, height: 700, scale: 3, wide: false))
+            for x in 0..<20 { line.send(.act(.touch(tab: "a", phase: .move, x: Int64(x), y: 1))) }
+            // The Mac would refuse it, and so it is not sent.
+            line.send(.act(.text(tab: "a", text: "")))
+            line.send(.drawn(4))
+            try await eventually("all of it") { await mac.live.contains { $0.contains(#""n":4"#) } }
+            let said = await mac.live
+            let last = try #require(said.last)
+            let name = try #require(JSONValue(content: last)["live"]?.stringValue)
+            #expect(said.filter { $0.hasPrefix("open") } == ["open t1", "open t1"])
+            #expect(said.compactMap { try? JSONValue(content: $0)["act"]?["x"]?.intValue } == Array(Int64(0)..<20))
+            #expect(!said.contains { $0.contains(#""text""#) })
+
+            let picture = LivePictureMessage(live: name, tab: "a", n: 1, width: 1, height: 1, across: 1, down: 1, x: 0, y: 0, partWidth: 1, partHeight: 1)
+            // A line feed among the bytes is one of them.
+            try await mac.send(picture, [10, 0, 10])
+            try await mac.send(LiveNoteMessage(live: "another", text: "Not for this one"))
+            try await mac.send(ErrorMessage(id: name, code: "rate-limited", message: ""))
+            try await mac.send(LiveOverMessage(live: name, reason: .failed))
+            await listener.value
+            #expect(heard.withLock { $0 } == [.picture(picture, [10, 0, 10]), .refused(code: "rate-limited"), .over(.failed)])
+            line.close()
+            try await eventually("the close") { await mac.live.count > said.count }
+        }
+    }
+
+    @Test func aLiveViewEndsWithItsSession() async throws {
+        let mac = FakeMac()
+        try await withLink(mac) { link, seen in
+            _ = try await link.call(.get("/tasks"))
+            try await link.unlock(with: mac.approveKey)
+            let first = try await link.openLive(task: "t1")
+            let second = try await link.openLive(task: "t2")
+            var last: LiveUpdate?
+            for await update in first.updates { last = update }
+            #expect(last == .over(.replaced))
+            await link.lock()
+            for await _ in second.updates {}
+            try await eventually("the next session") { seen.hellos == 2 }
+            #expect(await mac.live.filter { $0.hasPrefix("open") } == ["open t1", "open t2"])
+        }
+    }
+
     // MARK: Failing closed
 
     enum Damage: CaseIterable { case flipped, repeated, swapped, garbage, unknownField }

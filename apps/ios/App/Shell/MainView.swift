@@ -30,6 +30,7 @@ struct MainView: View {
         }
         .sheet(item: $place.sheet) { DecisionSheet(item: $0) }
         .sheet(item: $place.panel) { PanelView(place: place, panel: $0) }
+        .fullScreenCover(item: $place.live) { LiveScreen(model: $0) }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
@@ -46,6 +47,7 @@ struct MainView: View {
         // A decision or a form that is open stays: the user may have seen or written half of it.
         guard place.sheet == nil, place.panel == nil else { return }
         isPairing = false
+        place.live = nil
         showsSettings = destination.task == nil
         if let task = destination.task {
             place.tab = .inbox

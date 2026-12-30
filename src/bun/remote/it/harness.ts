@@ -7,7 +7,7 @@
  * `AGETOR_E2E_HARNESS_SEAMS=1`, exactly as the e2e backend does.
  */
 import { coreSpawn, coreSpawnSync } from "../../core-spawn.ts";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { toHex } from "@agetor/remote-protocol/bytes";
@@ -181,9 +181,9 @@ export async function startCore(opts: CoreOptions = {}): Promise<CoreHandle> {
       const walk = (dir: string) => {
         for (const e of readdirSync(dir)) {
           const p = path.join(dir, e);
-          const st = statSync(p);
+          const st = lstatSync(p);
           if (st.isDirectory()) walk(p);
-          else if (st.size < 200 * 1024 * 1024) out.push([path.relative(dataDir, p), readFileSync(p)]);
+          else if (st.isFile() && st.size < 200 * 1024 * 1024) out.push([path.relative(dataDir, p), readFileSync(p)]);
         }
       };
       walk(dataDir);

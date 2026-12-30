@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AntigravitySignInField, applySignIn, signInChoiceOf } from "./AntigravitySignInField.tsx";
+// Up here and not in the tests: what they bring along can take longer to load than one test may.
+import { OnboardingChecklist } from "../onboarding/OnboardingChecklist.tsx";
+import { AntigravitySignInLine } from "./HarnessAccountRow.tsx";
 
 describe("applySignIn / signInChoiceOf", () => {
   test("each choice leaves exactly its own marker, keeping unrelated env", () => {
@@ -65,8 +68,7 @@ describe("AntigravitySignInField", () => {
 });
 
 describe("HarnessAccountRow's Antigravity sign-in line", () => {
-  test("states the sign-in class and links the terms, with no limits text", async () => {
-    const { AntigravitySignInLine } = await import("./HarnessAccountRow.tsx");
+  test("states the sign-in class and links the terms, with no limits text", () => {
     const google = renderToStaticMarkup(
       <AntigravitySignInLine harness={{ id: "antigravity", kind: "antigravity", label: "Antigravity", isBuiltin: true, home: null, bin: null, env: {}, enabled: true }} />,
     );
@@ -82,8 +84,7 @@ describe("HarnessAccountRow's Antigravity sign-in line", () => {
 });
 
 describe("OnboardingChecklist's Antigravity row", () => {
-  test("an available Antigravity harness links the terms; another harness does not", async () => {
-    const { OnboardingChecklist } = await import("../onboarding/OnboardingChecklist.tsx");
+  test("an available Antigravity harness links the terms; another harness does not", () => {
     const noopAction = () => {};
     const render = (kind: "antigravity" | "codex") =>
       renderToStaticMarkup(

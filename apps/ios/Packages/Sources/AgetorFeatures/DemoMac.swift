@@ -129,6 +129,8 @@ final class DemoMac: MacClient {
         return stream
     }
 
+    func openLive(task: String) -> LiveLine { DemoBrowser.open() }
+
     // MARK: Decisions
 
     func challenge(_ target: DecisionTarget) throws -> Challenge {

@@ -30,6 +30,10 @@ final class StubMac: MacClient {
         var unlocks = 0
         /// The user closes the Face ID prompt.
         var refusesUnlock = false
+        /// What was said in the live view that is open, and what it hears.
+        var live: AsyncStream<LiveUpdate>.Continuation?
+        var said: [LiveCommand] = []
+        var opened: [String] = []
         var registered: [String] = []
         var refusesRegistration = false
     }
@@ -103,6 +107,24 @@ final class StubMac: MacClient {
     func send(_ id: Int64, _ stream: String, _ data: String) {
         send(.event(TaskEventMessage(sub: "s", event: RunEvent(id: id, runId: "r1", taskId: "t1", stream: stream, data: data, ts: id))))
     }
+
+    func openLive(task: String) throws -> LiveLine {
+        let (line, commands, updates) = LiveLine.make()
+        try state.withLock {
+            if $0.refusals["live"]?.isEmpty == false { throw $0.refusals["live"]!.removeFirst() }
+            $0.opened.append(task)
+            $0.live = updates
+        }
+        Task {
+            for await command in commands { state.withLock { $0.said.append(command) } }
+            state.withLock { $0.live = nil }
+        }
+        return line
+    }
+
+    func send(_ update: LiveUpdate) { state.withLock { _ = $0.live?.yield(update) } }
+    var said: [LiveCommand] { state.withLock { $0.said } }
+    var acts: [LiveAct] { said.compactMap { if case .act(let act) = $0 { act } else { nil } } }
 
     func challenge(_ target: DecisionTarget) throws -> Challenge {
         try state.withLock { Challenge(target: target, content: try $0.content.canonicalBytes()) }

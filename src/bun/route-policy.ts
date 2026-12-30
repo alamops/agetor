@@ -696,6 +696,10 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     GET: APP,
     POST: APP,
   },
+  "/crews/:id/terminals": {
+    GET: APP,
+    POST: APP,
+  },
   "/terminals/:id": { DELETE: APP },
   "/terminals/:id/ws-ticket": { POST: APP },
   "/browser": { GET: APP },

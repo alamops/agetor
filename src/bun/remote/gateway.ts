@@ -31,6 +31,7 @@ import { createDecisions, DecisionError, type Decisions } from "./decisions.ts";
 import { createIdempotency, type Idempotency } from "./idempotency.ts";
 import { getKeyHelper } from "./key-helper-api.ts";
 import { LinkGate } from "./link-gate.ts";
+import { createLive, type Live, LIVE_OPS } from "./live/live-session.ts";
 import { macName } from "./mac-name.ts";
 import { PAIRING_GROUP, createPairing, type Pairing, type PairingDeps } from "./pairing.ts";
 import { createPhoneSink, type PhoneSink } from "./push.ts";
@@ -205,6 +206,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   let sessions: SessionManager;
   let pairing: Pairing;
   const subsBySession = new Map<string, Subscriptions>();
+  const liveBySession = new Map<string, Live>();
 
   const linkAdapter = {
     send: (n: string, m: Uint8Array | null, t: Uint8Array, p: Uint8Array, o?: { priority?: boolean; last?: boolean }) => link?.send(n, m, t, p, o) ?? false,
@@ -341,7 +343,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     macName: getName,
     routes: (level) => remoteRoutesFor(level),
     isRemoval: (type, body) => {
-      if (type === "unsubscribe") return true;
+      if (type === "unsubscribe" || type === "live-close") return true;
       if (type !== "request") return false;
       const b = body as { method: string; path: string };
       return router.isStopCall(b.method, b.path);
@@ -350,9 +352,21 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     onOpen: (channel) => {
       const subs = createSubscriptions(channel);
       subsBySession.set(channel.principal.sessionId, subs);
+      const { deviceId, deviceName, sessionId } = channel.principal;
+      const live = createLive(channel, {
+        limiter, audit,
+        isUnlocked: () => decisions.isUnlocked(channel.principal),
+        opened: (taskId) => {
+          broadcast({ type: "remote_action", taskId, deviceName, action: "live-opened", ts: Date.now() });
+          postDeviceNotification({ deviceId, title: deviceName, body: "looks at a browser on this computer" });
+        },
+      });
+      liveBySession.set(sessionId, live);
       channel.onClose(() => {
         subs.closeAll();
-        subsBySession.delete(channel.principal.sessionId);
+        subsBySession.delete(sessionId);
+        live.end();
+        liveBySession.delete(sessionId);
       });
     },
   });
@@ -444,6 +458,8 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
         fail(ch, b.id, "unlock", "the unlock was not accepted");
       }
     }),
+
+    ...LIVE_OPS.map((type) => registerSessionOp(type, async (ch, body) => liveBySession.get(ch.principal.sessionId)?.receive(type, body))),
 
     registerSessionOp("push-register", async (ch, body) => {
       const b = body as { id: string; pushRef: string; sendKey: string };
