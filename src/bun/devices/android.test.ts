@@ -86,6 +86,12 @@ test.skipIf(!phone)("a phone starts in a tab, shows its picture, takes what is d
     s.say({ t: "text", text: "Olá" });
   }, 6)).toEqual(["text h", "keyevent 66", "keyevent 4", "keycombination 113 29", "clipboard Olá", "keyevent 279"]);
   expect(await since(() => s.say({ t: "text", text: "it's $1" }), 1)).toEqual(["text it's $1"]);
+  // A button waits for what was typed before it.
+  expect(await since(() => {
+    s.key("i", { text: "i" });
+    s.key("Escape");
+    s.say({ t: "press", button: "recents" });
+  }, 3)).toEqual(["text i", "keyevent 4", "keyevent 187"]);
   s.say({ t: "copy", cut: false });
   await until("the copied text", () => s.copied === "Olá");
 

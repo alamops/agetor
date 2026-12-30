@@ -225,6 +225,7 @@ const DESKTOP_ONLY = [
   "POST /background/open-settings",
   "POST /bundle/export/save",
   "POST /bundle/pick-file",
+  "POST /crews/:id/lead/retry",
   "POST /crews/:id/terminals",
   "POST /harnesses/:id/open-terminal",
   "POST /harnesses/:id/usage/refresh",

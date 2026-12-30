@@ -3206,6 +3206,7 @@ const runTaskMenuAction = useCallback(({ action, repoName, prUrl: entryPrUrl, cr
                         onRefreshModels,
                         onTaskFieldsChanged: mergeTaskFields,
                         onOpenSettingsHarnesses: openSettingsHarnesses,
+                        stacks: harnessStacks,
                       }}
                       chatRequest={chatRequest}
                       onChatShown={setShownLead}
