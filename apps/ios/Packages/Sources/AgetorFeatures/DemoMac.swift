@@ -116,6 +116,7 @@ final class DemoMac: MacClient {
             switch parts.dropFirst(2).first {
             case nil: return .object(task)
             case "runs":
+                guard let run = task["runId"], !run.isNull else { return [] }
                 let isRunning = task["column"] == "running"
                 return [["id": .string(parts[1]), "status": isRunning ? "running" : "succeeded", "startedAt": task["updatedAt"] ?? 1, "endedAt": nil]]
             case "git-status": return ["hasChanges": true, "ahead": 2, "hasUpstream": false, "branch": task["branch"] ?? .null]

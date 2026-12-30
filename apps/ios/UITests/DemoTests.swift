@@ -71,6 +71,7 @@ final class DemoTests: AppTestCase {
         release.tap()
         XCTAssertTrue(app.buttons["Accept"].isEnabled)
         keep("9 review, what comes next")
+        XCTAssertTrue(scrollBack(app, to: app.buttons["Close"]))
         app.buttons["Close"].tap()
         if !app.segmentedControls.firstMatch.isHittable { back(app) }
         app.segmentedControls.buttons["Board"].tap()
