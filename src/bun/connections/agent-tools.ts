@@ -81,7 +81,7 @@ async function upToDate(l: Linked): Promise<Linked> {
 
 /** One that hangs holds nobody up. */
 async function lookAgain(l: Linked): Promise<Linked> {
-  const now = await Promise.race([checkConnection(l.c.id), Bun.sleep(waitMs).then(() => null)]);
+  const now = await Promise.race([checkConnection(l.c.id), Bun.sleep(waitMs ?? ANSWER_MS).then(() => null)]);
   return now ? { ...l, c: now } : l;
 }
 
@@ -152,8 +152,9 @@ interface Open {
 /** Calls under way, or done and not fetched, by who asked for exactly what. An agent whose harness gave up waiting asks again and gets the answer, and nothing is done twice. */
 const open = new Map<string, Open>();
 const KEEP_MS = 15 * 60_000;
-let waitMs = ANSWER_MS;
-export const __testing = { setWait: (ms = ANSWER_MS) => void (waitMs = ms) };
+/** Only a test sets it. What other modules export is read when it is used: whoever loads one of them first comes here before it is done. */
+let waitMs: number | undefined;
+export const __testing = { setWait: (ms?: number) => void (waitMs = ms) };
 
 /** The question went with the turn it was asked in. Whoever asks again gets a new one. */
 function gone(key: string): ToolAnswer {
@@ -291,7 +292,7 @@ export async function useServiceTool(args: Record<string, unknown>, crew: Crew, 
       answer.then(over, () => open.delete(key));
       mine = made;
     }
-    const got = await Promise.race([mine.answer, Bun.sleep(waitMs).then(() => null)]);
+    const got = await Promise.race([mine.answer, Bun.sleep(waitMs ?? ANSWER_MS).then(() => null)]);
     if (!got) {
       return toolText(
         mine.asking
