@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [macos-15]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,7 +51,12 @@ jobs:
         run: bun x playwright install ${{ matrix.os == 'ubuntu-latest' && '--with-deps' || '' }} chromium
 
       - name: Test
-        run: bun run test:e2e:v2 --workers 2
+        shell: bash
+        run: |
+          bun test src/bun/browser/diag.test.ts 2>&1 | grep -v migrations || true
+          echo "######## CHROMIUM OF PLAYWRIGHT"
+          AGETOR_BROWSER_BIN=$(node -e 'console.log(require("playwright").chromium.executablePath())') bun test src/bun/browser/diag.test.ts 2>&1 | grep -v migrations || true
+          false
 
       - name: What was on the screen when a test failed
         if: failure()
