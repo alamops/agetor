@@ -509,7 +509,8 @@ describe("which definition a finished MCP sign-in connects (not measured: a knob
   t("current: a name the files no longer give is not connected", async () => {
     const d = dirs();
     mcpJson(d.cwd, { locked: remote("needs-auth.example.invalid") });
-    const s = session(d, { ext: { authDoneMs: 20 }, extraEnv: { CLAUDE_STUB_EXT_AUTH_CONNECTS: "current" } });
+    // Long enough for the file to be changed before the sign-in is done, on a busy computer too.
+    const s = session(d, { ext: { authDoneMs: 500 }, extraEnv: { CLAUDE_STUB_EXT_AUTH_CONNECTS: "current" } });
     await reaches(s, "locked", "needs-auth");
     const before = startsOf(d, "locked").length;
     await s.request("mcp_authenticate", { serverName: "locked" });
