@@ -12,10 +12,10 @@ extension View {
     /// A list of cards.
     func cardList() -> some View { listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1) }
 
-    /// Floats over what scrolls.
-    @ViewBuilder func glass(in shape: some InsettableShape) -> some View {
+    /// Floats over what scrolls. With `over` what is behind it shows less, so that small words on it stay readable.
+    @ViewBuilder func glass(in shape: some InsettableShape, over: Double = 0) -> some View {
         if #available(iOS 26, *) {
-            glassEffect(.regular, in: shape)
+            glassEffect(over > 0 ? .regular.tint(Color.canvas.opacity(over)) : .regular, in: shape)
         } else {
             background(.regularMaterial, in: shape).overlay { shape.strokeBorder(Color.hairline) }.shadow(color: .black.opacity(0.12), radius: 14, y: 6)
         }

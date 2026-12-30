@@ -149,14 +149,19 @@ struct TaskLink<Row: View>: View {
 struct NothingToShow<Content: View>: View {
     let mac: MacModel
     @ViewBuilder let content: Content
+    /// The first try begins a moment after the app is on screen.
+    @State private var isLate = false
 
     var body: some View {
         if mac.isCurrent {
             content
         } else if mac.isConnected {
             Waiting(text: "Reading from your computer")
-        } else if mac.status == .connecting {
-            Waiting(text: "Connecting to your computer")
+        } else if mac.status == .connecting || (mac.status == .stopped && !isLate) {
+            Waiting(text: "Connecting to your computer").task {
+                try? await Task.sleep(for: .seconds(1))
+                if !Task.isCancelled { isLate = true }
+            }
         } else {
             ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your computer, and leave it awake."))
         }

@@ -41,13 +41,17 @@ private struct Livens: ViewModifier {
 
 private struct Enters: ViewModifier {
     let index: Int
+    let start: Date
     @State private var isThere: Bool
     @Environment(\.isLively) private var isLively
 
     init(index: Int, start: Date) {
         self.index = index
-        _isThere = State(initialValue: Date.now.timeIntervalSince(start) > 0.8)
+        self.start = start
+        _isThere = State(initialValue: Self.isOver(start))
     }
+
+    private static func isOver(_ start: Date) -> Bool { Date.now.timeIntervalSince(start) > 0.8 }
 
     func body(content: Content) -> some View {
         content
@@ -56,6 +60,8 @@ private struct Enters: ViewModifier {
             .scaleEffect(isThere || !isLively ? 1 : 0.96)
             .onAppear {
                 guard !isThere else { return }
+                // A list makes some rows before they are on screen. Whoever scrolls to one doesn't wait for it.
+                if Self.isOver(start) { return isThere = true }
                 withAnimation(.spring(duration: 0.5, bounce: 0.24).delay(Double(min(index, 9)) * 0.045)) { isThere = true }
             }
     }

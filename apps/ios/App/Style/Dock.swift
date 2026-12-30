@@ -46,7 +46,7 @@ struct Dock: View {
             }
         }
         .padding(5)
-        .glass(in: Capsule())
+        .glass(in: Capsule(), over: 0.55)
         .frame(maxWidth: 380)
         .padding(.horizontal, 28)
         .padding(.bottom, 4)
