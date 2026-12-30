@@ -27,6 +27,7 @@ let core: typeof import("./orchestrator.ts");
 let follow: typeof import("./crew/follow.ts");
 let news: typeof import("./crew/news.ts");
 let actions: typeof import("./crew/actions.ts");
+let markDone: typeof import("./crew/done.ts").markDone;
 let authors: typeof import("./crew/git-authors.ts");
 let op: typeof import("./db-async.ts").op;
 let recordTaskPr: typeof import("./task-prs.ts").recordTaskPr;
@@ -97,6 +98,7 @@ beforeAll(async () => {
   follow = await import("./crew/follow.ts");
   news = await import("./crew/news.ts");
   actions = await import("./crew/actions.ts");
+  ({ markDone } = await import("./crew/done.ts"));
   authors = await import("./crew/git-authors.ts");
   ({ op } = await import("./db-async.ts"));
   ({ recordTaskPr } = await import("./task-prs.ts"));
@@ -439,6 +441,64 @@ test("a merge takes the task to Done, and closing it asks the user", async () =>
   const calls = mock.calls.length;
   await look();
   expect(mock.calls.length).toBe(calls);
+});
+
+test("the orchestrator can't mark a task as done while its pull request is open, and can before the next look once it is merged", async () => {
+  await allow({ follow: "off" });
+  const task = await worked();
+  const done = async (more = {}) => JSON.stringify(await markDone({ taskId: task.id, reason: "It is right.", ...more }, now()));
+  expect(await done()).toContain("is still open");
+  at.down = true;
+  expect(await done()).toContain("could not be found out");
+  at.down = false;
+  expect(column(task)).toBe("review");
+  change({ state: "closed", merged: true });
+  expect(await done()).toContain("It is in Done.");
+  expect(column(task)).toBe("done");
+});
+
+test("what a task did after its pull request was merged keeps it in Review", async () => {
+  await allow({ follow: "off" });
+  const task = await worked();
+  const dir = db.tasks.get(task.id)!.worktreePath!;
+  const done = async () => JSON.stringify(await markDone({ taskId: task.id, reason: "It is right." }, now()));
+  writeFileSync(path.join(dir, "cart.txt"), "1");
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-m", "the cart");
+  // Merged as a squash: the commit itself is on no other branch.
+  change({ state: "closed", merged: true, sha: await git(dir, "rev-parse", "HEAD") });
+  writeFileSync(path.join(dir, "cart.txt"), "2");
+  expect(await done()).toContain("its checkout has changes that are not committed");
+  await git(dir, "commit", "-am", "more");
+  expect(await done()).toContain("it changed more after its pull request was merged");
+  // Somebody added a commit on the host that never came here.
+  const { sha } = at;
+  change({ sha: "0123456789abcdef0123456789abcdef01234567" });
+  expect(await done()).toContain("could not be found out whether it changed more");
+  // The host rebased the branch first: another commit with the same change.
+  await git(dir, "reset", "--hard", "HEAD~1");
+  const tree = await git(dir, "rev-parse", "HEAD^{tree}");
+  change({ sha: await git(dir, "commit-tree", tree, "-p", `${sha}~1`, "-m", "the cart, rebased") });
+  expect(at.sha).not.toBe(sha);
+  expect(await done()).toContain("It is in Done.");
+});
+
+test("a pull request that is closed after the orchestrator marked its task as done brings nothing back", async () => {
+  const task = await worked();
+  expect(JSON.stringify(await markDone({ taskId: task.id, reason: "The user is done with it.", unmerged: true }, now()))).toContain("It is in Done.");
+  change({ state: "closed" });
+  await look();
+  expect(column(task)).toBe("done");
+  expect(notices(task)).toEqual(["Pull request 12 of acme/shop was closed without a merge"]);
+  // Once it worked again, that no longer counts.
+  change({ state: "open" });
+  await look();
+  await core.sendInput(db.runs.latestForTask(task.id)!.id, "Go on.");
+  await rests(task);
+  await core.moveRestingTask(task.id, "done");
+  change({ state: "closed", ended: Date.now() + 1_000 });
+  await look();
+  expect(column(task)).toBe("review");
 });
 
 test("one closed without a merge brings a finished task back", async () => {

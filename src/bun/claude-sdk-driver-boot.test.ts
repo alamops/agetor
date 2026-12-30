@@ -530,6 +530,11 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 3: our own messages, delivered ones to
     expect(line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }] } })).toBe(true);
     expect(line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "on its own" }] } })).toBe(false);
     expect(line({ type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>x</task-notification>" } })).toBe(false);
+    // A line written before the end of a turn the log holds belongs to a turn that is over; one written after it may start the next.
+    await s.replayDone;
+    const at = (ms: number) => ({ type: "assistant", timestamp: new Date(ms).toISOString(), message: { role: "assistant", content: [{ type: "text", text: "a line nothing remembers" }] } });
+    expect(line(at(Date.now() - 3_600_000))).toBe(true);
+    expect(line(at(Date.now()))).toBe(false);
     await orchestrator.deleteTask(t.id);
   }, 90_000);
 

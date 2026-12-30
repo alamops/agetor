@@ -6084,6 +6084,8 @@ export interface TaskDiff {
    * `files` is non-empty.
    */
   note?: string;
+  /** Git could not say what changed, or the checkout is not there: no `files` then does not mean no changes. */
+  unknown?: true;
   /**
    * The workspace subdirectory this diff belongs to for a multi-repository
    * task (issue #291); `null`/absent for a single-repository task. Echoes the

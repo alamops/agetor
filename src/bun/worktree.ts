@@ -1274,6 +1274,24 @@ async function pushRemote(root: string, branch: string, gitOpts: GitOptions = {}
 export const hasCommit = async (dir: string, sha: string): Promise<boolean> =>
   /^[0-9a-f]{7,64}$/i.test(sha) && (await git(["cat-file", "-e", `${sha}^{commit}`], dir)).ok;
 
+/**
+ * How many commits the checkout in `dir` has that `sha` lacks, without merges, those of the default branch, and those
+ * `sha` has in another form (a host can rebase a branch before it merges it). Null when that can't be told: `sha` is not
+ * here, and `origin` doesn't give it.
+ */
+export async function commitsSince(dir: string, sha: string): Promise<number | null> {
+  if (!(await hasCommit(dir, sha)) && !(/^[0-9a-f]{40,64}$/i.test(sha) && (await fetchBranch(dir, sha)).ok)) return null;
+  const list = async (...args: string[]): Promise<string[] | null> => {
+    const res = await git(["rev-list", "--no-merges", ...args], dir);
+    return res.ok ? res.stdout.split("\n").filter(Boolean) : null;
+  };
+  const own = await list("--cherry-pick", "--right-only", `${sha}...HEAD`);
+  if (!own || own.length === 0) return own && 0;
+  const base = await resolveDefaultBranchRef(dir);
+  const notOnBase = base ? await list("HEAD", "--not", base, "--") : own;
+  return notOnBase && own.filter((c) => notOnBase.includes(c)).length;
+}
+
 /** Whether a branch was ever pushed from here or fetched, as far as this repository knows. */
 export async function isOnRemote(dir: string, branch: string): Promise<boolean> {
   const res = await git(["for-each-ref", "--count=1", "--format=%(refname)", `refs/remotes/*/${branch}`], dir);
@@ -2405,7 +2423,7 @@ export async function getTaskDiff(
     const repos = task.repositories!;
     const entry = repoName ? repos.find((r) => r.name === repoName) : repos[0];
     if (!entry) {
-      return { base: null, files: [], note: `Unknown repository "${repoName}".`, repo: repoName ?? null };
+      return { base: null, files: [], unknown: true, note: `Unknown repository "${repoName}".`, repo: repoName ?? null };
     }
     repo = entry.name;
     const entryPath = entry.worktreePath ?? path.join(worktreePath(task), entry.name);
@@ -2413,6 +2431,7 @@ export async function getTaskDiff(
       return {
         base: null,
         files: [],
+        unknown: true,
         repo,
         note: "This repository hasn't created a worktree yet — run the task to see its changes here.",
       };
@@ -2423,7 +2442,7 @@ export async function getTaskDiff(
     emptyNote = "No changes yet — the worktree matches its base.";
   } else if (task.isolation === "worktree") {
     if (!task.worktreePath || !existsSync(task.worktreePath)) {
-      return { base: null, files: [], note: "This task hasn't created a worktree yet — run it to see its changes here." };
+      return { base: null, files: [], unknown: true, note: "This task hasn't created a worktree yet — run it to see its changes here." };
     }
     cwd = task.worktreePath;
     base = task.baseRef ?? "HEAD";
@@ -2431,14 +2450,14 @@ export async function getTaskDiff(
     emptyNote = "No changes yet — the worktree matches its base.";
   } else {
     if (!existsSync(task.workdir) || !(await isGitRepo(task.workdir, { gitHelper }))) {
-      return { base: null, files: [], note: "Diff isn't available — the task's workdir isn't a git repo." };
+      return { base: null, files: [], unknown: true, note: "Diff isn't available — the task's workdir isn't a git repo." };
     }
     // A fresh `git init` has no HEAD yet — `git diff HEAD` would fail with
     // "ambiguous argument 'HEAD'". Short-circuit with a friendlier note
     // instead of leaking the raw git error.
     const head = await git(["rev-parse", "--verify", "HEAD"], task.workdir, 5_000, gitOpts);
     if (!head.ok) {
-      return { base: null, files: [], note: "Diff isn't available yet — the workdir has no commits to diff against." };
+      return { base: null, files: [], unknown: true, note: "Diff isn't available yet — the workdir has no commits to diff against." };
     }
     cwd = task.workdir;
     base = "HEAD";
@@ -2449,7 +2468,7 @@ export async function getTaskDiff(
   // Tracked changes (committed + working-tree) vs the base.
   const tracked = await git(["diff", "--no-color", base], cwd, GIT_TIMEOUT_MS, gitOpts);
   if (!tracked.ok) {
-    return { base: shortBase, files: [], repo, note: `Could not compute diff: ${tracked.stderr || tracked.stdout || "git diff failed"}` };
+    return { base: shortBase, files: [], unknown: true, repo, note: `Could not compute diff: ${tracked.stderr || tracked.stdout || "git diff failed"}` };
   }
   const files = parseGitDiff(tracked.stdout);
 
