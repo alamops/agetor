@@ -221,13 +221,17 @@ struct FileView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let picture {
-                Image(uiImage: picture).resizable().scaledToFit().frame(maxHeight: 320).clipShape(.rect(cornerRadius: 8)).accessibilityLabel(name)
+                Image(uiImage: picture).resizable().scaledToFit().frame(maxHeight: 320).clipShape(.rect(cornerRadius: 14, style: .continuous)).accessibilityLabel(name)
             }
             AsyncButton {
                 opened = await read()
             } label: {
-                Label(name.visible, systemImage: isPicture ? "photo" : "doc.text").font(.footnote)
+                Label(name.visible, systemImage: isPicture ? "photo" : "doc.text").font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Tone.accent.light.opacity(0.14), in: .rect(cornerRadius: 12, style: .continuous))
             }
+            .buttonStyle(.press)
             ProblemText(problem: problem)
         }
         .task { if isPicture { picture = await read()?.picture } }
@@ -236,6 +240,7 @@ struct FileView: View {
                 ScrollView([.vertical]) {
                     if let picture = opened.picture { Image(uiImage: picture).resizable().scaledToFit() } else if let text = opened.text { CodeText(text).padding() }
                 }
+                .formLook()
                 .navigationTitle(name.visible)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.opened = nil } } }

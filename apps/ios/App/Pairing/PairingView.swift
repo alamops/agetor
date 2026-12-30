@@ -122,7 +122,7 @@ private struct Scanning: View {
                 } description: {
                     Text("Allow it in Settings to scan the code that your computer shows.")
                 } actions: {
-                    Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+                    Button("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }.buttonStyle(.main)
                 }
             case nil: ProgressView().frame(maxHeight: .infinity)
             }

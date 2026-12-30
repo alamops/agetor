@@ -224,6 +224,7 @@ private struct Header: View {
     let task: BoardTask
     let model: TaskModel
     let place: Place
+    @Environment(\.dynamicTypeSize) private var type
 
     private var agent: String {
         let harness = task.phone?.harness ?? task.agent
@@ -240,7 +241,8 @@ private struct Header: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+            let line = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 10))
+            line {
                 if let status {
                     StatusLabel(status: status).padding(.horizontal, 10).padding(.vertical, 5).background(status.tone.light.opacity(0.18), in: .capsule)
                 }
@@ -251,6 +253,8 @@ private struct Header: View {
             }
             UnlockChip(mac: model.mac)
         }
+        // It is always on screen, and with the largest text it left no room for the chat.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .padding(.horizontal)
         .padding(.top, 4)
         .padding(.bottom, 10)
@@ -280,7 +284,7 @@ private struct Header: View {
                 .font(.caption.weight(.medium))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(Color.inset, in: .capsule)
+                .background(Color.inset, in: .rect(cornerRadius: 13, style: .continuous))
                 .contentShape(Rectangle().inset(by: -10))
             }
             .buttonStyle(.press)
@@ -362,7 +366,7 @@ private struct Composer: View {
                     await model.send()
                 } label: {
                     let isReady = model.canSend
-                    Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(isReady ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+                    Image(systemName: "arrow.up").font(.system(size: 17, weight: .bold)).foregroundStyle(isReady ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
                         .symbolEffect(.bounce.up, options: .nonRepeating, value: sent)
                         .frame(width: 38, height: 38)
                         .background { Circle().fill(Color.inset).overlay { Circle().fill(.steel).scaleEffect(isReady ? 1 : 0.2).opacity(isReady ? 1 : 0) } }
