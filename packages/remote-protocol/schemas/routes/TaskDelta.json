@@ -1868,6 +1868,9 @@
         "page": {
           "$ref": "#/definitions/PageCommentPlace"
         },
+        "card": {
+          "type": "string"
+        },
         "text": {
           "type": "string"
         }

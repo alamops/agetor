@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RunEvent } from "../../shared/types.ts";
-import { collapseRepeatedStatusChips, dropRunBookkeeping } from "./status-collapse.ts";
+import { collapseRepeatedStatusChips, dropTurnBookkeeping, withRebuilt } from "./status-collapse.ts";
 
 const ev = (e: Partial<RunEvent>): RunEvent => ({
   runId: "run-1",
@@ -186,13 +186,23 @@ test("collapseRepeatedStatusChips: does not mutate the input array", () => {
   expect(result.length).toBeLessThan(events.length);
 });
 
-test("dropRunBookkeeping: a run that starts, resumes and ends well leaves no line; what went wrong and what was said stay", () => {
+test("dropTurnBookkeeping: a turn that resumes, reconnects and ends well leaves no line; what went wrong and what was said stay", () => {
   const kept = [
     ev({ data: "exit:1" }),
-    ev({ data: "reconnecting to the agent host" }),
     ev({ stream: "assistant", data: "turn complete" }),
     ev({ stream: "user", data: "exit:0" }),
   ];
-  const dropped = ["started — isolation: none — agent=claude-code", "resuming claude session 1234abcd…", "turn complete", "exit:0"].map((data) => ev({ data }));
-  expect(dropRunBookkeeping([...dropped, ...kept])).toEqual(kept);
+  const dropped = ["resuming claude session 1234abcd…", "reconnecting to the agent host", "turn complete", "exit:0"].map((data) => ev({ data }));
+  const started = ev({ data: "started — isolation: none — agent=claude-code" });
+  expect(dropTurnBookkeeping([started, ...dropped, ...kept], false)).toEqual([started, ...kept]);
+  expect(dropTurnBookkeeping([started, ...dropped, ...kept], true)).toEqual(kept);
+});
+
+test("a rebuilt run: its own events give way to the transcript's, its status lines stay, and the transcript's \"turn complete\" does not show", () => {
+  const other = ev({ runId: "run-0", stream: "assistant", data: "earlier", ts: 1 });
+  const failed = ev({ data: "exit:1", ts: 4 });
+  const live = [other, ev({ stream: "assistant", data: "live copy", ts: 2 }), ev({ data: "turn complete", ts: 3 }), failed];
+  const said = ev({ stream: "assistant", data: "from the transcript", ts: 2 });
+  const rebuilt = [said, ev({ data: "turn complete", ts: 3 })];
+  expect(dropTurnBookkeeping(withRebuilt(live, rebuilt, new Set(["run-1"])), false)).toEqual([other, said, failed]);
 });
