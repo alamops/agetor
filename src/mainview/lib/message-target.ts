@@ -16,6 +16,8 @@ export interface MessageTarget {
   projectWords?: string[];
   /** Keep it above the message box, to go out with the message. False when that box isn't there any more. */
   add(reply: QuotedReply): boolean;
+  /** Quote a card in the message, and go on in the message box. */
+  chatAbout(card: string, quote: string): void;
   /** Resolves to whether it went. */
   send(reply: QuotedReply): Promise<boolean>;
 }
@@ -36,10 +38,10 @@ type Offer = Omit<MessageTarget, "add"> & {
   add(reply: QuotedReply): void;
 };
 
-export function useOfferMessageTarget(owner: string, { to, blocked, canSendNow, disabled, projectWords, add, send }: Offer): void {
-  const now = useRef({ to, add, send, shown: false });
-  if (now.current.to === to) Object.assign(now.current, { add, send });
-  else now.current = { to, add, send, shown: false };
+export function useOfferMessageTarget(owner: string, { to, blocked, canSendNow, disabled, projectWords, add, chatAbout, send }: Offer): void {
+  const now = useRef({ to, add, chatAbout, send, shown: false });
+  if (now.current.to === to) Object.assign(now.current, { add, chatAbout, send });
+  else now.current = { to, add, chatAbout, send, shown: false };
   useEffect(() => {
     const here = now.current;
     here.shown = true;
@@ -52,6 +54,9 @@ export function useOfferMessageTarget(owner: string, { to, blocked, canSendNow, 
       add: (r) => {
         if (here.shown) here.add(r);
         return here.shown;
+      },
+      chatAbout: (card, quote) => {
+        if (here.shown) here.chatAbout(card, quote);
       },
       send: (r) => here.send(r),
     };

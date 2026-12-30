@@ -63,10 +63,10 @@ describe("what the panel shows once, in words, or not at all", () => {
     expect(projectEvent(ev("status", browserShotsStatus({ label: "Home", url: "http://localhost", shots: [{ path: "/tmp/a.png", as: "", width: 1, height: 1 }] } as BrowserShots))).parsed).toEqual({ kind: "status", text: "Took a picture: Home" });
     const swap = { from: "a", to: "b", fromLabel: "A", toLabel: "B", reason: "quota", position: 2, count: 3, at: 1, continuation: "restarted" };
     expect(projectEvent(ev("status", HARNESS_SWAP_STATUS_PREFIX + JSON.stringify(swap))).parsed).toMatchObject({ kind: "status", text: expect.stringContaining("Switched to B") });
-    for (const hidden of ["permission-mode: auto", "fx-usage: {}", "[Image: source: /tmp/a.png]", `${HARNESS_SWAP_STATUS_PREFIX}{`]) {
+    for (const hidden of ["permission-mode: auto", "fx-usage: {}", "[Image: source: /tmp/a.png]", `${HARNESS_SWAP_STATUS_PREFIX}{`, "turn resumed: transcript activity picked back up", "turn complete"]) {
       expect(projectEvent(ev("status", hidden)).parsed, hidden).toEqual({ kind: "hidden" });
     }
-    expect(projectEvent(ev("status", "turn complete")).parsed).toBeNull();
+    expect(projectEvent(ev("status", "exit:1")).parsed).toBeNull();
   });
 });
 

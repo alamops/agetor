@@ -316,7 +316,7 @@ export async function startTests(task: Task, ask: WebTestAsk, { by = null, at = 
   me.over = work(task, me, { bin, dir, config, only: only ?? [], inFolder: (file) => below + file })
     .catch(async (e: Error) => {
       console.warn(`[agetor:browser] a run of tests was lost: ${e.message}`);
-      if (!me.dropped) await keep(task.id, { ...(await kept(task.id)), last: lastOf(me, e.message) });
+      if (!me.dropped) await keep(task.id, { ...(await kept(task.id)), last: lastOf(me, me.stopped ? null : e.message) });
     })
     .finally(() => live.delete(task.id));
   return { over: me.over };

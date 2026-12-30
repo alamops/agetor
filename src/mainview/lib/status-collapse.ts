@@ -22,6 +22,7 @@
 //
 // This helper collapses both kinds of backlog client-side at render time so
 // old tasks display clean without a DB rewrite.
+import { isTurnBookkeepingStatus } from "../../shared/turn-bookkeeping.ts";
 import type { RunEvent } from "../../shared/types.ts";
 
 const PERMISSION_MODE_PREFIX = "permission-mode: ";
@@ -72,10 +73,18 @@ export function collapseRepeatedStatusChips(events: RunEvent[]): RunEvent[] {
   return out;
 }
 
-const RUN_BOOKKEEPING = /^(started — |resuming .+ session |turn complete$|exit:0$)/;
+/** The events with those of the rebuilt runs replaced by what was read from the transcript. Their `status` lines are not in it, so they stay. */
+export function withRebuilt(events: RunEvent[], rebuilt: RunEvent[], rebuiltRunIds: ReadonlySet<string>): RunEvent[] {
+  const others = events.filter((e) => !rebuiltRunIds.has(e.runId) || e.stream === "status");
+  return [...others, ...rebuilt].sort((a, b) => a.ts - b.ts);
+}
 
-/** A project's chat reads as one conversation, so the lines that say a run started, resumed and ended well are left out.
- *  Anything that went wrong stays. */
-export function dropRunBookkeeping(events: RunEvent[]): RunEvent[] {
-  return events.filter((e) => e.stream !== "status" || !RUN_BOOKKEEPING.test(e.data ?? ""));
+/** Leaves out the lines about Agetor's own handling of a turn (`isTurnBookkeepingStatus`). A project's chat reads as one
+ *  conversation, so there the line that says how a run started goes too. */
+export function dropTurnBookkeeping(events: RunEvent[], inProjectChat: boolean): RunEvent[] {
+  return events.filter((e) => {
+    if (e.stream !== "status") return true;
+    const data = e.data ?? "";
+    return !isTurnBookkeepingStatus(data) && !(inProjectChat && data.startsWith("started — "));
+  });
 }

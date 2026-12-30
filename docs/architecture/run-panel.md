@@ -25,6 +25,15 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 
 `TerminalsSection` is always mounted (keyed per task) and is the Terminal tab's panel (`terminals-section`). It mounts `TerminalView` the first time the tab is shown, after the stream-ready gate, and keeps it mounted after, so a shell keeps streaming while another tab shows. Hidden, it sits `absolute inset-0` over the tab body with `visibility: hidden`, never `display: none`, so xterm's `fit()` never sees a zero size and never shrinks the PTY.
 
+## Status lines no chat shows
+
+A status line about Agetor's own handling of a turn is saved but not shown, in a task's Conversation, in a project's chat or on a phone, also when an earlier version saved it (a phone keeps the ones it had already stored). What went wrong, and what the user can act on, stays.
+
+- `isInternalStatusSentinel` (`src/shared/types.ts`) holds the sentinels that feed something else, the turn-stall watchdog's `turn stalled: …` and `turn resumed: …` among them. The CLI and the TUI leave these out as well.
+- `isTurnBookkeepingStatus` (`src/shared/turn-bookkeeping.ts`) holds `turn complete`, `exit:0`, `resuming … session …`, the lines that say the agent host is reconnected to or started again, and those a continuation opens with (`CONTINUATION_STATUS_TEXT`). `agetor logs` and the TUI still print them. While the host is being reconnected to, the [run notes](#notes-queue-background-work-and-trust-agent-host) say so.
+
+The panel drops them where it builds `displayedEvents` (`dropTurnBookkeeping`, after the events of a [rebuilt run](#the-jsonl-rebuilds-coverage-boundary) are in, which bring their own `turn complete`), so the search does not find them either; the phone gets them as `hidden` (`remote/projection.ts`). A driver's new line of this sort needs its text in that file.
+
 ## A project's chat
 
 `ProjectChat` (exported by `RunPanel.tsx`) shows a project's orchestrator in the middle of the project screen: `RunPanelBody` with `chat={crew, empty}`, keyed by the orchestrator, outside the slide-over. What it is for is in [crew-lead.md](crew-lead.md#the-chat). In this mode (`inChat`):
@@ -32,7 +41,7 @@ The task panel (the slide-over a task card opens) is one column. Top to bottom:
 - There is no header, pipeline strip, tabs, Changes, Terminal, Runs or Details, and no git status poll. `ProjectChatBar`, in the [project's header](crews.md#the-header), stands in for the header.
 - The Waiting for you bar, the search, subagents, notes, cards, the transcript, the queue, the backlog tray and the send box are the same.
 - **Sending** goes to `POST /crews/:id/messages` (`deliver()`), with or without a run before it, so the message box works from the first message.
-- The lines that say a run started, resumed and ended well are left out of the transcript (`dropRunBookkeeping`). What went wrong stays.
+- The line that says how a run started (`started — …`) is left out of the transcript too (`dropTurnBookkeeping`), beside [those no chat shows](#status-lines-no-chat-shows).
 - `@` lists the project's folders, each under its own name (`atScopes`).
 - A `crew-task:` status line is the live card of a task the orchestrator prepared, and a question of its own (`source: "crew"`) holds nothing up: Send, the status and the working line go by the other cards only (`holdingCards`).
 - The cards of the project's tasks stand above it ([crew-lead.md](crew-lead.md#what-tasks-ask)): `InteractionCard` with `apart`, which leaves out what points at the message box of the task. One card is never on the screen twice, because its ids, its radio names and its dictation sinks would clash. Its unsent answers are kept by card id (`lib/card-drafts.ts`), not in the card's own state, so they move with it.
@@ -186,10 +195,20 @@ Selecting text in the conversation opens a small box beside the selection (`Quot
 - **Placement** is `placeReplyBox` (`lib/quote-selection.ts`), worked out at most once a frame from `selectionchange`, `resize` and scroll events. It never goes through the message stream's render path. The box is hidden while the mouse button is down, so it does not get under a selection that is still growing. It is `fixed` and portaled to `body`, because the panel's `<aside>` has a transform.
 - **Two actions.** **Add to message** keeps the reply above the message box; **Send now** sends it to the agent on its own and leaves the message box alone (`sendAside`, the path of the commit-and-push button). Enter and the send button do the default one, Cmd/Ctrl+Enter the other. The default is picked in the box's menu and stored as the `selectionReplyDefault` preference (`quoteDefault` in `lib/reply-default.ts`; `add` unless it says `send`). The field, its buttons and its menu are `ReplyField`, which a [comment on a page](browser.md#comments) shares with a default of its own. While a message can't be sent, or an open card keeps the composer from sending (`cardBlocksSend`; a Claude task's card does not), only **Add to message** works. A send that fails leaves the box open with its text.
 - **Quote only.** The button of the empty box puts the quote alone in the message box, as text.
-- **Cards.** Added replies show above the message box (`ReplyCards`, the composer's `aboveInput` slot): the reply on top, the quoted text under it, and a button to remove it. They are stored with the draft (`TaskDraft.replies`, a `QuotedReply[]` of `{ id, quote, text }`, and `page` for a comment on a page), count toward the draft's size limit, survive a dictation append, and are cleared by the send or Save for later that used them.
+- **Cards.** Added replies show above the message box (`ReplyCards`, the composer's `aboveInput` slot): the reply on top, the quoted text under it, and a button to remove it. They are stored with the draft (`TaskDraft.replies`, a `QuotedReply[]` of `{ id, quote, text }`, with `page` for a comment on a page and `card` for the quote of a card), count toward the draft's size limit, survive a dictation append, and are cleared by the send or Save for later that used them.
 - **What the agent gets** is `withReplies(replies, text)`: each quote as a markdown block quote, the reply under it, then the message. A comment on a page has its `<page_comment>` block in place of the quote, and its picture goes along as an attached file (`replyPictures`). No other text is added. A message with a reply is never sent as typed, because the quote is the agent's words ([agent-host.md](agent-host.md#who-typed-a-message)).
+- **The quote of a card** is one of these too ([below](#chat-about-a-card)).
 - **Escape** closes the box before the search bar or the panel, which look for its `[data-quote-open]` marker. A dialog or an open popover above it goes first. Dictating into the box is in [dictation.md](dictation.md).
 - **Per-task state.** The box is keyed by task id. The replies are part of the draft and are reseeded with it in the `[task.id]` effect.
+
+## Chat about a card
+
+Every card that waits for the user has **Chat about it** (`ChatAboutButton`): the cards in a conversation, those above a project's chat ([crew-lead.md](crew-lead.md#what-waits-can-be-talked-about)), a task the orchestrator prepared, and the plan dialog. It quotes the card above the message box and moves the focus there. It answers nothing by itself.
+
+- **The quote** is a `QuotedReply` with `card`, the card's id, and no `text`: what is said about it is the message itself, so `withReplies` puts it right before the text of the box. Alone it is no message, and Send waits for a word or a file. One card is quoted once. The words come from `lib/card-chat.ts`, with long texts cut at `QUOTED_TEXT_MAX`.
+- **A card that a turn waits for** gets a no when the message is sent (`turnDown`: Skip, Reject or Dismiss). The agent reads nothing until it has an answer, so the message would come too late otherwise. The quote says so before it is sent (`turnedDown`), and the agent can ask again. Claude's host keeps a message while a card is open, so there the message goes first and is what Claude reads next. The other kinds take none until then, so the no goes first, and a quoted card doesn't keep Send closed (`composerWaits`). Another card that is open still does. Cursor and Rovo go on with their turn after a no and read the message when it has ended, which the quote says too (`READS_WHILE_WORKING`). A question of the orchestrator holds nothing up and stays open.
+- **The folder-trust card** has the button only above a project's chat: in its own panel no agent has started that could answer.
+- It needs a message box, so a pipeline's own panel and an archived task that takes no message don't have it.
 
 ## Remote actions
 

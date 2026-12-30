@@ -20,7 +20,7 @@ interface Announced {
   token: string | null;
   /** What `adb` calls it. */
   serial: string;
-  /** The program was started with another way to prove who asks, as Android Studio does. */
+  /** Only its own way to prove who asks is taken, as when Android Studio starts it. From a command line without a flag for it, it takes a token too. */
   locked: boolean;
 }
 
@@ -73,6 +73,13 @@ export interface Emulator {
 
 export class EmulatorError extends Error {}
 
+/** It runs, and takes orders only from those who started it. `serial`: for `adb`. */
+export class LockedEmulator extends EmulatorError {
+  constructor(readonly serial: string) {
+    super("It runs already, started by Android Studio or a command, and can't be shown here. Close it there, and open it here again.");
+  }
+}
+
 const NO_TOOLS = "Google's Android tools were not found on this computer.";
 
 /** Those that answer. A file can be left from one that crashed. */
@@ -86,6 +93,28 @@ async function connect(sdk: AndroidSdk, { avd, port, token, serial }: Announced,
   } catch {
     grpc.close();
     return null;
+  }
+}
+
+/** The one of this name that answers and takes orders. */
+async function reach(sdk: AndroidSdk, name: string, ended: Emulator["ended"]): Promise<Emulator | null> {
+  for (const one of announced()) {
+    const there = one.avd === name && !one.locked && (await connect(sdk, one, ended));
+    if (there) return there;
+  }
+  return null;
+}
+
+/** Whether somebody is there, also one who refuses to talk. */
+async function answers({ port }: Announced): Promise<boolean> {
+  const grpc = new Grpc(port, EMULATOR_SERVICE, null);
+  try {
+    await grpc.call("getStatus");
+    return true;
+  } catch (e) {
+    return !(e instanceof GrpcError && e.code === 14);
+  } finally {
+    grpc.close();
   }
 }
 
@@ -105,8 +134,8 @@ export function whyNot(log: string): string {
 /** It ends by itself when nobody spoke to it for this long, so that none is left behind by a core that crashed. */
 const IDLE_S = 300;
 const KEEP_MS = 60_000;
-/** A test waits less. */
-export const patience = { startMs: 60_000 };
+/** `leftMs`: for one that ends to be gone. What a crash left looks the same. A test waits less. */
+export const patience = { startMs: 60_000, leftMs: 10_000 };
 
 export function emulatorArgs(avd: string, platform: NodeJS.Platform, env: Record<string, string | undefined>): string[] {
   // Hidden, it still draws with the computer's graphics card. That needs a desktop.
@@ -137,10 +166,14 @@ async function open(avd: Avd): Promise<Emulator> {
   const sdk = findAndroidSdk();
   if (!sdk) throw new EmulatorError(NO_TOOLS);
   await ending.get(name);
-  const one = announced().find((a) => a.avd === name);
-  if (one?.locked) throw new EmulatorError("It runs in Android Studio, which keeps it to itself. Close it there, and open it here again.");
-  const there = one && (await connect(sdk, one, started.get(name)?.exited ?? null));
-  return keep(there || (await start(sdk, avd)));
+  for (const until = Date.now() + patience.leftMs; Date.now() < until; await Bun.sleep(300)) {
+    const there = await reach(sdk, name, started.get(name)?.exited ?? null);
+    if (there) return keep(there);
+    const those = announced().filter((a) => a.avd === name);
+    for (const one of those) if (one.locked && (await answers(one))) throw new LockedEmulator(one.serial);
+    if (those.length === 0) break;
+  }
+  return keep(await start(sdk, avd));
 }
 
 /** So that it doesn't take itself for left behind. */
@@ -166,8 +199,7 @@ async function start(sdk: AndroidSdk, { name, home }: Avd): Promise<Emulator> {
   started.set(name, proc);
   void proc.exited.then(() => started.get(name) === proc && started.delete(name));
   for (const until = Date.now() + patience.startMs; Date.now() < until; await Bun.sleep(300)) {
-    const one = announced().find((a) => a.avd === name);
-    const there = one && (await connect(sdk, one, proc.exited));
+    const there = await reach(sdk, name, proc.exited);
     if (there) return there;
     if (proc.exitCode !== null) throw new EmulatorError(whyNot(await readLog(log)));
   }
@@ -178,8 +210,7 @@ async function start(sdk: AndroidSdk, { name, home }: Avd): Promise<Emulator> {
 /** It was given up, and comes after all: nobody waits for it, unless somebody asked for it again. */
 async function endLate(sdk: AndroidSdk, name: string, proc: Bun.Subprocess): Promise<void> {
   for (await Bun.sleep(1000); proc.exitCode === null && !wanted.has(name); await Bun.sleep(1000)) {
-    const one = announced().find((a) => a.avd === name);
-    const there = one && (await connect(sdk, one, proc.exited));
+    const there = await reach(sdk, name, proc.exited);
     if (there) return wanted.has(name) ? there.grpc.close() : endEmulator(there);
   }
 }
