@@ -500,12 +500,11 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
   const tab = await tabFor(agent, text(args.tab, "tab"));
   return inTurn(tab.id, async () => {
     const page = await tab.page();
-    // One that was made just now is still empty.
-    if (page.state.loading) await page.settled();
     const before = new Set((await agentTabs(agent.owner)).map((t) => t.id));
     const done: string[] = [];
     let failed = false;
     const until = Date.now() + STEPS_MS;
+    if (page.isNew) await page.settled();
     for (const [i, step] of steps.entries()) {
       if (Date.now() > until) {
         done.push(`That took long, so steps ${i + 1} to ${steps.length} were not begun. Ask for them again.`);

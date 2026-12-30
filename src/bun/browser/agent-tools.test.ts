@@ -106,28 +106,30 @@ test("an address that only looks like one of this network is held back like any 
 });
 
 withChrome("a page says that a program works on it when an agent does, and not when the user does", async () => {
-  // As the page and each of its frames hear it, when they load and from then on.
+  // As each page and its frames hear it, when they load and from then on.
   const heard = new Map<string, boolean>();
-  const say = (who: string, more = "") => `<script>const tell = (when) => fetch("/heard?${who} " + when + "=" + navigator.webdriver); tell("at first"); setInterval(tell, 50, "later")</script>${more}`;
+  const say = (page: string, who: string, more = "") => `<script>const tell = (when) => fetch("/heard?${page} ${who} " + when + "=" + navigator.webdriver); tell("at first"); setInterval(tell, 50, "later")</script>${more}`;
   const driven = Bun.serve({
     port: 0,
     fetch: (req) => {
       const { pathname, search } = new URL(req.url);
+      const asked = decodeURIComponent(search.slice(1));
       if (pathname === "/heard") {
-        const [who, is] = decodeURIComponent(search.slice(1)).split("=");
+        const [who, is] = asked.split("=");
         heard.set(who!, is === "true");
         return new Response();
       }
-      const html = pathname === "/frame" ? say("frame", `<iframe src="http://localhost:${driven.port}/inner"></iframe>`)
-        : pathname === "/inner" ? say("inner frame")
-        : `<title>${pathname.slice(1) || "start"}</title><a id="next" href="/next" style="position:absolute;left:20px;top:200px;width:100px;height:30px">Next</a><a id="new" target="_blank" href="/new">New</a>${say("page", `<iframe src="http://127.0.0.1:${driven.port}/frame"></iframe>`)}`;
+      const name = pathname.slice(1);
+      const html = pathname === "/frame" ? say(asked, "frame", `<iframe src="http://localhost:${driven.port}/inner?${asked}"></iframe>`)
+        : pathname === "/inner" ? say(asked, "inner frame")
+        : `<title>${name}</title><a id="next" href="/${name}-next" style="position:absolute;left:20px;top:200px;width:100px;height:30px">Next</a><a id="new" target="_blank" href="/new">New</a>${say(name, "page", `<iframe src="http://127.0.0.1:${driven.port}/frame?${name}"></iframe>`)}`;
       return new Response(html, { headers: { "content-type": "text/html" } });
     },
   }) as ReturnType<typeof Bun.serve>;
   const who = await newTask("Driven");
   const owner = { kind: "task", id: who.id } as const;
   const { agentTabs, openPanel } = await import("./tabs.ts");
-  let tabs: { id: string; title: string; loading: boolean }[] = [];
+  let tabs: { id: string; title: string; loading: boolean; canGoBack: boolean }[] = [];
   let shown: string | null = null;
   const panel = await openPanel(owner, {
     send: (m) => {
@@ -136,94 +138,97 @@ withChrome("a page says that a program works on it when an agent does, and not w
     },
     sendFrame: () => panel.receive({ t: "drawn" }),
   });
-  /** What all of them say, once each said it anew. */
-  const all = async (title: string, when: "at first" | "later", is: boolean) => {
-    for (const end = Date.now() + 15_000; ; await Bun.sleep(20)) {
-      const on = tabs.find((t) => t.id === shown);
-      const said = ["page", "frame", "inner frame"].map((w) => heard.get(`${w} ${when}`));
-      if (on?.title === title && !on.loading && said.every((v) => v === is)) return;
-      if (Date.now() > end) throw new Error(`${title}, ${when}, is not ${is}: ${JSON.stringify({ on, heard: Object.fromEntries(heard) })}`);
+  const until = async (what: string, is: () => boolean) => {
+    for (const end = Date.now() + 15_000; !is(); await Bun.sleep(20)) {
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ on: tabs.find((t) => t.id === shown), heard: Object.fromEntries(heard) })}`);
     }
   };
+  /** What the page on the screen and all its frames say from now on, or as they load. */
+  const says = async (title: string, when: "at first" | "later", is: boolean) => {
+    if (when === "later") heard.clear();
+    await until(`${title} to say ${is} ${when}`, () => {
+      const on = tabs.find((t) => t.id === shown);
+      return on?.title === title && !on.loading && ["page", "frame", "inner frame"].every((w) => heard.get(`${title} ${w} ${when}`) === is);
+    });
+  };
+  /** What loads a page, and what that then says as it loads. */
+  const loads = async (title: string, is: boolean, load: () => unknown) => {
+    heard.clear();
+    await load();
+    await says(title, "at first", is);
+  };
+  const act = (...steps: Record<string, unknown>[]) => use("act", { steps }, who);
+  const open = (name: string, here = true) => use("open", { url: address + name, ...(here ? { tab: shown!.slice(0, 6) } : {}) }, who);
+  const reload = () => panel.receive({ t: "history", tab: shown!, to: "reload" });
+  const shift = () => [true, false].forEach((down) => panel.receive({ t: "key", down, key: "Shift", code: "ShiftLeft", keyCode: 16, text: "", modifiers: 0, location: 1, repeat: false }));
   const address = `http://localhost:${driven.port}/`;
   try {
     // The user's own tab, also while an agent looks at it.
-    panel.receive({ t: "open", url: `${address}mine`, profile: "incognito" });
-    await all("mine", "at first", false);
+    await loads("mine", false, () => panel.receive({ t: "open", url: `${address}mine`, profile: "incognito" }));
     expect(words(await use("look", {}, who))).toContain("Next");
-    heard.clear();
-    await all("mine", "later", false);
-    // The agent does something in it: said at once, and of what it opens from there too.
-    await use("act", { steps: [{ do: "hover", on: "#next" }] }, who);
-    heard.clear();
-    await all("mine", "later", true);
-    // A key of the user's makes it theirs again, the frames too, but not in the middle of what the agent does.
-    const shift = (down: boolean) => panel.receive({ t: "key", down, key: "Shift", code: "ShiftLeft", keyCode: 16, text: "", modifiers: 0, location: 1, repeat: false });
-    const step = use("act", { steps: [{ do: "wait", ms: 1500 }] }, who);
-    await Bun.sleep(300);
-    for (const down of [true, false]) shift(down);
-    heard.clear();
-    await all("mine", "later", true);
+    await says("mine", "later", false);
+    // The agent does something in it, and the user goes on.
+    await act({ do: "hover", on: "#next" });
+    await says("mine", "later", true);
+    shift();
+    await says("mine", "later", false);
+    // Not in the middle of what the agent does.
+    const step = act({ do: "wait", ms: 6000 });
+    await says("mine", "later", true);
+    shift();
+    await says("mine", "later", true);
     await step;
-    heard.clear();
-    await all("mine", "later", false);
-    await use("act", { steps: [{ do: "click", on: "#next" }] }, who);
-    heard.clear();
-    await all("next", "later", true);
-    heard.clear();
-    await use("act", { steps: [{ do: "click", on: "#new" }] }, who);
-    await all("new", "at first", true);
-    // The user goes on in it, by hand.
+    await says("mine", "later", false);
+    // What an agent opens from there says it too, and what the user opens by hand doesn't.
+    await loads("mine-next", true, () => act({ do: "click", on: "#next" }));
+    await loads("new", true, () => act({ do: "click", on: "#new" }));
     panel.receive({ t: "mouse", type: "move", x: 60, y: 210, button: "none", buttons: 0, clicks: 0, modifiers: 0 });
-    heard.clear();
-    await all("new", "later", true);
-    heard.clear();
-    panel.receive({ t: "mouse", type: "down", x: 60, y: 210, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
-    panel.receive({ t: "mouse", type: "up", x: 60, y: 210, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
-    await all("next", "at first", false);
-    // One an agent opened, which the user then loads.
-    heard.clear();
-    await use("open", { url: `${address}opened` }, who);
-    panel.receive({ t: "show", tab: tabs.at(-1)!.id, width: 800, height: 600, scale: 1 });
-    shown = tabs.at(-1)!.id;
-    await all("opened", "at first", true);
-    heard.clear();
-    panel.receive({ t: "history", tab: shown, to: "reload" });
-    await all("opened", "at first", false);
-    // And one the agent goes on to another address with, from the start.
-    heard.clear();
-    await use("open", { url: `${address}again`, tab: shown.slice(0, 6) }, who);
-    await all("again", "at first", true);
-    // The same from a page of the user's that takes nothing in: one that crashed, and one that asks something.
+    await says("new", "later", true);
+    await loads("new-next", false, () => {
+      panel.receive({ t: "mouse", type: "down", x: 60, y: 210, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
+      panel.receive({ t: "mouse", type: "up", x: 60, y: 210, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
+    });
+    // One an agent opened, which the user then loads, and the agent again.
+    await loads("opened", true, async () => {
+      await open("opened", false);
+      shown = tabs.at(-1)!.id;
+      panel.receive({ t: "show", tab: shown, width: 800, height: 600, scale: 1 });
+    });
+    await loads("opened", false, reload);
+    await loads("again", true, () => open("again"));
+    await loads("again", false, reload);
+
+    // A page of the user's that asks something takes nothing in, and is still there to go back to.
     const page = async () => (await agentTabs(owner)).find((t) => t.id === shown)!.page();
-    for (const stuck of ["Page.crash", "Runtime.evaluate"]) {
-      heard.clear();
-      panel.receive({ t: "history", tab: shown, to: "reload" });
-      await all("again", "at first", false);
+    const asks = await page();
+    void asks.send("Runtime.evaluate", { expression: "alert('Hello')" }).catch(() => {});
+    await until("the question", () => asks.isAsking);
+    await loads("after", true, () => open("after"));
+    await until("a way back", () => tabs.find((t) => t.id === shown)!.canGoBack);
+    // Chrome can have kept it as it was, so it needn't load.
+    panel.receive({ t: "history", tab: shown!, to: "back" });
+    await says("again", "later", false);
+
+    // Neither does one that crashed.
+    const crash = async () => {
       const it = await page();
-      void it.send(stuck, { expression: "alert('Hello')" }).catch(() => {});
-      while (!it.isAsking && it.state.problem?.kind !== "crashed") await Bun.sleep(10);
-      heard.clear();
-      await use("open", { url: `${address}again`, tab: shown.slice(0, 6) }, who);
-      await all("again", "at first", true);
-    }
-    // One that crashed as the agent's stays the agent's, and doesn't keep the user from going on.
-    const it = await page();
-    void it.send("Page.crash").catch(() => {});
-    while (it.state.problem?.kind !== "crashed") await Bun.sleep(10);
-    heard.clear();
-    await use("act", { steps: [{ do: "reload" }] }, who);
-    await all("again", "at first", true);
-    void it.send("Page.crash").catch(() => {});
-    while (it.state.problem?.kind !== "crashed") await Bun.sleep(10);
-    heard.clear();
-    panel.receive({ t: "go", tab: shown, url: `${address}mine` });
-    await all("mine", "later", false);
+      void it.send("Page.crash").catch(() => {});
+      await until("the crash", () => it.state.problem?.kind === "crashed");
+    };
+    await crash();
+    await loads("again", true, () => open("again"));
+    await crash();
+    await loads("again", true, () => act({ do: "reload" }));
+    await crash();
+    await loads("mine", false, () => panel.receive({ t: "go", tab: shown!, url: `${address}mine` }));
+    await loads("again", true, () => open("again"));
+    await crash();
+    await loads("again", false, reload);
   } finally {
     panel.close();
     await driven.stop(true);
   }
-}, 90_000);
+}, 180_000);
 
 withChrome("an agent opens a page, fills its form and reads what became of it", async () => {
   const first = words(await use("open", { url: at("/") }));

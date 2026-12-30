@@ -645,6 +645,13 @@ export class Panel {
     if (about && isByHand(m) && (about.page || m.t === "go" || m.t === "history")) {
       about.hand = "user";
       if (!isDriven(about)) void about.page?.setDriven(false);
+      const to = m.t === "go" ? browserUrl(m.url) : m.t === "history" && m.to === "reload" ? about.url : null;
+      // It would still tell the site that an agent works on it.
+      if (to && about.page?.isDeaf) {
+        putToSleep(about);
+        about.url = to;
+        return done(this.#again(about));
+      }
     }
     const page = this.shown?.page;
     const pointer = page ?? this.shown?.device?.pointer;
@@ -886,12 +893,16 @@ const forAgent = (tab: Tab): AgentTab => ({
   page: () => {
     if (!tab.owner.tabs.includes(tab)) return Promise.reject(new Error("the tab was closed"));
     // One that crashed doesn't take in anything any more, not even who works on it.
-    const crashed = tab.page?.state.problem?.kind === "crashed";
+    const crashed = tab.page?.state.problem?.kind === "crashed" ? tab.page : null;
     if (crashed) putToSleep(tab);
     if (!tab.page && !tab.waking) tab.hand = "agent";
     const page = wake(tab);
-    if (crashed) for (const p of tab.owner.panels) if (p.shown === tab) p.again();
-    return page;
+    if (!crashed) return page;
+    for (const p of tab.owner.panels) if (p.shown === tab) p.again();
+    return page.then(async (made) => {
+      if (crashed.size) await made.setSize(crashed.size);
+      return made;
+    });
   },
   drive: async (work) => {
     tab.hand = "agent";

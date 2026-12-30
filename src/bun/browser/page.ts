@@ -80,6 +80,12 @@ const withoutHash = (url: string): string => url.split("#", 1)[0]!;
 
 const isEmpty = (url: string): boolean => /^about:blank(#|$)/.test(url);
 
+/** The next one before or after it. The empty page every tab begins with, or an agent went through (`go`), is nothing to go to. */
+function nextIn({ entries }: PageHistory, at: number, by: 1 | -1): number | null {
+  for (let next = at + by; entries[next]; next += by) if (!isEmpty(entries[next]!.url)) return next;
+  return null;
+}
+
 /** How long a page has to take in who works on it. */
 const TELL_MS = 1000;
 
@@ -215,6 +221,16 @@ export class LivePage {
       if (is && this.#telling === telling) this.#telling = null;
     });
     return telling;
+  }
+
+  /** It crashed before it took in who works on it. What it loads next can still say the one before. */
+  get isDeaf(): boolean {
+    return this.state.problem?.kind === "crashed" && this.#telling !== null;
+  }
+
+  /** It was made just now, and nothing of its address is there. */
+  get isNew(): boolean {
+    return this.#mainFrame === null;
   }
 
   /** An agent works on it, and it didn't take that in. */
@@ -371,6 +387,10 @@ export class LivePage {
       case "Runtime.bindingCalled":
         if (params.name === PAGE_BINDING) this.#report(JSON.parse(params.payload as string) as PageReport, params.executionContextId as number);
         return;
+      case "Inspector.targetReloadedAfterCrash":
+        // What it was told while it was gone is lost.
+        if (this.#telling) void this.#tell();
+        return;
       case "Inspector.targetCrashed":
         this.state.problem = { kind: "crashed" };
         this.state.loading = false;
@@ -394,11 +414,9 @@ export class LivePage {
   async #history(): Promise<void> {
     const got = await this.send<PageHistory>("Page.getNavigationHistory").catch(() => null);
     if (!got) return;
-    // The empty page every tab begins with is nothing to go back to.
-    const first = isEmpty(got.entries[0]?.url ?? "") ? 1 : 0;
     const at = this.#placeIn(got);
-    this.state.canGoBack = at > first;
-    this.state.canGoForward = at < got.entries.length - 1;
+    this.state.canGoBack = nextIn(got, at, -1) !== null;
+    this.state.canGoForward = nextIn(got, at, 1) !== null;
     // Chrome's own list can still have the one from before a script changed it.
     this.state.title = this.#refused ? "" : this.#said || (got.entries[at]?.title ?? "");
     this.#hooks.onState();
@@ -563,8 +581,8 @@ export class LivePage {
     // A new address meanwhile is what the user wants now.
     if (visit !== this.#visits) return;
     if (to === "reload") {
-      // The page that says what is wrong would only load itself again.
-      return this.state.problem || untold ? this.go(this.state.url) : void (await this.send("Page.reload"));
+      // The page that says what is wrong would only load itself again, and so would the empty one it begins with.
+      return this.state.problem || untold || this.isNew ? this.go(this.state.url) : void (await this.send("Page.reload"));
     }
     let history = await this.send<PageHistory>("Page.getNavigationHistory");
     // For a moment after a refusal Chrome is still on the way to that entry. A move from there back to the page it shows does nothing.
@@ -573,9 +591,9 @@ export class LivePage {
       history = await this.send<PageHistory>("Page.getNavigationHistory");
     }
     if (visit !== this.#visits) return;
-    const next = this.#placeIn(history) + (to === "back" ? -1 : 1);
-    const entry = history.entries[next];
-    if (!entry || isEmpty(entry.url)) return;
+    const next = nextIn(history, this.#placeIn(history), to === "back" ? -1 : 1);
+    if (next === null) return;
+    const entry = history.entries[next]!;
     if (this.#refused && next === history.currentIndex) {
       this.#refused = null;
       this.state.problem = this.#failure;
