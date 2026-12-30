@@ -61,8 +61,7 @@ private struct ChatScreen: View {
     let task: BoardTask
     @State private var position: Transcript.Row.ID?
     @State private var follow = ChatFollow()
-    /// Where the field begins, with the keyboard under it. The insets of the scroll view were no measure of it: with the keyboard up the chat never counted as at its end.
-    @State private var floor: CGFloat = 0
+    @State private var layout = ChatLayout()
 
     /// What makes the chat longer without the user.
     private struct Growth: Equatable {
@@ -79,7 +78,7 @@ private struct ChatScreen: View {
     }
 
     private static let end = Transcript.Row.ID(event: .max, part: 0)
-    private static let space = "chat"
+    nonisolated private static let space = "chat"
 
     var body: some View { ScrollViewReader { proxy in chat(proxy) } }
 
@@ -99,12 +98,7 @@ private struct ChatScreen: View {
             .frame(maxWidth: 760)
             .padding()
             .frame(maxWidth: .infinity)
-            .onGeometryChange(for: ChatFollow.Extent.self) { [floor] view in
-                let frame = view.frame(in: .named(Self.space))
-                return ChatFollow.Extent(content: frame.height, room: CGSize(width: frame.width, height: floor), offset: -frame.minY)
-            } action: { old, new in
-                if follow.changed(from: old, to: new) { toEnd(proxy) }
-            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { layout.history = $0; measure(proxy) }
         }
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
@@ -125,9 +119,10 @@ private struct ChatScreen: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { floor = $0 }
+            Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { layout.floor = $0; measure(proxy) }
         }
         .coordinateSpace(.named(Self.space))
+        .environment(\.chatLayout, layout)
         .onAppear {
             let last = place.positions[model.id] ?? Self.end
             position = last
@@ -140,6 +135,24 @@ private struct ChatScreen: View {
         .onChange(of: model.sendings) { follow.go() }
         // Whoever reads further up finds the same row when the chat is opened again.
         .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
+    }
+
+    /// The history and the field tell of one change one after the other, so this waits for both.
+    private func measure(_ proxy: ScrollViewProxy) {
+        guard !layout.isDue else { return }
+        layout.isDue = true
+        Task {
+            layout.isDue = false
+            let history = layout.history
+            let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor), offset: -history.minY)
+            var next = follow
+            if layout.hasOpened { next.opened() }
+            layout.hasOpened = false
+            let scrolls = next.changed(from: layout.last, to: new)
+            layout.last = new
+            if next != follow { follow = next }
+            if scrolls { toEnd(proxy) }
+        }
     }
 
     /// Its position is the end already while it follows, so setting that again would do nothing.
@@ -158,6 +171,22 @@ private struct ChatScreen: View {
             Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
         }
     }
+}
+
+/// Where the history of a chat and the field are. Nothing is drawn for it, and it changes with every step of a scroll.
+/// `ChatScreen` measures it because the insets of the scroll view said, with the keyboard up, that a chat at its end was not there.
+@MainActor final class ChatLayout {
+    fileprivate var history = CGRect.zero
+    /// Where the field begins, with the keyboard under it.
+    fileprivate var floor: CGFloat = 0
+    fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)
+    fileprivate var isDue = false
+    /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
+    var hasOpened = false
+}
+
+extension EnvironmentValues {
+    @Entry var chatLayout: ChatLayout?
 }
 
 extension ScrollPhase {
@@ -228,6 +257,7 @@ private struct Header: View {
 private struct TodoView: View {
     let todo: Transcript.Todo
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
@@ -250,6 +280,7 @@ private struct TodoView: View {
         } label: {
             Label("\(todo.items.count { $0.status == .completed }) of \(todo.items.count) steps done", systemImage: "checklist").font(.callout)
         }
+        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
     }

@@ -98,6 +98,7 @@ private struct Folded<Content: View>: View {
     let icon: String
     @ViewBuilder let content: Content
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
@@ -106,6 +107,7 @@ private struct Folded<Content: View>: View {
             Label(title, systemImage: icon).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }
         .tint(.secondary)
+        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
     }
 }
 
@@ -113,6 +115,7 @@ private struct ToolRow: View {
     let tool: Transcript.Tool
     let model: TaskModel
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -132,6 +135,7 @@ private struct ToolRow: View {
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             }
             .tint(.secondary)
+            .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
             ForEach(tool.files ?? [], id: \.self) { FileView(path: $0, model: model) }
         }
     }
