@@ -209,7 +209,10 @@ import Observation
             return fields
         }
         do {
-            let (before, fresh) = (fields(task), fields(try BoardTask(json: try await mac.client.call(.get("/tasks/\(task.id)")).json())))
+            let now = try BoardTask(json: try await mac.client.call(.get("/tasks/\(task.id)")).json())
+            // Another account would end what has just started.
+            guard ![.running, .blocked].contains(now.column) else { throw Problem.changedMeanwhile }
+            let (before, fresh) = (fields(task), fields(now))
             // It may be there already, from a save whose answer was lost.
             guard changes.entries.allSatisfy({ $0.key == "promptTyped" || fresh[$0.key] == before[$0.key] || fresh[$0.key] == $0.value }) else { throw Problem.changedMeanwhile }
         } catch { throw Problem(error) }

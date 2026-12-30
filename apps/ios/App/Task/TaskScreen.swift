@@ -60,17 +60,14 @@ private struct ChatScreen: View {
     let model: TaskModel
     let task: BoardTask
     @State private var position: Transcript.Row.ID?
-    @State private var isAtEnd = true
-    /// Whether the chat stays at its end as it grows: until the user scrolls away from there.
-    @State private var follows = true
-    /// The user, or something other than this screen, moves it.
-    @State private var isMoving = false
+    @State private var follow = ChatFollow()
 
-    /// What moves the end of the chat: its rows, and the room that the keyboard and the bars leave.
-    private struct Room: Equatable {
-        let content: CGFloat
-        let height: CGFloat
-        let bottom: CGFloat
+    /// What makes the chat longer without the user.
+    private struct Growth: Equatable {
+        let event: Int64?
+        let cards: [String]
+        let task: Int64
+        let queued: Int
     }
 
     /// What the reading of older history starts again for.
@@ -94,9 +91,6 @@ private struct ChatScreen: View {
                 ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .id(Self.end)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        proxy.frame(in: .scrollView).minY < (proxy.bounds(of: .scrollView)?.height ?? 0) + 60
-                    } action: { isAtEnd = $0 }
             }
             .scrollTargetLayout()
             .frame(maxWidth: 760)
@@ -106,17 +100,20 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in isMoving = phase != .idle }
-        // Its position is the end already, so setting that again would do nothing when rows come after it.
-        .onScrollGeometryChange(for: Room.self) { Room(content: $0.contentSize.height, height: $0.containerSize.height, bottom: $0.contentInsets.bottom) } action: { _, _ in
-            if follows, !isMoving { proxy.scrollTo(Self.end, anchor: .bottom) }
+        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
+        .onScrollGeometryChange(for: ChatFollow.Extent.self) { view in
+            ChatFollow.Extent(
+                content: view.contentSize.height,
+                room: CGSize(width: view.containerSize.width, height: view.containerSize.height - view.contentInsets.bottom), offset: view.contentOffset.y)
+        } action: { old, new in
+            if follow.changed(from: old, to: new) { toEnd(proxy) }
         }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
-            if !follows {
+            if follow.isAway {
                 Button("Jump to the latest", systemImage: "arrow.down") {
-                    follows = true
-                    withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
+                    follow.go()
+                    withAnimation { toEnd(proxy) }
                 }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderedProminent)
@@ -129,13 +126,19 @@ private struct ChatScreen: View {
         .onAppear {
             let last = place.positions[model.id] ?? Self.end
             position = last
-            follows = last == Self.end
+            follow = ChatFollow(isAtEnd: last == Self.end)
         }
-        // Whoever reads further up stays there, also when the chat is opened again.
-        .onChange(of: isAtEnd) { if isAtEnd || isMoving { follows = isAtEnd } }
-        .onChange(of: isMoving) { if !isMoving, follows { proxy.scrollTo(Self.end, anchor: .bottom) } }
-        .onChange(of: follows ? Self.end : position) { _, new in place.positions[model.id] = new }
+        .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
+            if follow.grew() { toEnd(proxy) }
+        }
+        // Whoever writes wants to see the answer.
+        .onChange(of: model.isSending) { if model.isSending { follow.go() } }
+        // Whoever reads further up finds the same row when the chat is opened again.
+        .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
     }
+
+    /// Its position is the end already while it follows, so setting that again would do nothing.
+    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
@@ -148,6 +151,18 @@ private struct ChatScreen: View {
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
         ForEach(task.queuedInputs?.filter { !$0.hidden } ?? []) { input in
             Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
+        }
+    }
+}
+
+extension ScrollPhase {
+    fileprivate var motion: ChatFollow.Motion {
+        switch self {
+        case .idle: .still
+        case .tracking: .touched
+        case .interacting, .decelerating: .scrolled
+        case .animating: .animated
+        @unknown default: .scrolled
         }
     }
 }

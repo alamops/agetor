@@ -103,7 +103,7 @@ struct PanelView: View {
         switch panel {
         case .task(let form): TaskEditor(form: form, place: place)
         case .worker(let form): WorkerEditor(form: form, place: place)
-        case .lead(let form): LibraryGate(mac: form.mac) { LeadEditor(form: form) { place.panel = nil } }.task { await form.mac.library.read() }
+        case .lead(let form): LeadEditor(form: form) { place.panel = nil }
         case .project(let form): ProjectEditor(form: form, place: place)
         case .pipelines: PipelineList(place: place)
         case .agents: AgentList(place: place)

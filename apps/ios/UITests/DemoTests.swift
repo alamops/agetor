@@ -259,7 +259,7 @@ final class DemoTests: AppTestCase {
         XCTAssertLessThanOrEqual(jump.frame.maxY, app.buttons["Send"].frame.minY)
         jump.tap()
         XCTAssertTrue(jump.waitForNonExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["Approve…"].isHittable)
+        XCTAssertTrue(app.buttons["Approve…"].wait(for: \.isHittable, toEqual: true, timeout: 10))
     }
 
     @MainActor func testWhoDoesATaskIsChosen() {
