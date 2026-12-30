@@ -166,7 +166,7 @@ public struct Transcript: Sendable, Equatable {
             }
             var tool = Tool(name: name, summary: Self.summary(of: call["input"] ?? .null), input: call["input"] ?? .null)
             if kind == "sent-files-request" { tool.files = item.parsed?["request"]?["files"]?.arrayValue?.compactMap(\.stringValue) }
-            let talk = kind == "for-the-user" || tool.files != nil ? Talk.same : .nothing
+            let talk = Self.toolsForTheUser.contains(name) ? Talk.same : .nothing
             let key = call["id"]?.stringValue.map { "\(event.runId)|\($0)" }
             if let key, let index = tools[key], case .tool(let old) = rows[index].content {
                 tool.result = old.result
@@ -216,6 +216,11 @@ public struct Transcript: Sendable, Equatable {
         if let text = content?.stringValue { return text }
         return content?.arrayValue?.compactMap { $0["text"]?.stringValue }.joined(separator: "\n") ?? ""
     }
+
+    /// `TOOLS_FOR_THE_USER` in src/shared/crew-lead.ts, whose test compares the two. By name, for the phone also keeps rows from before.
+    private static let toolsForTheUser: Set = [
+        "AskUserQuestion", "askQuestionToolCall", "Run ask_question", "ExitPlanMode", "createPlanToolCall", "copilot_plan", "SendUserFile",
+    ]
 
     private static let mainInputs = ["command", "file_path", "path", "notebook_path", "pattern", "query", "url", "skill", "description", "prompt"]
 

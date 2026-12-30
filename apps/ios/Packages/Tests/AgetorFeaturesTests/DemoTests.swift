@@ -206,7 +206,7 @@ import Testing
         #expect(app.mac?.showsToolCalls == true)
         let lead = TaskModel(id: "lead-demo", on: try #require(app.mac))
         await lead.open()
-        try await eventually("the call") { lead.rows.contains { if case .tool = $0.content { true } else { false } } }
+        try await eventually("the call") { lead.task?.crewLeadOf != nil && lead.rows.contains { if case .tool = $0.content { true } else { false } } }
         await app.setShowsToolCalls(false)
         #expect(!lead.rows.isEmpty)
         #expect(!lead.rows.contains { if case .tool = $0.content { true } else { false } })

@@ -319,7 +319,7 @@ export function withoutToolBlocks(text: string): string {
 }
 
 /** The tools whose calls are for the user, by their names: a question, a plan, files that are sent. Its chat leaves out all others,
- *  on the desktop (`dropLeadToolCalls`) and on a phone. Antigravity names a call by its title. */
+ *  on the desktop (`dropLeadToolCalls`) and on a phone (`toolsForTheUser` in Transcript.swift). Antigravity names a call by its title. */
 export const TOOLS_FOR_THE_USER: readonly string[] = [
   "AskUserQuestion", "askQuestionToolCall", "Run ask_question", "ExitPlanMode", "createPlanToolCall", "copilot_plan", SENT_FILES_TOOL_NAME,
 ];

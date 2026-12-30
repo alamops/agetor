@@ -122,15 +122,10 @@ describe("tool use", () => {
     expect((p.parsed as { progress: { todos: unknown[]; completed: number; total: number } }).progress).toMatchObject({ completed: 1, total: 2 });
   });
 
-  test("a call that is for the user says so", () => {
-    for (const [name, input] of [["AskUserQuestion", {}], ["Run ask_question", {}], ["ExitPlanMode", {}], ["SendUserFile", { files: [] }]] as const) {
-      expect(projectEvent(ev("tool_use", JSON.stringify({ id: "tu3", name, input }))).parsed, name).toEqual({ kind: "for-the-user" });
-    }
-  });
-
-  test("any other tool and a malformed row have none", () => {
+  test("any other tool, a malformed row and a bad request have none", () => {
     expect(projectEvent(ev("tool_use", JSON.stringify({ id: "tu3", name: "Bash", input: { command: "ls" } }))).parsed).toBeNull();
     expect(projectEvent(ev("tool_use", "not json")).parsed).toBeNull();
+    expect(projectEvent(ev("tool_use", JSON.stringify({ name: "SendUserFile", input: { files: [] } }))).parsed).toBeNull();
   });
 });
 

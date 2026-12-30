@@ -53,7 +53,7 @@ private func said(_ text: String) -> JSONValue {
             event(1, "tool_result", #"{"toolUseId":"z","content":"of an older call","isError":true}"#),
             event(2, "tool_use", #"{"id":"a","name":"mcp__project_tools__read_task","input":{}}"#),
             event(3, "tool_result", #"{"toolUseId":"a","content":"no such task","isError":true}"#),
-            event(4, "tool_use", #"{"id":"b","name":"AskUserQuestion","input":{}}"#, ["kind": "for-the-user"]),
+            event(4, "tool_use", #"{"id":"b","name":"AskUserQuestion","input":{}}"#),
             event(5, "tool_result", #"{"toolUseId":"b","content":"Red","isError":false}"#),
             event(6, "tool_use", #"{"id":"c","name":"SendUserFile","input":{}}"#, ["kind": "sent-files-request", "request": ["files": ["a.png"]]]),
             event(7, "assistant", "I'll look.\n<project_tools>[…]</project_tools>", ["kind": "tool-block", "text": "I'll look."]),
