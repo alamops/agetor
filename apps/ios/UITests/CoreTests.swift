@@ -102,7 +102,7 @@ final class CoreTests: AppTestCase {
         XCTAssertTrue(terminal.waitForExistence(timeout: 30))
         terminal.tap()
         XCTAssertTrue(app.buttons["Hide the keyboard"].waitForExistence(timeout: 20))
-        terminal.typeText("echo $((40 + 2)) from the phone; ls -la /\n")
+        terminal.typeText("ls -la /; echo $((40 + 2)) from the phone\n")
         let shows = NSPredicate(format: "value CONTAINS '42 from the phone' AND value CONTAINS 'usr'")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: shows, object: terminal)], timeout: 30), .completed, String(describing: terminal.value))
         keep("25 terminal of a real computer")

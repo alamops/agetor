@@ -259,6 +259,7 @@ final class DemoTests: AppTestCase {
         app.buttons["Close"].tap()
         app.buttons["Done"].tap()
 
+        XCTAssertTrue(scroll(app, to: app.buttons["Coding agents"]))
         app.buttons["Coding agents"].tap()
         XCTAssertTrue(scroll(app, to: app.switches["New projects have an orchestrator"]))
         keep("29 coding agents")
