@@ -295,6 +295,15 @@ export function parseToolBlock(text: string): { before: string; calls: ToolBlock
   }
 }
 
+/** How the news begins that answers such a block. */
+export const TOOL_ANSWERS_HEADLINE = "Answered the orchestrator: ";
+
+/** Whether a news message, from the text between its tags, holds such answers and nothing else. */
+export function isToolAnswers(body: string): boolean {
+  const lines = newsHeadlines(body);
+  return lines.length > 0 && lines.every((line) => line.startsWith(TOOL_ANSWERS_HEADLINE));
+}
+
 /** The first words of the `status` line the core writes into the chat where the orchestrator wrote a note. */
 export const CREW_NOTE_STATUS = { added: "New project note: ", changed: "Changed a project note: " } as const;
 

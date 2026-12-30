@@ -224,6 +224,7 @@ import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
 import { collapseRepeatedStatusChips, dropTurnBookkeeping, withRebuilt } from "@/lib/status-collapse";
+import { dropLeadToolCalls, fetchPageThatShows, leadToolCalls } from "@/lib/lead-tool-calls";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
@@ -1099,6 +1100,13 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
   );
 });
 
+/** The array of the last render while it holds the same items, so that nothing is made again for a new array of them. */
+function useSameItems<T>(next: T[]): T[] {
+  const last = useRef(next);
+  if (!sameItems(last.current, next)) last.current = next;
+  return last.current;
+}
+
 /** What makes a `RunPanelBody` the chat of a project. */
 interface ProjectChatMode {
   crew: Crew;
@@ -1680,6 +1688,8 @@ function RunPanelBody({
    *  subagent id. Background-agent streams are READ-ONLY — the composer is
    *  hidden while one is active. */
   const [activeStream, setActiveStream] = useState<string>("main");
+  /** The stream shown is a project's orchestrator, without its tool calls. */
+  const hidesToolCalls = leadToolCalls.use() === "hidden" && inChat && activeStream === "main";
   /** Formatted handoff cards render (and search indexes handoff field values
    *  instead of the raw JSON — `docs/plans/formatted-handoff.md` D10) only on
    *  a pipeline step task's Main stream (not a helper's: its handoff has no
@@ -2740,7 +2750,8 @@ function RunPanelBody({
     // the log is display:none and reads 0 for both.
     const sentScroll = el ? { prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop } : null;
     setLoadingEarlier(true);
-    void api.fetchTaskEventsPage(sentTaskId, earliestId)
+    const fetchPage = (beforeId: number) => api.fetchTaskEventsPage(sentTaskId, beforeId);
+    void (hidesToolCalls ? fetchPageThatShows(fetchPage, earliestId) : fetchPage(earliestId))
       .then((page) => {
         if (currentTaskIdRef.current !== sentTaskId || historyGenRef.current !== sentGen) return;
         // Defensive dedupe: `earliestId` can point past events this panel
@@ -2758,7 +2769,8 @@ function RunPanelBody({
           // were still (stale) `true`. This flag is the only thing that
           // makes the pin skip that commit instead of clobbering the
           // restored scrollTop.
-          nearBottomRef.current = false;
+          // Rows that show nothing move nothing, and the log goes on following.
+          if (!hidesToolCalls || dropLeadToolCalls(fresh).length > 0) nearBottomRef.current = false;
           const mapped: StreamEvent[] = fresh.map((ev) => {
             loadedDbIdsRef.current.add(ev.id);
             return { ...ev, id: prevEventIdRef.current--, dbId: ev.id };
@@ -2791,7 +2803,7 @@ function RunPanelBody({
         // it (A→B→A task switches included).
         if (historyGenRef.current === sentGen) setLoadingEarlier(false);
       });
-  }, [task.id, earliestId, hasMoreEarlier, loadingEarlier]);
+  }, [task.id, earliestId, hasMoreEarlier, loadingEarlier, hidesToolCalls]);
 
   // A restore still pending from another task (its page landed while another
   // panel tab hid the log) must not move the next task's transcript.
@@ -3129,8 +3141,9 @@ function RunPanelBody({
   // todo-progress, and rendering all reading from one shared index space.
   // `dropHiddenToolEvents` runs here for the same reason: an internal tool
   // call (and its answer) must vanish from the index space search matches
-  // against, not just from the rendered blocks.
-  const nextDisplayedEvents = useMemo(() => {
+  // against, not just from the rendered blocks. So must the tool calls that the
+  // chat of a project leaves out (`dropLeadToolCalls`, below).
+  const nextStreamEvents = useMemo(() => {
     if (activeStream !== "main")
       return collapseRepeatedStatusChips(dropHiddenToolEvents(subagentEventsById.get(activeStream) ?? []));
     const main = rebuilt && rebuiltRunIds ? withRebuilt(mainEvents, rebuilt.events, rebuiltRunIds) : mainEvents;
@@ -3139,17 +3152,17 @@ function RunPanelBody({
   }, [activeStream, subagentEventsById, mainEvents, rebuilt, rebuiltRunIds, inChat]);
   // A batch that only touched another stream (a busy subagent, while Main is
   // shown) keeps the previous array, so the transcript is not rebuilt for it.
-  const displayedEventsRef = useRef<RunEvent[]>([]);
-  const displayedEvents = sameItems(displayedEventsRef.current, nextDisplayedEvents)
-    ? displayedEventsRef.current
-    : nextDisplayedEvents;
-  displayedEventsRef.current = displayedEvents;
+  const streamEvents = useSameItems(nextStreamEvents);
+  const displayedEvents = useSameItems(
+    useMemo(() => (hidesToolCalls ? dropLeadToolCalls(streamEvents) : streamEvents), [hidesToolCalls, streamEvents]),
+  );
 
   /** The current to-do list for whichever stream is selected. Claude re-emits
    *  the whole TodoWrite list on every change, so this is a latest-wins scan
-   *  (see lib/todo-progress.ts). Memoized on `displayedEvents` alone — it is
-   *  recomputed on every SSE frame, so it must stay a single O(n) pass. */
-  const todoProgress = useMemo(() => deriveTodoProgress(displayedEvents), [displayedEvents]);
+   *  (see lib/todo-progress.ts). Memoized on `streamEvents` alone — it is
+   *  recomputed on every SSE frame, so it must stay a single O(n) pass. Those,
+   *  because the list is written with tool calls, which a chat may leave out. */
+  const todoProgress = useMemo(() => deriveTodoProgress(streamEvents), [streamEvents]);
 
   // `findMatchingEventIds` (lib/event-search.ts) takes `displayedEvents`
   // straight — it derives each event's search id from its own position in
@@ -3199,9 +3212,9 @@ function RunPanelBody({
   // and forces `prevActiveId` to `null` so the resolution can't accidentally
   // "keep" an unrelated index that happens to also be a match in the new
   // scope.
-  const searchScopeRef = useRef<string>(`${task.id}:${activeStream}:${rebuiltScopeKey}`);
+  const searchScopeRef = useRef<string>(`${task.id}:${activeStream}:${rebuiltScopeKey}:${hidesToolCalls}`);
   useEffect(() => {
-    const scopeKey = `${task.id}:${activeStream}:${rebuiltScopeKey}`;
+    const scopeKey = `${task.id}:${activeStream}:${rebuiltScopeKey}:${hidesToolCalls}`;
     const scopeChanged = scopeKey !== searchScopeRef.current;
     searchScopeRef.current = scopeKey;
     const prevActiveId = scopeChanged ? null : activeMatchId;
@@ -3209,7 +3222,7 @@ function RunPanelBody({
     const nextId = idx >= 0 ? matches[idx]! : null;
     if (nextId !== activeMatchId) setActiveMatchId(nextId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [matches, task.id, activeStream, rebuilt, rebuiltScopeKey]);
+  }, [matches, task.id, activeStream, rebuilt, rebuiltScopeKey, hidesToolCalls]);
 
   // Highlight + scroll the active match imperatively rather than through a
   // React prop/memo dep: `RunEventList`'s `blocks` memo used to take
@@ -6502,7 +6515,7 @@ function RunPanelBody({
             <TranscriptContent
               subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
               // An open card stays while a reconnect swaps the messages for a fresh window.
-              empty={displayedEvents.length === 0 && interactions.length === 0}
+              empty={streamEvents.length === 0 && interactions.length === 0}
             >
               <div className={cn("mb-2 flex items-center justify-between gap-2", chat && "hidden")}>
                 {activeStream === "main" && latestRun?.claudeSessionId ? (
