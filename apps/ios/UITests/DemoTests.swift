@@ -73,7 +73,7 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 20))
         keep("7 dictating")
         send.tap()
-        XCTAssertTrue(app.staticTexts["Use the short month."].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["You: Use the short month."].waitForExistence(timeout: 20))
         XCTAssertFalse(app.staticTexts["Listening"].exists)
     }
 
