@@ -68,11 +68,12 @@ const PROFILE_FLAGS = [
 ];
 
 /**
- * An ordinary Chrome gives its network part a process of its own, which writes new cookies down every 30 seconds. As Chrome ends,
- * that process can end before it wrote the newest ones: the human check that was just passed is lost, and asked for again. Inside
- * Chrome's own process, the end waits for them.
+ * Chrome gives its network part a process of its own, which writes new cookies down every 30 seconds. On a busy Mac that process can
+ * be gone before it wrote the newest ones as Chrome ends: the human check that was just passed is lost, and asked for again. Inside
+ * Chrome's own process they were kept every time it was tried. It costs the sandbox a Mac puts around that process, so only this
+ * window has it. Never on Linux: nothing is lost there without it, and some is with it.
  */
-const WINDOW_FLAGS = [...PROFILE_FLAGS, "--disable-background-mode", "--enable-features=NetworkServiceInProcess2"];
+const WINDOW_FLAGS = [...PROFILE_FLAGS, "--disable-background-mode", ...(process.platform === "darwin" ? ["--enable-features=NetworkServiceInProcess2"] : [])];
 
 const FLAGS = [
   ...PROFILE_FLAGS,

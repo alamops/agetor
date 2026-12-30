@@ -379,7 +379,7 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     // Nobody closes the window before they saw the page. A Chrome that is ended while it still starts can lose the cookie.
     await s.until("the page in the window", () => seen > 0);
     expect(s.tab?.problem).toEqual({ kind: "window" });
-    if (process.platform !== "win32") {
+    if (process.platform === "darwin") {
       // One that has its network part in a process of its own can lose the newest cookies as it ends.
       const all = Bun.spawnSync(["ps", "-axww", "-o", "pid=,ppid=,command="]).stdout.toString().split("\n").map((l) => l.trim());
       const { dataDir } = await import("../db-path.ts");
