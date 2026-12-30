@@ -74,7 +74,7 @@ struct PairResult {
 private let levelChoices: [(id: String, title: String, detail: String)] = [
     ("respond", "Respond", "Read tasks, answer questions, approve plans and stop runs."),
     ("operate", "Operate", "Everything in Respond, plus making, running, moving to the archive and deleting tasks, switching accounts and previewing any file on this Mac."),
-    ("configure", "Configure", "Everything in Operate, plus making and changing projects, pipelines and Agents, and turning coding agents on and off."),
+    ("configure", "Configure", "Everything in Operate, plus using a terminal of this Mac, making and changing projects, pipelines and Agents, and turning coding agents on and off."),
 ]
 
 /// The only place a device can ever be added. It draws no text from an agent: only the phone's cleaned name, as plain text.
@@ -250,7 +250,7 @@ final class PairingController: NSObject, NSWindowDelegate {
         // It decides what agents may do without asking, so it takes a second yes.
         let alert = NSAlert()
         alert.messageText = "Let this phone change how Agetor is set up?"
-        alert.informativeText = "It can add folders of this Mac to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only."
+        alert.informativeText = "It can run any command in a terminal of this Mac, add folders of it to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only."
         // Return goes back: pressed twice in the window before, it must not say yes.
         alert.addButton(withTitle: "Go Back")
         alert.addButton(withTitle: "Allow").keyEquivalent = ""

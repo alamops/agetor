@@ -197,6 +197,50 @@ const LIVE_DEVICES: Spec = {
   }),
 };
 
+// ── A terminal (docs/architecture/phone-terminal.md) ───────────────────────────────────────────────────────────────────
+
+const VIEW = id(64);
+export const TERMINAL_KEYS = [
+  "Enter", "Backspace", "Delete", "Tab", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown",
+] as const;
+export const TERMINAL_COLS = { min: 10, max: 500 } as const;
+export const TERMINAL_ROWS = { min: 3, max: 200 } as const;
+const COLS = int(TERMINAL_COLS.min, TERMINAL_COLS.max);
+const ROWS = int(TERMINAL_ROWS.min, TERMINAL_ROWS.max);
+const LINE_NUMBER = int(0, 2 ** 53 - 1);
+/** 0 to 255 of the palette, or 2^24 and an RGB color. */
+const COLOR = int(0, 2 ** 25 - 1);
+
+const TERMINAL_OWNER: Spec = {
+  t: "union",
+  tag: "kind",
+  variants: { task: obj({ kind: lit("task"), id: id() }), crew: obj({ kind: lit("crew"), id: id() }) },
+};
+
+const TERMINAL_ACT: Spec = {
+  t: "union",
+  tag: "kind",
+  variants: {
+    text: obj({ kind: lit("text"), tab: TAB, text: str(10_000, 1) }),
+    paste: obj({ kind: lit("paste"), tab: TAB, text: str(100_000, 1) }),
+    key: obj({ kind: lit("key"), tab: TAB, key: { t: "enum", values: TERMINAL_KEYS }, ctrl: { t: "bool" }, alt: { t: "bool" }, shift: { t: "bool" } }),
+    scroll: obj({ kind: lit("scroll"), tab: TAB, lines: int(-200, 200), x: int(0, TERMINAL_COLS.max), y: int(0, TERMINAL_ROWS.max) }),
+    new: obj({ kind: lit("new"), place: nullable(str(4000, 1)) }),
+    close: obj({ kind: lit("close"), tab: TAB }),
+  },
+};
+
+const TERMINAL_LINE: Spec = obj({
+  at: LINE_NUMBER,
+  wrapped: { t: "bool" },
+  runs: {
+    t: "array",
+    max: TERMINAL_COLS.max,
+    // A cell holds a letter with all that is written over it.
+    of: obj({ text: str(20_000, 1), cells: int(1, TERMINAL_COLS.max), fg: COLOR, bg: COLOR, marks: int(1, 127) }, ["fg", "bg", "marks"]),
+  },
+});
+
 /** `both`: a control message either side may send (the in-band rekey marker). */
 export type Direction = "phone" | "core" | "both";
 
@@ -249,6 +293,11 @@ export const MESSAGES = {
   "live-drawn": { dir: "phone", spec: obj({ live: LIVE, n: int(1, 2 ** 53 - 1) }) },
   "live-act": { dir: "phone", spec: obj({ live: LIVE, act: LIVE_ACT }) },
   "live-close": { dir: "phone", spec: obj({ live: LIVE }) },
+  "terminal-open": { dir: "phone", spec: obj({ id: id(64), view: VIEW, owner: TERMINAL_OWNER }) },
+  "terminal-show": { dir: "phone", spec: obj({ view: VIEW, tab: nullable(TAB), cols: COLS, rows: ROWS }) },
+  "terminal-drawn": { dir: "phone", spec: obj({ view: VIEW, n: int(1, 2 ** 53 - 1) }) },
+  "terminal-act": { dir: "phone", spec: obj({ view: VIEW, act: TERMINAL_ACT }) },
+  "terminal-close": { dir: "phone", spec: obj({ view: VIEW }) },
 
   // ── core → phone ───────────────────────────────────────────────────────────────────────────────────────────────────
   "pairing-result": { dir: "core", spec: obj({ deviceId: DEVICE_ID, linkSecret: hex(32), level: levelEnum }) },
@@ -308,6 +357,24 @@ export const MESSAGES = {
     }),
   },
   "live-over": { dir: "core", spec: obj({ live: LIVE, reason: { t: "enum", values: ["gone", "replaced", "failed"] } }) },
+  "terminal-state": {
+    dir: "core",
+    spec: obj({
+      view: VIEW,
+      tabs: { t: "array", of: obj({ id: TAB, title: str(300), folder: str(4000) }), max: 50 },
+      shown: nullable(TAB),
+      places: { t: "array", of: obj({ id: str(4000, 1), name: str(300) }), max: 200 },
+    }),
+  },
+  "terminal-screen": {
+    dir: "core",
+    spec: obj({
+      view: VIEW, tab: TAB, n: int(1, 2 ** 53 - 1), cols: COLS, rows: ROWS, fresh: { t: "bool" }, first: LINE_NUMBER, top: LINE_NUMBER,
+      cursor: nullable(obj({ x: int(0, TERMINAL_COLS.max), at: LINE_NUMBER })), scrolls: { t: "bool" }, lines: { t: "array", of: TERMINAL_LINE, max: 1000 },
+    }),
+  },
+  "terminal-note": { dir: "core", spec: obj({ view: VIEW, text: str(1000, 1) }) },
+  "terminal-over": { dir: "core", spec: obj({ view: VIEW, reason: { t: "enum", values: ["gone", "replaced", "taken", "failed"] } }) },
   error: { dir: "core", spec: obj({ id: nullable(id(64)), code: { t: "str", min: 1, max: 64, pattern: /^[a-z0-9-]+$/ }, message: str(400) }) },
 } as const satisfies Record<string, MessageSpec>;
 

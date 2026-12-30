@@ -151,7 +151,7 @@ The terminal button in the header opens shells in the project's folders, below t
 - **It gives way to the chat's box.** With large text or little room the panel is lower than the height the user chose, down to 140 px. Everything above it that scrolls has `contain: size`, or a long conversation would push it down too, and what waits for the user above the chat gets a limit in `vh` meanwhile (`--holds`).
 - **The focus** goes to the shell once, when the user opens it or picks a tab. It stays where it is when the panel is there again after another screen, or when another shell ends. Cmd/Ctrl+F in it is the shell's.
 - **In the core** it is `createCrewTerminal`, `listCrewTerminals` and `closeTerminalsOfCrew`: at most 8 per project, only in a folder the project has, closed when it is archived or deleted. The core never looks at the folder first; a shell that can't start there says so. Taking a folder out of the project leaves its shells alone.
-- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket.
+- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket. A phone has messages of its own for these terminals ([phone-terminal.md](phone-terminal.md)).
 
 ### The board
 

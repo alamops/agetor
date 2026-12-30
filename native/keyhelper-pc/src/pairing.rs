@@ -37,11 +37,11 @@ pub const LEVELS: [Level; 3] = [
     Level {
         id: "configure",
         title: "Configure",
-        detail: "Everything in Operate, plus making and changing projects, pipelines and Agents, and turning coding agents on and off.",
+        detail: "Everything in Operate, plus using a terminal of this computer, making and changing projects, pipelines and Agents, and turning coding agents on and off.",
     },
 ];
 
-const CONFIGURE_WARNING: &str = "This phone can then add folders of this computer to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only, and press Allow to go on.";
+const CONFIGURE_WARNING: &str = "This phone can then run any command in a terminal of this computer, add folders of it to projects, change what agents are told, and decide what they do without asking you. Choose this for your own phone only, and press Allow to go on.";
 
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)

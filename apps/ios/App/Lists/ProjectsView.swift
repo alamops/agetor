@@ -57,6 +57,9 @@ private struct ProjectRows: View {
         if place.canMakeTasks, mac.takesTasks(project) {
             Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: mac, project: project.id)) }.disabled(!mac.isConnected)
         }
+        if place.canUseTerminals {
+            Button("Terminal", systemImage: "terminal") { place.terminal = TerminalModel(.crew(id: project.id), on: mac) }.disabled(!mac.isConnected)
+        }
         if project.outside > 0 {
             Button("^[\(project.outside) text](inflect: true) from outside", systemImage: "envelope.badge.shield.half.filled") { place.panel = .outside(ProjectForm(project.id, on: mac)) }
                 .disabled(!mac.isConnected)

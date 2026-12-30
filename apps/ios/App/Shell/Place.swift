@@ -27,6 +27,8 @@ import SwiftUI
     var sheet: DecisionSheet.Item?
     /// The browser and the devices of a task, over everything else.
     var live: LiveModel?
+    /// The terminals of a task or a project, over everything else too.
+    var terminal: TerminalModel?
     /// What is open to manage something, the screens on top of it, and the decision that it leads to.
     var panel: Panel? {
         didSet {
@@ -85,5 +87,7 @@ import SwiftUI
 
     var canMakeTasks: Bool { mac.offers("POST /tasks") }
     var canMakeProjects: Bool { mac.offers("POST /crews") }
+    /// Whoever has a terminal can do anything on that computer.
+    var canUseTerminals: Bool { mac.may(.configure) }
     var canSetUp: Bool { mac.offers("PATCH /pipelines/:id") }
 }

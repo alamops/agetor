@@ -161,6 +161,40 @@ extension Mutex<[LinkUpdate]> {
         }
     }
 
+    @Test func aTerminalIsOpenBesideALiveView() async throws {
+        let mac = FakeMac()
+        try await withLink(mac) { link, _ in
+            _ = try await link.call(.get("/tasks"))
+            await #expect(throws: APIError(status: 0, code: "unlock", message: "")) { try await link.openTerminal(of: .crew(id: "c1")) }
+            try await link.unlock(with: mac.approveKey)
+            let live = try await link.openLive(task: "t1")
+            let line = try await link.openTerminal(of: .crew(id: "c1"))
+            let heard = Mutex<[TerminalUpdate]>([])
+            let listener = Task { for await update in line.updates { heard.withLock { $0.append(update) } } }
+
+            line.send(.show(tab: nil, cols: 50, rows: 30))
+            for letter in "ls -la" { line.send(.act(.text(tab: "t", text: String(letter)))) }
+            line.send(.drawn(4))
+            try await eventually("all of it") { await mac.live.contains { $0.contains(#""n":4"#) } }
+            let said = await mac.live
+            #expect(said.compactMap { try? JSONValue(content: $0)["act"]?["text"]?.stringValue }.joined() == "ls -la")
+            let last = try #require(said.last)
+            let name = try #require(JSONValue(content: last)["view"]?.stringValue)
+
+            let screen = TerminalScreenMessage(
+                view: name, tab: "a", n: 1, cols: 50, rows: 30, fresh: true, first: 0, top: 0, cursor: nil, scrolls: false,
+                lines: [TerminalLine(at: 0, wrapped: false, runs: [TerminalRun(text: "$", cells: 1)])])
+            try await mac.send(screen)
+            try await mac.send(ErrorMessage(id: name, code: "unlock", message: ""))
+            try await mac.send(TerminalOverMessage(view: name, reason: .taken))
+            await listener.value
+            #expect(heard.withLock { $0 } == [.screen(screen), .refused(code: "unlock"), .over(.taken)])
+            // The live view goes on.
+            live.send(.drawn(9))
+            try await eventually("the live view") { await mac.live.contains { $0.contains(#""n":9"#) } }
+        }
+    }
+
     @Test func aLiveViewEndsWithItsSession() async throws {
         let mac = FakeMac()
         try await withLink(mac) { link, seen in

@@ -19,6 +19,8 @@ private let messageTypes: [any ProtocolMessage.Type] = [
     SnapshotRequiredMessage.self, ChallengeIssuedMessage.self, UnlockOkMessage.self, OkMessage.self, ErrorMessage.self,
     LiveOpenMessage.self, LiveShowMessage.self, LiveDrawnMessage.self, LiveActMessage.self, LiveCloseMessage.self, LiveStateMessage.self,
     LiveDevicesMessage.self, LiveNoteMessage.self, LivePictureMessage.self, LiveOverMessage.self,
+    TerminalOpenMessage.self, TerminalShowMessage.self, TerminalDrawnMessage.self, TerminalActMessage.self, TerminalCloseMessage.self,
+    TerminalStateMessage.self, TerminalScreenMessage.self, TerminalNoteMessage.self, TerminalOverMessage.self,
 ]
 
 @Suite struct MessageTests {

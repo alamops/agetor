@@ -19,6 +19,11 @@ public enum MessageType: String, Sendable, CaseIterable {
     case liveDrawn = "live-drawn"
     case liveAct = "live-act"
     case liveClose = "live-close"
+    case terminalOpen = "terminal-open"
+    case terminalShow = "terminal-show"
+    case terminalDrawn = "terminal-drawn"
+    case terminalAct = "terminal-act"
+    case terminalClose = "terminal-close"
     case pairingResult = "pairing-result"
     case hello = "hello"
     case response = "response"
@@ -34,6 +39,10 @@ public enum MessageType: String, Sendable, CaseIterable {
     case liveNote = "live-note"
     case livePicture = "live-picture"
     case liveOver = "live-over"
+    case terminalState = "terminal-state"
+    case terminalScreen = "terminal-screen"
+    case terminalNote = "terminal-note"
+    case terminalOver = "terminal-over"
     case error = "error"
 
     /// How many bytes that are no JSON may follow it.
@@ -63,6 +72,10 @@ public enum CoreMessage: Sendable, Equatable {
     case liveNote(LiveNoteMessage)
     case livePicture(LivePictureMessage, Bytes)
     case liveOver(LiveOverMessage)
+    case terminalState(TerminalStateMessage)
+    case terminalScreen(TerminalScreenMessage)
+    case terminalNote(TerminalNoteMessage)
+    case terminalOver(TerminalOverMessage)
     case error(ErrorMessage)
 
     /// Nil for a type this app does not know. Throws when the body is not exactly what the type says.
@@ -87,6 +100,10 @@ public enum CoreMessage: Sendable, Equatable {
         case .liveNote: self = .liveNote(try LiveNoteMessage(strict: json, at: "live-note"))
         case .livePicture: self = .livePicture(try LivePictureMessage(strict: json, at: "live-picture"), bytes)
         case .liveOver: self = .liveOver(try LiveOverMessage(strict: json, at: "live-over"))
+        case .terminalState: self = .terminalState(try TerminalStateMessage(strict: json, at: "terminal-state"))
+        case .terminalScreen: self = .terminalScreen(try TerminalScreenMessage(strict: json, at: "terminal-screen"))
+        case .terminalNote: self = .terminalNote(try TerminalNoteMessage(strict: json, at: "terminal-note"))
+        case .terminalOver: self = .terminalOver(try TerminalOverMessage(strict: json, at: "terminal-over"))
         case .error: self = .error(try ErrorMessage(strict: json, at: "error"))
         default: return nil
         }
@@ -151,6 +168,22 @@ public enum LiveButton: String, Sendable, Hashable, CaseIterable {
     case back = "back"
     case recents = "recents"
     case turn = "turn"
+}
+
+public enum TerminalKey: String, Sendable, Hashable, CaseIterable {
+    case enter = "Enter"
+    case backspace = "Backspace"
+    case delete = "Delete"
+    case tab = "Tab"
+    case escape = "Escape"
+    case arrowLeft = "ArrowLeft"
+    case arrowRight = "ArrowRight"
+    case arrowUp = "ArrowUp"
+    case arrowDown = "ArrowDown"
+    case home = "Home"
+    case end = "End"
+    case pageUp = "PageUp"
+    case pageDown = "PageDown"
 }
 
 public enum DecisionTargetClaudePlanRow: String, Sendable, Hashable, CaseIterable {
@@ -938,6 +971,227 @@ public struct LiveCloseMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["live"] = .string(live)
+        return .object(object)
+    }
+}
+
+public enum TerminalOwner: Sendable, Equatable {
+    case task(id: String)
+    case crew(id: String)
+
+    public init(strict json: JSONValue, at location: String) throws {
+        switch json["kind"]?.stringValue {
+        case "task":
+            let object = try StrictObject(json, fields: ["kind", "id"], at: location)
+            self = .task(
+                id: try Strict.string(try object.required("id"), 1...128, .id, at: "\(location).id"))
+        case "crew":
+            let object = try StrictObject(json, fields: ["kind", "id"], at: location)
+            self = .crew(
+                id: try Strict.string(try object.required("id"), 1...128, .id, at: "\(location).id"))
+        default: throw ParseError("\(location): unknown kind")
+        }
+    }
+
+    public var json: JSONValue {
+        switch self {
+        case .task(let id):
+            ["kind": "task", "id": .string(id)]
+        case .crew(let id):
+            ["kind": "crew", "id": .string(id)]
+        }
+    }
+}
+
+public struct TerminalOpenMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalOpen
+    public var id: String
+    public var view: String
+    public var owner: TerminalOwner
+
+    public init(id: String, view: String, owner: TerminalOwner) {
+        self.id = id
+        self.view = view
+        self.owner = owner
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "view", "owner"], at: location)
+        id = try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id")
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        owner = try TerminalOwner(strict: try object.required("owner"), at: "\(location).owner")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["view"] = .string(view)
+        object["owner"] = owner.json
+        return .object(object)
+    }
+}
+
+public struct TerminalShowMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalShow
+    public var view: String
+    public var tab: String?
+    public var cols: Int64
+    public var rows: Int64
+
+    public init(view: String, tab: String?, cols: Int64, rows: Int64) {
+        self.view = view
+        self.tab = tab
+        self.cols = cols
+        self.rows = rows
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "tab", "cols", "rows"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        tab = try Strict.nullable(try object.required("tab")) { try Strict.string($0, 1...64, .id, at: "\(location).tab") }
+        cols = try Strict.integer(try object.required("cols"), 10...500, at: "\(location).cols")
+        rows = try Strict.integer(try object.required("rows"), 3...200, at: "\(location).rows")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["tab"] = tab.map { .string($0) } ?? .null
+        object["cols"] = JSONValue(cols)
+        object["rows"] = JSONValue(rows)
+        return .object(object)
+    }
+}
+
+public struct TerminalDrawnMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalDrawn
+    public var view: String
+    public var n: Int64
+
+    public init(view: String, n: Int64) {
+        self.view = view
+        self.n = n
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "n"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["n"] = JSONValue(n)
+        return .object(object)
+    }
+}
+
+public enum TerminalAct: Sendable, Equatable {
+    case text(tab: String, text: String)
+    case paste(tab: String, text: String)
+    case key(tab: String, key: TerminalKey, ctrl: Bool, alt: Bool, shift: Bool)
+    case scroll(tab: String, lines: Int64, x: Int64, y: Int64)
+    case new(place: String?)
+    case close(tab: String)
+
+    public init(strict json: JSONValue, at location: String) throws {
+        switch json["kind"]?.stringValue {
+        case "text":
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
+            self = .text(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                text: try Strict.string(try object.required("text"), 1...10000, .any, at: "\(location).text"))
+        case "paste":
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
+            self = .paste(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                text: try Strict.string(try object.required("text"), 1...100000, .any, at: "\(location).text"))
+        case "key":
+            let object = try StrictObject(json, fields: ["kind", "tab", "key", "ctrl", "alt", "shift"], at: location)
+            self = .key(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                key: try Strict.choice(try object.required("key"), at: "\(location).key"),
+                ctrl: try Strict.bool(try object.required("ctrl"), at: "\(location).ctrl"),
+                alt: try Strict.bool(try object.required("alt"), at: "\(location).alt"),
+                shift: try Strict.bool(try object.required("shift"), at: "\(location).shift"))
+        case "scroll":
+            let object = try StrictObject(json, fields: ["kind", "tab", "lines", "x", "y"], at: location)
+            self = .scroll(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                lines: try Strict.integer(try object.required("lines"), -200...200, at: "\(location).lines"),
+                x: try Strict.integer(try object.required("x"), 0...500, at: "\(location).x"),
+                y: try Strict.integer(try object.required("y"), 0...200, at: "\(location).y"))
+        case "new":
+            let object = try StrictObject(json, fields: ["kind", "place"], at: location)
+            self = .new(
+                place: try Strict.nullable(try object.required("place")) { try Strict.string($0, 1...4000, .any, at: "\(location).place") })
+        case "close":
+            let object = try StrictObject(json, fields: ["kind", "tab"], at: location)
+            self = .close(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"))
+        default: throw ParseError("\(location): unknown kind")
+        }
+    }
+
+    public var json: JSONValue {
+        switch self {
+        case .text(let tab, let text):
+            ["kind": "text", "tab": .string(tab), "text": .string(text)]
+        case .paste(let tab, let text):
+            ["kind": "paste", "tab": .string(tab), "text": .string(text)]
+        case .key(let tab, let key, let ctrl, let alt, let shift):
+            ["kind": "key", "tab": .string(tab), "key": .string(key.rawValue), "ctrl": .bool(ctrl), "alt": .bool(alt), "shift": .bool(shift)]
+        case .scroll(let tab, let lines, let x, let y):
+            ["kind": "scroll", "tab": .string(tab), "lines": JSONValue(lines), "x": JSONValue(x), "y": JSONValue(y)]
+        case .new(let place):
+            ["kind": "new", "place": place.map { .string($0) } ?? .null]
+        case .close(let tab):
+            ["kind": "close", "tab": .string(tab)]
+        }
+    }
+}
+
+public struct TerminalActMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalAct
+    public var view: String
+    public var act: TerminalAct
+
+    public init(view: String, act: TerminalAct) {
+        self.view = view
+        self.act = act
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "act"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        act = try TerminalAct(strict: try object.required("act"), at: "\(location).act")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["act"] = act.json
+        return .object(object)
+    }
+}
+
+public struct TerminalCloseMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalClose
+    public var view: String
+
+    public init(view: String) {
+        self.view = view
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
         return .object(object)
     }
 }
@@ -1802,6 +2056,288 @@ public struct LiveOverMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["live"] = .string(live)
+        object["reason"] = .string(reason.rawValue)
+        return .object(object)
+    }
+}
+
+public struct TerminalTab: Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var folder: String
+
+    public init(id: String, title: String, folder: String) {
+        self.id = id
+        self.title = title
+        self.folder = folder
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "title", "folder"], at: location)
+        id = try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id")
+        title = try Strict.string(try object.required("title"), 0...300, .any, at: "\(location).title")
+        folder = try Strict.string(try object.required("folder"), 0...4000, .any, at: "\(location).folder")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["title"] = .string(title)
+        object["folder"] = .string(folder)
+        return .object(object)
+    }
+}
+
+public struct TerminalPlace: Sendable, Equatable {
+    public var id: String
+    public var name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "name"], at: location)
+        id = try Strict.string(try object.required("id"), 1...4000, .any, at: "\(location).id")
+        name = try Strict.string(try object.required("name"), 0...300, .any, at: "\(location).name")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["name"] = .string(name)
+        return .object(object)
+    }
+}
+
+public struct TerminalStateMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalState
+    public var view: String
+    public var tabs: [TerminalTab]
+    public var shown: String?
+    public var places: [TerminalPlace]
+
+    public init(view: String, tabs: [TerminalTab], shown: String?, places: [TerminalPlace]) {
+        self.view = view
+        self.tabs = tabs
+        self.shown = shown
+        self.places = places
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "tabs", "shown", "places"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        tabs = try Strict.array(try object.required("tabs"), max: 50, at: "\(location).tabs") { try TerminalTab(strict: $0, at: "\(location).tabs") }
+        shown = try Strict.nullable(try object.required("shown")) { try Strict.string($0, 1...64, .id, at: "\(location).shown") }
+        places = try Strict.array(try object.required("places"), max: 200, at: "\(location).places") { try TerminalPlace(strict: $0, at: "\(location).places") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["tabs"] = .array(tabs.map { $0.json })
+        object["shown"] = shown.map { .string($0) } ?? .null
+        object["places"] = .array(places.map { $0.json })
+        return .object(object)
+    }
+}
+
+public struct TerminalCursor: Sendable, Equatable {
+    public var x: Int64
+    public var at: Int64
+
+    public init(x: Int64, at: Int64) {
+        self.x = x
+        self.at = at
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["x", "at"], at: location)
+        x = try Strict.integer(try object.required("x"), 0...500, at: "\(location).x")
+        at = try Strict.integer(try object.required("at"), 0...9007199254740991, at: "\(location).at")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["x"] = JSONValue(x)
+        object["at"] = JSONValue(at)
+        return .object(object)
+    }
+}
+
+public struct TerminalRun: Sendable, Equatable {
+    public var text: String
+    public var cells: Int64
+    public var fg: Int64?
+    public var bg: Int64?
+    public var marks: Int64?
+
+    public init(text: String, cells: Int64, fg: Int64? = nil, bg: Int64? = nil, marks: Int64? = nil) {
+        self.text = text
+        self.cells = cells
+        self.fg = fg
+        self.bg = bg
+        self.marks = marks
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["text", "cells", "fg", "bg", "marks"], at: location)
+        text = try Strict.string(try object.required("text"), 1...20000, .any, at: "\(location).text")
+        cells = try Strict.integer(try object.required("cells"), 1...500, at: "\(location).cells")
+        fg = try object["fg"].map { try Strict.integer($0, 0...33554431, at: "\(location).fg") }
+        bg = try object["bg"].map { try Strict.integer($0, 0...33554431, at: "\(location).bg") }
+        marks = try object["marks"].map { try Strict.integer($0, 1...127, at: "\(location).marks") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["text"] = .string(text)
+        object["cells"] = JSONValue(cells)
+        if let value = fg { object["fg"] = JSONValue(value) }
+        if let value = bg { object["bg"] = JSONValue(value) }
+        if let value = marks { object["marks"] = JSONValue(value) }
+        return .object(object)
+    }
+}
+
+public struct TerminalLine: Sendable, Equatable {
+    public var at: Int64
+    public var wrapped: Bool
+    public var runs: [TerminalRun]
+
+    public init(at: Int64, wrapped: Bool, runs: [TerminalRun]) {
+        self.at = at
+        self.wrapped = wrapped
+        self.runs = runs
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["at", "wrapped", "runs"], at: location)
+        at = try Strict.integer(try object.required("at"), 0...9007199254740991, at: "\(location).at")
+        wrapped = try Strict.bool(try object.required("wrapped"), at: "\(location).wrapped")
+        runs = try Strict.array(try object.required("runs"), max: 500, at: "\(location).runs") { try TerminalRun(strict: $0, at: "\(location).runs") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["at"] = JSONValue(at)
+        object["wrapped"] = .bool(wrapped)
+        object["runs"] = .array(runs.map { $0.json })
+        return .object(object)
+    }
+}
+
+public struct TerminalScreenMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalScreen
+    public var view: String
+    public var tab: String
+    public var n: Int64
+    public var cols: Int64
+    public var rows: Int64
+    public var fresh: Bool
+    public var first: Int64
+    public var top: Int64
+    public var cursor: TerminalCursor?
+    public var scrolls: Bool
+    public var lines: [TerminalLine]
+
+    public init(view: String, tab: String, n: Int64, cols: Int64, rows: Int64, fresh: Bool, first: Int64, top: Int64, cursor: TerminalCursor?, scrolls: Bool, lines: [TerminalLine]) {
+        self.view = view
+        self.tab = tab
+        self.n = n
+        self.cols = cols
+        self.rows = rows
+        self.fresh = fresh
+        self.first = first
+        self.top = top
+        self.cursor = cursor
+        self.scrolls = scrolls
+        self.lines = lines
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "tab", "n", "cols", "rows", "fresh", "first", "top", "cursor", "scrolls", "lines"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        tab = try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
+        cols = try Strict.integer(try object.required("cols"), 10...500, at: "\(location).cols")
+        rows = try Strict.integer(try object.required("rows"), 3...200, at: "\(location).rows")
+        fresh = try Strict.bool(try object.required("fresh"), at: "\(location).fresh")
+        first = try Strict.integer(try object.required("first"), 0...9007199254740991, at: "\(location).first")
+        top = try Strict.integer(try object.required("top"), 0...9007199254740991, at: "\(location).top")
+        cursor = try Strict.nullable(try object.required("cursor")) { try TerminalCursor(strict: $0, at: "\(location).cursor") }
+        scrolls = try Strict.bool(try object.required("scrolls"), at: "\(location).scrolls")
+        lines = try Strict.array(try object.required("lines"), max: 1000, at: "\(location).lines") { try TerminalLine(strict: $0, at: "\(location).lines") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["tab"] = .string(tab)
+        object["n"] = JSONValue(n)
+        object["cols"] = JSONValue(cols)
+        object["rows"] = JSONValue(rows)
+        object["fresh"] = .bool(fresh)
+        object["first"] = JSONValue(first)
+        object["top"] = JSONValue(top)
+        object["cursor"] = cursor.map { $0.json } ?? .null
+        object["scrolls"] = .bool(scrolls)
+        object["lines"] = .array(lines.map { $0.json })
+        return .object(object)
+    }
+}
+
+public struct TerminalNoteMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalNote
+    public var view: String
+    public var text: String
+
+    public init(view: String, text: String) {
+        self.view = view
+        self.text = text
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "text"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        text = try Strict.string(try object.required("text"), 1...1000, .any, at: "\(location).text")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
+        object["text"] = .string(text)
+        return .object(object)
+    }
+}
+
+public enum TerminalOverReason: String, Sendable, Hashable, CaseIterable {
+    case gone = "gone"
+    case replaced = "replaced"
+    case taken = "taken"
+    case failed = "failed"
+}
+
+public struct TerminalOverMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.terminalOver
+    public var view: String
+    public var reason: TerminalOverReason
+
+    public init(view: String, reason: TerminalOverReason) {
+        self.view = view
+        self.reason = reason
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["view", "reason"], at: location)
+        view = try Strict.string(try object.required("view"), 1...64, .id, at: "\(location).view")
+        reason = try Strict.choice(try object.required("reason"), at: "\(location).reason")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["view"] = .string(view)
         object["reason"] = .string(reason.rawValue)
         return .object(object)
     }

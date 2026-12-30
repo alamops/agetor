@@ -112,7 +112,7 @@ extension RemoteLevel {
         case .observe: "watch"
         case .respond: "watch and answer"
         case .operate: "watch, answer and manage tasks"
-        case .configure: "do everything"
+        case .configure: "do everything, and use a terminal"
         }
     }
 }
