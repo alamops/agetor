@@ -126,7 +126,10 @@ export class LivePage {
   #check: string | null = null;
   /** The panel's size, while it shows this page. */
   #seen: PageView | null = null;
+  /** Its pictures are wanted. */
   #filming = false;
+  /** Chrome was told to make them. */
+  #rolling = false;
   #press = { x: 0, y: 0 };
   /** The world beside the page in which the open list was seen. */
   #listWorld: number | null = null;
@@ -597,17 +600,20 @@ export class LivePage {
     const view = this.#watched ? this.view : this.#size ?? this.#seen ?? rest;
     const film = this.#seen !== null || this.#recorder !== null || this.#watched;
     const other = !sameView(view, this.view);
-    const was = this.#filming;
     this.view = view;
     this.#filming = film;
-    if (other) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
-    if (was && (!film || other)) await this.send("Page.stopScreencast");
-    if (film && (!was || other)) {
-      await this.send("Page.startScreencast", {
-        format: "jpeg", quality: 85, everyNthFrame: 1,
-        ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale) }),
-      });
-    }
+    if (this.#rolling && (!film || other)) {
+      this.#rolling = false;
+      await Promise.all([this.send("Page.stopScreencast"), other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]);
+    } else if (other) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
+    // What is wanted by now: it can have left the screen meanwhile, or be there again. Chrome refuses a second start, and sends no picture for it.
+    if (!this.#filming || this.#rolling) return;
+    this.#rolling = true;
+    const { width, height, scale } = this.view;
+    await this.send("Page.startScreencast", {
+      format: "jpeg", quality: 85, everyNthFrame: 1,
+      ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) }),
+    });
   }
 
   get recorder(): Recorder | null {

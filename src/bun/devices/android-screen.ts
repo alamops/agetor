@@ -201,11 +201,14 @@ export class AndroidScreen implements DeviceScreen {
     return androidParts(xml, this.#scale, this.size);
   }
 
-  async press(button: DeviceButton): Promise<void> {
-    const key = BUTTONS[button];
-    if (key) return void (await this.#press(key));
-    // What its sensors say, as when a hand turns it.
-    await this.#emulator.grpc.call("setPhysicalModel", [...int(1, ROTATION), ...bytes(3, floats(1, [0, 0, this.landscape ? 0 : 90]))]);
+  /** After the keys and touches that came before it. */
+  press(button: DeviceButton): Promise<void> {
+    return this.#turn.ask(async () => {
+      const key = BUTTONS[button];
+      if (key) return void (await this.#press(key));
+      // What its sensors say, as when a hand turns it.
+      await this.#emulator.grpc.call("setPhysicalModel", [...int(1, ROTATION), ...bytes(3, floats(1, [0, 0, this.landscape ? 0 : 90]))]);
+    });
   }
 
   close(): void {

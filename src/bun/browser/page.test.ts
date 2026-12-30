@@ -219,3 +219,26 @@ test("a move the user took back is not taken for the next address", async () => 
   await refusedAt("https://d.test/");
   expect(page.state.canGoBack).toBe(true);
 });
+
+test("one that leaves the screen while it gets its size is not filmed, and is when it comes back", async () => {
+  const sized: (() => void)[] = [];
+  const slowly = () => new Promise<void>((resolve) => sized.push(resolve));
+  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [slowly, slowly] });
+  const view = { width: 500, height: 400, scale: 1 };
+  void page.show(view);
+  void page.show(null);
+  sized.shift()!();
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride"]);
+  await page.show(view);
+  await page.show(null);
+  expect(sent.splice(0)).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast", "Page.stopScreencast"]);
+
+  // Back before the size is there: begun once.
+  void page.show({ ...view, width: 600 });
+  void page.show(null);
+  void page.show({ ...view, width: 600 });
+  sized.shift()!();
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+});
