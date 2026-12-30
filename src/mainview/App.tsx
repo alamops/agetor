@@ -111,6 +111,7 @@ import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-cl
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
 import { agentBrowser } from "@/lib/browser";
 import { linksOpenIn, openLink } from "@/lib/open-link";
+import { leadToolCalls } from "@/lib/lead-tool-calls";
 import { BrowserWindow } from "@/components/browser/BrowserWindow";
 import { LinkMenu } from "@/components/browser/LinkMenu";
 import { pageCommentDefault, quoteDefault } from "@/lib/reply-default";
@@ -730,6 +731,7 @@ function AppInner() {
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
       linksOpenIn.seed(prefs);
       agentBrowser.seed(prefs);
+      leadToolCalls.seed(prefs);
       quoteDefault.seed(prefs);
       pageCommentDefault.seed(prefs);
       setPrefsLoaded(true);

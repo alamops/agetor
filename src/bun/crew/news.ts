@@ -12,7 +12,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type Crew, type CrewActionInput, leadRests } from "../../shared/crew.ts";
 import { gitPlaceOf, placeText } from "../../shared/crew-follow.ts";
 import { gitDid, gitWants } from "../../shared/crew-git.ts";
-import { LEAD_TOOLS, projectNews, projectNewsMark, worksOnOutside } from "../../shared/crew-lead.ts";
+import { LEAD_TOOLS, projectNews, projectNewsMark, TOOL_ANSWERS_HEADLINE, worksOnOutside } from "../../shared/crew-lead.ts";
 import { fenceUntrusted, inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { GlobalEvent, Task } from "../../shared/types.ts";
 import { crews, op, runs, tasks } from "../db-async.ts";
@@ -213,7 +213,7 @@ async function describe(news: CrewNews, nonce: string, lead: Task, crew: Crew): 
     const { answers } = news.payload;
     if (!answers) return { headline: "What the orchestrator asked for could not be read.", details: `Your block could not be read.\n\n${await toolManual(lead)}` };
     return {
-      headline: `Answered the orchestrator: ${answers.map((a) => inlineText(a.tool, nonce)).join(", ")}`,
+      headline: `${TOOL_ANSWERS_HEADLINE}${answers.map((a) => inlineText(a.tool, nonce)).join(", ")}`,
       details: answers.map((a) => `Answer of ${inlineText(a.tool, nonce)}${a.failed ? ", which failed" : ""}:\n${a.text}`).join("\n\n"),
     };
   }
