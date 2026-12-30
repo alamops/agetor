@@ -18,7 +18,11 @@ enum Services {
             addresses: Addresses(source: source, storage: AddressFile(folder: folder)),
             biometrics: AppServices.Biometrics(
                 isReady: { Biometry.isReady }, enrollment: { Biometry.enrollment }, confirm: { try await Biometry.confirm(reason: $0) }), version: version,
-            notifications: SystemNotifications())
+            notifications: SystemNotifications(), speech: speech)
+    }
+
+    private static var speech: (any SpeechSystem)? {
+        if #available(iOS 26, *) { PhoneSpeech() } else { nil }
     }
 
     /// The signed file that names the relay and the push gateway, and the keys that may sign it.

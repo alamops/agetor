@@ -1,6 +1,7 @@
 import AgetorFeatures
 import AgetorStore
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     let start: Start
@@ -32,6 +33,9 @@ struct RootView: View {
             if place == nil { showsSettings = false }
         }
         .environment(backdrop)
+        .environment(start.app?.dictation)
+        // Nobody touches the screen while they speak.
+        .onChange(of: start.app?.dictation?.phase != nil) { _, isOn in UIApplication.shared.isIdleTimerDisabled = isOn }
     }
 
     @ViewBuilder private func unlocked(_ app: AppModel) -> some View {

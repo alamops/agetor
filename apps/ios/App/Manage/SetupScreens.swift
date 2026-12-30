@@ -96,10 +96,10 @@ struct AgentEditor: View {
         Form {
             Section {
                 TextField("Name", text: $form.name)
-                TextField("What it is for (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5)
+                TextField("What it is for (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5).dictates(into: $form.purpose)
             }
             Section("Instructions") {
-                TextField("How it works, what it looks at, when it is done", text: $form.instructions, axis: .vertical).lineLimit(5...20)
+                TextField("How it works, what it looks at, when it is done", text: $form.instructions, axis: .vertical).lineLimit(5...20).dictates(into: $form.instructions)
             }
             if let launch = form.launch, let options = form.mac.library.options {
                 Section("Runs on") { LaunchFields(launch: Binding { form.launch ?? launch } set: { form.launch = $0 }, options: options) }

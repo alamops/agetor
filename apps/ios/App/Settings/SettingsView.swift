@@ -55,6 +55,7 @@ struct SettingsView: View {
             } footer: {
                 Text("What it looks up and does, call by call, in the chat of a project. Its questions, plans and files always show.")
             }
+            if let dictation = app.dictation, dictation.isAvailable { DictationSettings(dictation: dictation) }
             if let notifications = app.notifications, notifications.permission != nil {
                 Section {
                     if notifications.permission == .allowed {
@@ -83,6 +84,26 @@ struct SettingsView: View {
             Text("Its keys and everything read from it are deleted from this phone. To use it again, pair it again.")
         }
         .task { addressVersion = await app.services.addresses.signed?.version }
+    }
+}
+
+private struct DictationSettings: View {
+    let dictation: Dictation
+
+    private func name(_ language: String) -> String { Locale.current.localizedString(forIdentifier: language) ?? language }
+
+    var body: some View {
+        Section {
+            Picker("Dictation", selection: Binding { dictation.chosen } set: { language in Task { await dictation.choose(language) } }) {
+                Text(dictation.automatic.map { "Automatic, \(name($0))" } ?? "Automatic").tag(String?.none)
+                ForEach(dictation.languages.map { (id: $0, name: name($0)) }.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }, id: \.id) { language in
+                    Text(language.name).tag(String?.some(language.id))
+                }
+            }
+            .pickerStyle(.navigationLink)
+        } footer: {
+            Text("The language that you speak when you tap a microphone. This phone writes it down itself. The sound doesn't leave it and isn't kept.")
+        }
     }
 }
 

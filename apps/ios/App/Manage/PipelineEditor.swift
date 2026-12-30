@@ -13,8 +13,8 @@ struct PipelineEditor: View {
                 Form {
                     Section {
                         TextField("Name", text: $form.name)
-                        TextField("When to use it (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5)
-                        TextField("Description (optional)", text: $form.description, axis: .vertical).lineLimit(1...5)
+                        TextField("When to use it (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5).dictates(into: $form.purpose)
+                        TextField("Description (optional)", text: $form.description, axis: .vertical).lineLimit(1...5).dictates(into: $form.description)
                     }
                     steps
                     Section {
@@ -143,7 +143,7 @@ private struct StepFields: View {
                 if step.isReview { Text("The pipeline waits here until you accept the work or return it.") }
             }
             Section(step.isReview ? "What to look at" : "Instructions") {
-                TextField("What this step does (optional)", text: $step.instructions, axis: .vertical).lineLimit(4...16)
+                TextField("What this step does (optional)", text: $step.instructions, axis: .vertical).lineLimit(4...16).dictates(into: $step.instructions)
             }
             next
             before
