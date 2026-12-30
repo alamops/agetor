@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/live-over.json",
+  "title": "live-over",
+  "x-direction": "core",
+  "type": "object",
+  "properties": {
+    "live": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "reason": {
+      "type": "string",
+      "enum": [
+        "gone",
+        "replaced",
+        "failed"
+      ]
+    }
+  },
+  "required": [
+    "live",
+    "reason"
+  ],
+  "additionalProperties": false
+}

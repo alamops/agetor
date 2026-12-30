@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { addressFrom, browserUrl, isPrivateHost, packBrowserFrame, parseBrowserOwner, shownAddress, tabLabel, unpackBrowserFrame } from "./browser.ts";
+import { addressFrom, browserUrl, isPrivateHost, packBrowserFrame, parseBrowserOwner, problemText, shownAddress, tabLabel, unpackBrowserFrame } from "./browser.ts";
 
 test("what is typed becomes an address, or a search", () => {
   for (const [typed, url] of [
@@ -53,4 +53,12 @@ test("an owner is a task, a project, or the tasks without one", () => {
   expect(parseBrowserOwner({ kind: "task", id: "a", more: 1 })).toEqual({ kind: "task", id: "a" });
   expect(parseBrowserOwner({ kind: "crew", id: null })).toEqual({ kind: "crew", id: null });
   for (const bad of [null, 1, {}, { kind: "task", id: null }, { kind: "task", id: "" }, { kind: "x", id: "a" }, { kind: "crew" }]) expect(parseBrowserOwner(bad)).toBeNull();
+});
+
+test("why a page isn't there, in words", () => {
+  expect(problemText({ kind: "load", code: "ERR_CONNECTION_REFUSED" }, "http://localhost:5173/a")).toEqual({
+    title: "This page did not load", text: "Nothing answers at localhost:5173. Is its server running?", code: "ERR_CONNECTION_REFUSED",
+  });
+  expect(problemText({ kind: "load", code: "ERR_ODD" }, "https://shop.example/").text).toBe("shop.example can't be shown.");
+  expect(problemText({ kind: "certificate", code: "ERR_CERT_AUTHORITY_INVALID" }, "https://shop.example/").title).toContain("shop.example");
 });

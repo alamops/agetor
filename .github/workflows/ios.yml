@@ -105,6 +105,15 @@ jobs:
             echo "END"
           done
           find "$RUNNER_TEMP/pictures" -name manifest.json -exec sh -c 'echo MANIFEST; plutil -convert json -o - "$1"; echo' _ {} \;
+      # Where an app or a test ended by itself: the reason, and the thread that did it.
+      - name: Crashes in the log
+        if: failure()
+        run: |
+          find "$RUNNER_TEMP/pictures" -name '*.ips' | while read -r file; do
+            echo "CRASH $(basename "$file")"
+            tail -n +2 "$file" | jq -r '.usedImages as $images | .procName, .captureTime, (.exception, .termination, .asi | tojson),
+              ([.lastExceptionBacktrace // empty], [.threads[] | select(.triggered) | .frames] | .[] | "--", (.[:60][] | "\($images[.imageIndex].name) \(.symbol) \(.sourceFile):\(.sourceLine)"))' | cut -c 1-240
+          done
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

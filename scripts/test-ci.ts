@@ -191,6 +191,8 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/browser/agent-tools.test.ts",
   "src/bun/browser/tabs.test.ts",
   "src/bun/browser/test-run.test.ts",
+  "src/bun/remote/live/live-view.test.ts",
+  "src/bun/remote/it/live.it.test.ts",
   // Stand-ins for an emulator and a simulator, each a process that draws.
   "src/bun/devices/agent-tools.test.ts",
   "src/bun/devices/android.test.ts",

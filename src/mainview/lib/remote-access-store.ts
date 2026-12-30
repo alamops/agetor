@@ -85,6 +85,9 @@ const ACTION_TEXT: Record<string, string> = {
   expire: "Phone removed because it was not used",
   route: "Request",
   "relay-moved": "The relay has a new address",
+  "live-open": "Browser opened on the phone",
+  "live-use": "Something done in a browser tab",
+  "live-close": "Browser closed on the phone",
   anchor: "Older entries trimmed",
 };
 
@@ -171,6 +174,7 @@ const ACTION_TEXT_TOAST: Record<RemoteActionEvent["action"], (device: string) =>
   "terminal-attached": (d) => `${d} attached to a terminal`,
   "device-paired": (d) => `${d} was paired`,
   "device-revoked": (d) => `${d} was revoked`,
+  "live-opened": (d) => `${d} looks at a browser on this computer`,
 };
 
 /** The toast for a `remote_action` app event ("Plan approved from Ana's iPhone"). The device name is plain text from the core. */

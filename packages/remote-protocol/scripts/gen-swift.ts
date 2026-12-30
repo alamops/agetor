@@ -12,8 +12,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { DECISION_PAYLOAD, MESSAGES, UNLOCK_PAYLOAD, type Spec } from "../src/messages.ts";
-import { DECISIONS } from "../src/messages.ts";
+import { bytesOf, DECISION_PAYLOAD, DECISIONS, LIVE_BUTTONS, LIVE_KEYS, MESSAGES, type MessageType, UNLOCK_PAYLOAD, type Spec } from "../src/messages.ts";
 import { REMOTE_LEVELS } from "../src/levels.ts";
 
 export const OUT_DIR = resolve(import.meta.dir, "../../../apps/ios/Packages/Sources/AgetorModels/Generated");
@@ -51,6 +50,13 @@ const NAMES: Record<string, string> = {
   "task-event.event": "RunEvent",
   "task-event.truncated": "Truncation",
   "challenge.target": "DecisionTarget",
+  "live-act.act": "LiveAct",
+  "live-state.tabs[]": "LiveTab",
+  "live-state.tabs[].device": "LiveDevice",
+  "live-state.ask": "LiveAsk",
+  "LiveAsk.choose.options[]": "LiveOption",
+  "live-devices.systems[]": "LiveSystem",
+  "live-devices.systems[].devices[]": "FoundDevice",
 };
 
 class MessageWriter {
@@ -66,6 +72,9 @@ class MessageWriter {
     this.enums.set("GET,POST,PUT,PATCH,DELETE", "HTTPMethod");
     this.enums.set("none,unlock,signed", "StepUp");
     this.enums.set("normal,heavy,stop", "RouteRate");
+    this.enums.set("ios,android", "Platform");
+    this.enums.set(LIVE_KEYS.join(), "LiveKey");
+    this.enums.set(LIVE_BUTTONS.join(), "LiveButton");
     for (const [key, name] of this.enums) this.writeEnum(name, key.split(","));
     // The shared shape is named before the first message that nests it.
     const target = (MESSAGES.challenge.spec as Spec & { t: "object" }).fields.target!;
@@ -78,18 +87,27 @@ class MessageWriter {
 
   text(): string {
     const cases = Object.keys(MESSAGES).map((t) => `    case ${ident(camel(t))} = ${quoted(t)}`).join("\n");
-    const core = Object.entries(MESSAGES).filter(([, m]) => (m.dir as string) !== "phone").map(([t]) => t);
+    const core = Object.entries(MESSAGES).filter(([, m]) => (m.dir as string) !== "phone").map(([t]) => t as MessageType);
+    const withBytes = core.filter((t) => bytesOf(t) > 0);
     return [
       HEADER,
       "import AgetorCrypto\n",
-      `public enum MessageType: String, Sendable, CaseIterable {\n${cases}\n}\n`,
-      `/// A message the Mac sends.\npublic enum CoreMessage: Sendable, Equatable {\n${core.map((t) => `    case ${camel(t)}(${pascal(t)}Message)`).join("\n")}\n
+      `public enum MessageType: String, Sendable, CaseIterable {\n${cases}\n
+    /// How many bytes that are no JSON may follow it.
+    public var maxBytes: Int {
+        switch self {
+${withBytes.map((t) => `        case .${camel(t)}: ${bytesOf(t)}`).join("\n")}
+        default: 0
+        }
+    }\n}\n`,
+      `/// A message the Mac sends.\npublic enum CoreMessage: Sendable, Equatable {\n${core.map((t) => `    case ${camel(t)}(${pascal(t)}Message${bytesOf(t) > 0 ? ", Bytes" : ""})`).join("\n")}\n
     /// Nil for a type this app does not know. Throws when the body is not exactly what the type says.
     public init?(type: String, body: Bytes) throws {
         guard let type = MessageType(rawValue: type) else { return nil }
-        let json = try JSONValue(strict: body)
+        let (head, bytes) = try Strict.split(body, maxBytes: type.maxBytes)
+        let json = try JSONValue(strict: head)
         switch type {
-${core.map((t) => `        case .${camel(t)}: self = .${camel(t)}(try ${pascal(t)}Message(strict: json, at: ${quoted(t)}))`).join("\n")}
+${core.map((t) => `        case .${camel(t)}: self = .${camel(t)}(try ${pascal(t)}Message(strict: json, at: ${quoted(t)})${bytesOf(t) > 0 ? ", bytes" : ""})`).join("\n")}
         default: return nil
         }
     }
@@ -226,16 +244,16 @@ ${writes.join("\n")}
     }));
     this.out.push(
       `public enum ${name}: Sendable, Equatable {
-${variants.map((v) => `    case ${ident(camel(v.tag))}(${v.fields.map((f) => `${f.key}: ${f.type}`).join(", ")})`).join("\n")}
+${variants.map((v) => `    case ${ident(camel(v.tag))}${v.fields.length ? `(${v.fields.map((f) => `${f.key}: ${f.type}`).join(", ")})` : ""}`).join("\n")}
 
     public init(strict json: JSONValue, at location: String) throws {
         switch json[${quoted(spec.tag)}]?.stringValue {
 ${variants
   .map(
     (v) => `        case ${quoted(v.tag)}:
-            let object = try StrictObject(json, fields: [${[spec.tag, ...v.fields.map((f) => f.key)].map(quoted).join(", ")}], at: location)
-            self = .${camel(v.tag)}(
-${v.fields.map((f) => `                ${f.key}: try ${this.read(f.s, `try object.required(${quoted(f.key)})`, "", `"\\(location).${f.key}"`)}`).join(",\n")})`,
+            ${v.fields.length ? "let object" : "_"} = try StrictObject(json, fields: [${[spec.tag, ...v.fields.map((f) => f.key)].map(quoted).join(", ")}], at: location)
+            self = .${camel(v.tag)}${v.fields.length ? `(
+${v.fields.map((f) => `                ${f.key}: try ${this.read(f.s, `try object.required(${quoted(f.key)})`, "", `"\\(location).${f.key}"`)}`).join(",\n")})` : ""}`,
   )
   .join("\n")}
         default: throw ParseError("\\(location): unknown ${spec.tag}")
@@ -246,7 +264,7 @@ ${v.fields.map((f) => `                ${f.key}: try ${this.read(f.s, `try objec
         switch self {
 ${variants
   .map(
-    (v) => `        case .${camel(v.tag)}(${v.fields.map((f) => `let ${ident(f.key)}`).join(", ")}):
+    (v) => `        case .${camel(v.tag)}${v.fields.length ? `(${v.fields.map((f) => `let ${ident(f.key)}`).join(", ")})` : ""}:
             [${[`${quoted(spec.tag)}: ${quoted(v.tag)}`, ...v.fields.map((f) => `${quoted(f.key)}: ${this.write(f.s, ident(f.key))}`)].join(", ")}]`,
   )
   .join("\n")}

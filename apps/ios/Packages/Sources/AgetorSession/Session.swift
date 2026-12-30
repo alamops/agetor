@@ -41,6 +41,8 @@ public enum SessionEvent: Sendable, Equatable {
     case taskEvent(TaskEventMessage)
     case global(GlobalEventMessage)
     case snapshotRequired(SnapshotRequiredMessage)
+    /// Something from the live view of this name.
+    case live(String, LiveUpdate)
     /// The Mac could not read something this app sent, which is a bug of the app.
     case complaint(code: String)
 }
@@ -158,11 +160,22 @@ public actor Session {
         case (_, .unlockOk(let reply)): resolve(reply.id, .success(message))
         case (_, .ok(let reply)): resolve(reply.id, .success(message))
         case (_, .error(let error)):
-            if let id = error.id { resolve(id, .failure(SessionError.refused(code: error.code))) } else { output.yield(.complaint(code: error.code)) }
+            guard let id = error.id else {
+                output.yield(.complaint(code: error.code))
+                return
+            }
+            // No call waits for this one: it is about something that was done in a live view.
+            if replies[id] == nil { output.yield(.live(id, .refused(code: error.code))) }
+            resolve(id, .failure(SessionError.refused(code: error.code)))
         case (_, .taskMeta(let meta)): output.yield(.taskMeta(meta))
         case (_, .taskEvent(let event)): output.yield(.taskEvent(event))
         case (_, .globalEvent(let event)): output.yield(.global(event))
         case (_, .snapshotRequired(let notice)): output.yield(.snapshotRequired(notice))
+        case (_, .liveState(let state)): output.yield(.live(state.live, .state(state)))
+        case (_, .liveDevices(let devices)): output.yield(.live(devices.live, .devices(devices.systems)))
+        case (_, .liveNote(let note)): output.yield(.live(note.live, .note(note.text)))
+        case (_, .livePicture(let picture, let bytes)): output.yield(.live(picture.live, .picture(picture, bytes)))
+        case (_, .liveOver(let over)): output.yield(.live(over.live, .over(over.reason)))
         case (_, .hello), (_, .pairingResult), (_, .rekey): end(.broken)
         }
     }
@@ -275,6 +288,24 @@ public actor Session {
     func subscribeToChanges(as name: String) throws { try send(SubscribeGlobalMessage(sub: name), id: name) }
 
     func unsubscribe(_ name: String) throws { try send(UnsubscribeMessage(sub: name), id: name) }
+
+    // MARK: The live view
+
+    func openLive(task: String, as name: String) async throws {
+        let id = nextId()
+        guard case .ok = try await exchange(LiveOpenMessage(id: id, live: name, taskId: task), id: id) else { throw wrongAnswer() }
+    }
+
+    func send(_ command: LiveCommand, in name: String) throws {
+        switch command {
+        case .show(let n, let tab, let width, let height, let scale, let wide):
+            try send(LiveShowMessage(live: name, n: n, tab: tab, width: width, height: height, scale: scale, wide: wide), id: name)
+        case .drawn(let n): try send(LiveDrawnMessage(live: name, n: n), id: name)
+        case .act(let act): try send(LiveActMessage(live: name, act: act), id: name)
+        }
+    }
+
+    func closeLive(_ name: String) throws { try send(LiveCloseMessage(live: name), id: name) }
 
     // MARK: Decisions
 

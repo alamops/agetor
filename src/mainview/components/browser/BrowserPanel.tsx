@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Bot, ExternalLink, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, ExternalLink, Eye, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { hasDialogKeyboard } from "@/components/ui/dialog";
@@ -7,7 +7,6 @@ import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
 import { type BrowserLine, lastTab, openBrowserLine, useBrowserInWindow, useLinks } from "@/lib/browser";
-import { problemText } from "@/lib/browser-input";
 import { updateCrew } from "@/lib/crews";
 import { isImeKey } from "@/lib/ime-key";
 import { writeWhenRead } from "@/lib/copy-later";
@@ -16,7 +15,7 @@ import { isWritingOutside } from "@/lib/text-entry";
 import { isMacPlatform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import {
-  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, shownAddress, tabLabel, TEST_PROFILE,
+  addressFrom, type BrowserAsk, type BrowserClientMessage, type BrowserDownload, browserOwnerKey, type BrowserOwner, type BrowserPin, type BrowserProfile, type BrowserServerMessage, type BrowserTab, INCOGNITO, MAIN_PROFILE, problemText, shownAddress, tabLabel, TEST_PROFILE,
   unpackBrowserFrame,
 } from "../../../shared/browser.ts";
 import { type DefaultDevices, type DeviceId, type DeviceSettings, type DevicesFound, type DevicesInUse, platformOf, type ToolDownload } from "../../../shared/device.ts";
@@ -532,6 +531,7 @@ function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: Brow
         <span className="truncate">{label}</span>
         {tab.recording && <span role="img" aria-label="An agent makes a video of it" title="An agent makes a video of it" className="size-2 shrink-0 animate-pulse rounded-full bg-danger" />}
         {tab.agents && <Bot className="size-3 shrink-0 text-muted-foreground" aria-label="Opened by an agent" />}
+        {tab.phone && <span role="img" aria-label={`${tab.phone} looks at it`} title={`${tab.phone} looks at it`} data-testid="browser-tab-phone" className="shrink-0 text-info"><Eye className="size-3" aria-hidden /></span>}
       </button>
       <button
         type="button"

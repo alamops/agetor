@@ -7557,7 +7557,7 @@ export type AppEvent =
       type: "remote_action";
       taskId: string | null;
       deviceName: string;
-      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "task-started" | "task-removed" | "settings-changed" | "terminal-attached" | "device-paired" | "device-revoked";
+      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "task-started" | "task-removed" | "settings-changed" | "terminal-attached" | "device-paired" | "device-revoked" | "live-opened";
       ts: number;
     }
   | {

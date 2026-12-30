@@ -54,6 +54,15 @@ enum Strict {
         }
     }
 
+    /// A message with bytes is its JSON, a line feed and the bytes. Canonical JSON has no line feed.
+    static func split(_ body: Bytes, maxBytes: Int) throws -> (head: Bytes, bytes: Bytes) {
+        guard maxBytes > 0 else { return (body, []) }
+        guard let end = body.firstIndex(of: UInt8(ascii: "\n")) else { throw ParseError("no bytes") }
+        let bytes = body[(end + 1)...]
+        guard (1...maxBytes).contains(bytes.count) else { throw ParseError("bytes: bad length") }
+        return (Bytes(body[..<end]), Bytes(bytes))
+    }
+
     static func string(_ value: JSONValue, _ length: ClosedRange<Int>, _ format: Format, at location: String) throws -> String {
         guard let text = value.stringValue else { throw ParseError("\(location): expected a string") }
         // JavaScript counts UTF-16 units.
