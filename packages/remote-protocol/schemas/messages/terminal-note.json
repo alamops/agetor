@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/terminal-note.json",
+  "title": "terminal-note",
+  "x-direction": "core",
+  "type": "object",
+  "properties": {
+    "view": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "text": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1
+    }
+  },
+  "required": [
+    "view",
+    "text"
+  ],
+  "additionalProperties": false
+}

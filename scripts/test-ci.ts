@@ -53,6 +53,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/cli/logs.test.ts": 17,
   "src/bun/orchestrator-claude-session-fresh.test.ts": 16,
   "src/bun/worktree.test.ts": 16,
+  "src/bun/remote/it/terminal.it.test.ts": 14,
   "src/bun/clone.test.ts": 14,
   "src/bun/clone-endpoint.test.ts": 14,
   "src/bun/claude-tailer-death.test.ts": 14,

@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/terminal-state.json",
+  "title": "terminal-state",
+  "x-direction": "core",
+  "type": "object",
+  "properties": {
+    "view": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "tabs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9._:~-]+$"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "folder": {
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "folder"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 50
+    },
+    "shown": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:~-]+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "places": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 4000,
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 200
+    }
+  },
+  "required": [
+    "view",
+    "tabs",
+    "shown",
+    "places"
+  ],
+  "additionalProperties": false
+}

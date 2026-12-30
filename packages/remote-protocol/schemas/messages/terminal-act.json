@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/terminal-act.json",
+  "title": "terminal-act",
+  "x-direction": "phone",
+  "type": "object",
+  "properties": {
+    "view": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "act": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "text"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 10000,
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "tab",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "paste"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 100000,
+              "minLength": 1
+            }
+          },
+          "required": [
+            "kind",
+            "tab",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "key"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "key": {
+              "type": "string",
+              "enum": [
+                "Enter",
+                "Backspace",
+                "Delete",
+                "Tab",
+                "Escape",
+                "ArrowLeft",
+                "ArrowRight",
+                "ArrowUp",
+                "ArrowDown",
+                "Home",
+                "End",
+                "PageUp",
+                "PageDown"
+              ]
+            },
+            "ctrl": {
+              "type": "boolean"
+            },
+            "alt": {
+              "type": "boolean"
+            },
+            "shift": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "tab",
+            "key",
+            "ctrl",
+            "alt",
+            "shift"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "scroll"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            },
+            "lines": {
+              "type": "integer",
+              "minimum": -200,
+              "maximum": 200
+            },
+            "x": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 500
+            },
+            "y": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 200
+            }
+          },
+          "required": [
+            "kind",
+            "tab",
+            "lines",
+            "x",
+            "y"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "new"
+            },
+            "place": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 4000,
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "place"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "const": "close"
+            },
+            "tab": {
+              "type": "string",
+              "maxLength": 64,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._:~-]+$"
+            }
+          },
+          "required": [
+            "kind",
+            "tab"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "view",
+    "act"
+  ],
+  "additionalProperties": false
+}

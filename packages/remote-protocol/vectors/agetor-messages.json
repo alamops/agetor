@@ -142,6 +142,50 @@
         "live": "v1"
       }
     },
+    "terminal-open": {
+      "direction": "phone",
+      "value": {
+        "id": "t-1",
+        "view": "v1",
+        "owner": {
+          "kind": "task",
+          "id": "t1"
+        }
+      }
+    },
+    "terminal-show": {
+      "direction": "phone",
+      "value": {
+        "view": "v1",
+        "tab": null,
+        "cols": 48,
+        "rows": 30
+      }
+    },
+    "terminal-drawn": {
+      "direction": "phone",
+      "value": {
+        "view": "v1",
+        "n": 7
+      }
+    },
+    "terminal-act": {
+      "direction": "phone",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "text",
+          "tab": "t1",
+          "text": "\u0003ls é"
+        }
+      }
+    },
+    "terminal-close": {
+      "direction": "phone",
+      "value": {
+        "view": "v1"
+      }
+    },
     "pairing-result": {
       "direction": "core",
       "value": {
@@ -365,6 +409,82 @@
       "value": {
         "live": "v1",
         "reason": "gone"
+      }
+    },
+    "terminal-state": {
+      "direction": "core",
+      "value": {
+        "view": "v1",
+        "tabs": [
+          {
+            "id": "s1",
+            "title": "Terminal 1",
+            "folder": "/Users/ana/shop"
+          }
+        ],
+        "shown": "s1",
+        "places": [
+          {
+            "id": "web",
+            "name": "web"
+          }
+        ]
+      }
+    },
+    "terminal-screen": {
+      "direction": "core",
+      "value": {
+        "view": "v1",
+        "tab": "s1",
+        "n": 7,
+        "cols": 48,
+        "rows": 30,
+        "fresh": true,
+        "first": 0,
+        "top": 12,
+        "cursor": {
+          "x": 2,
+          "at": 13
+        },
+        "scrolls": false,
+        "lines": [
+          {
+            "at": 12,
+            "wrapped": false,
+            "runs": [
+              {
+                "text": "ok ",
+                "cells": 3,
+                "fg": 2,
+                "marks": 1
+              },
+              {
+                "text": "漢字",
+                "cells": 4,
+                "bg": 33488896
+              }
+            ]
+          },
+          {
+            "at": 13,
+            "wrapped": true,
+            "runs": []
+          }
+        ]
+      }
+    },
+    "terminal-note": {
+      "direction": "core",
+      "value": {
+        "view": "v1",
+        "text": "There can be 8 terminals here. Close one first."
+      }
+    },
+    "terminal-over": {
+      "direction": "core",
+      "value": {
+        "view": "v1",
+        "reason": "taken"
       }
     },
     "error": {
@@ -710,6 +830,135 @@
         "y": 20,
         "partWidth": 0,
         "partHeight": 40
+      }
+    },
+    {
+      "type": "terminal-open",
+      "why": "terminals of something else",
+      "value": {
+        "id": "t-1",
+        "view": "v1",
+        "owner": {
+          "kind": "computer",
+          "id": "x"
+        }
+      }
+    },
+    {
+      "type": "terminal-show",
+      "why": "too narrow",
+      "value": {
+        "view": "v1",
+        "tab": null,
+        "cols": 1,
+        "rows": 30
+      }
+    },
+    {
+      "type": "terminal-act",
+      "why": "nothing to type",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "text",
+          "tab": "t1",
+          "text": ""
+        }
+      }
+    },
+    {
+      "type": "terminal-act",
+      "why": "text for no terminal in particular",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "text",
+          "text": "ls"
+        }
+      }
+    },
+    {
+      "type": "terminal-act",
+      "why": "a key outside the list",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "key",
+          "tab": "t1",
+          "key": "F1",
+          "ctrl": false,
+          "alt": false,
+          "shift": false
+        }
+      }
+    },
+    {
+      "type": "terminal-act",
+      "why": "a command to start with",
+      "value": {
+        "view": "v1",
+        "act": {
+          "kind": "new",
+          "place": null,
+          "command": "ls"
+        }
+      }
+    },
+    {
+      "type": "terminal-screen",
+      "why": "a line without its number",
+      "value": {
+        "view": "v1",
+        "tab": "s1",
+        "n": 7,
+        "cols": 48,
+        "rows": 30,
+        "fresh": true,
+        "first": 0,
+        "top": 12,
+        "cursor": {
+          "x": 2,
+          "at": 13
+        },
+        "scrolls": false,
+        "lines": [
+          {
+            "wrapped": false,
+            "runs": []
+          }
+        ]
+      }
+    },
+    {
+      "type": "terminal-screen",
+      "why": "a color that is none",
+      "value": {
+        "view": "v1",
+        "tab": "s1",
+        "n": 7,
+        "cols": 48,
+        "rows": 30,
+        "fresh": true,
+        "first": 0,
+        "top": 12,
+        "cursor": {
+          "x": 2,
+          "at": 13
+        },
+        "scrolls": false,
+        "lines": [
+          {
+            "at": 1,
+            "wrapped": false,
+            "runs": [
+              {
+                "text": "x",
+                "cells": 1,
+                "fg": 33554432
+              }
+            ]
+          }
+        ]
       }
     },
     {

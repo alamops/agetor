@@ -23,6 +23,10 @@ const {
   closeTerminal,
   killTerminalsForTask,
   attachSocket,
+  resizeTerminal,
+  holdForPhone,
+  takeFromPhone,
+  onTerminalsChange,
   ARCHIVED_TERMINAL_ERROR,
   TEARDOWN_TERMINAL_ERROR,
 } = await import("./terminals.ts");
@@ -648,3 +652,60 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal opens at the workspace by defau
     await deleteTask(id);
   }
 });
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("the size of a phone counts while it shows a terminal, and the panel's comes back", async () => {
+  const task = makeTask(mkdtempSync(path.join(tmpdir(), "agetor-term-phone-")));
+  let changes = 0;
+  const stop = onTerminalsChange(() => void changes++);
+  const created = await createTerminal(task.id);
+  if ("error" in created) throw new Error(created.error);
+  const { id } = created;
+  expect(changes).toBe(1);
+
+  const { ws, text } = fakeSocket();
+  attachSocket(id, ws);
+  resizeTerminal(id, 120, 40);
+  // Without a phone the panel hears nothing of sizes.
+  expect(text).toEqual([]);
+
+  const ends: string[] = [];
+  let heard = "";
+  const screen = (name: string) => ({ data: (c: Uint8Array) => void (heard += new TextDecoder().decode(c)), end: (why: string) => void ends.push(`${name} ${why}`) });
+  const sizes = () => text.splice(0).map((t) => JSON.parse(t) as unknown);
+  const first = holdForPhone(id, "Ana's iPhone", screen("first"))!;
+  expect(first.size()).toEqual({ cols: 120, rows: 40 });
+  expect(first.hasPanel()).toBe(true);
+  first.resize({ cols: 44, rows: 20 });
+  expect(sizes()).toEqual([
+    { t: "size", cols: 120, rows: 40, phone: "Ana's iPhone" },
+    { t: "size", cols: 44, rows: 20, phone: "Ana's iPhone" },
+  ]);
+  // What the panel measures meanwhile waits for its turn.
+  resizeTerminal(id, 100, 30);
+  expect(first.size()).toEqual({ cols: 44, rows: 20 });
+  first.write("stty size\r");
+  expect(await waitFor(() => heard.includes("20 44"), SHELL_READY_MS)).toBe(true);
+
+  // A panel that connects learns the size before the output comes.
+  const late = fakeSocket();
+  attachSocket(id, late.ws);
+  expect(JSON.parse(late.text[0]!)).toEqual({ t: "size", cols: 44, rows: 20, phone: "Ana's iPhone" });
+
+  const second = holdForPhone(id, "iPad", screen("second"))!;
+  first.resize({ cols: 10, rows: 10 });
+  first.release();
+  expect(second.size()).toEqual({ cols: 44, rows: 20 });
+  sizes();
+  takeFromPhone(id);
+  expect(second.size()).toEqual({ cols: 100, rows: 30 });
+  expect(sizes()).toEqual([{ t: "size", cols: 100, rows: 30, phone: null }]);
+  takeFromPhone(id);
+  expect(sizes()).toEqual([]);
+
+  holdForPhone(id, "iPad", screen("third"));
+  closeTerminal(id);
+  expect(ends).toEqual(["first replaced", "second taken", "third gone"]);
+  expect(holdForPhone(id, "iPad", screen("none"))).toBeNull();
+  expect(changes).toBe(2);
+  stop();
+}, SHELL_READY_MS + 10_000);

@@ -88,6 +88,9 @@ const ACTION_TEXT: Record<string, string> = {
   "live-open": "Browser opened on the phone",
   "live-use": "Something done in a browser tab",
   "live-close": "Browser closed on the phone",
+  "terminal-open": "Terminal opened on the phone",
+  "terminal-use": "Something typed in a terminal",
+  "terminal-close": "Terminal closed on the phone",
   anchor: "Older entries trimmed",
 };
 
@@ -171,7 +174,7 @@ const ACTION_TEXT_TOAST: Record<RemoteActionEvent["action"], (device: string) =>
   "task-started": (d) => `Task started from ${d}`,
   "task-removed": (d) => `Task removed from ${d}`,
   "settings-changed": (d) => `Settings changed from ${d}`,
-  "terminal-attached": (d) => `${d} attached to a terminal`,
+  "terminal-attached": (d) => `${d} opened a terminal on this computer`,
   "device-paired": (d) => `${d} was paired`,
   "device-revoked": (d) => `${d} was revoked`,
   "live-opened": (d) => `${d} looks at a browser on this computer`,

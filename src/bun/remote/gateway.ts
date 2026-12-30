@@ -33,6 +33,7 @@ import { getKeyHelper } from "./key-helper-api.ts";
 import { LinkGate } from "./link-gate.ts";
 import { createLive, type Live, LIVE_OPS } from "./live/live-session.ts";
 import { macName } from "./mac-name.ts";
+import { createPhoneTerminal, type PhoneTerminal, TERMINAL_OPS } from "./terminal/terminal-session.ts";
 import { PAIRING_GROUP, createPairing, type Pairing, type PairingDeps } from "./pairing.ts";
 import { createPhoneSink, type PhoneSink } from "./push.ts";
 import { RateLimiter } from "./rate-limit.ts";
@@ -207,6 +208,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
   let pairing: Pairing;
   const subsBySession = new Map<string, Subscriptions>();
   const liveBySession = new Map<string, Live>();
+  const terminalBySession = new Map<string, PhoneTerminal>();
 
   const linkAdapter = {
     send: (n: string, m: Uint8Array | null, t: Uint8Array, p: Uint8Array, o?: { priority?: boolean; last?: boolean }) => link?.send(n, m, t, p, o) ?? false,
@@ -343,7 +345,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     macName: getName,
     routes: (level) => remoteRoutesFor(level),
     isRemoval: (type, body) => {
-      if (type === "unsubscribe" || type === "live-close") return true;
+      if (type === "unsubscribe" || type === "live-close" || type === "terminal-close") return true;
       if (type !== "request") return false;
       const b = body as { method: string; path: string };
       return router.isStopCall(b.method, b.path);
@@ -362,11 +364,22 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
         },
       });
       liveBySession.set(sessionId, live);
+      const terminal = createPhoneTerminal(channel, {
+        limiter, audit,
+        isUnlocked: () => decisions.isUnlocked(channel.principal),
+        opened: (owner) => {
+          broadcast({ type: "remote_action", taskId: owner.kind === "task" ? owner.id : null, deviceName, action: "terminal-attached", ts: Date.now() });
+          postDeviceNotification({ deviceId, title: deviceName, body: "opened a terminal on this computer" });
+        },
+      });
+      terminalBySession.set(sessionId, terminal);
       channel.onClose(() => {
         subs.closeAll();
         subsBySession.delete(sessionId);
         live.end();
         liveBySession.delete(sessionId);
+        terminal.end();
+        terminalBySession.delete(sessionId);
       });
     },
   });
@@ -460,6 +473,7 @@ export async function startRemoteGateway(opts: GatewayOptions): Promise<RemoteGa
     }),
 
     ...LIVE_OPS.map((type) => registerSessionOp(type, async (ch, body) => liveBySession.get(ch.principal.sessionId)?.receive(type, body))),
+    ...TERMINAL_OPS.map((type) => registerSessionOp(type, async (ch, body) => terminalBySession.get(ch.principal.sessionId)?.receive(type, body))),
 
     registerSessionOp("push-register", async (ch, body) => {
       const b = body as { id: string; pushRef: string; sendKey: string };

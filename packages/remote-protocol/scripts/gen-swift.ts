@@ -12,7 +12,7 @@
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { bytesOf, DECISION_PAYLOAD, DECISIONS, LIVE_BUTTONS, LIVE_KEYS, MESSAGES, type MessageType, UNLOCK_PAYLOAD, type Spec } from "../src/messages.ts";
+import { bytesOf, DECISION_PAYLOAD, DECISIONS, LIVE_BUTTONS, LIVE_KEYS, MESSAGES, type MessageType, TERMINAL_KEYS, UNLOCK_PAYLOAD, type Spec } from "../src/messages.ts";
 import { REMOTE_LEVELS } from "../src/levels.ts";
 
 export const OUT_DIR = resolve(import.meta.dir, "../../../apps/ios/Packages/Sources/AgetorModels/Generated");
@@ -57,6 +57,13 @@ const NAMES: Record<string, string> = {
   "LiveAsk.choose.options[]": "LiveOption",
   "live-devices.systems[]": "LiveSystem",
   "live-devices.systems[].devices[]": "FoundDevice",
+  "terminal-open.owner": "TerminalOwner",
+  "terminal-act.act": "TerminalAct",
+  "terminal-state.tabs[]": "TerminalTab",
+  "terminal-state.places[]": "TerminalPlace",
+  "terminal-screen.cursor": "TerminalCursor",
+  "terminal-screen.lines[]": "TerminalLine",
+  "terminal-screen.lines[].runs[]": "TerminalRun",
 };
 
 class MessageWriter {
@@ -75,6 +82,7 @@ class MessageWriter {
     this.enums.set("ios,android", "Platform");
     this.enums.set(LIVE_KEYS.join(), "LiveKey");
     this.enums.set(LIVE_BUTTONS.join(), "LiveButton");
+    this.enums.set(TERMINAL_KEYS.join(), "TerminalKey");
     for (const [key, name] of this.enums) this.writeEnum(name, key.split(","));
     // The shared shape is named before the first message that nests it.
     const target = (MESSAGES.challenge.spec as Spec & { t: "object" }).fields.target!;
