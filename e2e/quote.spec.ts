@@ -494,6 +494,34 @@ test.describe("quote-on-select", () => {
     await expect(field(page).and(page.locator(":focus"))).toHaveCount(0);
   });
 
+  test("a painted selection is emptied before it is dropped, so WebKit does not leave it on screen beside the next one", async ({ page, request, backend }) => {
+    const { message } = await openAnswered(page, request, backend);
+    // Chromium removes the paint either way, so this looks at the highlight itself: WebKit draws the text again only when its ranges go.
+    const painted = () => page.evaluateHandle(() => CSS.highlights.get("agetor-reply"));
+    const ranges = (handle: Awaited<ReturnType<typeof painted>>) => handle.evaluate((h) => h?.size);
+    const drag = async (text: string) => {
+      const at = await spot(page, text);
+      await page.mouse.move(at.left, at.y);
+      await page.mouse.down();
+      await page.mouse.move(at.right, at.y, { steps: 5 });
+      await page.mouse.up();
+      await expect(field(page)).toBeFocused();
+    };
+    await drag("fake");
+    const first = await painted();
+    expect(await ranges(first)).toBe(1);
+
+    // Another selection right after it, then a click elsewhere.
+    await drag("response");
+    const second = await painted();
+    expect(await ranges(first)).toBe(0);
+    expect(await ranges(second)).toBe(1);
+    await message.click();
+    await expect(box(page)).toHaveCount(0);
+    expect(await ranges(second)).toBe(0);
+    expect(await ranges(await painted())).toBeUndefined();
+  });
+
   test("an empty reply box goes when its text is scrolled out of view, and one with words stays", async ({ page, request, backend }) => {
     const { answer, message } = await openAnswered(page, request, backend);
     // Something to scroll.

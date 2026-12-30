@@ -74,6 +74,9 @@ function readSelected(container: HTMLElement): Selected | null {
 /** Paint `range` as selected, or nothing. A webview without custom highlights just shows no paint. */
 function paintSelected(range: Range | null): void {
   if (typeof Highlight === "undefined" || typeof CSS === "undefined" || !CSS.highlights) return;
+  // Emptied before it is replaced or removed: WebKit draws the text again when a highlight loses its ranges, but not when
+  // the highlight itself is taken out, and the old paint then stays on screen beside the next selection.
+  CSS.highlights.get(HIGHLIGHT)?.clear();
   if (range) CSS.highlights.set(HIGHLIGHT, new Highlight(range));
   else CSS.highlights.delete(HIGHLIGHT);
 }
