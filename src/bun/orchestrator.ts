@@ -1382,12 +1382,14 @@ export async function announceFollow(taskId: string, text: string): Promise<void
   await emitGlobal({ kind: "follow", taskId, text, ts: Date.now() });
 }
 
-/** Move the card of a task that rests, because its pull requests were merged or one was closed. */
-export async function moveRestingTask(taskId: string, column: "done" | "review"): Promise<void> {
-  if (!(await updateColumn(taskId, null, column))) return;
+/** Move the card of a task that rests: its pull requests were merged or one was closed, or the orchestrator of its project
+ *  reviewed it. False when `guard` no longer holds. */
+export async function moveRestingTask(taskId: string, column: "done" | "review", guard?: ColumnMoveGuard): Promise<boolean> {
+  if (!(await updateColumn(taskId, null, column, undefined, guard))) return false;
   await cancelHarnessRetryForTask(taskId);
   // As when the user moves it: a card in Done keeps no idle session.
   if (column === "done") noteSdkTaskColumnChanged(taskId);
+  return true;
 }
 
 /**

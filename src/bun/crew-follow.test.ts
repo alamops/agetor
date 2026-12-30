@@ -27,6 +27,7 @@ let core: typeof import("./orchestrator.ts");
 let follow: typeof import("./crew/follow.ts");
 let news: typeof import("./crew/news.ts");
 let actions: typeof import("./crew/actions.ts");
+let markDone: typeof import("./crew/done.ts").markDone;
 let authors: typeof import("./crew/git-authors.ts");
 let op: typeof import("./db-async.ts").op;
 let recordTaskPr: typeof import("./task-prs.ts").recordTaskPr;
@@ -97,6 +98,7 @@ beforeAll(async () => {
   follow = await import("./crew/follow.ts");
   news = await import("./crew/news.ts");
   actions = await import("./crew/actions.ts");
+  ({ markDone } = await import("./crew/done.ts"));
   authors = await import("./crew/git-authors.ts");
   ({ op } = await import("./db-async.ts"));
   ({ recordTaskPr } = await import("./task-prs.ts"));
@@ -439,6 +441,20 @@ test("a merge takes the task to Done, and closing it asks the user", async () =>
   const calls = mock.calls.length;
   await look();
   expect(mock.calls.length).toBe(calls);
+});
+
+test("the orchestrator can't mark a task as done while its pull request is open, and can before the next look once it is merged", async () => {
+  await allow({ follow: "off" });
+  const task = await worked();
+  const done = async (more = {}) => JSON.stringify(await markDone({ taskId: task.id, reason: "It is right.", ...more }, now()));
+  expect(await done()).toContain("is still open");
+  at.down = true;
+  expect(await done()).toContain("could not be found out");
+  at.down = false;
+  expect(column(task)).toBe("review");
+  change({ state: "closed", merged: true });
+  expect(await done()).toContain("It is in Done.");
+  expect(column(task)).toBe("done");
 });
 
 test("one closed without a merge brings a finished task back", async () => {

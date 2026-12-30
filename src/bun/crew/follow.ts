@@ -208,6 +208,20 @@ async function lookAt(f: DueFollow, counts: Map<string, number>): Promise<void> 
   else tellNew(f.crewId);
 }
 
+/** The pull requests of a task as they stand. What the last look found counts for one that is merged, or that can't be read now. */
+export async function pullStates(task: Task, crew: Crew): Promise<{ url: string; state: "open" | "merged" | "closed" | "unknown" }[]> {
+  const seen = new Map(((await op("follow.of", [task.id]))?.items ?? []).map((i) => [i.url, i.checkedAt === null ? undefined : i.state]));
+  const pulls = new Map(repositoriesForTask(task).flatMap((r) => (r.prs ?? []).map((p) => [p.url, r.path] as const)));
+  return Promise.all([...pulls].map(async ([url, dir]) => {
+    const last = seen.get(url) ?? "unknown";
+    const place = gitPlaceOf(url);
+    if (last === "merged" || !place || crew.git.read === "off") return { url, state: last };
+    const got = await host.pullDetail({ dir, number: place.number }).catch(() => null);
+    if (!got?.ok || !samePlace(got.item.htmlUrl, url)) return { url, state: last };
+    return { url, state: got.item.mergedAt ? "merged" as const : got.item.state === "closed" ? "closed" as const : "open" as const };
+  }));
+}
+
 async function look(): Promise<void> {
   await op("follow.sync", []);
   const { due, open } = await op("follow.due", [Date.now(), MAX_LOOKS]);
@@ -325,7 +339,7 @@ async function heldBack(task: Task, crew: Crew): Promise<string | null> {
   return (await quotaLow(crew, task)) ? "quota" : null;
 }
 
-const isWorking = async (task: Task): Promise<boolean> =>
+export const isWorking = async (task: Task): Promise<boolean> =>
   task.column === "running" || task.crewQueuedAt != null || task.pipelineRun?.status === "running" || startingTasks().includes(task.id) || (await isTaskRunLive(task.id));
 
 /** Whether the messages that went out arrived. True while one is still on its way. */

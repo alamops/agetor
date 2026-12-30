@@ -168,6 +168,11 @@ export function tellNew(crewId: string): void {
 const RUN_ENDED: Record<string, string> = { succeeded: "has finished", failed: "failed", cancelled: "was stopped", orphaned: "was interrupted" };
 const PIPELINE_ENDED = { done: "has finished", blocked: "is blocked", cancelled: "was stopped" } as const;
 
+/** Said while tasks that have finished stand in Review: a session can be older than the word of it in the brief. */
+const REVIEW_THEM =
+  `Tasks in Review have finished. Review each that you have not reviewed yet: read it with \`${LEAD_TOOLS.readTask.name}\`, and when it is right and nothing is left to do, move it to Done with \`${LEAD_TOOLS.markDone.name}\`. `
+  + "Leave there what the user has to look at or decide, and what still has to be merged.";
+
 interface Told {
   headline: string;
   details: string;
@@ -308,6 +313,7 @@ async function compose(batch: string, crew: Crew, lead: Task, news: CrewNews[]):
     open.length === 0 ? "No task of the project is open now." : `The open tasks now${open.length > MAX_LISTED ? `, the ${MAX_LISTED} that changed last of ${open.length}` : ""}:`,
     ...open.slice(0, MAX_LISTED).map((t) => headLines(t, crew, nonce).join("\n")),
     ...(waits ? [OUTSIDE_WAITS] : []),
+    ...(!waits && crew.outside.length === 0 && open.some((t) => t.column === "review" && (!t.pipelineRun || t.pipelineRun.status === "done")) ? [REVIEW_THEM] : []),
     "Go on with what follows from this. Tell the user what they have to know or decide, in a few sentences. If that is nothing, say so in one.",
   ].join("\n\n");
   return { text: projectNews(batch, told.map((t) => t.headline), body), ids: told.map((t) => t.id), over };

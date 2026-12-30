@@ -6,7 +6,7 @@ import type { Crew } from "../../shared/crew.ts";
 import { isPrepared } from "../../shared/crew-lead.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { inlineText } from "../../shared/pipeline.ts";
-import { COLUMNS, type Task } from "../../shared/types.ts";
+import { COLUMNS, type DiffFile, type Task } from "../../shared/types.ts";
 import { runs, tasks } from "../db-async.ts";
 import { type AnyRequest, listPendingForTask } from "../interactions.ts";
 import { isTaskRunLive } from "../orchestrator.ts";
@@ -15,6 +15,8 @@ import { getTaskDiff } from "../worktree.ts";
 /** Caps on what one `read_task` quotes, in characters and entries. */
 export const TEXT_CHARS = 12_000;
 export const STEP_CHARS = 4_000;
+/** Characters one answer spends on the lines of a diff. */
+export const DIFF_CHARS = 60_000;
 const MAX_STEPS = 40;
 const MAX_FILES = 200;
 
@@ -132,21 +134,44 @@ export function pipelineSteps(task: Task): Record<string, unknown> | null {
   };
 }
 
-export async function changedFiles(task: Task): Promise<unknown[]> {
+/** The files of a diff with their lines, as far as those fit in `left` characters. `without`: how many came without. */
+export function withLines(files: DiffFile[], left: number, file = ""): { listed: object[]; left: number; without: number } {
+  let without = 0;
+  const listed = files.map((f) => {
+    const line = { file: f.path, change: `${f.status}, +${f.additions} -${f.deletions}` };
+    if (f.binary || !f.hunks) return line;
+    if (!file && f.hunks.length > left) {
+      without += 1;
+      return line;
+    }
+    const lines = clip(f.hunks, left);
+    left -= lines.length;
+    return { ...line, lines };
+  });
+  return { listed, left: Math.max(0, left), without };
+}
+
+/** What a task changed. With `lines` also the lines, of one `file` or of all that fit. */
+export async function changedFiles(task: Task, lines: { file: string } | null = null): Promise<unknown[]> {
   const repos = repositoriesForTask(task);
+  let chars = DIFF_CHARS;
   const out: unknown[] = [];
   let left = MAX_FILES;
   for (const repo of repos) {
     if (!repo.worktreePath && task.isolation === "worktree") continue;
     const several = repos.length > 1;
     const diff = await getTaskDiff(task, several ? repo.name : null);
+    const files = lines?.file ? diff.files.filter((f) => f.path === lines.file) : diff.files;
+    const shown = lines && withLines(files.slice(0, left), chars, lines.file);
+    if (shown) chars = shown.left;
     out.push({
       ...(several ? { repository: repo.name } : {}),
-      files: diff.files.slice(0, left).map((f) => `${f.status} ${f.path} (+${f.additions} -${f.deletions})`),
-      ...(diff.files.length > left ? { notListed: diff.files.length - left } : {}),
+      files: shown ? shown.listed : files.slice(0, left).map((f) => `${f.status} ${f.path} (+${f.additions} -${f.deletions})`),
+      ...(shown?.without ? { withoutLines: `${shown.without}: ask for one with \`file\`` } : {}),
+      ...(files.length > left ? { notListed: files.length - left } : {}),
       ...(diff.note ? { note: diff.note } : {}),
     });
-    left = Math.max(0, left - diff.files.length);
+    left = Math.max(0, left - files.length);
   }
   return out;
 }
