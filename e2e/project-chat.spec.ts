@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { createStackAccount, createStackViaApi, gotoApp, seedLimitState } from "./helpers";
+import { createStackAccount, createStackViaApi, gotoApp, openSettingsGeneral, seedLimitState } from "./helpers";
 import { crewFileScopes } from "../src/shared/crew-lead.ts";
 import type { Crew } from "../src/shared/crew.ts";
 import type { Task } from "../src/shared/types.ts";
@@ -210,8 +210,61 @@ test.describe("A project's chat", () => {
     await expect(news).toContainText("→ Euro");
   });
 
+  test("its tool calls stay out of the chat and the search until Settings shows them", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill(`${TOOL}[list_setup:{}]`);
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("Prices are in cents.");
+    // The name of the server is on the call's line alone.
+    const calls = log(page).getByText("mcp · project_tools");
+    await expect(calls).toHaveCount(0);
+    // The same for the calls it writes into a reply, and their answers.
+    await box(page).fill(`__agetor_fake_claude_reply__I look at the tasks.\n\n<project_tools>\n[{"tool": "list_tasks", "arguments": {}}]\n</project_tools>`);
+    await box(page).press("Enter");
+    await expect(log(page).locator(".agetor-md").filter({ hasText: /^I look at the tasks\.$/ })).toBeVisible();
+    // It has its answers once it has replied to them.
+    await expect(log(page)).toContainText("fake response to: <project_news", { timeout: 20_000 });
+    await expect(log(page).getByTestId("tool-request-block")).toHaveCount(0);
+    await expect(log(page).getByTestId("project-news-block")).toHaveCount(0);
+
+    await box(page).focus();
+    await page.keyboard.press("ControlOrMeta+f");
+    const search = chat(page).getByRole("textbox", { name: "Search messages" });
+    await search.fill("mcp__project_tools__");
+    await expect(chat(page)).toContainText("0/0");
+    // What is found is the message that says it, though calls before it are left out.
+    await search.fill("I look at the tasks");
+    await search.press("Enter");
+    await expect(log(page).locator("[data-evid].ring-1")).toContainText("I look at the tasks");
+    await search.press("Escape");
+
+    await openSettingsGeneral(page);
+    const shown = page.getByRole("switch", { name: "Tool calls in the orchestrator's chat" });
+    await expect(shown).toHaveAttribute("aria-checked", "false");
+    await shown.click();
+    await expect(shown).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+    await expect(calls).toHaveCount(1);
+    await expect(log(page).getByTestId("tool-request-block")).toHaveCount(1);
+    await expect(log(page).getByTestId("project-news-block")).toHaveCount(1);
+    await page.reload();
+    await expect(calls).toHaveCount(1);
+  });
+
+  test("its to-do list shows though the calls that write it do not", async ({ page, freshBackend }) => {
+    await project(freshBackend, "Storefront");
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill("__agetor_fake_claude_todos__");
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("Starting Phase 1");
+    await expect(chat(page).getByText("2 tasks", { exact: true })).toBeVisible();
+    await expect(log(page)).not.toContainText("TaskCreate");
+  });
+
   test("without its tools it asks for them in a reply, which shows as a line, and goes on with the answers", async ({ page, freshBackend }) => {
     await project(freshBackend, "Storefront");
+    await call(freshBackend, "PUT", "/preferences/orchestratorToolCalls", { value: "shown" });
     await gotoApp(page, freshBackend.bootBase);
     await box(page).fill(`__agetor_fake_claude_reply__I look at the tasks.\n\n<project_tools>\n[{"tool": "list_tasks", "arguments": {}}]\n</project_tools>`);
     await box(page).press("Enter");
