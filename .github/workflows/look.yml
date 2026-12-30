@@ -7,7 +7,7 @@ on:
     paths: ["apps/ios/**", ".github/workflows/look.yml"]
 
 concurrency:
-  group: look
+  group: look-${{ github.sha }}
   cancel-in-progress: true
 
 permissions:
