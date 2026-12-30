@@ -176,9 +176,12 @@ export class IosScreen implements DeviceScreen {
     return iosParts(got, typeof app === "string" ? app : "", size, (r) => fromUprightGlass(r, size, orientation));
   }
 
-  async press(button: DeviceButton): Promise<void> {
-    if (button === "home") this.#sim.server.send(SEND.button, { button: "home" });
-    if (button === "turn") this.#sim.server.send(SEND.orientation, { orientation: this.landscape ? "portrait" : "landscape_left" });
+  /** After the keys and touches that came before it. */
+  press(button: DeviceButton): Promise<void> {
+    return this.#turn.ask(async () => {
+      if (button === "home") this.#sim.server.send(SEND.button, { button: "home" });
+      if (button === "turn") this.#sim.server.send(SEND.orientation, { orientation: this.landscape ? "portrait" : "landscape_left" });
+    });
   }
 
   close(): void {

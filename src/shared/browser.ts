@@ -183,12 +183,12 @@ export type BrowserClientMessage =
   | { t: "show"; tab: string | null; width: number; height: number; scale: number }
   /** The last picture is drawn: send the next one. */
   | { t: "drawn" }
-  /** Without a profile, in the owner's default one. */
-  | { t: "open"; url: string; profile?: string }
+  /** Without a profile, in the owner's default one. Beside the tab `after`, or else at the end. */
+  | { t: "open"; url: string; profile?: string; after?: string }
   /** What phones and tablets there are. */
   | { t: "devices" }
-  /** Put one into a tab, or into a new one. */
-  | { t: "device"; tab: string | null; device: DeviceId; fresh?: boolean }
+  /** Put one into a tab, or into a new one, which goes where `open` says. */
+  | { t: "device"; tab: string | null; device: DeviceId; fresh?: boolean; after?: string }
   /** Change how the shown device is set, or with nothing in it only ask. */
   | { t: "set"; change: Partial<DeviceSettings> }
   /** How many devices may run at once; null: any number. */
@@ -202,6 +202,12 @@ export type BrowserClientMessage =
   /** Get a Chrome. */
   | { t: "download" }
   | { t: "close"; tab: string }
+  /** Close these and keep `tab`, which is shown when the shown one goes. */
+  | { t: "closeOthers"; tab: string; others: string[] }
+  /** Its address again in a tab beside it, with the same accounts. */
+  | { t: "duplicate"; tab: string }
+  /** Bring the tab back that the user closed last. */
+  | { t: "reopen" }
   | { t: "go"; tab: string; url: string }
   | { t: "history"; tab: string; to: "back" | "forward" | "reload" | "stop" }
   /** As large as the panel again. */
@@ -231,7 +237,8 @@ export type BrowserClientMessage =
 export type BrowserServerMessage =
   | { t: "profiles"; profiles: BrowserProfile[]; standard: string; devices: DefaultDevices }
   | { t: "download"; download: BrowserDownload }
-  | { t: "tabs"; tabs: BrowserTab[] }
+  /** `canReopen`: the user closed one that can come back. */
+  | { t: "tabs"; tabs: BrowserTab[]; canReopen: boolean }
   /** The answer to `devices`: one entry for each system this computer can have. */
   | { t: "devices"; found: DevicesFound[]; use: DevicesInUse }
   /** How the shown device is set. */

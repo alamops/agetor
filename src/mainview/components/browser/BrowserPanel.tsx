@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Bot, ExternalLink, Eye, FlaskConical, Globe, Loader2, Plus, RotateCw, ShieldCheck, Smartphone, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ContextMenu, type ContextMenuItem } from "@/components/ui/context-menu";
 import { hasDialogKeyboard } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -27,6 +28,7 @@ import { PagePins } from "./PagePins";
 import { fitDevice, fitPage, fitStyle, type PageHandle, type PageSize, PageView } from "./PageView";
 import { ProfileAvatar, ProfileButton, profileName } from "./Profiles";
 import { ProfilesDialog } from "./ProfilesDialog";
+import { stripMenu, tabMenu } from "./tab-menu";
 
 interface Props {
   owner: BrowserOwner;
@@ -65,6 +67,12 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
   const [tabs, setTabs] = useState<BrowserTab[] | null>(null);
   /** Null is the page of a new tab, which the core has no tab for until it has an address. */
   const [shown, setShown] = useState<string | null>(null);
+  /** Beside which tab the new one goes. Null: at the end. */
+  const [after, setAfter] = useState<string | null>(null);
+  /** How often the user asked for a new tab. */
+  const [asked, setAsked] = useState(0);
+  const [canReopen, setCanReopen] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [size, setSize] = useState<PageSize | null>(null);
   const [cursor, setCursor] = useState("default");
   const [ask, setAsk] = useState<BrowserAsk | null>(null);
@@ -93,6 +101,7 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
   const show = useCallback((id: string | null) => {
     lastTab.set(key, id);
     setShown(id);
+    setAfter(null);
     setTyped(null);
     setPicked(null);
     setCursor("default");
@@ -108,6 +117,7 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
     switch (m.t) {
       case "tabs": {
         setTabs(m.tabs);
+        setCanReopen(m.canReopen);
         const last = lastTab.get(key);
         if (tabs === null) show(m.tabs.some((t) => t.id === last) ? last! : m.tabs.at(-1)?.id ?? null);
         return;
@@ -202,6 +212,10 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
     // A dialog that is still open keeps the keyboard.
     if (empty && active && !inWindow && hasDialogKeyboard(panel.current!) && !isWritingOutside(panel.current)) address.current?.focus();
   }, [empty, active, inWindow]);
+  // Once the menu it was chosen in is closed, which gives the keyboard back to where it was.
+  useEffect(() => {
+    if (asked > 0) address.current?.focus();
+  }, [asked]);
   // Its page lists them, as they are now.
   useEffect(() => {
     if (empty && active && ready) send({ t: "devices" });
@@ -218,16 +232,30 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
       if (text.trim()) toast.error("Only pages on the web, http or https, open here.");
       return;
     }
-    send(tab ? { t: "go", tab: tab.id, url } : { t: "open", url, profile: next });
+    send(tab ? { t: "go", tab: tab.id, url } : { t: "open", url, profile: next, after: after ?? undefined });
     setTyped(null);
     page.current?.focus();
   };
-  const openDevice = (to: string | null, device: DeviceId, fresh: boolean) => send({ t: "device", tab: to, device, fresh });
+  const openDevice = (to: string | null, device: DeviceId, fresh: boolean) => send({ t: "device", tab: to, device, fresh, after: after ?? undefined });
   const pickProfile = (id: string) => {
     if (!tab) {
       setPicked(id);
       address.current?.focus();
     } else if (id !== tab.profile) send({ t: "profile", tab: tab.id, profile: id });
+  };
+  const newTab = (beside: string | null) => {
+    show(null);
+    setAfter(beside);
+    setAsked((n) => n + 1);
+  };
+  const openOutside = (url: string) => void api.openExternal(url).catch(failed);
+  const actions = { newTab, send, openOutside, canReopen };
+  const openMenu = (e: React.MouseEvent, items: ContextMenuItem[]) => {
+    e.preventDefault();
+    e.stopPropagation();
+    // The menu key has no place of its own.
+    const { left, bottom } = e.currentTarget.getBoundingClientRect();
+    setMenu({ ...(e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : { x: left, y: bottom }), items });
   };
   const move = (to: "back" | "forward" | "reload" | "stop") => tab && send({ t: "history", tab: tab.id, to });
   const pick = (index: number) => {
@@ -271,22 +299,28 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
     />
   );
 
+  /** The new tab, which the core has none for yet. */
+  const unopened = empty && tabs.length > 0 && (
+    <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs">
+      {marked(profiles, next) && <ProfileAvatar profiles={profiles} id={next} />}
+      New tab
+    </span>
+  );
+
   return (
     <section ref={panel} aria-label="Browser" data-testid="browser-panel" className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-card">
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-1.5">
+      <div data-testid="browser-tabs" onContextMenu={(e) => openMenu(e, stripMenu(actions))} className="flex h-9 shrink-0 items-center gap-1 border-b border-border/60 bg-muted/30 px-1.5">
         <div role="tablist" aria-label="Pages" className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
           {tabs?.map((t) => (
-            <TabButton key={t.id} tab={t} profiles={profiles} on={t.id === shown} controls={pageId} onShow={() => show(t.id)} onClose={() => send({ t: "close", tab: t.id })} />
+            <Fragment key={t.id}>
+              <TabButton tab={t} profiles={profiles} on={t.id === shown} controls={pageId} onShow={() => show(t.id)} onClose={() => send({ t: "close", tab: t.id })} onMenu={(e) => openMenu(e, tabMenu(t, tabs, actions))} />
+              {t.id === after && unopened}
+            </Fragment>
           ))}
-          {empty && tabs.length > 0 && (
-            <span className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 text-xs">
-              {marked(profiles, next) && <ProfileAvatar profiles={profiles} id={next} />}
-              New tab
-            </span>
-          )}
+          {!tabs?.some((t) => t.id === after) && unopened}
         </div>
         <Tooltip label="New tab">
-          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New tab" data-testid="browser-new-tab" onClick={() => { show(null); address.current?.focus(); }}>
+          <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="New tab" data-testid="browser-new-tab" onClick={() => newTab(null)}>
             <Plus className="size-3.5" />
           </Button>
         </Tooltip>
@@ -381,7 +415,7 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
             )}
             {commentButton}
             <Tooltip align="end" label="Open in your browser">
-              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && void api.openExternal(tab.url).catch(failed)}>
+              <Button size="icon" variant="ghost" className="size-7 shrink-0" aria-label="Open in your browser" blocked={!tab?.url} onClick={() => tab && openOutside(tab.url)}>
                 <ExternalLink className="size-3.5" />
               </Button>
             </Tooltip>
@@ -494,6 +528,7 @@ export function BrowserPanel({ owner, crewId, active: uncovered, inWindow = fals
           />
         )}
       </div>
+      <ContextMenu open={menu !== null} x={menu?.x ?? 0} y={menu?.y ?? 0} items={menu?.items ?? []} onClose={() => setMenu(null)} label="Tab" testId="browser-tab-menu" />
       {dialog && (
         <ProfilesDialog
           profiles={profiles}
@@ -518,13 +553,14 @@ function Middle({ testId, children }: { testId?: string; children: React.ReactNo
   return <div data-testid={testId} className="absolute inset-0 flex flex-col items-center justify-center gap-2 overflow-y-auto bg-card p-6 text-center">{children}</div>;
 }
 
-function TabButton({ tab, profiles, on, controls, onShow, onClose }: { tab: BrowserTab; profiles: BrowserProfile[]; on: boolean; controls: string; onShow: () => void; onClose: () => void }) {
+function TabButton({ tab, profiles, on, controls, onShow, onClose, onMenu }: { tab: BrowserTab; profiles: BrowserProfile[]; on: boolean; controls: string; onShow: () => void; onClose: () => void; onMenu: (e: React.MouseEvent) => void }) {
   const label = tabLabel(tab);
   const tested = tab.profile === TEST_PROFILE;
   return (
     <div
       className={cn("group flex h-7 w-40 min-w-16 shrink items-center rounded-md border text-xs", on ? "border-border bg-background" : "border-transparent text-muted-foreground hover:bg-accent")}
       onAuxClick={(e) => e.button === 1 && onClose()}
+      onContextMenu={onMenu}
     >
       <button type="button" role="tab" aria-selected={on} aria-controls={controls} title={tab.device ? `${label}\n${tab.device.os}` : `${label}\n${tab.url}\n${tested ? "A test runs here" : `Profile: ${profileName(profiles, tab.profile)}`}`} data-testid="browser-tab" onClick={onShow} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md pl-2 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring">
         {tab.loading ? <Loader2 className="size-4 shrink-0 animate-spin p-0.5" aria-hidden /> : tab.device ? <Smartphone className="size-3.5 shrink-0" aria-hidden /> : tested ? <FlaskConical className="size-3.5 shrink-0" aria-hidden /> : marked(profiles, tab.profile) && <ProfileAvatar profiles={profiles} id={tab.profile} />}

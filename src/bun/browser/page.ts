@@ -105,6 +105,10 @@ export const setUpWatched = ({ send }: Sender, { sessionId }: ChromePage): Promi
 const metrics = (v: PageView) => ({ width: v.width, height: v.height, screenWidth: v.width, screenHeight: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
 const sameView = (a: PageView, b: PageView) => a.width === b.width && a.height === b.height && a.scale === b.scale && a.mobile === b.mobile;
 
+/** How long Chrome has for the first picture, and then for each time it is asked again. */
+const PICTURE_MS = [500, 1000, 2000, 4000, 8000];
+/** So often in a row a page gets its size back. */
+const RESIZES = 5;
 /** The longer side of the picture of a page whose size is a test's. */
 const LONGEST_WATCHED = 1440;
 /** Most of a page in one picture. */
@@ -126,15 +130,24 @@ export class LivePage {
   #check: string | null = null;
   /** The panel's size, while it shows this page. */
   #seen: PageView | null = null;
+  /** Its pictures are wanted. */
   #filming = false;
+  /** Chrome was told to make them. */
+  #rolling = false;
+  /** Sizes it does not have yet. */
+  #sizing = 0;
+  /** How often it got its size back since it last had it. */
+  #resized = 0;
+  /** Runs until the first picture is there. */
+  #missing: ReturnType<typeof setTimeout> | null = null;
   #press = { x: 0, y: 0 };
   /** The world beside the page in which the open list was seen. */
   #listWorld: number | null = null;
   #fileField: number | null = null;
   /** The world the pointer is in, until the page shows another document. */
   #pointer: Promise<number> | null = null;
-  /** A picture is taken that isn't for the screen. */
-  #hiding = false;
+  /** So many pictures are being taken that aren't for the screen. */
+  #hiding = 0;
   /** A size of its own, whatever the panel has. */
   #size: PageView | null = null;
   /** The short names an agent has for the elements of this document. */
@@ -206,8 +219,11 @@ export class LivePage {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
         if (this.#watched) this.view = { width: Math.round(metadata.deviceWidth), height: Math.round(metadata.deviceHeight), scale: 1 };
+        if (!this.#filming || this.#hiding > 0) return;
+        this.#keepSize(Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         // Not one that was under way while it had another size.
-        if (!this.#filming || this.#hiding || Math.round(metadata.deviceWidth) !== this.view.width) return;
+        if (Math.round(metadata.deviceWidth) !== this.view.width) return;
+        this.#gotPicture();
         this.#recorder?.frame(data, this.view);
         if (this.#watched && this.state.url) this.#hooks.onWatched?.(data, this.view);
         if (this.#seen) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
@@ -597,17 +613,67 @@ export class LivePage {
     const view = this.#watched ? this.view : this.#size ?? this.#seen ?? rest;
     const film = this.#seen !== null || this.#recorder !== null || this.#watched;
     const other = !sameView(view, this.view);
-    const was = this.#filming;
     this.view = view;
     this.#filming = film;
-    if (other) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
-    if (was && (!film || other)) await this.send("Page.stopScreencast");
-    if (film && (!was || other)) {
-      await this.send("Page.startScreencast", {
-        format: "jpeg", quality: 85, everyNthFrame: 1,
-        ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(view.width * view.scale), maxHeight: Math.round(view.height * view.scale) }),
-      });
+    const stopped = this.#rolling && (!film || other) ? this.send("Page.stopScreencast") : null;
+    if (stopped) {
+      this.#rolling = false;
+      this.#gotPicture();
     }
+    if (other) this.#sizing++;
+    try {
+      // One that asks something answers it only once that is answered.
+      await this.unlessAsking(Promise.all([stopped, other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]));
+    } finally {
+      if (other) this.#sizing--;
+    }
+    await this.#begin();
+  }
+
+  /** What is wanted by now: it can have left the screen while it got its size, or be there again. Chrome refuses a second start, and sends no picture for it. */
+  async #begin(): Promise<void> {
+    // Not before it has its size: the user would click on a page that takes no click yet.
+    if (!this.#filming || this.#rolling || this.#sizing > 0) return;
+    this.#rolling = true;
+    this.#awaitPicture();
+    await this.#roll();
+  }
+
+  /** When a tab closes, Chrome on a Mac gives the one that comes forward the size of its own small window. */
+  #keepSize(width: number, height: number): void {
+    if (width === this.view.width && height === this.view.height) this.#resized = 0;
+    else if (this.#sizing === 0 && this.#resized < RESIZES) {
+      this.#resized++;
+      this.#sizing++;
+      const done = () => {
+        this.#sizing--;
+        return this.#begin();
+      };
+      this.unlessAsking(this.send("Emulation.setDeviceMetricsOverride", metrics(this.view))).then(done, done).catch(() => {});
+    }
+  }
+
+  #roll(): Promise<unknown> {
+    const { width, height, scale } = this.view;
+    return this.send("Page.startScreencast", {
+      format: "jpeg", quality: 85, everyNthFrame: 1,
+      ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) }),
+    });
+  }
+
+  #gotPicture(): void {
+    if (this.#missing) clearTimeout(this.#missing);
+    this.#missing = null;
+  }
+
+  /** A page that stands still has only the picture Chrome sends as it begins, and that one can fail to come, as on a Mac when the tabs beside it close in that moment. */
+  #awaitPicture(asked = 0): void {
+    this.#missing = asked === PICTURE_MS.length ? null : setTimeout(() => {
+      this.#awaitPicture(asked + 1);
+      this.send("Page.stopScreencast").catch(() => {});
+      // Refused also for the moment in which it goes to another address: the next time does it.
+      this.#roll().catch(() => {});
+    }, PICTURE_MS[asked]);
   }
 
   get recorder(): Recorder | null {
@@ -645,7 +711,7 @@ export class LivePage {
 
   async #shoot(as: PictureOf): Promise<PagePicture | null> {
     const view = as.view ?? this.view;
-    this.#hiding = true;
+    this.#hiding++;
     try {
       if (as.view) await this.sendUnlessAsking("Emulation.setDeviceMetricsOverride", metrics(view));
       if (as.theme) await this.sendUnlessAsking("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: as.theme }] });
@@ -673,7 +739,7 @@ export class LivePage {
         as.theme && this.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {}),
         as.view && this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).catch(() => {}),
       ]).then(() => {
-        this.#hiding = false;
+        this.#hiding--;
       });
       await this.unlessAsking(back);
     }
@@ -798,7 +864,7 @@ export class LivePage {
     const [dx, dy] = [Math.max(40, (480 - rect.width) / 2), Math.max(40, (320 - rect.height) / 2)];
     const shows = inView({ x: rect.x - dx, y: rect.y - dy, width: rect.width + 2 * dx, height: rect.height + 2 * dy }, width, height);
     if (shows.width < 1 || shows.height < 1) return null;
-    this.#hiding = true;
+    this.#hiding++;
     try {
       await this.#inPointer("hide(true)");
       if (framed) await this.#inPointer(`frame(${JSON.stringify(rect)})`);
@@ -808,7 +874,7 @@ export class LivePage {
     } finally {
       await this.#inPointer("hide(false)").catch(() => {});
       if (framed) await this.#inPointer("frame(null)").catch(() => {});
-      this.#hiding = false;
+      this.#hiding--;
     }
   }
 

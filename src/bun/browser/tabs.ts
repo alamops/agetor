@@ -69,8 +69,17 @@ interface Owner {
   tabs: Tab[];
   panels: Set<Panel>;
   saving: ReturnType<typeof setTimeout> | null;
+  /** The tabs the user closed, the last one at the end. */
+  closed: ClosedTab[];
   /** What agents pinned on its pages, while a panel is open. */
   comments: ShownComment[];
+}
+
+interface ClosedTab {
+  url: string;
+  profile: string;
+  /** Its place among the others. */
+  at: number;
 }
 
 /** How a panel is spoken to. */
@@ -128,7 +137,8 @@ async function onPage(profile: string, chrome: Pick<Chrome, "send" | "version">,
   // A page opened this one: it becomes the tab next to it.
   const opener = made.openerId === null ? undefined : byTarget.get(made.openerId);
   if (!opener || opener.owner.tabs.length >= BROWSER_LIMITS.tabs) return void chrome.send("Target.closeTarget", { targetId: made.targetId }).catch(() => {});
-  const tab = addTab(opener.owner, "", profile, opener);
+  const tab = addTab(opener.owner, "", profile, besideOf(opener));
+  tab.agents = opener.agents;
   joinContext(tab, opener.context);
   givePage(tab, new LivePage(chrome, made, hooksOf(tab)));
   void setUp.then(() => tab.page?.begin()).catch(() => {});
@@ -323,7 +333,7 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   let got = owners.get(key);
   if (!got) {
     got = saved.tabsOf(owner).then((tabs) => {
-      const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, comments: [] };
+      const o: Owner = { owner, tabs: [], panels: new Set(), saving: null, closed: [], comments: [] };
       o.tabs = tabs.map((t) => ({ ...t, owner: o, page: null, waking: null, problem: null, picture: null, usedAt: 0, context: null, agents: false, testSize: null, device: t.device && inTab(t.device) }));
       loaded.add(o);
       return o;
@@ -334,9 +344,11 @@ function ownerOf(owner: BrowserOwner): Promise<Owner> {
   return got;
 }
 
-function addTab(owner: Owner, url: string, profile: string, after?: Tab): Tab {
-  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: after?.agents ?? false, testSize: null, device: null };
-  owner.tabs.splice(after ? owner.tabs.indexOf(after) + 1 : owner.tabs.length, 0, tab);
+const besideOf = (tab: Tab): number => tab.owner.tabs.indexOf(tab) + 1;
+
+function addTab(owner: Owner, url: string, profile: string, at = owner.tabs.length): Tab {
+  const tab: Tab = { id: randomUUID(), owner, url, title: "", page: null, waking: null, problem: null, picture: null, usedAt: Date.now(), profile, context: null, agents: false, testSize: null, device: null };
+  owner.tabs.splice(at, 0, tab);
   save(owner);
   changed(owner);
   return tab;
@@ -352,6 +364,17 @@ function removeTab(tab: Tab): void {
   save(owner);
   for (const p of owner.panels) if (p.shown === tab) p.bring((p.mayTurn ? owner.tabs[at] ?? owner.tabs[at - 1] : null) ?? null);
   changed(owner);
+}
+
+/** As {@link removeTab}, for one the user may want back. */
+function closeTab(tab: Tab): void {
+  const { owner, url, profile, device } = tab;
+  // Incognito forgets everything when its tab closes, and a test is over by itself.
+  if (browserUrl(url) && !device && profile !== INCOGNITO && profile !== TEST_PROFILE) {
+    owner.closed.push({ url, profile, at: owner.tabs.indexOf(tab) });
+    if (owner.closed.length > BROWSER_LIMITS.tabs) owner.closed.shift();
+  }
+  removeTab(tab);
 }
 
 function save(owner: Owner): void {
@@ -431,7 +454,7 @@ function tell(tab: Tab, message: BrowserServerMessage): void {
 // ── a panel ─────────────────────────────────────────────────────────────────
 
 /** What the user can still do in a tab a test runs in. */
-const WHILE_TESTED: ReadonlySet<BrowserClientMessage["t"]> = new Set(["show", "drawn", "open", "close", "download"]);
+const WHILE_TESTED: ReadonlySet<BrowserClientMessage["t"]> = new Set(["show", "drawn", "open", "close", "closeOthers", "reopen", "download"]);
 
 /** One that is on a phone. */
 export interface PhonePanel {
@@ -503,7 +526,7 @@ export class Panel {
     this.#telling = true;
     queueMicrotask(() => {
       this.#telling = false;
-      if (this.#owner.panels.has(this)) this.line.send({ t: "tabs", tabs: this.#owner.tabs.map(shape) });
+      if (this.#owner.panels.has(this)) this.line.send({ t: "tabs", tabs: this.#owner.tabs.map(shape), canReopen: this.#owner.closed.length > 0 });
     });
   }
 
@@ -621,7 +644,7 @@ export class Panel {
         const profile = this.#profile(m.profile);
         if (url === null || profile === null) return;
         if (this.#isFull()) return;
-        return this.bring(addTab(this.#owner, url, profile));
+        return this.bring(addTab(this.#owner, url, profile, this.#beside(m.after)));
       }
       case "profile": {
         const tab = find(m.tab);
@@ -640,7 +663,33 @@ export class Panel {
         return void download();
       case "close": {
         const tab = find(m.tab);
-        return tab && removeTab(tab);
+        return tab && closeTab(tab);
+      }
+      case "closeOthers": {
+        const kept = find(m.tab);
+        if (!kept) return;
+        const others = this.#owner.tabs.filter((t) => t !== kept && m.others.includes(t.id));
+        // First, so that none of those that go is shown, and loaded, in between.
+        for (const p of this.#owner.panels) if (p.shown && others.includes(p.shown)) p.bring(p.mayTurn ? kept : null);
+        return others.forEach(closeTab);
+      }
+      case "duplicate": {
+        const tab = find(m.tab);
+        // An address like `blob:` is only its page's own.
+        if (!tab || !browserUrl(tab.url)) return;
+        // Its first page is on its way, and the sign-ins to share come with it.
+        if (tab.profile === INCOGNITO && !tab.context && tab.waking) return done(tab.waking.then(() => this.#owner.panels.has(this) && this.receive(m)));
+        if (this.#isFull()) return;
+        const made = addTab(this.#owner, tab.url, tab.profile, besideOf(tab));
+        // One in incognito goes on with the same sign-ins.
+        joinContext(made, tab.context);
+        return this.bring(made);
+      }
+      case "reopen": {
+        if (this.#owner.closed.length === 0 || this.#isFull()) return;
+        const { url, profile, at } = this.#owner.closed.pop()!;
+        // Its profile can be deleted by now.
+        return this.bring(addTab(this.#owner, url, this.#profile(profile) ?? MAIN_PROFILE, at));
       }
       case "go": {
         const tab = find(m.tab);
@@ -689,7 +738,7 @@ export class Panel {
     const { screen } = device;
     const done = (work: Promise<unknown> | undefined) => void work?.catch(() => {});
     switch (m.t) {
-      case "show": case "drawn": case "open": case "close": case "download": case "devices": case "device": case "deviceLimit": case "point": case "step": case "pick":
+      case "show": case "drawn": case "open": case "close": case "closeOthers": case "reopen": case "download": case "devices": case "device": case "deviceLimit": case "point": case "step": case "pick":
         return false;
       case "history":
         if (m.to === "reload" && !screen) this.#again(tab).catch(() => {});
@@ -728,7 +777,7 @@ export class Panel {
     if (settings && this.shown === tab) this.line.send({ t: "settings", settings });
   }
 
-  async #device({ tab: tabId, device, fresh }: Extract<BrowserClientMessage, { t: "device" }>): Promise<void> {
+  async #device({ tab: tabId, device, fresh, after }: Extract<BrowserClientMessage, { t: "device" }>): Promise<void> {
     const id = parseDeviceId(device);
     const there = id && (await findDevice(id));
     const found = there && chosenDevice(fresh === true ? { ...there, fresh } : there);
@@ -737,9 +786,15 @@ export class Panel {
     const tab = this.#owner.tabs.find((t) => t.id === tabId);
     if (tab) return tab.device ? setDevice(tab, found) : undefined;
     if (this.#isFull()) return;
-    const made = addTab(this.#owner, "", DEVICE_PROFILE);
+    const made = addTab(this.#owner, "", DEVICE_PROFILE, this.#beside(after));
     setDevice(made, found);
     this.bring(made);
+  }
+
+  /** Where a new tab goes: beside this one while it is there, or else at the end. */
+  #beside(after: string | undefined): number | undefined {
+    const tab = this.#owner.tabs.find((t) => t.id === after);
+    return tab && besideOf(tab);
   }
 
   #isFull(): boolean {
@@ -763,7 +818,12 @@ export class Panel {
 
   async #again(tab: Tab): Promise<void> {
     tab.problem = null;
-    this.#put(tab);
+    const on = [...this.#owner.panels].filter((p) => p.shown === tab);
+    for (const p of on) p.again();
+    if (on.length > 0) return;
+    const page = tab.device ? wakeDevice(tab, tab.device) : wake(tab);
+    changed(this.#owner);
+    await page;
   }
 
   close(): void {

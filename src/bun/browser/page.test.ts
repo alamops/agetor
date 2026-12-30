@@ -8,7 +8,7 @@ const URL = "https://127.0.0.1:4430/new";
 /** What Chrome answers to a method instead, once for each time it is asked. */
 type Instead = Record<string, (() => unknown)[]>;
 
-function refusedPage(instead: Instead = {}): { page: LivePage; refuse: (why: boolean, url?: string) => void; asked: () => number; sent: string[]; addresses: unknown[] } {
+function refusedPage(instead: Instead = {}, onPicture: (width: number) => void = () => {}): { page: LivePage; refuse: (why: boolean, url?: string) => void; asked: () => number; sent: string[]; addresses: unknown[] } {
   const sent: string[] = [];
   const addresses: unknown[] = [];
   const answers: Record<string, unknown> = {
@@ -23,7 +23,7 @@ function refusedPage(instead: Instead = {}): { page: LivePage; refuse: (why: boo
     return method === "Page.navigate" ? new Promise<T>(() => {}) : Promise.resolve((answers[method] ?? {}) as T);
   };
   const nothing = () => {};
-  const page = new LivePage({ send, version: "" } as never, { targetId: "t", sessionId: "s", ours: false, openerId: "o" }, { onState: nothing, onFrame: nothing, onCursor: nothing, onAsk: nothing });
+  const page = new LivePage({ send, version: "" } as never, { targetId: "t", sessionId: "s", ours: false, openerId: "o" }, { onState: nothing, onFrame: (_, width) => onPicture(width), onCursor: nothing, onAsk: nothing });
   return {
     page,
     sent,
@@ -218,4 +218,99 @@ test("a move the user took back is not taken for the next address", async () => 
   const { page, refusedAt } = await onTheWayBack();
   await refusedAt("https://d.test/");
   expect(page.state.canGoBack).toBe(true);
+});
+
+test("one that leaves the screen while it gets its size is not filmed, and is when it comes back", async () => {
+  const sized: (() => void)[] = [];
+  const slowly = () => new Promise<void>((resolve) => sized.push(resolve));
+  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [slowly, slowly] });
+  const view = { width: 500, height: 400, scale: 1 };
+  void page.show(view);
+  void page.show(null);
+  sized.shift()!();
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride"]);
+  await page.show(view);
+  await page.show(null);
+  expect(sent.splice(0)).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast", "Page.stopScreencast"]);
+
+  // Back before the size is there: begun once, and not before.
+  void page.show({ ...view, width: 600 });
+  void page.show(null);
+  void page.show({ ...view, width: 600 });
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride"]);
+  sized.shift()!();
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+});
+
+test("one whose first picture does not come is asked again, until it does or nobody looks", async () => {
+  const { page, sent } = refusedPage();
+  const view = { width: 500, height: 400, scale: 1 };
+  const began = () => sent.filter((m) => m === "Page.startScreencast").length;
+  const picture = () => page.handle({ method: "Page.screencastFrame", params: { data: "", metadata: { deviceWidth: 500, deviceHeight: 400 }, sessionId: 1 }, sessionId: "s" });
+  await page.show(view);
+  await Bun.sleep(600);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast", "Page.stopScreencast", "Page.startScreencast"]);
+  picture();
+  await Bun.sleep(1100);
+  expect(began()).toBe(2);
+  await page.show(null);
+  await page.show(view);
+  picture();
+  await page.show(null);
+  await page.show(view);
+  await page.show(null);
+  await Bun.sleep(600);
+  expect(began()).toBe(4);
+});
+
+test("one that is refused while it goes to another address is asked again", async () => {
+  const refuse = () => {
+    throw new Error("Page.startScreencast: Not attached to an active page");
+  };
+  const { page, sent } = refusedPage({ "Page.startScreencast": [() => ({}), refuse] });
+  await page.show({ width: 500, height: 400, scale: 1 });
+  await Bun.sleep(1700);
+  expect(sent.filter((m) => m === "Page.startScreencast").length).toBe(3);
+  await page.show(null);
+});
+
+test("one that asks something is shown without its new size, which it gets once that is answered", async () => {
+  const never = () => new Promise(() => {});
+  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [never, never] });
+  const asks = () => page.handle({ method: "Page.javascriptDialogOpening", params: { type: "alert", message: "Hi", url: URL, defaultPrompt: "" }, sessionId: "s" });
+  // Also when it begins to ask while it is waited for.
+  const shown = page.show({ width: 500, height: 400, scale: 1 });
+  await Bun.sleep(0);
+  asks();
+  await shown;
+  expect(sent.splice(0)).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  await page.show(null);
+  await page.show({ width: 600, height: 400, scale: 1 });
+  expect(sent.splice(0)).toEqual(["Page.stopScreencast", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  await page.show(null);
+});
+
+test("one that lost its size gets it back, and is not shown until then", async () => {
+  const pictures: number[] = [];
+  const { page, sent } = refusedPage({}, (width) => pictures.push(width));
+  const picture = (deviceWidth: number, deviceHeight: number) => page.handle({ method: "Page.screencastFrame", params: { data: "", metadata: { deviceWidth, deviceHeight }, sessionId: 1 }, sessionId: "s" });
+  const sizes = () => sent.filter((m) => m === "Emulation.setDeviceMetricsOverride").length;
+  await page.show({ width: 559, height: 603, scale: 1 });
+  picture(500, 169);
+  picture(500, 169);
+  expect(sizes()).toBe(2);
+  await Bun.sleep(0);
+  picture(559, 603);
+  expect(pictures).toEqual([559]);
+  expect(sizes()).toBe(2);
+  // Not for ever, when it does not help.
+  for (let i = 0; i < 10; i++) {
+    picture(500, 169);
+    await Bun.sleep(0);
+  }
+  expect(sizes()).toBe(7);
+  await page.show(null);
 });

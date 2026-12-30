@@ -313,3 +313,24 @@ test("of moves that wait only the newest is done, letters are typed together, an
   await last.promise;
   expect(did).toEqual(["down", "b", "up", "c", "typed xy", "Enter", "typed z"]);
 });
+
+test("a button waits for the key before it", async () => {
+  const done: string[] = [];
+  const waits: (() => void)[] = [];
+  const emulator = {
+    grpc: { closed: new Promise(() => {}), call: () => new Promise(() => {}) },
+    shell: { run: (command: string) => (done.push(command), new Promise<void>((resolve) => waits.push(resolve))) },
+  };
+  const nothing = () => {};
+  const screen = new screens.AndroidScreen(emulator as never, { width: 1080, height: 2400, density: 420 } as never, { onFrame: nothing, onState: nothing, onGone: nothing });
+  screen.input({ t: "key", down: true, key: "Escape", code: "Escape", modifiers: 0 } as never);
+  const pressed = screen.press("recents");
+  await Bun.sleep(0);
+  expect(done).toEqual(["input keyevent 4"]);
+  waits.shift()!();
+  await Bun.sleep(0);
+  expect(done).toEqual(["input keyevent 4", "input keyevent 187"]);
+  waits.shift()!();
+  await pressed;
+  screen.close();
+});

@@ -48,6 +48,8 @@ async function dragTo(page: Page, card: Locator, to: Locator): Promise<void> {
   await page.mouse.move(from.x + 30, from.y + 20, { steps: 4 });
   await page.mouse.move(target.x + target.width / 2, target.y + 40, { steps: 12 });
   await page.mouse.up();
+  // dnd-kit swallows every click for 50 ms after a drop.
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 60)));
 }
 
 test.describe("A project's board", () => {

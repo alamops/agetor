@@ -45,6 +45,15 @@ A tab is an address with or without a live page, or [a phone or tablet](devices.
 
 Archiving a task closes its pages and keeps its tabs. Deleting the task or project takes both. Both happen before the worktree goes (`closeBrowserOf`, beside `killTerminalsForTask`).
 
+### The menu of a tab
+
+A right-click on a tab opens a menu like that of any browser (`components/browser/tab-menu.ts`), and one beside the tabs a short one with **New tab** and **Reopen closed tab**, which is there also when no tab is left.
+
+- **New tab to the right** and **Duplicate** put the new tab beside this one (`after` of `open` and `device`, `duplicate`). A new tab still gets the default profile. A double keeps its tab's, and in incognito its sign-ins too. An address that only its page can open, such as `blob:`, is neither doubled nor brought back.
+- **Close other tabs** and **Close tabs to the right** close the tabs that were there when the menu opened (`closeOthers`), not one an agent opened meanwhile. When the shown one goes, the tab of the menu comes to the screen.
+- **Reopen closed tab** brings back what the user closed last, with its address and profile, where it was. Each owner's core keeps up to `BROWSER_LIMITS.tabs` of them (`Owner.closed`), in memory only. Tabs in incognito, with a device or with a test don't come back, and neither does one that an agent or the page closed itself.
+- **Reload** works on a tab that isn't on the screen, and leaves it there. A tab with a device has only what is about tabs, and one with a test can't be loaded again or doubled.
+
 ## Profiles
 
 A profile keeps its own accounts, sign-ins and site data. Because each has a Chrome of its own, two tabs can be two people on the same site at the same time, and nothing can leak from one to the other. All projects share the profiles (`browser_profiles`: name, color). Their Chrome encrypts cookies with its own fixed key (`--use-mock-keychain`, `--password-store=basic`) and not with one from the Mac's Keychain or a Linux key store, which can ask for a password while every page waits. So a sign-in kept here is as safe as the folder: any program that runs as the user, an agent included, could read it, as it could by starting the same Chrome on that folder. **Main** is always there: it can be renamed and signed out, not deleted.
@@ -202,7 +211,7 @@ What stays outside: an app that is a file on disk (`app.url`) opens in the Chrom
 
 One WebSocket per panel, never an event stream (WKWebView's connection budget). The app asks `POST /browser/ticket` (desktop-only) and opens `/browser/ws?ticket=…`, under the rules of a terminal's ([security.md](security.md)). Text messages are `BrowserClientMessage` and `BrowserServerMessage`; a binary message is one picture (`packBrowserFrame`: the tab, the page's size, and a JPEG, or a PNG of a device).
 
-Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`).
+Pictures come only while a panel shows the tab, and only when the page changes. A panel gets the next one after it said it drew the last (`drawn`), and then the newest, so a slow screen never falls behind. Nothing is filmed for a panel that is covered (`active`). Chrome is told to begin once the page has its size (`LivePage.#look`), and is asked again when no first picture comes: a page that stands still sends no other. When a tab closes, Chrome on a Mac gives the one that comes forward the size of its own small window; a picture of another size than the panel's tells it, and the page gets its size back (`#keepSize`).
 
 A phone has no line of its own: its panel is made in the core ([live-view.md](live-view.md)). While it looks at a tab, that tab shows an eye with the phone's name (`BrowserTab.phone`), and a panel on the computer decides the size of the page.
 
