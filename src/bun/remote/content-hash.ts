@@ -112,6 +112,8 @@ export interface StartStep {
   /** The steps it leads to, and whether all of them start. */
   next: { step: string; label: string }[];
   startsAll: boolean;
+  /** Its agent, or the reviewer, starts one or more of them. Absent where it doesn't. */
+  startsSome?: true;
 }
 
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
@@ -291,6 +293,7 @@ export function createLiveContentSources(): ContentSources {
           name: s.name, review: s.type === "human", first: first.has(s.id), agent: s.agentProfileId ? await profile(s.agentProfileId) : null, instructions: s.instructions,
           helpers, helperCap: s.subagents.cap, waitsForAll: s.join === "all", browser: !s.browserOff,
           next: graph!.edges.filter((e) => e.from === s.id).map((e) => ({ step: nameOf.get(e.to) ?? e.to, label: e.label })), startsAll: s.transition === "all",
+          ...(s.transition === "choose-some" ? { startsSome: true as const } : {}),
         });
       }
       let agent: number | null = null;

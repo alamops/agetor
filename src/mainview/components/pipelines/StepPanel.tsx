@@ -259,13 +259,19 @@ export function StepPanel({
             label={human ? "Let the reviewer choose one next step" : "Let the agent choose one next step"}
           />
           <RadioRow
+            testId="pipeline-step-transition-choose-some"
+            checked={step.transition === "choose-some"}
+            onSelect={() => onChange({ ...step, transition: "choose-some" })}
+            label={human ? "Let the reviewer choose one or more next steps" : "Let the agent choose one or more next steps"}
+          />
+          <RadioRow
             testId="pipeline-step-transition-all"
             checked={step.transition === "all"}
             onSelect={() => onChange({ ...step, transition: "all" })}
             label="Run all next steps in parallel"
           />
         </div>
-        {step.transition === "all" && (
+        {step.transition !== "choose" && (
           <p className="mt-1 text-xs text-warning">
             Parallel steps share this pipeline's worktree — keep their scopes disjoint.
           </p>

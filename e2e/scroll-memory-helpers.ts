@@ -105,7 +105,7 @@ export function makeStep(input: {
     agentProfileId: input.agentProfileId,
     position: { x: 0, y: 0 },
     subagents: { profileIds: [] as string[], cap: null as number | null },
-    transition: "choose" as "choose" | "all",
+    transition: "choose" as "choose" | "choose-some" | "all",
     join: "any" as "any" | "all",
   };
 }

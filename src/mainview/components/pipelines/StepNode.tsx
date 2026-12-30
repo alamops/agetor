@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
-import { Merge, MessageCircleQuestion, Play, Plus, RefreshCw, Split, UserCheck } from "lucide-react";
+import { ListChecks, Merge, MessageCircleQuestion, Play, Plus, RefreshCw, Split, UserCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { AWAITING_RING_CLASS } from "@/lib/awaiting";
 import type { StepAttention, StepVisualState } from "@/lib/pipelines";
@@ -64,7 +64,7 @@ function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
   const { profile, profileDeleted } = resolveProfile(step.agentProfileId ?? null);
   const isStart = startStepIds.includes(step.id);
   const human = step.type === "human";
-  const parallelWarning = step.transition === "all" && !human;
+  const parallelWarning = step.transition !== "choose" && !human;
 
   return (
     <div
@@ -118,6 +118,9 @@ function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
         )}
         {step.transition === "all" && (
           <Split className="size-3.5 shrink-0 text-muted-foreground" aria-label="Fans out to all next steps" />
+        )}
+        {step.transition === "choose-some" && (
+          <ListChecks className="size-3.5 shrink-0 text-muted-foreground" aria-label="Chooses one or more next steps" />
         )}
         {step.join === "all" && (
           <Merge className="size-3.5 shrink-0 text-muted-foreground" aria-label="Waits for every incoming step" />
