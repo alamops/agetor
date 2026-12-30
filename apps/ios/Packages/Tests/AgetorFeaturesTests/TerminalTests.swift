@@ -206,8 +206,11 @@ private func update(
         try await Task.sleep(for: .milliseconds(50))
         #expect(desk.stub.keys.isEmpty && terminal.isLocked && terminal.phase == .open)
         desk.stub.state.withLock { $0.refusesUnlock = false }
-        terminal.type("rm")
-        try await eventually("the unlock") { !terminal.isLocked }
+        try await eventually("the unlock") {
+            // The prompt from before may not be gone yet.
+            if terminal.isLocked { terminal.type("rm") }
+            return !terminal.isLocked
+        }
         #expect(desk.stub.keys.isEmpty)
         terminal.type("ls")
         try await eventually("the text") { desk.stub.keys == [.text(tab: "a", text: "ls")] }
