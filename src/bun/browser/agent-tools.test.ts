@@ -339,7 +339,7 @@ withChrome("a page the user has open in their profile is read as it is once they
     const { title, rawInput } = asked.toolCall;
     expect(title).toBe("Use your browser profile “Main”");
     // The site, and not the whole address.
-    expect(rawInput).toBe(`The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\nIt asks to look at the page you have open on localhost:${site.port}.`);
+    expect(rawInput).toBe(`The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\nIt asks to look at a page you have open on localhost:${site.port}.`);
     cards.answerFxPermission(asked.id, { optionId: "reject" });
     const no = words(await refused);
     expect(no).toContain('a page open in their browser profile "Main", but it is not shared with you: they said no');
@@ -368,7 +368,11 @@ withChrome("a page the user has open in their profile is read as it is once they
     // The same page, not loaded again.
     expect(words(await joined)).toContain("Written by hand");
     expect(words(await use("look", { tab: "user" }, other))).toContain('button "Move"');
+    // What is done without a tab goes to its own, once the user's is gone.
+    expect((await use("act", { steps: [{ do: "close" }] }, other)).isError).toBe(false);
+    expect(words(await use("act", { steps: [{ do: "wait", ms: 1 }] }, other))).toContain('heading "Shop"');
     await use("act", { tab: /Tab (\w+):/.exec(own)![1]!, steps: [{ do: "close" }] }, other);
+    expect(words(await use("act", { steps: [{ do: "close" }] }, other))).toContain("no page of yours is open. The user has ");
 
     await updateProfile(MAIN_PROFILE, { agents: "never" });
     expect(words(await use("look", { tab: "user" }, other))).toContain("not shared with you: they keep this profile from agents");

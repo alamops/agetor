@@ -121,12 +121,14 @@ async function tabFor(agent: BrowserAgent, name: string | undefined, asks = fals
   if (name === USERS || (name === undefined && seen.length === 0)) tab = await usersTab(agent, all, asks, name === USERS);
   else if (name !== undefined) tab = seen.find((t) => t.id.startsWith(name)) ?? refuse(`there is no tab ${name}${names && `. Open are ${names}`}`);
   else {
-    tab = seen.find((t) => t.id === last) ?? seen.find((t) => t.id === askedFor.get(id));
-    // Not another one in its place: what was meant for that page would be done on this one.
+    // Only a look goes to a page of the user by itself: nothing is done on one that wasn't named or looked at.
+    tab = seen.find((t) => t.id === last) ?? (asks ? seen.find((t) => t.id === askedFor.get(id)) : undefined);
+    // Nor on another one in the place of the last.
     if (!tab && last !== undefined) refuse(`the tab you used last was closed or is not shared with you any more. Open are ${names}: name one with tab`);
-    tab ??= seen.find((t) => t.isShown) ?? seen.at(-1);
+    tab ??= asks ? (seen.find((t) => t.isShown) ?? seen.at(-1)) : (seen.findLast((t) => t.isAgents) ?? refuse(`no page of yours is open. The user has ${names}: name one with tab, or use ${BROWSER_TOOLS.open.name}`));
   }
   if (!tab) return refuse(`no page is open: use ${BROWSER_TOOLS.open.name} first`);
+  if (askedFor.get(id) === tab.id) askedFor.delete(id);
   lastTab.set(id, tab.id);
   return tab;
 }
@@ -135,14 +137,11 @@ async function tabFor(agent: BrowserAgent, name: string | undefined, asks = fals
 async function usersTab(agent: BrowserAgent, all: OwnersTab[], asks: boolean, again: boolean): Promise<AgentTab | undefined> {
   const { speaker, who } = agent;
   const theirs = all.filter((t) => !t.tab.isAgents);
-  // The one a card names, for as long as it is there. Else the one they look at, whatever its profile says: a question about another one would puzzle them.
+  // The one a card names, until it was looked at. Else the one of theirs they look at, whatever its profile says: a question about another one would puzzle them.
   const found = all.find((t) => t.tab.id === askedFor.get(speaker.id) && (!t.kept || isAsking(agent, profileKey(t.kept))))
     ?? theirs.find((t) => t.tab.isShown) ?? theirs.findLast((t) => t.kept?.agents !== "never") ?? theirs.at(-1)
     ?? all.find((t) => t.tab.isShown) ?? all.at(-1);
-  if (!found?.kept) {
-    askedFor.delete(speaker.id);
-    return found?.tab;
-  }
+  if (!found?.kept) return found?.tab;
   const { tab, kept: profile } = found;
   const open = `the user has a page open in their browser profile "${profile.name}", but it is not shared with you`;
   const own = `${BROWSER_TOOLS.open.name} opens a page of your own, in incognito`;
@@ -153,10 +152,10 @@ async function usersTab(agent: BrowserAgent, all: OwnersTab[], asks: boolean, ag
   askedFor.set(speaker.id, tab.id);
   // Only the site: the rest of an address can hold what is the user's, and others than the user can read a card.
   const { host } = new URL(tab.url);
-  const answer = await askForProfile(agent, profile, `It asks to look at the page you have open${host && ` on ${host}`}.`, "Don't share");
+  const answer = await askForProfile(agent, profile, `It asks to look at a page you have open${host && ` on ${host}`}.`, "Don't share");
   if (answer === null) refuse(`${open} yet: they have not answered whether you may see it. The question stays open: do something else, and later call this again with tab: "${USERS}"`);
   askedFor.delete(speaker.id);
-  if (!answer) refuse(isNo);
+  if (!answer) refuse(declined.has(`${who.id}:${profile.id}`) ? isNo : `${open}: the question went away without an answer. Call this again with tab: "${USERS}" to ask once more`);
   // Closed or moved to another profile while they were asked.
   return (await visibleTabs(agent)).find((t) => t.id === tab.id) ?? refuse("the user shared the page, but it is not open any more");
 }
