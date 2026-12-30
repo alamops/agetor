@@ -826,6 +826,19 @@ export function fireContinuationWatchdog(state: TailerState): void {
 }
 
 /**
+ * Whether an assistant line is saved under its own uuid once it is mapped, so that a later re-read finds it in `seenLineUuids`.
+ * Claude writes lines that show nothing: one whose only block is a `thinking` block with an empty text (the API sends only its
+ * signature), or a block type the mapper does not know. The next line of the same turn that does show something opens the run.
+ */
+function leavesARow(evt: ParsedJsonlEvent, uuid: string | undefined): boolean {
+  let row = false;
+  mapParsedEventToChunks(evt, (_stream, _data, lineUuid) => {
+    if (lineUuid === uuid) row = true;
+  });
+  return row;
+}
+
+/**
  * Adopt a fresh continuation run for `evt` when it's the first provably-NEW
  * line to arrive on a session with no turn in flight and nothing queued —
  * the shape a post-end_turn background-task auto-resume produces. Two
@@ -892,6 +905,9 @@ function maybeAdoptContinuation(
   }
   const isNotification = notifContent !== null;
   if (!isContinuationContentEvent(evt) && !isNotification) return;
+  // An assistant line that leaves no row opens no run: after a restart nothing says it was read before, so it would open one again, for
+  // a turn that ended long ago (docs/architecture/agent-host.md, "Boot reconciliation").
+  if (evt.type === "assistant" && !leavesARow(evt, uuid)) return;
 
   // What started this turn, for the run's opening status line: a
   // notification; a `user` line only when it carries something a person

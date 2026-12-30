@@ -20,6 +20,7 @@ import { DECIDE_REVIEW_ARGS, decideReview, MESSAGE_TASK_ARGS, messageTask, ONE_T
 import { ASK_USER_ARGS, askUser, CLOSE_QUESTION_ARGS, closeQuestion } from "./asks.ts";
 import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
 import { askers, changedFiles, clip, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, TEXT_CHARS, when } from "./describe.ts";
+import { MARK_DONE_ARGS, markDone } from "./done.ts";
 import { GIT_ACT_ARGS, gitAct } from "./git-act.ts";
 import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
@@ -80,11 +81,20 @@ async function readTask(args: Record<string, unknown>, crew: Crew): Promise<Tool
       ...(task.crewStartError ? { lastStartFailed: task.crewStartError } : {}),
       ...(steps ? { pipeline: steps } : {}),
       ...(run ? { lastRun: run } : { lastRun: "it has not run yet" }),
-      changes: await changedFiles(task),
+      changes: await changedFiles(task, args.lines === true ? { file: typeof args.file === "string" ? args.file.trim() : "" } : null),
     }),
   ].join("\n\n"));
 }
 
+const READ_TASK_ARGS = {
+  type: "object",
+  properties: {
+    ...ONE_TASK_ARGS.properties,
+    lines: { type: "boolean", description: "Also the lines it changed, to review its work." },
+    file: { type: "string", description: "With `lines`: only this file, as the list of changed files names it." },
+  },
+  required: ["taskId"],
+};
 const NO_ARGS = { type: "object", properties: {} };
 const LIST_TASKS_ARGS = {
   type: "object",
@@ -106,12 +116,13 @@ export async function leadTools(lead: Task): Promise<McpTool[]> {
   return [
     { ...LEAD_TOOLS.listSetup, inputSchema: NO_ARGS, call: inProject((_args, crew) => listSetup(crew)) },
     { ...LEAD_TOOLS.listTasks, inputSchema: LIST_TASKS_ARGS, call: inProject(listTasks) },
-    { ...LEAD_TOOLS.readTask, inputSchema: ONE_TASK_ARGS, call: inProject(readTask) },
+    { ...LEAD_TOOLS.readTask, inputSchema: READ_TASK_ARGS, call: inProject(readTask) },
     { ...LEAD_TOOLS.startTask, inputSchema: START_TASK_ARGS, call: inProject((args, crew) => startTaskTool(args, crew, lead)) },
     { ...LEAD_TOOLS.messageTask, inputSchema: MESSAGE_TASK_ARGS, call: inProject(messageTask) },
     { ...LEAD_TOOLS.stopTask, inputSchema: ONE_TASK_ARGS, call: inProject(stopTask) },
     { ...LEAD_TOOLS.retryTask, inputSchema: ONE_TASK_ARGS, call: inProject(retryTask) },
     { ...LEAD_TOOLS.decideReview, inputSchema: DECIDE_REVIEW_ARGS, call: inProject(decideReview) },
+    { ...LEAD_TOOLS.markDone, inputSchema: MARK_DONE_ARGS, call: inProject(markDone) },
     { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead)) },
     { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
     { ...LEAD_TOOLS.findServiceTools, inputSchema: FIND_ARGS, call: inProject(findServiceTools) },

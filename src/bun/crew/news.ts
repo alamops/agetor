@@ -22,7 +22,7 @@ import { announceCrew, isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal
 import { listAllForTask } from "../queued-inputs.ts";
 import { answerText } from "./asks.ts";
 import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
-import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, titleOf } from "./describe.ts";
+import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, titleOf, wasMarkedDone } from "./describe.ts";
 import { withLeadLock } from "./keyed-lock.ts";
 import { applyNext, needsNewSession, startSession } from "./session.ts";
 import { readReply, toolManual } from "./tool-block.ts";
@@ -168,6 +168,11 @@ export function tellNew(crewId: string): void {
 const RUN_ENDED: Record<string, string> = { succeeded: "has finished", failed: "failed", cancelled: "was stopped", orphaned: "was interrupted" };
 const PIPELINE_ENDED = { done: "has finished", blocked: "is blocked", cancelled: "was stopped" } as const;
 
+/** Said while tasks that have finished stand in Review: a session can be older than the word of it in the brief. */
+const REVIEW_THEM =
+  `Tasks in Review have finished. Review each that you have not reviewed yet: read it with \`${LEAD_TOOLS.readTask.name}\`, and when it is right and nothing is left to do, move it to Done with \`${LEAD_TOOLS.markDone.name}\`. `
+  + "Leave there what the user has to look at or decide, and what still has to be merged.";
+
 interface Told {
   headline: string;
   details: string;
@@ -176,7 +181,7 @@ interface Told {
 }
 
 /** What happened on the pull request or the issue of a task. */
-async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Task, nonce: string): Promise<Told> {
+async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Task, nonce: string): Promise<Told | null> {
   const { what, url, comment, wrong } = news.payload;
   const title = inlineText(task.title, nonce);
   const place = gitPlaceOf(url);
@@ -189,7 +194,8 @@ async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Tas
         ? `it still has ${open.length === 1 ? "one other pull request" : `${open.length} other pull requests`} open.`
         : "begin now with what waited for it, from the new state of the base branch.");
     }
-    case "closed": return say(`The task "${title}" was closed without a merge: ${where}.`, "ask the user what should become of the task, unless this chat says so.");
+    // It was marked as done without this one: nothing is left to ask.
+    case "closed": return (await wasMarkedDone(task)) ? null : say(`The task "${title}" was closed without a merge: ${where}.`, "ask the user what should become of the task, unless this chat says so.");
     case "stuck": return say(`The task "${title}" does not get ${where} right.`, "it went back to work on it as often as it may by itself, and this is still wrong. Look why, and say what you suggest.", { wrong });
     case "comment": return say(`${inlineText(comment!.by?.name ?? "Somebody", nonce)} ${inlineText(comment!.did, nonce)}, the issue of the task "${title}".`,
       "the task gets this too. See whether it changes what the project has to do.", { text: clip(comment!.text, STEP_CHARS) });
@@ -308,6 +314,7 @@ async function compose(batch: string, crew: Crew, lead: Task, news: CrewNews[]):
     open.length === 0 ? "No task of the project is open now." : `The open tasks now${open.length > MAX_LISTED ? `, the ${MAX_LISTED} that changed last of ${open.length}` : ""}:`,
     ...open.slice(0, MAX_LISTED).map((t) => headLines(t, crew, nonce).join("\n")),
     ...(waits ? [OUTSIDE_WAITS] : []),
+    ...(!waits && crew.outside.length === 0 && open.some((t) => t.column === "review" && (!t.pipelineRun || t.pipelineRun.status === "done")) ? [REVIEW_THEM] : []),
     "Go on with what follows from this. Tell the user what they have to know or decide, in a few sentences. If that is nothing, say so in one.",
   ].join("\n\n");
   return { text: projectNews(batch, told.map((t) => t.headline), body), ids: told.map((t) => t.id), over };

@@ -20,7 +20,7 @@ import {
 } from "../git-host.ts";
 import { repoRoot } from "../worktree.ts";
 import { digestOf, noteOutside, OUTSIDE_WAITS } from "./autonomy.ts";
-import { clip, TEXT_CHARS } from "./describe.ts";
+import { clip, DIFF_CHARS, TEXT_CHARS, withLines } from "./describe.ts";
 import { type Outsiders, outsidersAmong } from "./git-authors.ts";
 
 const WHAT = ["issues", "pulls", "issue", "pull", "diff"] as const;
@@ -45,10 +45,9 @@ export const READ_GIT_ARGS = {
   required: ["what"],
 };
 
-/** Characters one answer spends on comments, and on the hunks of a diff. */
+/** Characters one answer spends on comments. */
 const TALK_CHARS = 40_000;
 const COMMENT_CHARS = 4_000;
-const DIFF_CHARS = 60_000;
 const MAX_DIFF_FILES = 300;
 
 type Failed = { ok: false; error: string };
@@ -202,19 +201,7 @@ async function diff(number: number, dir: string, file: string, crew: Crew): Prom
   const files = file ? got.files.filter((f) => f.path === file) : got.files;
   if (file && files.length === 0) return { ok: false, error: `this pull request doesn't change "${file}"` };
   const notes = got.note ? [got.note] : [];
-  let left = DIFF_CHARS;
-  let without = 0;
-  const listed = files.slice(0, MAX_DIFF_FILES).map((f) => {
-    const line = { file: f.path, change: `${f.status}, +${f.additions} -${f.deletions}` };
-    if (f.binary || !f.hunks) return line;
-    if (!file && f.hunks.length > left) {
-      without += 1;
-      return line;
-    }
-    const lines = clip(f.hunks, left);
-    left -= lines.length;
-    return { ...line, lines };
-  });
+  const { listed, without } = withLines(files.slice(0, MAX_DIFF_FILES), DIFF_CHARS, file);
   if (without > 0) notes.push(`${without} file${without === 1 ? " is" : "s are"} listed without lines: ask for one with \`file\``);
   if (files.length > listed.length) notes.push(`${files.length - listed.length} more files are not listed`);
   return { ok: true, value: { files: listed }, notes, read: { label: `The changes of pull request ${number} of ${got.repo}`, url: null, authors: outsiders.all, words: listed } };

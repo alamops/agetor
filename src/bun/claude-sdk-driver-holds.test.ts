@@ -5,17 +5,19 @@
 const WINDOWS_SKIP = process.platform === "win32";
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, realpathSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setupClaudeSdkSuite } from "./claude-sdk-driver-test-util.ts";
+import { CONTINUATION_STATUS_TEXT } from "../shared/types.ts";
 import { rejectionMessage, rejectionOf } from "./rejection-test-util.ts";
 
 const {
   ROOT, STUB_LOG, CONFIG, DATA, readStubLog, pidAlive, tasks, runs, claudeLimitsForTest, orchestrator, driver,
   interactions, registry, workdir, newTask, columnOf, until, waitColumn, eventsOf, stubLaunches, hostIdOf, start,
   restartCore, trayTexts, messagesOf, hostFilesOf, hostPidOf, untilHanging, nextSeq, authedFetch, watchRunStatus,
-  backgroundOf,
+  backgroundOf, idleTask,
 } = await setupClaudeSdkSuite(() => import("./db.ts"));
+const { db } = await import("./db.ts");
 
 // ---------------------------------------------------------------------------------------------------------------------
 // T42: what T33 found. Each test names the finding it pins; each was shown red against a broken copy of the code.
@@ -124,6 +126,43 @@ describe.skipIf(WINDOWS_SKIP)("T42: no phantom continuation run (F-B) and one sa
     expect(await columnOf(id)).toBe("review");
     await orchestrator.deleteTask(id);
   }, 90_000);
+
+  test("a restart opens no run for a line of a finished turn that shows nothing (an empty thinking block): the task stays in Review", async () => {
+    const { id, session } = await idleTask("emptythinking");
+    // What Claude writes when it thought and the API sent only the signature. The core that read it live had nothing to save.
+    const lines = readFileSync(session.tailer.jsonlPath, "utf8").split("\n");
+    const at = lines.findIndex((l) => l !== "" && (JSON.parse(l) as { type: string }).type === "user");
+    const user = JSON.parse(lines[at]!) as Record<string, unknown>;
+    const silent = { ...user, type: "assistant", uuid: crypto.randomUUID(), parentUuid: user.uuid, message: { id: "msg_thinking", type: "message", role: "assistant", content: [{ type: "thinking", thinking: "", signature: "c2ln" }], stop_reason: null } };
+    lines.splice(at + 1, 0, JSON.stringify(silent));
+    writeFileSync(session.tailer.jsonlPath, lines.join("\n"));
+    for (let i = 0; i < 2; i += 1) {
+      await restartCore();
+      await Bun.sleep(1500); // the transcript is read again once the log's replay is over
+      expect((await runs.listForTask(id)).map((r) => r.status)).toEqual(["succeeded"]);
+      expect(await columnOf(id)).toBe("review");
+    }
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  // What an earlier version left behind: `openedAt` is the time of the old line plus a second, which a short last turn can be over by.
+  for (const [host, openedAfterTurn] of [["alive", true], ["alive", false], ["killed", true], ["killed", false]] as const) {
+    test(`a continuation run left running for a turn that was over ends at the next start (host ${host}, dated ${openedAfterTurn ? "after" : "before"} the end of the turn)`, async () => {
+      const { id, runId, hostId } = await idleTask(`stuck${host}`);
+      const stuck = crypto.randomUUID();
+      db.query("INSERT INTO runs (id, task_id, agent, status, started_at, host_id, claude_session_id, origin) SELECT ?1, task_id, agent, 'running', CASE WHEN ?3 THEN ended_at + 500 ELSE started_at + 1 END, host_id, claude_session_id, 'continuation' FROM runs WHERE id = ?2").run(stuck, runId, openedAfterTurn ? 1 : 0);
+      await runs.appendEvent(stuck, "status", CONTINUATION_STATUS_TEXT[openedAfterTurn ? "assistant" : "notification"]);
+      db.query("UPDATE tasks SET \"column\" = 'running', run_id = ?1 WHERE id = ?2").run(stuck, id);
+      if (host === "killed") {
+        process.kill(await hostPidOf(hostId), "SIGKILL");
+        process.kill(stubLaunches().at(-1)!.pid, "SIGKILL");
+      }
+      await restartCore();
+      await waitColumn(id, "review");
+      expect((await runs.get(stuck))?.status).toBe("succeeded");
+      await orchestrator.deleteTask(id);
+    }, 90_000);
+  }
 
   test("one save per message: the echo and the transcript's own line are one row, for the first prompt and for a follow-up", async () => {
     const id = await newTask("once", "only once please");
