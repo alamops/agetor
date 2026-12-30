@@ -381,7 +381,8 @@ import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
-import { deleteCrew, followCrewChange, messageLead, openLead } from "./crew/lead.ts";
+import { withLeadLock } from "./crew/keyed-lock.ts";
+import { deleteCrew, followCrewChange, messageLead, openLead, retryLead } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
 import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
 import { taskTools } from "./crew/task-tools.ts";
@@ -6588,6 +6589,17 @@ export function startApiServer(
         }),
       },
 
+      // "Run now" in the chat while every account of the orchestrator's stack is out of quota. A task has its Run for that.
+      "/crews/:id/lead/retry": {
+        POST: authed(async (req) => {
+          // It copies the conversation when another account takes over.
+          server.timeout(req, 0);
+          const result = await retryLead(req.params.id);
+          if (result.ok) return json(result.task, { headers: corsHeaders(req) });
+          return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, { status: result.status, headers: corsHeaders(req) });
+        }),
+      },
+
       // A message to the project's orchestrator (docs/architecture/crew-lead.md).
       // The first one makes it. `agent`, `model` and `effort` choose who that is.
       "/crews/:id/messages": {
@@ -7710,7 +7722,9 @@ export function startApiServer(
           // An idle switch awaits the transcript copy.
           server.timeout(req, 0);
           try {
-            const result: SwitchAccountResult = await switchTaskAccountNow(req.params.id);
+            const move = (): Promise<SwitchAccountResult> => switchTaskAccountNow(req.params.id);
+            // Not while a message to an orchestrator looks which session it goes on in.
+            const result = await (task.crewLeadOf ? withLeadLock(task.crewLeadOf, move) : move());
             const fresh = await tasks.get(req.params.id);
             return json(
               { ...result, task: await withRunningSubagents(fresh ?? result.task) },

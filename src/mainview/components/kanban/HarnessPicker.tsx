@@ -5,7 +5,7 @@ import { harnessTooltip } from "@/lib/launch-copy";
 import type { StatusTone } from "@/lib/launch-state";
 import type { AgentStatus, Harness, HarnessStack } from "../../../shared/types.ts";
 import { AgentIcon } from "./AgentIcon";
-import type { StackPickerOption } from "@/lib/stack-badge";
+import { stackPositionFor, type StackPickerOption } from "@/lib/stack-badge";
 import { StackPositionChip } from "./StackBadge";
 
 const TONE_CLASS: Record<StatusTone, string> = {
@@ -74,7 +74,7 @@ export function HarnessPicker({
   testId?: string;
   className?: string;
   triggerClassName?: string;
-  /** On the name in the trigger, for a place that may have room for the icon alone. */
+  /** On the name in the trigger, for a place that may have room for the icon alone. The position in a stack stays. */
   triggerLabelClassName?: string;
   popoverMinWidth?: number;
   /** Only these accounts, in this order and with this text, which already names
@@ -101,13 +101,14 @@ export function HarnessPicker({
     const own = options?.find((o) => o.id === harnessId)?.label;
     if (!h) return <span className="truncate">{own ?? harnessId}</span>;
     const email = agents.find((s) => s.harnessId === h.id)?.account?.email;
+    const stacked = own === undefined && stackPositionFor(stacks, h.id) !== null;
     return (
       <span className="flex min-w-0 items-center gap-2">
         <AgentIcon kind={h.kind} className="shrink-0" />
-        <span className={cn("min-w-0 flex-1", labelClassName)}>
+        <span className={cn("min-w-0 flex-1", !stacked && labelClassName)}>
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="truncate">{own ?? h.label}</span>
-            {own === undefined && <StackPositionChip stacks={stacks} harnessId={h.id} />}
+            <span className={cn("truncate", stacked && labelClassName)}>{own ?? h.label}</span>
+            {stacked && <StackPositionChip stacks={stacks} harnessId={h.id} />}
           </span>
           {withEmail && email ? <span className="block truncate text-2xs text-muted-foreground">{email}</span> : null}
         </span>

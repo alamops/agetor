@@ -71,10 +71,10 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
     >
       {/* One line, as high as the headers of the panels beside it. On less room the chat's controls and the name give way
           (`ProjectChatBar`), and under 42rem, as beside the browser, the controls get a line of their own. */}
-      <header className="shrink-0 border-b border-border/60 [container-type:inline-size]" data-testid="project-header">
+      <header className="group/header shrink-0 border-b border-border/60 [container-type:inline-size]" data-testid="project-header">
         <div className={cn("flex min-h-[calc(2.75rem-1px)] items-center gap-x-3 gap-y-1.5 px-5 py-1.5", chatShown && "flex-wrap [@container_(min-width:42rem)]:flex-nowrap")}>
           <h1
-            className={cn("min-w-0 truncate text-base font-semibold", chatShown && "max-w-[calc(100%-19rem)] [@container_(min-width:42rem)]:max-w-[15%] [@container_(min-width:42rem)]:shrink-0 [@container_(min-width:66rem)]:max-w-none [@container_(min-width:66rem)]:shrink-[99] [@container_(min-width:42rem)_and_(max-width:47.99rem)]:sr-only [@container_(min-width:66rem)]:min-w-16")}
+            className={cn("min-w-0 truncate text-base font-semibold", chatShown && "max-w-[calc(100%-19rem)] [@container_(min-width:42rem)]:max-w-[15%] [@container_(min-width:42rem)]:shrink-0 [@container_(min-width:66rem)]:max-w-none [@container_(min-width:66rem)]:shrink-[99] [@container_(min-width:42rem)_and_(max-width:47.99rem)]:sr-only [@container_(min-width:42rem)_and_(max-width:52.99rem)]:group-has-[[data-in-stack]]/header:sr-only [@container_(min-width:66rem)]:min-w-16")}
             title={crew.name}
           >
             {crew.name}

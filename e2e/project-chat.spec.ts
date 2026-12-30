@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { gotoApp } from "./helpers";
+import { createStackAccount, createStackViaApi, gotoApp, seedLimitState } from "./helpers";
 import { crewFileScopes } from "../src/shared/crew-lead.ts";
 import type { Crew } from "../src/shared/crew.ts";
 import type { Task } from "../src/shared/types.ts";
@@ -283,6 +283,60 @@ test.describe("A project's chat", () => {
     await expect(page.getByTestId("project-chat-bar")).not.toContainText("after this turn");
     await expect(harnessPicker(page)).toHaveAttribute("data-value", "claude-code");
     await expect(log(page)).toContainText("The conversation goes on with Claude Code");
+  });
+
+  test("on a harness stack it shows its place, moves to the next account, and goes on when every account is out of quota", async ({ page, freshBackend }) => {
+    const [a, b] = ["work", "personal"];
+    for (const id of [a, b]) await createStackAccount(freshBackend, id);
+    await createStackViaApi(freshBackend, "Claude accounts", "claude-code", [a, b]);
+    const { crew } = await project(freshBackend, "Storefront");
+    await call(freshBackend, "POST", `/crews/${crew.id}/lead`, { agent: a });
+    await gotoApp(page, freshBackend.bootBase);
+    await box(page).fill("Hello");
+    await box(page).press("Enter");
+    await expect(log(page)).toContainText("Hello");
+
+    await expect(harnessPicker(page).getByTestId("stack-position-chip")).toHaveText("1/2");
+    await harnessPicker(page).click();
+    await expect(harnessOption(page, b).getByTestId("stack-position-chip")).toHaveText("2/2");
+    // Any other harness can still take over.
+    await expect(harnessOption(page, "claude-code")).toBeVisible();
+    await expect(harnessOption(page, "claude-code").getByTestId("stack-position-chip")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+
+    const next = page.getByTestId("project-chat-bar").getByRole("button", { name: "Switch to next account" });
+    await expect(page.getByTestId("lead-stop")).toHaveCount(0);
+    await next.click();
+    await expect(harnessPicker(page)).toHaveAttribute("data-value", b);
+    await expect(harnessPicker(page).getByTestId("stack-position-chip")).toHaveText("2/2");
+
+    // During a turn it waits for the end of it, and can be taken back.
+    await box(page).fill("__agetor_fake_helper_hang__");
+    await box(page).press("Enter");
+    await expect(page.getByTestId("lead-stop")).toBeVisible();
+    await next.click();
+    const strip = page.getByTestId("lead-stack");
+    await expect(strip).toContainText("Switch scheduled for the end of this turn");
+    await expect(next).toHaveCount(0);
+    await strip.getByRole("button", { name: "Cancel" }).click();
+    await expect(strip).toBeHidden();
+    await page.getByTestId("lead-stop").click();
+    await expect(page.getByTestId("lead-stop")).toHaveCount(0);
+
+    seedLimitState(freshBackend, { harnessId: a, untilMs: Date.now() + 2 * 3_600_000, message: "Weekly limit reached" });
+    await box(page).fill("Plan the next release __agetor_fake_claude_limit__");
+    await box(page).press("Enter");
+    await expect(strip).toContainText("Every account in this stack is out of quota");
+    await expect(strip.getByTestId("harness-stack-member-reasons").locator("li")).toHaveCount(2);
+    const runs = async (): Promise<number> => (await call<unknown[]>(freshBackend, "GET", `/tasks/${(await leadOf(freshBackend, crew))!.id}/runs`)).length;
+    const before = await runs();
+    await strip.getByRole("button", { name: "Run now" }).dblclick();
+    // It works until it is stopped: what it goes on with still has the text above in it.
+    await expect(strip).toHaveText("Running on personal after a quota reset (attempt 1/3).");
+    await page.getByTestId("lead-stop").click();
+    await expect(strip).toBeHidden();
+    expect(await runs()).toBe(before + 1);
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "Couldn't" })).toHaveCount(0);
   });
 
   test("a note the orchestrator writes shows in Setup, where the person changes, adds and removes notes", async ({ page, freshBackend }) => {

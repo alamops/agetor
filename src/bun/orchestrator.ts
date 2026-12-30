@@ -9170,7 +9170,7 @@ async function replayLeftoverWindowStop(taskId: string, target: string | null): 
  * one when its reset has expired), transfers the conversation when needed and
  * starts the retry run. The attempt cap counts only runs that actually start.
  */
-async function fireHarnessAutoRetry(taskId: string): Promise<void> {
+async function fireHarnessAutoRetry(taskId: string, force = false): Promise<void> {
   if (harnessRetriesInFlight.has(taskId)) return;
   // A start/swap already owns the task; the timer must not mint a second
   // turn while that claim is live.
@@ -9179,7 +9179,7 @@ async function fireHarnessAutoRetry(taskId: string): Promise<void> {
   startingTaskIds.add(taskId);
   swapWindowTaskIds.add(taskId);
   try {
-    await fireHarnessAutoRetryInner(taskId);
+    await fireHarnessAutoRetryInner(taskId, force);
   } catch (err) {
     // The timer callback's own `.catch` only logs; recover the persisted
     // in-flight marker here or the task never retries again (R8-S2).
@@ -9215,7 +9215,8 @@ async function endFiringRetryForStop(taskId: string, runId: string | undefined):
   if (runId) await saveStatusLineQuietly(runId, taskId, "cancelled by user during the account retry");
 }
 
-async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
+/** `force`: the user asked for it now ({@link retryOnStackNow}), so the attempts count anew and an account at its limit will do. */
+async function fireHarnessAutoRetryInner(taskId: string, force: boolean): Promise<void> {
   const task = await tasks.get(taskId);
   if (!task || task.archivedAt != null) {
     cancelAutoRetry(taskId);
@@ -9223,7 +9224,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   }
   const exhausted = task.harnessState?.allExhausted;
   if (!exhausted) return;
-  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass) return;
+  if (exhausted.attempts >= HARNESS_STACK_RETRY_MAX && !exhausted.capBypass && !force) return;
   if (await runs.hasRunning(taskId) || await backgroundAgentsHoldTask(taskId)) {
     // A turn is live (an adopted continuation, a reattached run), or background
     // agents (after a succeeded or a failed turn) still run in the REPL a
@@ -9247,7 +9248,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
     await patchTaskState(taskId, { allExhausted: null });
     return;
   }
-  await warmStackLogins(task);
+  await warmStackLogins(task, { fresh: force });
   await harnessSwapSettleHook?.(taskId, task.runId ?? "", "retry-after-warm");
   // A plain Stop during the probe is recorded on this retry's window
   // (`swapCancelRequested`) and nothing else clears the countdown, so planning
@@ -9278,7 +9279,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   }
   const { stack, current } = liveResolved;
   const now = Date.now();
-  const plan = await planRetryMember(live, { now });
+  const plan = await planRetryMember(live, { now, force });
   if (plan.kind !== "next") {
     // The granted cap bypass has not been spent: keep it while re-arming for
     // the cooling accounts, so their cooldown expiry starts that retry.
@@ -9362,6 +9363,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
       // here can still recover the granted retry.
       allExhausted: {
         ...(state?.allExhausted ?? exhausted),
+        ...(force ? { attempts: 0, capBypass: undefined } : {}),
         inFlight: true,
         attemptRunId: undefined,
         nextAttemptAt: 0,
@@ -9495,8 +9497,28 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   );
 }
 
+/**
+ * "Run now" for the orchestrator of a project whose stack is out of quota: the retry it waits for, at once and also on an
+ * account that is at its limit. A task's Run starts it over with its prompt; a chat has to go on where it stopped.
+ */
+export async function retryOnStackNow(taskId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const no = (error: string) => ({ ok: false as const, error });
+  if (launchesFrozenFlag) return no(LAUNCHES_FROZEN_REASON);
+  const task = await tasks.get(taskId);
+  const waits = task?.harnessState?.allExhausted;
+  if (!task || !waits || waits.inFlight || task.archivedAt != null || task.column !== "blocked") return no("it no longer waits for an account");
+  if (await runs.hasRunning(taskId)) return no("it is running already");
+  if (await backgroundAgentsHoldTask(taskId)) return no("it still has agents in the background: try again when they have ended");
+  const before = (await runs.latestForTask(taskId))?.id;
+  if (startingTaskIds.has(taskId) || harnessRetriesInFlight.has(taskId)) return no("it is starting already");
+  await fireHarnessAutoRetry(taskId, true);
+  if ((await runs.latestForTask(taskId))?.id !== before) return { ok: true };
+  const reasons = (await tasks.get(taskId))?.harnessState?.allExhausted?.memberReasons ?? [];
+  return no(`no account in the stack can run it now${reasons.length > 0 ? ` (${memberReasonsText(reasons)})` : ""}`);
+}
+
 setHarnessFailoverHooks({
-  onAutoRetry: fireHarnessAutoRetry,
+  onAutoRetry: (taskId) => fireHarnessAutoRetry(taskId),
   onReconcileSwap: reconcileHarnessSwap,
   // The timer must not be consumed while an ordinary start or another swap
   // holds the task's start claim (R17-S3): the failover engine re-arms a

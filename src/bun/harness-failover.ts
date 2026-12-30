@@ -521,7 +521,11 @@ async function memberUsableNow(
  */
 export async function planRetryMember(
   task: Pick<Task, "id" | "agent" | "model" | "harnessState">,
-  opts: { now?: number } = {},
+  opts: {
+    now?: number;
+    /** The user asked to go on now: when every account is out of quota, the current one runs all the same, else the next that can. */
+    force?: boolean;
+  } = {},
 ): Promise<NextMemberPlan> {
   const now = opts.now ?? Date.now();
   const resolved = await harnessStacks.resolveForTask(task);
@@ -554,7 +558,10 @@ export async function planRetryMember(
   // A retry starts a fresh lap: accounts tried in the previous lap are
   // eligible again once their reset has expired.
   const retryTask = { ...task, harnessState: task.harnessState ? { ...task.harnessState, tried: [] } : null };
-  return planNextMember(retryTask, { now, currentId: current });
+  const plan = await planNextMember(retryTask, { now, currentId: current });
+  if (!opts.force || plan.kind === "next") return plan;
+  if (currentMember && (await memberUnusableReason(currentMember, task)) === null) return { kind: "next", member: currentMember, skipped: [] };
+  return planNextMember(retryTask, { now, currentId: current, force: true });
 }
 
 function clampWait(ms: number): number {

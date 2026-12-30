@@ -10,6 +10,7 @@ import { DEFAULT_MODEL, type Task } from "../../shared/types.ts";
 import { harnesses, op, runs, tasks } from "../db-async.ts";
 import {
   announceCrew,
+  cancelScheduledAccountSwitch,
   defaultEffortFor,
   isTaskRunLive,
   moveIdleTask,
@@ -86,8 +87,11 @@ export async function applyChoice(crew: Crew, lead: Task, choice: LeadChoice): P
   if (next.agent !== lead.agent) {
     const problem = await cannotLead(next.agent);
     if (problem) return problem;
-    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) await waitsToLead(crew.id, next);
-    else if (crew.leadNext) await waitsToLead(crew.id, null);
+    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) {
+      // The later pick counts: not two moves when the turn ends.
+      await cancelScheduledAccountSwitch(lead.id);
+      await waitsToLead(crew.id, next);
+    } else if (crew.leadNext) await waitsToLead(crew.id, null);
     return null;
   }
   if (crew.leadNext) await waitsToLead(crew.id, null);

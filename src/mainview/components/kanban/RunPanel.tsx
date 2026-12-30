@@ -5,7 +5,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
 import {
-  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, Blocks, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
+  AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowRightLeft, ArrowUp, Blocks, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
   Play, Pencil, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
 } from "lucide-react";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
@@ -1107,7 +1107,9 @@ interface ProjectChatMode {
   barSlot: HTMLElement | null;
 }
 
-export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "agents" | "harnesses" | "agentModels" | "harnessModels" | "onRefreshModels" | "onTaskFieldsChanged" | "homeDir"> {
+export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "agents" | "harnesses" | "agentModels" | "harnessModels" | "onRefreshModels" | "onTaskFieldsChanged" | "onOpenSettingsHarnesses" | "homeDir"> {
+  /** Harness account stacks: where the orchestrator's account is in one. */
+  stacks: HarnessStack[];
   crew: Crew;
   /** The project's orchestrator. */
   lead: Task;
@@ -1118,7 +1120,6 @@ export interface ProjectChatProps extends Pick<Props, "stickyUserMessages" | "ag
   barSlot: HTMLElement | null;
 }
 
-const NO_STACKS: HarnessStack[] = [];
 const NO_LIMITS: HarnessLimitState[] = [];
 const NO_PROFILES: AgentProfile[] = [];
 const doNothing = (): void => {};
@@ -1132,6 +1133,15 @@ export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty
   const activeRef = useRef(active);
   activeRef.current = active;
   const chat = useMemo(() => ({ crew, empty, barSlot }), [crew, empty, barSlot]);
+  const { onTaskFieldsChanged } = shared;
+  const retry = async () => {
+    try {
+      const { agent, column, harnessState } = await api.retryCrewLead(crew.id);
+      onTaskFieldsChanged?.(lead.id, { agent, column, harnessState });
+    } catch (e) {
+      toast.error("Couldn't run the orchestrator", { description: e instanceof Error ? e.message : String(e) });
+    }
+  };
   return (
     <div data-project-chat="" className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="project-chat">
       <RunPanelBody
@@ -1140,7 +1150,7 @@ export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty
         chat={chat}
         open={active}
         openRef={activeRef}
-        stacks={NO_STACKS}
+        onRunTask={retry}
         limitStates={NO_LIMITS}
         profiles={NO_PROFILES}
         onOpenSettingsAgents={doNothing}
@@ -1162,13 +1172,14 @@ export const ProjectChat = memo(function ProjectChat({ crew, lead, active, empty
  * the search. `ProjectMain` gives the header its one line and the widths (of
  * the header, in rem) at which things here give way to keep it.
  */
-function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harnesses, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
+function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harnesses, stacks, agents, agentModels, harnessModels, onTaskFieldsChanged }: {
   crew: Crew;
   lead: Task;
   status: TaskPanelStatus;
   onStop: (() => void) | null;
   searchOpen: boolean;
   onSearch: () => void;
+  stacks: HarnessStack[];
 } & Pick<Props, "harnesses" | "agents" | "agentModels" | "harnessModels" | "onTaskFieldsChanged">) {
   // Another harness takes over when the turn under way has ended. The lists show it from the moment it is picked.
   const waits = crew.leadNext !== null && crew.leadNext.agent !== lead.agent;
@@ -1185,6 +1196,8 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   const effort = pick.effort ?? resolveDefaultEffort(kind, model, models) ?? "";
   const effortRows = !effort || efforts.some((e) => e.id === effort) ? efforts : [...efforts, { id: effort, label: effortLabelFor(effort) }];
   const archived = lead.archivedAt != null;
+  // Its place in a stack and the way to the next account take room of their own.
+  const stacked = stackPositionFor(stacks, agent) !== null;
   const harnessLabelId = useId();
   const selectable = useMemo(
     () => harnesses.filter((h) => h.id === agent || h.id === lead.agent || h.enabled),
@@ -1206,9 +1219,9 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   };
   const says = status.kind === "waiting" || status.kind === "running" || status.kind === "failed" || status.kind === "stopped";
   return (
-    <div data-project-chat="" className="flex min-w-0 flex-1 items-center gap-1.5" data-testid="project-chat-bar">
+    <div data-project-chat="" data-in-stack={stacked ? "" : undefined} className="flex min-w-0 flex-1 items-center gap-1.5" data-testid="project-chat-bar">
       {/* The effort gives way before the model: its list is wider than most of what is picked in it. */}
-      <div className="flex min-w-0 items-center gap-1.5 [&>div:last-of-type]:shrink-[3] [&>div]:min-w-0">
+      <div className="flex min-w-0 items-center gap-1.5 [&>div:last-of-type]:min-w-12 [&>div:last-of-type]:shrink-[3] [&>div]:min-w-0">
         <span id={harnessLabelId} className="sr-only">Harness of the orchestrator</span>
         <HarnessPicker
           testId="lead-harness"
@@ -1224,9 +1237,11 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           }}
           harnesses={selectable}
           agents={agents}
-          stacks={NO_STACKS}
+          stacks={stacks}
           statusTone={(id) => harnessStatusTone(agents.find((a) => a.harnessId === id))}
         />
+        {/* Not while another harness waits: that one takes over at the end of the turn. */}
+        {!waits && <SwitchAccountControl part="button" task={lead} stacks={stacks} harnesses={harnesses} onTaskFieldsChanged={onTaskFieldsChanged} />}
         <Select
           aria-label="Model of the orchestrator"
           data-testid="lead-model"
@@ -1261,12 +1276,19 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
             {crew.leadStarts}{crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}<span className="[@container_(max-width:66rem)]:sr-only"> started</span>
           </span>
         )}
-        {/* On less room the bar under the header says alone that something waits. */}
+        {/* On less room the bar under the header says alone that something waits, and Stop alone that it works. */}
         {says && <TaskStatusPill
           status={status}
           todo={null}
-          className={cn("pt-0", status.kind === "waiting" && "[@container_(max-width:52rem)]:sr-only")}
-          labelClassName={status.since != null ? "[@container_(max-width:52rem)]:sr-only" : undefined}
+          className={cn(
+            "pt-0",
+            status.kind === "waiting" && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
+            status.kind === "running" && stacked && "[@container_(max-width:48rem)]:sr-only",
+          )}
+          labelClassName={cn(
+            status.since != null && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
+            status.since == null && stacked && "[@container_(max-width:48rem)]:sr-only",
+          )}
         />}
         {onStop && (
           <Button size="sm" variant="outline" title="Stop" className="h-7 gap-1.5 px-2 text-danger hover:text-danger" onClick={onStop} data-testid="lead-stop">
@@ -5697,6 +5719,7 @@ function RunPanelBody({
               searchOpen={searchOpen}
               onSearch={toggleSearch}
               harnesses={harnesses}
+              stacks={stacks}
               agents={agents}
               agentModels={agentModels}
               harnessModels={harnessModels}
@@ -5704,6 +5727,10 @@ function RunPanelBody({
             />,
             chat.barSlot,
           )}
+          <div className="shrink-0 space-y-1 border-b border-border/60 px-5 py-1.5 text-xs empty:hidden" data-testid="lead-stack">
+            <HarnessStackBanner inChat task={task} stacks={stacks} harnesses={harnesses} onRunTask={onRunTask} onOpenSettingsHarnesses={onOpenSettingsHarnesses} />
+            <SwitchAccountControl part="scheduled" task={task} stacks={stacks} harnesses={harnesses} onTaskFieldsChanged={onTaskFieldsChanged} />
+          </div>
           {looseText && <p className="shrink-0 border-b border-border/60 px-5 py-1.5 text-xs text-warning" data-testid="lead-loose">{looseText}</p>}
         </>
       ) : (
@@ -9357,12 +9384,15 @@ function HarnessStackBanner({
   harnesses,
   onRunTask,
   onOpenSettingsHarnesses,
+  inChat = false,
 }: {
   task: Task;
   stacks: HarnessStack[];
   harnesses: Harness[];
   onRunTask?: (task: Task) => void | Promise<void>;
   onOpenSettingsHarnesses?: () => void;
+  /** Above a project's chat, where a line in the conversation tells of a move that is over. */
+  inChat?: boolean;
 }) {
   const target = task.harnessState?.allExhausted?.nextAttemptAt ?? null;
   // One shared ticking clock (also used by the fx countdown); reset per task
@@ -9375,8 +9405,8 @@ function HarnessStackBanner({
     stacks.flatMap((s) => s.members).find((m) => m.harnessId === id)?.label
       ?? harnesses.find((h) => h.id === id)?.label
       ?? id;
-  const view = harnessStackBannerView(task, labelOf, now);
-  if (!view) return null;
+  const view = harnessStackBannerView(task, labelOf, now, inChat);
+  if (!view || (inChat && view.kind === "moved")) return null;
   if (view.kind === "pending") {
     return (
       <div className="mt-1 text-xs text-info" data-testid="harness-swap-pending">
@@ -9461,22 +9491,28 @@ function HarnessStackBanner({
  * switching tasks mid-request leaks nothing. An archived task offers no
  * switch (the core refuses it); a switch still scheduled on one keeps its
  * Cancel. Exported for its render test.
+ *
+ * `part` is one half of it: a project's header has room for an icon only, and
+ * what is scheduled stands below it.
  */
 export function SwitchAccountControl({
   task,
   stacks,
   harnesses,
   onTaskFieldsChanged,
+  part,
 }: {
   task: Task;
   stacks: HarnessStack[];
   harnesses: Harness[];
   onTaskFieldsChanged?: (taskId: string, partial: Partial<Task>) => void;
+  part?: "button" | "scheduled";
 }) {
   const [busy, setBusy] = useState<{ taskId: string; op: "switch" | "cancel" } | null>(null);
   const scheduled = task.harnessState?.scheduledSwitch != null;
   const offerSwitch = task.archivedAt == null && stackPositionFor(stacks, task.agent) !== null;
   if (!offerSwitch && !scheduled) return null;
+  if (part && scheduled !== (part === "scheduled")) return null;
   const taskBusy = busy?.taskId === task.id ? busy.op : null;
   const mergeResult = (updated: Task) => {
     onTaskFieldsChanged?.(task.id, { agent: updated.agent, harnessState: updated.harnessState });
@@ -9492,7 +9528,8 @@ export function SwitchAccountControl({
       } else {
         const res = await api.switchTaskAccount(id);
         mergeResult(res.task);
-        if (res.status === "switched") {
+        // Beside the harness list, that says it.
+        if (res.status === "switched" && part !== "button") {
           const label = harnesses.find((h) => h.id === res.task.agent)?.label ?? res.task.agent;
           toast.success(`Switched to ${label}`);
         }
@@ -9504,6 +9541,16 @@ export function SwitchAccountControl({
       setBusy((cur) => (cur?.taskId === id ? null : cur));
     }
   };
+  if (part === "button") {
+    const label = taskBusy === "switch" ? "Switching…" : "Switch to next account";
+    return (
+      <Tooltip label={label} className="shrink-0">
+        <Button size="icon" variant="ghost" className="size-7" aria-label={label} blocked={taskBusy !== null} onClick={() => void run("switch")} data-testid="switch-account-button">
+          <ArrowRightLeft className={cn("size-3.5", taskBusy !== null && "animate-pulse")} aria-hidden />
+        </Button>
+      </Tooltip>
+    );
+  }
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5" data-testid="switch-account-control">
       {scheduled ? (

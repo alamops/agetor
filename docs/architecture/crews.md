@@ -138,6 +138,7 @@ The header of the middle (`ProjectMain`, `project-header`) is one line, as high 
 
 - **The chat's part is a portal.** `ProjectMain` gives `ProjectChat` the place for it (`barSlot`), because what it shows is the state of the chat. The place exists only while the chat is on the screen. The part carries `data-project-chat` itself, so Cmd/Ctrl+F in it searches the chat.
 - **On less room things give way**, by the width of the header (a container query in rem, so a larger font size counts). Under 66rem the harness is its icon, Stop has no word and the name takes 15% at most. Under 52rem the status has no word, and one that waits for you is only in the bar below. Under 48rem the name is left to the list on the left. What is cut stays there for a screen reader. The model and the effort shrink, the effort first.
+- **A harness stack** adds its position and a button to the chat's part (`data-in-stack`), so more gives way: the name already under 53rem, the words of the status under 60rem, and under 48rem all of it while the lead works (Stop says that) and all but its dot when it stopped or failed.
 - **Under 42rem**, as beside the browser, the chat's part gets a line of its own and the name comes back.
 - `e2e/project-header.spec.ts` holds the one line and that nothing lies over anything else.
 

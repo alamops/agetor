@@ -19,6 +19,7 @@ import {
   deleteTask,
   isTaskRunLive,
   restartClaudeSession,
+  retryOnStackNow,
   sendInput,
   unarchiveTask,
 } from "../orchestrator.ts";
@@ -133,6 +134,18 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
     const started = await startSession(lead, message.text);
     if ("error" in started) return refused(409, started.error, started.code);
     return { ok: true, taskId: lead.id, ...started };
+  });
+}
+
+/** Go on now with a turn that waits because every account of the orchestrator's stack is out of quota. */
+export function retryLead(crewId: string): Promise<{ ok: true; task: Task } | LeadRefusal> {
+  return withLeadLock(crewId, async () => {
+    const [crew, lead] = [await crews.get(crewId), await tasks.leadOf(crewId)];
+    if (!crew || !lead) return refused(404, "project not found");
+    const rests = resting(crew);
+    if (rests) return rests;
+    const retried = await retryOnStackNow(lead.id);
+    return retried.ok ? { ok: true, task: (await tasks.get(lead.id))! } : refused(409, retried.error);
   });
 }
 
