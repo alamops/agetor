@@ -79,12 +79,17 @@ private struct StepLine: View {
 
     private var next: String {
         let names = form.after(step.id).compactMap { form.step($0.to)?.name.oneLine }
-        return names.isEmpty ? "Ends the pipeline" : "Then \(names.joined(separator: step.startsAll ? " and " : " or "))"
+        if names.isEmpty { return "Ends the pipeline" }
+        return switch step.starts {
+        case .all: "Then \(names.joined(separator: " and "))"
+        case .chooseSome where names.count > 1: "Then one or more of \(names.joined(separator: ", "))"
+        default: "Then \(names.joined(separator: " or "))"
+        }
     }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: step.isReview ? "person.crop.circle.badge.checkmark" : "gearshape.2").foregroundStyle(.secondary).accessibilityHidden(true)
+            Image(systemName: step.isReview ? "person.crop.circle.badge.checkmark" : "gearshape.2").foregroundStyle(.secondary).frame(minWidth: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(step.name.isEmpty ? "Without a name" : step.name.oneLine).font(.body.weight(.medium))
@@ -158,7 +163,7 @@ private struct StepFields: View {
             ForEach(ways) { way in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(form.step(way.to)?.name.oneLine ?? "?").font(.body.weight(.medium))
-                    if ways.count > 1, !step.startsAll {
+                    if ways.count > 1, step.starts != .all {
                         TextField("When to take it (optional)", text: Binding { form.ways.first { $0.id == way.id }?.label ?? "" } set: { form.label(way, $0) }).font(.footnote)
                     }
                 }
@@ -175,9 +180,11 @@ private struct StepFields: View {
                 Label("Add a next step", systemImage: "arrow.turn.down.right")
             }
             if ways.count > 1 {
-                Picker("Starts", selection: $step.startsAll) {
-                    Text(step.isReview ? "The one you choose" : "The one its Agent chooses").tag(false)
-                    Text("All of them").tag(true)
+                Picker("Starts", selection: $step.starts) {
+                    Text(step.isReview ? "One, you choose" : "One, its Agent chooses").tag(PipelineTransition.choose)
+                    Text(step.isReview ? "One or more, you choose" : "One or more, its Agent chooses").tag(PipelineTransition.chooseSome)
+                    Text("All of them").tag(PipelineTransition.all)
+                    if case .unknown(let name) = step.starts { Text(name.oneLine).tag(step.starts) }
                 }
             }
         } header: {

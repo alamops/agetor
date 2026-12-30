@@ -30,6 +30,8 @@ struct TerminalScreenView: View {
         } message: { _ in
             Text("What runs in it is stopped.")
         }
+        .darkens(while: closing != nil)
+        .darkened()
         .onAppear { model.open() }
         .onDisappear { model.close() }
     }

@@ -8,9 +8,9 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     claudePlan: async () => ({ plan: "# Claude plan", mode: "auto" }),
     tmuxCard: async () => ({ question: "Do you want to proceed?", choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], mode: "ask", answerKind: "choice" }),
     fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "allow-once" }], mode: "ask" }),
-    gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
+    gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], next: [], starts: "all" as const, mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
-    crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, mode: "auto" }),
+    crewAction: async () => ({ project: "Shop", action: { taskId: "t1", text: "Run the tests again" }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode: "auto" }),
     crewOutside: async () => ({ project: "Shop", outside: { id: "o1", label: "Issue 12 of acme/shop" }, starts: [] }),
     taskStart: async () => ({ project: "Shop", title: "Fix the cart", prompt: "Fix it", why: "Issue 12", held: "you have not trusted a text", references: [], issue: null, agent: 0, agents: [{ name: null, harness: "Claude Code", model: "opus", effort: null, speed: "off", maxMode: false, mode: "Auto", runsWithoutAsking: true, instructions: "", skills: [], browser: true }], folders: [{ path: "/work/shop", from: "main" }], ownCopy: true, steps: [], maxSteps: null }),
     ...over,
@@ -77,18 +77,19 @@ describe("content bytes and hashes", () => {
 
   test("a gate covers handoffs, step, seq, next steps (order-insensitive) and mode", async () => {
     const base = await buildContent(T.gate!, sources());
-    expect((await buildContent(T.gate!, sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s2", "s3"], mode: "auto" }) })))!.hash).toBe(base!.hash);
-    const nextChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s2", "s9"], mode: "auto" }) });
-    const handoffChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "ALTERED" }], nextStepIds: ["s3", "s2"], mode: "auto" }) });
-    const modeChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "ask" }) });
-    for (const s of [nextChanged, handoffChanged, modeChanged]) expect((await buildContent(T.gate!, s))!.hash).not.toBe(base!.hash);
+    expect((await buildContent(T.gate!, sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s2", "s3"], next: [], starts: "all" as const, mode: "auto" }) })))!.hash).toBe(base!.hash);
+    const nextChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s2", "s9"], next: [], starts: "all" as const, mode: "auto" }) });
+    const handoffChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "ALTERED" }], nextStepIds: ["s3", "s2"], next: [], starts: "all" as const, mode: "auto" }) });
+    const modeChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], next: [], starts: "all" as const, mode: "ask" }) });
+    const startsChanged = sources({ gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], next: [], starts: "choose-some" as const, mode: "auto" }) });
+    for (const s of [nextChanged, handoffChanged, modeChanged, startsChanged]) expect((await buildContent(T.gate!, s))!.hash).not.toBe(base!.hash);
     const otherSeq = await buildContent({ ...(T.gate as Extract<ContentTarget, { kind: "gate" }>), seq: 5 }, sources());
     expect(otherSeq!.hash).not.toBe(base!.hash);
   });
 
   test("an action of a project covers its words, the project and the mode, and builds nothing for another task", async () => {
     const base = await buildContent(T.crewAction!, sources());
-    const at = (project: string, text: string, mode: string) => sources({ crewAction: async () => ({ project, action: { taskId: "t1", text }, mode }) });
+    const at = (project: string, text: string, mode: string) => sources({ crewAction: async () => ({ project, action: { taskId: "t1", text }, words: { asker: "The orchestrator", wants: "try it again", because: "you decide", details: [] }, mode }) });
     for (const s of [at("Shop", "Delete the tests", "auto"), at("Other", "Run the tests again", "auto"), at("Shop", "Run the tests again", "ask")]) {
       expect((await buildContent(T.crewAction!, s))!.hash).not.toBe(base!.hash);
     }

@@ -68,6 +68,7 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
+        .darkens(while: leaving != nil)
         .confirmationDialog(
             "Forget \(leaving?.name ?? "this computer")?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), titleVisibility: .visible,
             presenting: leaving
@@ -110,7 +111,7 @@ extension RemoteLevel {
         switch self {
         case .observe: "watch"
         case .respond: "watch and answer"
-        case .operate: "answer, and manage tasks"
+        case .operate: "watch, answer and manage tasks"
         case .configure: "do everything, and use a terminal"
         }
     }

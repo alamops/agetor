@@ -18,8 +18,8 @@ import Observation
         public var helpers: [String]
         public var cap: Int64?
         public var browserOff: Bool
-        /// Whether all the steps after it start, or the one that its agent chooses.
-        public var startsAll: Bool
+        /// Which of the steps after it start, when there are several.
+        public var starts: PipelineTransition
         /// Whether it waits for all the steps before it, or starts for each.
         public var waitsForAll: Bool
         /// As the Mac sent it, with what this app doesn't know.
@@ -30,14 +30,14 @@ import Observation
             isReview = setup.type == .human
             (helpers, cap) = (setup.subagents.profileIds, setup.subagents.cap)
             browserOff = setup.browserOff ?? false
-            (startsAll, waitsForAll) = (setup.transition == .all, setup.join == .all)
+            (starts, waitsForAll) = (setup.transition, setup.join == .all)
             self.raw = raw
         }
 
         fileprivate init(name: String, agent: String?, x: Double, y: Double) {
             id = UUID().uuidString.lowercased()
             (self.name, self.agent) = (name, agent)
-            (isReview, instructions, helpers, cap, browserOff, startsAll, waitsForAll) = (false, "", [], nil, false, false, false)
+            (isReview, instructions, helpers, cap, browserOff, starts, waitsForAll) = (false, "", [], nil, false, .choose, false)
             raw = ["position": ["x": .number(x), "y": .number(y)]]
         }
 
@@ -50,7 +50,7 @@ import Observation
             json["instructions"] = .string(instructions)
             json["subagents"] = isReview ? ["profileIds": [], "cap": .null] : ["profileIds": .array(helpers.map { .string($0) }), "cap": cap.map { JSONValue($0) } ?? .null]
             json["browserOff"] = browserOff && !isReview ? true : nil
-            json["transition"] = startsAll ? "all" : "choose"
+            json["transition"] = .string(starts.rawValue)
             json["join"] = waitsForAll && !isReview ? "all" : "any"
             return .object(json)
         }

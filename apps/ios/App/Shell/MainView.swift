@@ -1,4 +1,5 @@
 import AgetorFeatures
+import AgetorModels
 import AgetorStore
 import SwiftUI
 
@@ -6,7 +7,7 @@ import SwiftUI
 struct MainView: View {
     let app: AppModel
     @Bindable var place: Place
-    @State private var showsSettings = false
+    @Binding var showsSettings: Bool
     @State private var isPairing = false
 
     var body: some View {
@@ -28,14 +29,19 @@ struct MainView: View {
         } detail: {
             detail
         }
-        .sheet(item: $place.sheet) { DecisionSheet(item: $0) }
-        .sheet(item: $place.panel) { PanelView(place: place, panel: $0) }
+        .sheet(item: $place.sheet) { DecisionSheet(item: $0).id($0.id) }
+        .sheet(item: $place.panel) { panel in
+            // A panel that opens while another one closes would take over its rows, and what these show is not in its form.
+            PanelView(place: place, panel: panel).id(panel)
+        }
         .fullScreenCover(item: $place.live) { LiveScreen(model: $0) }
         .fullScreenCover(item: $place.terminal) { TerminalScreenView(model: $0) }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
             }
+            .darkened()
+            .showsNotice(of: app)
         }
         .sheet(isPresented: $isPairing) { PairingView(app: app) }
         .onChange(of: app.destination, initial: true) { arrive() }
@@ -78,6 +84,9 @@ struct MainView: View {
         }
     }
 
+    /// A task made while the board shows one project is for that project.
+    private var newTasksProject: Project.ID? { place.tab == .board ? place.shownProject.flatMap { place.mac.takesTasks($0) ? $0.id : nil } : nil }
+
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             Menu {
@@ -106,7 +115,7 @@ struct MainView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             if place.canMakeTasks || place.canMakeProjects {
                 Menu("New", systemImage: "plus") {
-                    if place.canMakeTasks { Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: place.mac)) } }
+                    if place.canMakeTasks { Button("New task", systemImage: "square.and.pencil") { place.panel = .task(TaskForm(on: place.mac, project: newTasksProject)) } }
                     if place.canMakeProjects { Button("New project", systemImage: "folder.badge.plus") { place.panel = .project(ProjectForm(nil, on: place.mac)) } }
                 }
                 .disabled(!place.mac.isConnected)

@@ -240,7 +240,7 @@ The core then checks, in order, and refuses on the first failure:
 
 Only then does the handler run, and the audit entry keeps the payload and the signature. A gate comment is inside the signed payload, because it reaches the next step's prompt as trusted owner text.
 
-> **Amended (grill E4, 2026-11-25):** The pipeline gate signature covers all six fields: handoffs, `stepId`, `seq`, `decision`, `comment`, `nextStepIds` and the task's `mode`.
+> **Amended (grill E4, 2026-11-25):** The pipeline gate signature covers all six fields: handoffs, `stepId`, `seq`, `decision`, `comment`, `nextStepIds` and the task's `mode`. Where a gate leads to several steps and doesn't start them all, the steps the user picked are `nextStepIds` in the signed payload.
 
 **Unlock window.** One approve-key signature over `{kind: "unlock", sessionHash, expiresAt}`, at most 10 minutes ahead, opens the content class for tasks that run without asking. It ends with the session.
 

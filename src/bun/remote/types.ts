@@ -63,8 +63,8 @@ export interface Classified {
   /** The task the call acts on, when the class rules resolved it (the router checks `runsWithoutAsking` against it). */
   taskId?: string;
   target?: ContentTarget;
-  /** For a signed gate call: the decision and comment the request body must repeat exactly as signed. */
-  bound?: { decision?: string; comment?: string | null };
+  /** For a signed gate call: the decision, the comment and the picked steps the request body must repeat exactly as signed. */
+  bound?: { decision?: string; comment?: string | null; nextStepIds?: string[] };
   /** What the computer says when the call has worked, besides what it says of a consent. */
   tell?: "settings-changed" | "task-removed";
   /** Why a `never` call was refused, or which rule raised the level. */

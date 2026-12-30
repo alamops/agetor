@@ -47,6 +47,14 @@ describe("signed decisions", () => {
     expect(JSON.parse(text)).toEqual(payload);
   });
 
+  test("the steps picked at a review are signed too, and their absence is not an empty list", () => {
+    const picked = { ...payload, nextStepIds: ["s2", "s3"] };
+    const sig = toHex(signEs256(SK, decisionBytes(picked)));
+    expect(verifySigned("decision", picked, sig, PUB)).toBe(true);
+    for (const other of [payload, { ...payload, nextStepIds: ["s2"] }, { ...payload, nextStepIds: [] }, { ...payload, nextStepIds: ["s3", "s2"] }, { ...payload, nextStepIds: "s2" }])
+      expect(verifySigned("decision", other, sig, PUB)).toBe(false);
+  });
+
   test("a changed field, the wrong key, a wrong kind or a malformed signature fails closed", () => {
     const sig = toHex(signEs256(SK, decisionBytes(payload)));
     expect(verifySigned("decision", payload, sig, PUB)).toBe(true);

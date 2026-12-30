@@ -217,7 +217,8 @@ import Observation
         return task.unread == true
     }
 
-    public func project(of task: BoardTask) -> Project? { task.crewId.flatMap { id in projects.first { $0.id == id } } }
+    /// Also of an orchestrator's chat, which is in no project's list of tasks and so has no `crewId`.
+    public func project(of task: BoardTask) -> Project? { (task.crewId ?? task.crewLeadOf).flatMap { id in projects.first { $0.id == id } } }
 
     // MARK: What this phone may do
 
@@ -268,12 +269,12 @@ import Observation
 
     /// Sends a call with the user's signature over what the screen showed.
     @discardableResult
-    func sign(_ decision: Decision, comment: String? = nil, on challenge: Challenge, shown: Bytes, for request: Request, reason: String, unlocked: Bool)
+    func sign(_ decision: Decision, comment: String? = nil, nextSteps: [String]? = nil, on challenge: Challenge, shown: Bytes, for request: Request, reason: String, unlocked: Bool)
         async throws(Problem) -> Response
     {
         do {
             if unlocked, !isUnlocked { try await unlock() }
-            let signed = try await client.decide(decision, comment: comment, on: challenge, shown: shown, for: request, with: try signer(reason))
+            let signed = try await client.decide(decision, comment: comment, nextSteps: nextSteps, on: challenge, shown: shown, for: request, with: try signer(reason))
             return try await client.call(signed)
         } catch {
             // The window is over, whatever the app thought: the next try opens a new one.

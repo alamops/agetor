@@ -88,9 +88,10 @@ struct PanelView: View {
         NavigationStack(path: $place.panelSteps) {
             root.navigationDestination(for: Panel.Step.self) { pushed($0) }
         }
+        .darkened()
         // On any screen of it: a swipe closes the whole panel.
         .interactiveDismissDisabled(panel.isUnsaved || place.panelSteps.contains(where: \.isUnsaved))
-        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0) }
+        .sheet(item: $place.panelDecision) { DecisionSheet(item: $0).id($0.id) }
     }
 
     @ViewBuilder private var root: some View {
@@ -138,6 +139,7 @@ struct EditorBar: ViewModifier {
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden()
+            .darkens(while: asks)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isChanged ? "Cancel" : "Close") { if isChanged { asks = true } else { close() } }
@@ -234,7 +236,7 @@ struct LaunchFields: View {
                 if mode == nil { Text(launch.mode?.oneLine ?? "The account's own").tag(launch.mode) }
             }
             if let hint = mode?.hint { Text(hint.visible).font(.footnote).foregroundStyle(.secondary) }
-            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").font(.footnote).foregroundStyle(.orange) }
+            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
         }
     }
 }

@@ -109,7 +109,7 @@ private struct Scanning: View {
             if let hint = model.hint {
                 Label(hint, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.red)
             }
-            Text("On your computer, open Agetor, then Settings, then Remote Access, and choose Pair a Phone. Point the camera at the code.")
+            Text("On your computer, choose Pair a Phone in the Agetor menu, which is in the menu bar of a Mac and in the system tray on Windows and Linux. Point the camera at the code.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

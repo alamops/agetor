@@ -12,6 +12,8 @@ import SwiftUI
 
     let mac: MacModel
     var tab = Tab.inbox
+    /// The project that the board shows only the tasks of.
+    var project: Project.ID?
     /// The task that was chosen in the list, and the steps opened from it.
     var task: String? {
         didSet {
@@ -69,6 +71,17 @@ import SwiftUI
         }
         models[id] = nil
     }
+
+    func showTasks(of project: Project) {
+        self.project = project.id
+        tab = .board
+    }
+
+    /// The projects to choose one from, by name.
+    var projects: [Project] { mac.projects.filter { $0.archivedAt == nil }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+
+    /// The one that was chosen, while it is there.
+    var shownProject: Project? { projects.first { $0.id == project } }
 
     // MARK: What this phone may manage
 

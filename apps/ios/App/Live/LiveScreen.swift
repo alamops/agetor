@@ -30,6 +30,7 @@ struct LiveScreen: View {
         }
         .sheet(isPresented: $showsTabs) { LiveTabs(model: model) }
         .modifier(LiveQuestions(model: model))
+        .darkened()
         .onChange(of: model.note) { if let note = model.note { UIAccessibility.post(notification: .announcement, argument: note.visible) } }
         .onAppear { model.open() }
         .onDisappear { model.close() }

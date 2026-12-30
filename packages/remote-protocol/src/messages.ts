@@ -75,20 +75,27 @@ const TARGET: Spec = {
 
 export const DECISIONS = ["approve", "allow-once", "accept", "return", "resume", "edit"] as const;
 
-/** The signed decision (spec "Signed decisions"): the exact payload the approve key signed, plus the signature. */
-export const DECISION_PAYLOAD: Spec = obj({
-  v: { t: "lit", value: 1 },
-  kind: { t: "lit", value: "decision" },
-  deviceId: DEVICE_ID,
-  sessionHash: SESSION_HASH,
-  challenge: CHALLENGE,
-  route: str(400, 3),
-  target: TARGET,
-  contentHash: CONTENT_HASH,
-  decision: { t: "enum", values: DECISIONS },
-  comment: nullable(str(4000)),
-  ts: MS,
-});
+/**
+ * The signed decision (spec "Signed decisions"): the exact payload the approve key signed, plus the signature.
+ * `nextStepIds` is there only where the user accepts a pipeline's review and picked which steps come next.
+ */
+export const DECISION_PAYLOAD: Spec = obj(
+  {
+    v: { t: "lit", value: 1 },
+    kind: { t: "lit", value: "decision" },
+    deviceId: DEVICE_ID,
+    sessionHash: SESSION_HASH,
+    challenge: CHALLENGE,
+    route: str(400, 3),
+    target: TARGET,
+    contentHash: CONTENT_HASH,
+    decision: { t: "enum", values: DECISIONS },
+    comment: nullable(str(4000)),
+    nextStepIds: { t: "array", of: id(), max: 100 },
+    ts: MS,
+  },
+  ["nextStepIds"],
+);
 const SIGNED_DECISION: Spec = obj({ payload: DECISION_PAYLOAD, sig: SIG });
 
 export const UNLOCK_PAYLOAD: Spec = obj({ kind: { t: "lit", value: "unlock" }, sessionHash: SESSION_HASH, expiresAt: MS });

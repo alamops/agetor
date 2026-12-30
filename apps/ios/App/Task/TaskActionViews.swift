@@ -97,6 +97,7 @@ struct TaskMenu: View {
         } label: {
             Label("Task actions", systemImage: "ellipsis.circle")
         }
+        .darkens(while: asks != nil)
         .confirmationDialog(asks?.question ?? "", isPresented: Binding { asks != nil } set: { if !$0 { asks = nil } }, titleVisibility: .visible, presenting: asks) { loss in
             Button(loss.verb, role: .destructive) {
                 Task {
@@ -140,7 +141,7 @@ struct StopRow: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 if let step = stop.step { Text(step.oneLine).font(.body.weight(.medium)) }
-                Label(stop.message.visible, systemImage: "exclamationmark.octagon").font(.callout).foregroundStyle(.red)
+                Label(stop.message.visible, systemImage: "exclamationmark.octagon").labelStyle(.close).font(.callout).foregroundStyle(.red)
             }
             if stop.canRetry || stop.canSkip {
                 HStack {

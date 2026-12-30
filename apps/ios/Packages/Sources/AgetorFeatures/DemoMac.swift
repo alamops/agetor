@@ -8,7 +8,7 @@ import Synchronization
 /// A Mac that isn't there, for whoever wants to see the app before pairing one. It runs on the phone, answers with what is written
 /// here, and nothing done in it reaches anybody.
 final class DemoMac: MacClient {
-    private struct State {
+    struct State {
         var cards: [JSONObject]
         var gates: [JSONValue]
         var tasks: [String: JSONObject]
@@ -27,9 +27,14 @@ final class DemoMac: MacClient {
     static let record = MacRecord(
         deviceId: Bytes(repeating: 0, count: 16), name: "Demo Mac", corePublicKey: Bytes(repeating: 0, count: 32), level: .configure, enrollment: nil)
 
-    init(now: Date = .now) {
+    /// `isFull`: also with what the screens show rarely, for the pictures of all of them (`DemoFull.swift`).
+    init(now: Date = .now, isFull: Bool = false) {
         (updates, output) = AsyncStream.makeStream(of: LinkUpdate.self)
-        state = Mutex(Self.start(now: Int64(now.timeIntervalSince1970 * 1000)))
+        var start = Self.start(now: Int64(now.timeIntervalSince1970 * 1000))
+        #if DEBUG
+            if isFull { Self.fill(&start, now: Int64(now.timeIntervalSince1970 * 1000)) }
+        #endif
+        state = Mutex(start)
     }
 
     // MARK: The connection
@@ -55,6 +60,9 @@ final class DemoMac: MacClient {
 
     func call(_ request: Request) throws -> Response {
         let parts = request.path.split(separator: "/").map(String.init)
+        #if DEBUG
+            if parts.contains("files") { return Response(status: 200, contentType: "text/markdown", body: Bytes(Self.plan.utf8)) }
+        #endif
         let body: JSONValue
         switch (request.method, parts.first ?? "", parts.count) {
         case (.get, _, _): body = try read(request, parts)
@@ -113,6 +121,7 @@ final class DemoMac: MacClient {
             case "events": return ["events": [], "hasMore": false]
             case "pipeline":
                 return ["task": .object(task), "steps": .array(state.tasks.values.filter { $0["pipelineParentId"] == .string(parts[1]) }.map { .object($0) })]
+            case "subagents": return task["subagents"] ?? []
             default: return []
             }
         }
@@ -144,7 +153,8 @@ final class DemoMac: MacClient {
                 return ["kind": "tmux-card", "taskId": .string(task), "mode": "Ask", "question": card["paneText"] ?? "", "choices": card["choices"] ?? []]
             case .gate(let task, _, _):
                 guard let gate = state.gates.first else { throw APIError(status: 404, code: "gone", message: "") }
-                return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Release"]]
+                return ["kind": "gate", "taskId": .string(task), "mode": nil, "handoffs": gate["arrivals"] ?? [], "nextStepIds": ["Announce", "Release"],
+                    "next": [["id": "Release", "name": "Release", "label": ""], ["id": "Announce", "name": "Announce", "label": "when customers will notice"]], "starts": "choose-some"]
             case .taskStart(let id):
                 guard let task = state.tasks[id] else { throw APIError(status: 404, code: "gone", message: "") }
                 return [
@@ -157,15 +167,22 @@ final class DemoMac: MacClient {
                         ]
                     ], "folders": [["path": "/Users/demo/shop", "from": "main"]], "ownCopy": true, "steps": [], "maxSteps": nil,
                 ]
+            case .plan(let id, _):
+                guard let plan = state.tasks[id]?["plans"]?.arrayValue?.last else { throw APIError(status: 404, code: "gone", message: "") }
+                return ["kind": "plan", "taskId": .string(id), "mode": "Plan", "name": plan["name"] ?? .null, "markdown": plan["editedContent"] ?? plan["content"] ?? ""]
             case .planEdit(let task, _, let body): return ["kind": "plan-edit", "taskId": .string(task), "mode": "Ask", "body": .string(body)]
-            default: throw APIError(status: 404, code: "gone", message: "")
+            default:
+                #if DEBUG
+                    if let content = Self.fullContent(of: target) { return content }
+                #endif
+                throw APIError(status: 404, code: "gone", message: "")
             }
         }
         return Challenge(target: target, content: try content.canonicalBytes())
     }
 
     func decide(
-        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String?, nextSteps: [String]?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) throws -> Request { request }
 
     // MARK: What the user's doing changes
@@ -200,9 +217,12 @@ final class DemoMac: MacClient {
     private func make(_ body: JSONObject) -> JSONValue {
         let new = state.withLock { state in
             state.drafts += 1
+            // Named as the Mac would name them.
+            let harness = state.setup.harnesses.first { $0["id"] == body["agent"] } ?? state.setup.harnesses[0]
+            func label(_ list: String, _ id: JSONValue?) -> String? { harness[list]?.arrayValue?.first { $0["id"] == id }?["label"]?.stringValue }
             var (id, row) = Self.task(
-                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: "Claude Code", kind: body["agent"]?.stringValue ?? "claude-code",
-                model: body["model"]?.stringValue ?? "Opus 5.6", mode: body["mode"]?.stringValue ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
+                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: harness["label"]?.stringValue ?? "Claude Code",
+                kind: harness["kind"]?.stringValue ?? "claude-code", model: label("models", body["model"]) ?? "Opus 5.6", mode: label("modes", body["mode"]) ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
                 ["runId": nil, "hasOpenableRun": false])
             for name in ["prompt", "crewId", "taskType"] { row[name] = body[name] ?? row[name] }
             state.tasks[id] = row
@@ -217,9 +237,10 @@ final class DemoMac: MacClient {
         let row = state.withLock { state in
             let id = "lead-\(project)"
             if let row = state.tasks[id] { return row }
+            let name = state.setup.projects.first { $0["id"]?.stringValue == project }?["name"]?.stringValue ?? "Project"
             let row = Self.task(
-                id, "Orchestrator", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
-                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project), "crewId": .string(project)]
+                id, name, "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
+                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project)]
             ).1
             state.tasks[id] = row
             return row
@@ -293,22 +314,34 @@ final class DemoMac: MacClient {
     // MARK: What is there at the start
 
     private static func update(_ event: RunEvent) -> TaskUpdate {
-        .event(TaskEventMessage(sub: "demo", event: event, parsed: event.stream == "assistant" ? handoff(event.data) : nil))
+        let parsed: JSONValue? =
+            switch event.stream {
+            case "assistant": handoff(event.data)
+            case "tool_use": todo(event.data)
+            case "status": try? JSONValue(content: event.data)
+            default: nil
+            }
+        return .event(TaskEventMessage(sub: "demo", event: event, parsed: parsed))
+    }
+
+    private static func todo(_ text: String) -> JSONValue? {
+        guard let call = try? JSONValue(content: text), call["name"] == "TodoWrite", let input = call["input"] else { return nil }
+        return ["kind": "todo", "progress": input]
     }
 
     private static func handoff(_ text: String) -> JSONValue? {
         text == reviewed ? ["kind": "handoff", "parts": [["text": "The new checkout is ready to look at."], ["handoff": work]]] : nil
     }
 
-    private static let reviewed = "handoff"
-    private static let work: JSONValue = [
+    static let reviewed = "handoff"
+    static let work: JSONValue = [
         "purpose": "Check the new checkout before it is released",
         "summary": "The checkout has one page instead of three. All 214 tests pass, and an order with a test card went through on a phone and on a computer.",
         "reason": "The change touches how people pay, so a person should look at it.", "next": "Release it to everyone.",
         "artifacts": ["docs/checkout.md", "screenshots/checkout.png"], "openQuestions": ["Should guests see the newsletter box?"], "status": "done",
     ]
 
-    private static let plan = """
+    static let plan = """
         # Move the login to passkeys
 
         People can sign in with Face ID or Touch ID. Passwords keep working for those who have no passkey.
@@ -335,7 +368,7 @@ final class DemoMac: MacClient {
         Nothing about existing accounts changes, and no password is deleted.
         """
 
-    private static func task(
+    static func task(
         _ id: String, _ title: String, _ column: String, harness: String, kind: String, model: String, mode: String, asks: Bool = true, now: Int64, minutes: Int64,
         _ more: JSONObject = [:]
     ) -> (String, JSONObject) {
@@ -351,6 +384,8 @@ final class DemoMac: MacClient {
             ],
         ]
         for entry in more.entries { row[entry.key] = entry.value }
+        // An orchestrator's chat is in no project's list, and works in a folder of Agetor's own.
+        if let lead = more["crewLeadOf"]?.stringValue { (row["crewId"], row["branch"], row["workdir"]) = (.null, .null, .string("/Users/demo/.agetor/crews/\(lead)")) }
         return (id, row)
     }
 
@@ -427,7 +462,9 @@ final class DemoMac: MacClient {
                 task(
                     "images", "Make the product pictures smaller", "running", harness: "Claude Code", kind: "claude-code", model: "Sonnet 5.6", mode: "Ask",
                     minutes: 6, ["pendingInteractionCount": 1]),
-                task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 1),
+                task("search", "Find products by color", "running", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 1, ["todoProgress": ["completed": 2, "total": 4]]),
+                task(
+                    "lead-demo", "Shop", "ready", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 14, ["crewLeadOf": .string(project)]),
                 task(
                     "checkout", "One page checkout", "review", harness: "Pipeline", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 20,
                     ["pipelineId": "ship", "pipelineRun": pipeline(now - 60 * minute)]),
@@ -438,7 +475,7 @@ final class DemoMac: MacClient {
                     "build", "One page checkout: Build", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false,
                     minutes: 40, ["pipelineParentId": "checkout", "pipelineStepId": "Build"]),
                 task(
-                    "test", "One page checkout: Test", "done", harness: "Codex", kind: "codex", model: "gpt-6", mode: "Auto", asks: false, minutes: 20,
+                    "test", "One page checkout: Test", "done", harness: "Codex", kind: "codex", model: "GPT-6", mode: "Auto", asks: false, minutes: 20,
                     ["pipelineParentId": "checkout", "pipelineStepId": "Test"]),
                 task("cart", "Keep the cart for a week", "done", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto", asks: false, minutes: 80),
                 task("reviews", "Let people review products", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask", minutes: 85, ["runId": nil, "hasOpenableRun": false]),
@@ -465,7 +502,15 @@ final class DemoMac: MacClient {
                     ("user", "The product pictures are too big. Make them smaller."), ("assistant", "There are 312 pictures of 2.4 MB on average. I'd like to compress them in place."),
                 ]),
                 events("search", minutes: 7, [
-                    ("user", "Let people filter products by color."), tool("1", "Edit", ["file_path": "src/search/filters.ts"]), result("1", "Edited"),
+                    ("user", "Let people filter products by color."),
+                    tool(
+                        "0", "TodoWrite",
+                        [
+                            "todos": [
+                                ["content": "Read how the search works", "status": "completed"], ["content": "Add the filter", "status": "completed"],
+                                ["content": "Write its tests", "status": "in_progress"], ["content": "Try it on a phone", "status": "pending"],
+                            ]
+                        ]), tool("1", "Edit", ["file_path": "src/search/filters.ts"]), result("1", "Edited"),
                     ("assistant", "The filter works. I'm writing its tests now:\n\n```ts\ntest(\"finds red shoes\", async () => {\n  expect(await find({ color: \"red\" })).toHaveLength(4)\n})\n```"),
                 ]),
                 events("build", minutes: 60, [
@@ -478,21 +523,27 @@ final class DemoMac: MacClient {
                 events("typo", minutes: 30, [
                     ("user", "“Recieve” on the start page is wrong."), ("assistant", "Fixed: it says “Receive” now. I opened pull request 57."),
                 ]),
+                events("lead-demo", minutes: 30, [
+                    ("user", "Customers ask which sizes run small. And what is new with the checkout?"),
+                    ("assistant", "The new checkout is built and tested, and **waits for your review**. It has one page instead of three."),
+                    ("status", ["text": "Prepared the task “Say which sizes run small”", "taskId": "sizes"]),
+                    ("assistant", "For the sizes I prepared a task that adds a line to the product page. It starts when you say so."),
+                ]),
                 events("cart", minutes: 90, [("user", "Keep the cart for a week."), ("assistant", "Done. The cart stays for seven days on the same device.")]),
             ]))
     }
 
-    private static func pipeline(_ start: Int64) -> JSONValue {
+    static func pipeline(_ start: Int64) -> JSONValue {
         func step(_ id: String, _ profile: JSONValue, _ type: JSONValue = "agent") -> JSONValue {
             ["id": .string(id), "name": .string(id), "type": type, "agentProfileId": profile]
         }
         return [
             "pipelineName": "Build, test, release", "status": "review", "active": [], "blocked": [], "startedAt": JSONValue(start),
             "snapshot": [
-                "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a")]],
+                "graph": ["startStepId": "Build", "edges": [], "steps": [step("Build", "a"), step("Test", "b"), step("Review", nil, "human"), step("Release", "a"), step("Announce", "b")]],
                 "profiles": [
                     "a": ["name": "Builder", "harnessKind": "claude-code", "harnessLabel": "Claude Code", "model": "Opus 5.6"],
-                    "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "gpt-6"],
+                    "b": ["name": "Tester", "harnessKind": "codex", "harnessLabel": "Codex", "model": "GPT-6"],
                 ],
             ],
             "history": [

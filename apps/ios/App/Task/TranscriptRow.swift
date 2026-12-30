@@ -167,9 +167,15 @@ struct FileView: View {
     let path: String
     let model: TaskModel
     @State private var picture: UIImage?
-    @State private var text: String?
     @State private var problem: Problem?
-    @State private var isOpen = false
+    @State private var opened: Opened?
+
+    /// What the sheet shows. It is handed over whole, because a sheet that reads another state than the one it opens by can come up empty.
+    private struct Opened: Identifiable {
+        let id = UUID()
+        var picture: UIImage?
+        var text: String?
+    }
 
     private var name: String { path.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? path }
     private var isPicture: Bool { ["png", "jpg", "jpeg", "gif", "webp", "heic"].contains(name.split(separator: ".").last?.lowercased() ?? "") }
@@ -180,33 +186,34 @@ struct FileView: View {
                 Image(uiImage: picture).resizable().scaledToFit().frame(maxHeight: 320).clipShape(.rect(cornerRadius: 8)).accessibilityLabel(name)
             }
             AsyncButton {
-                await read()
-                isOpen = text != nil || picture != nil
+                opened = await read()
             } label: {
                 Label(name.visible, systemImage: isPicture ? "photo" : "doc.text").font(.footnote)
             }
             ProblemText(problem: problem)
         }
-        .task { if isPicture { await read() } }
-        .sheet(isPresented: $isOpen) {
+        .task { if isPicture { picture = await read()?.picture } }
+        .sheet(item: $opened) { opened in
             NavigationStack {
                 ScrollView([.vertical]) {
-                    if let picture { Image(uiImage: picture).resizable().scaledToFit() } else if let text { CodeText(text).padding() }
+                    if let picture = opened.picture { Image(uiImage: picture).resizable().scaledToFit() } else if let text = opened.text { CodeText(text).padding() }
                 }
                 .navigationTitle(name.visible)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { isOpen = false } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.opened = nil } } }
             }
         }
     }
 
-    private func read() async {
+    private func read() async -> Opened? {
         do throws(Problem) {
             let file = try await model.preview(path)
             problem = nil
-            if isPicture { picture = await Picture.decode(file.bytes) } else { text = String(decoding: file.bytes, as: UTF8.self) }
+            guard isPicture else { return Opened(text: String(decoding: file.bytes, as: UTF8.self)) }
+            return await Picture.decode(file.bytes).map { Opened(picture: $0) }
         } catch {
             problem = error
+            return nil
         }
     }
 }

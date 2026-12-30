@@ -90,11 +90,11 @@ The router (`router.invoke`) turns one `request` message into a call of the SAME
 | approve a plan, resume an fx recovery | consent | signed over the plan or the recovery |
 | a card answer (`POST /tmux-prompts/:id/answer`) | by row (below) | |
 | an fx or OpenCode permission | `allow_once` / `once` → consent; `allow_always` / `always` → never; a bare reject → remove; a reject with text → content; `cancel` → never | |
-| review a gate | consent | signed over the gate (handoffs, step, seq, next steps, mode); the body must repeat the signed decision and comment; a phone-chosen next-step subset or a resume mode is not a v1 option |
+| review a gate | consent | signed over the gate (handoffs, step, seq, next steps, mode); the body must repeat the signed decision, comment and picked next steps (`nextStepIds`, where the step starts one or some of several); a resume mode is not an option of a phone |
 | switch account | action | operate, no step-up |
 | `POST /crews/:id/stop` (Stop all of a project) | remove | session; never rate-limited |
 | `POST /crews/:id/messages`, and a follow-up or an answer to a question of an orchestrator | content | the unlock window, always: the orchestrator runs in a mode that asks, but the tasks it starts don't (`lookups.task().lead`, `alsoUnlock: "always"`). A body that picks an `agent`, `model` or `effort` → never |
-| `POST /crews/:id/actions/:actionId` | `allow: true` → consent; `allow: false` → remove; with `text` or `always`, or no `allow` → never | signed over the target `crew-action`: the project's name and the whole action as it waits, a comment's text included. An action that is replaced gets a new id, so the words of an id never change. The command line gets `403 desktop-only` from the handler |
+| `POST /crews/:id/actions/:actionId` | `allow: true` → consent; `allow: false` → remove; with `text` or `always`, or no `allow` → never | signed over the target `crew-action`: the project's name, the whole action as it waits, a comment's text included, and the same in words (`ActionWords`), as the window says it. An action that is replaced gets a new id, so the words of an id never change. The command line gets `403 desktop-only` from the handler |
 | `POST /tasks`, `PATCH` and `DELETE /tasks/:id`, a pipeline's retry and advance, an archive that may lose work | content | operate and the unlock window, always. Only named fields: a body with another one is `never`. A new task names its project; one in Earlier tasks, which takes any folder, needs **configure** |
 | `POST /tasks/:id/start`, a pipeline's restart | content; of a task that waits for the user (`waitsForYes`) consent | the same; signed over the target `task-start` |
 | `POST /tasks/:id/unqueue` | remove | session |
@@ -108,7 +108,7 @@ The router (`router.invoke`) turns one `request` message into a call of the SAME
 
 ## Signed decisions and the unlock window
 
-A phone asks for a **challenge** for a target; the core builds the exact bytes to show (canonical JSON), their SHA-256 and a 120 s single-use challenge bound to this session and this target. The decision is an ES256 signature, by the device's approve key, over `{deviceId, sessionHash, challenge, route, target, contentHash, decision, comment, ts}`. `verifyDecision` runs five checks in order and stops at the first failure: **challenge** (issued to this session for this target, under 120 s, unused; consumed now), **session** (the signed hash is this session's handshake hash), **signature**, **content** (what the target holds now hashes to what was signed: a plan revised, a card answered on the Mac, a gate whose next steps changed all fail here), **decision** (one this target accepts). The router also requires the signed `route` to equal the call. The **unlock window** is one signature over `{kind: "unlock", sessionHash, expiresAt}`, at most 10 minutes ahead, ended with the session. `autonomy.ts` says which (harness, mode) pairs run without asking; an unknown pair counts as running without asking. An unset mode resolves to the harness row's default (antigravity's follows its sign-in class); a task with no mode whose harness is gone is unknown.
+A phone asks for a **challenge** for a target; the core builds the exact bytes to show (canonical JSON), their SHA-256 and a 120 s single-use challenge bound to this session and this target. The decision is an ES256 signature, by the device's approve key, over `{deviceId, sessionHash, challenge, route, target, contentHash, decision, comment, nextStepIds?, ts}`. `verifyDecision` runs five checks in order and stops at the first failure: **challenge** (issued to this session for this target, under 120 s, unused; consumed now), **session** (the signed hash is this session's handshake hash), **signature**, **content** (what the target holds now hashes to what was signed: a plan revised, a card answered on the Mac, a gate whose next steps changed all fail here), **decision** (one this target accepts). The router also requires the signed `route` to equal the call. The **unlock window** is one signature over `{kind: "unlock", sessionHash, expiresAt}`, at most 10 minutes ahead, ended with the session. `autonomy.ts` says which (harness, mode) pairs run without asking; an unknown pair counts as running without asking. An unset mode resolves to the harness row's default (antigravity's follows its sign-in class); a task with no mode whose harness is gone is unknown.
 
 ## Projects
 
@@ -167,7 +167,7 @@ The key helper (`native/keyhelper/`, built by `scripts/build-keyhelper.ts`) need
 
 - **Pairing signatures over the FINAL handshake hash** travel in the first transport message (`pairing-request`): a signature can only cover a hash that exists, so it cannot ride the handshake itself.
 - **`rekey` is an in-band control message** (`dir: "both"` in the message table), not a separate frame type.
-- **The gate's `nextStepIds` subset and resume mode** are not v1 phone options (a signed review sends everything the gate leads to).
+- **The gate's resume mode** is not a phone option: what is sent back starts fresh.
 - **The preview cap (50 MB) and the relay budget (about 190 KB a second)** mean a large file takes minutes on a phone; the pacer's one-second burst cap (192 KB) keeps it under the relay's 256 KB unacknowledged queue.
 
 ## Test seams

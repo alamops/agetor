@@ -514,11 +514,11 @@ public actor MacLink {
 
     /// A signed decision for `request`, over what the screen showed.
     public func decide(
-        _ decision: Decision, comment: String? = nil, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String? = nil, nextSteps: [String]? = nil, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) async throws -> Request {
         var request = request
         request.decision = try await current().decide(
-            decision, comment: comment, on: challenge, shown: shown, route: request.route, with: key)
+            decision, comment: comment, nextSteps: nextSteps, on: challenge, shown: shown, route: request.route, with: key)
         return request
     }
 

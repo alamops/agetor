@@ -83,7 +83,7 @@ private struct GitSection: View {
             Text(
                 [
                     changes ? "Changes that are not committed" : "Everything is committed", ahead > 0 ? "\(ahead) to push" : nil,
-                    upstream ? nil : "Not on a server yet",
+                    upstream ? nil : "not on a server yet",
                 ].compactMap(\.self).joined(separator: ", ")
             )
             .font(.caption)

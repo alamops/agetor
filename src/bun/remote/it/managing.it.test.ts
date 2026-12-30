@@ -19,6 +19,7 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 const db = await import("../../db.ts");
 const orchestrator = await import("../../orchestrator.ts");
+const { initPipelineRunner } = await import("../../pipeline-runner.ts");
 const { startApiServer } = await import("../../server.ts");
 const { snapshotHarnessState } = await import("../../test-harness-state.ts");
 const { createLiveLookups, createRouter } = await import("../router.ts");
@@ -53,9 +54,9 @@ function unlock(level: RemoteLevel): void {
   decisions.verifyUnlock(phone(level), payload, sig);
 }
 
-async function sign(level: RemoteLevel, target: ContentTarget, route: string, decision: DecisionPayload["decision"]) {
+async function sign(level: RemoteLevel, target: ContentTarget, route: string, decision: DecisionPayload["decision"], over: Partial<DecisionPayload> = {}) {
   const issued = await decisions.issueChallenge(phone(level), target);
-  return { shown: JSON.parse(new TextDecoder().decode(issued.contentBytes)) as Record<string, unknown>, decision: signDecision(phone(level), issued, target, route, decision) };
+  return { shown: JSON.parse(new TextDecoder().decode(issued.contentBytes)) as Record<string, unknown>, decision: signDecision(phone(level), issued, target, route, decision, over) };
 }
 
 if (!WINDOWS_SKIP) beforeAll(() => {
@@ -68,6 +69,7 @@ if (!WINDOWS_SKIP) beforeAll(() => {
   symlinkSync(SHOP, path.join(ROOT, "a-link"));
   Bun.spawnSync(["git", "init", "-q", "-b", "main"], { cwd: SHOP });
   Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: SHOP });
+  initPipelineRunner();
   server = startApiServer() as unknown as { stop: () => void };
   decisions = createDecisions({ sources: createLiveContentSources() });
   router = createRouter({ limiter: new RateLimiter(() => (n += 1) * 60_000), idempotency: createIdempotency(), decisions, audit: createAudit(), lookups: createLiveLookups() });
@@ -179,6 +181,50 @@ describe.skipIf(WINDOWS_SKIP)("a phone sets up a project and works in it", () =>
       expect((await call("configure", "PATCH", `/agent-profiles/${agent}`, { instructions: "Be careful", mode: "ask" })).status).toBe(200);
       await orchestrator.deleteTask(id);
     }
+  });
+
+  test("at a review it sees the steps by name and picks which start, under its signature", async () => {
+    unlock("configure");
+    unlock("operate");
+    const agent = (await call<AgentProfile>("configure", "POST", "/agent-profiles", { name: "Shipper", harness: "claude-code", model: "opus", mode: "auto", instructions: "Ship" })).body.id;
+    const step = (id: string, name: string, over: object = {}) => ({ id, name, type: "agent", instructions: "", agentProfileId: agent, position: { x: 0, y: 0 }, subagents: { profileIds: [], cap: null }, transition: "choose", join: "any", ...over });
+    const way = (from: string, to: string, label = "") => ({ id: `${from}-${to}`, from, to, label });
+    const graph = {
+      steps: [step("a", "Build"), step("h", "Look", { type: "human", agentProfileId: null, transition: "choose-some" }), step("b", "Docs"), step("c", "Tests"), step("d", "Release")],
+      edges: [way("a", "h"), way("h", "b", "when it is new"), way("h", "c"), way("h", "d")], startStepId: "a",
+    };
+    const pipeline = await call<Pipeline>("configure", "POST", "/pipelines", { name: "Pick", graph });
+    expect(pipeline.status).toBeLessThan(300);
+    const id = (await call<Task>("operate", "POST", "/tasks", { title: "Pick", prompt: "Do it __agetor_fake_claude_handoff__", crewId, workdir: SHOP, isolation: "none", pipelineId: pipeline.body.id })).body.id;
+    expect((await call("operate", "POST", `/tasks/${id}/start`)).status).toBeLessThan(300);
+    const until = async <T>(get: () => T | undefined): Promise<T> => {
+      for (let i = 0; i < 60; i++) {
+        const got = get();
+        if (got !== undefined) return got;
+        await Bun.sleep(50);
+      }
+      throw new Error(`waited too long: ${JSON.stringify(db.tasks.get(id)?.pipelineRun)}`);
+    };
+    const gate = await until(() => db.tasks.get(id)?.pipelineRun?.humanSteps?.[0]);
+    const target: ContentTarget = { kind: "gate", taskId: id, stepId: "h", seq: gate.seq };
+    const route = `POST /tasks/${id}/pipeline/review`;
+    const review = { stepId: "h", seq: gate.seq, decision: "accept" };
+    const plain = await sign("respond", target, route, "accept");
+    expect(plain.shown).toMatchObject({
+      nextStepIds: ["b", "c", "d"], starts: "choose-some", handoffs: [{ fromStepId: "a", from: "Build" }],
+      next: [{ id: "b", name: "Docs", label: "when it is new" }, { id: "c", name: "Tests", label: "" }, { id: "d", name: "Release", label: "" }],
+    });
+    // Without a pick, and with one that the review doesn't lead to, the runner refuses and the review stays.
+    expect((await call("respond", "POST", route.slice(5), review, { decision: plain.decision })).status).toBe(400);
+    const wrong = await sign("respond", target, route, "accept", { nextStepIds: ["a"] });
+    expect((await call("respond", "POST", route.slice(5), { ...review, nextStepIds: ["a"] }, { decision: wrong.decision })).status).toBe(400);
+    const picked = await sign("respond", target, route, "accept", { nextStepIds: ["b", "d"] });
+    expect((await call("respond", "POST", route.slice(5), { ...review, nextStepIds: ["b", "c"] }, { decision: picked.decision })).body.code).toBe("decision");
+    const again = await sign("respond", target, route, "accept", { nextStepIds: ["b", "d"] });
+    expect((await call("respond", "POST", route.slice(5), { ...review, nextStepIds: ["b", "d"] }, { decision: again.decision })).status).toBe(200);
+    expect(db.tasks.get(id)!.pipelineRun!.history.find((h) => h.seq === gate.seq)?.nextStepIds).toEqual(["b", "d"]);
+    await until(() => (db.tasks.get(id)?.pipelineRun?.status === "running" ? undefined : true));
+    await orchestrator.deleteTask(id);
   });
 
   test("it opens the orchestrator's chat, and trusts one text from outside with a signature", async () => {

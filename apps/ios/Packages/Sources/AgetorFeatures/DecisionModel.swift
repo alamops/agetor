@@ -34,6 +34,8 @@ import Observation
 
     /// What the user writes to a review.
     public var comment = ""
+    /// The steps that the user picked to come next, where a review leads to several.
+    public private(set) var picked: Set<String> = []
 
     @ObservationIgnored public let mac: MacModel
     @ObservationIgnored private var challenge: Challenge?
@@ -53,7 +55,7 @@ import Observation
         do {
             let challenge = try await mac.client.challenge(subject.target)
             let content = try DecisionContent(challenge.content)
-            if content != self.content { hasSeenEnd = false }
+            if content != self.content { (hasSeenEnd, picked) = (false, []) }
             self.challenge = challenge
             self.content = content
             phase = .ready
@@ -77,10 +79,21 @@ import Observation
         return nil
     }
 
+    public func pick(_ step: String) {
+        guard let pick = content?.pick, pick.steps.contains(where: { $0.id == step }) else { return }
+        if pick.several { picked.formSymmetricDifference([step]) } else { picked = [step] }
+    }
+
+    public var lacksPick: Bool { content?.pick != nil && picked.isEmpty }
+
+    /// Whether the content may be agreed to. A review may lack what comes next still.
     public var mayApprove: Bool {
         // What an agent asks for can be longer than the screen, with the part that matters at its end.
-        phase == .ready && content != nil && obstacle == nil && hasSeenEnd
+        phase == .ready && content != nil && obstacle == nil && hasSeenEnd && !lacksPick
     }
+
+    /// The Mac takes no work back without a word of what to change.
+    public var mayReturn: Bool { phase == .ready && obstacle == nil && !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     public func approve() async {
         guard mayApprove, case .approval(let approval) = subject else { return }
@@ -91,24 +104,26 @@ import Observation
 
     /// Hands the pipeline on, or back to the steps before with what is to change.
     public func review(accept: Bool) async {
-        guard !accept || mayApprove, case .gate(let gate) = subject else { return }
+        guard accept ? mayApprove : mayReturn, case .gate(let gate) = subject else { return }
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         let words = comment.isEmpty ? nil : comment
         let decision: Decision = accept ? .accept : .return
         var body: JSONObject = ["stepId": .string(gate.stepId), "seq": JSONValue(gate.seq), "decision": .string(decision.rawValue)]
         if let words { body["comment"] = .string(words) }
+        let steps = accept ? content?.pick?.steps.map(\.id).filter(picked.contains) : nil
+        if let steps { body["nextStepIds"] = .array(steps.map { .string($0) }) }
         await decide(
-            decision, comment: words, for: .change(.post, "/tasks/\(gate.taskId)/pipeline/review", body: .object(body)),
+            decision, comment: words, nextSteps: steps, for: .change(.post, "/tasks/\(gate.taskId)/pipeline/review", body: .object(body)),
             reason: "\(accept ? "Accept" : "Return") the work of “\(gate.taskTitle.oneLine)”", unlocked: false)
     }
 
-    private func decide(_ decision: Decision, comment: String? = nil, for request: Request, reason: String, unlocked: Bool) async {
+    private func decide(_ decision: Decision, comment: String? = nil, nextSteps: [String]? = nil, for request: Request, reason: String, unlocked: Bool) async {
         guard phase == .ready, let challenge, let content else { return }
         problem = nil
         phase = .sending
         do throws(Problem) {
             let response = try await mac.sign(
-                decision, comment: comment, on: challenge, shown: content.bytes, for: request, reason: reason, unlocked: unlocked || needsUnlock)
+                decision, comment: comment, nextSteps: nextSteps, on: challenge, shown: content.bytes, for: request, reason: reason, unlocked: unlocked || needsUnlock)
             // A card that was answered elsewhere in the meantime is no error for the Mac.
             guard (try? response.json())?["ok"] != false else { throw Problem.changed }
             phase = .done

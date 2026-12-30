@@ -64,11 +64,12 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **One layout.** `MainView` is a split view, which iOS draws as one column where there is no room for two. Nothing asks what device it runs on. `Place` holds where the user is in a window (list, task, step, sheet, scroll position), outside the views that a change of size builds anew.
 - **The words say "computer", the code says `Mac`.** A phone pairs with Agetor on macOS, Windows and Linux, and does not know which it is.
 - **What an agent wrote stands in an `AgentBox`**, and what Agetor knows of the task (`FactsView`) above it. Text that comes from the Mac goes through `.visible` or `MarkdownText` before it is drawn.
-- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side.
+- **`DecisionSheet`** draws `DecisionContent` and enables its button when the end of it was on screen. The buttons are below the text and not over it, so that nothing counts as seen that they hide. Text wraps everywhere: nothing hides to the side. For what an orchestrator wants to do, and for going on after a failure, it shows the words first and every field that is signed under **All of its details**.
 - **`Cover`** hides each window while it is not in front, except behind the prompt of Face ID. It goes only after `AppModel.returned()` has decided about the lock, so a locked app never shows what was on screen.
 - **Managing** stands in one panel over the lists (`Panel`, `App/Manage/`). What the user types is in a form of `AgetorFeatures` (`TaskForm`, `ProjectForm`, `PipelineForm`, `AgentForm`), which `Place` holds, so it outlives the lock. A form is saved with a button, never while typing.
   - **A form sends what the user changed and nothing else**, after it looked that nobody changed that on the Mac meanwhile. A pipeline and an Agent are saved whole, so those check `updatedAt`. What is already there counts as saved: the answer to an earlier try was lost. A new project also says how its tasks start, as the form showed it.
   - **A form that is read again** (after another screen of it, or the lock) takes what is new on the Mac and keeps each field that the user changed together with what it was before, so that a change of somebody else's to that field still stops the save.
+  - **A sheet's view has the identity of what it shows** (`.id`), and a row finds its place in a form by id, never by index (`ForEach($…)`). A panel that opens while another one closes otherwise takes over its rows, and an index that the new form doesn't have ends the app.
   - **A closed Face ID prompt is no success and no problem.** What saves gives back whether it did, and a screen closes on that alone.
   - **`PipelineForm` keeps the JSON it got** of the graph, each step and each way between them, and writes over the fields that it knows. The places on the desktop's canvas and what a newer Mac added survive.
   - **What isn't offered isn't shown.** `mac.offers("POST /tasks")` says whether the Mac takes a call from this phone: it lists the routes when a session starts, by the phone's level and its own version.
@@ -121,6 +122,10 @@ bun src/bun/remote/it/companion-host.ts swift test --package-path apps/ios/Packa
 ```
 
 `ManageCoreTests` is the same for the forms: it makes, changes and deletes one of everything. It runs by itself, because the other one restarts the core.
+
+**Pictures of every screen.** Each run of the UI tests keeps pictures of the main screens. For all of them, write `[screens]` in the text of the pull request before a push: two more jobs then go through the app on an iPhone and an iPad (`ScreenTests`, with the demo that `-demo-full` fills in `DemoFull.swift`, and only in a debug build), the iPhone also in the dark, and keep the pictures as an artifact and, smaller, in the log.
+
+**When a UI test times out**, look at the step "What the app and the machine were busy with" first. `scripts/watch.sh` runs beside the tests: it writes the load of the machine every minute, and what the main thread of the app does whenever the app keeps a core busy for 20 seconds. No such entry means that the machine was slow, not that the app hung. A simulator that just started keeps the machine busy for minutes, so `scripts/settle.sh` waits before the tests until the load is down, ten minutes at most. When the app itself ended, "Crashes in the log" (`scripts/crashes.sh`) has the reason, the thread that did it and the main thread. `XPC_EXIT_REASON_SIGTERM_TIMEOUT` there means that the system asked the app to end and it didn't in time: look at the main thread.
 
 The UI tests have `CoreTests` too: the app in a simulator pairs with that core and answers a question of a real task there. The same script starts them, around `xcodebuild test-without-building`.
 

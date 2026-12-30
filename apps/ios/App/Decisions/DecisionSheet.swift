@@ -40,6 +40,7 @@ struct DecisionSheet: View {
             case .resume: "Go on"
             case .start: "Run a task"
             case .trust: "Text from outside"
+            case .action: "Asks you"
             default: "Permission"
             }
         case .gate: "Review"
@@ -69,11 +70,13 @@ struct DecisionSheet: View {
                         // It says itself whose it is.
                     } else if let task = model.task {
                         Text(task.title.oneLine).font(.headline)
-                        FactsView(task: task, mac: model.mac, mode: content.mode)
-                    } else if let mode = content.mode {
-                        LabeledContent("Mode", value: mode.visible)
+                        FactsView(task: task, mac: model.mac, mode: content.mode, projectName: content.project)
+                    } else {
+                        if let project = content.project { LabeledContent("Project", value: project.visible) }
+                        if let mode = content.mode { LabeledContent("Mode", value: mode.visible) }
                     }
                     ContentView(content: content)
+                    if let pick = content.pick { picks(pick.steps, several: pick.several, model) }
                     // Reached is the end when this line is on screen, which it is at once when everything fits.
                     Color.clear.frame(height: 1)
                         .onGeometryChange(for: Bool.self) { proxy in
@@ -90,6 +93,21 @@ struct DecisionSheet: View {
         }
     }
 
+    private func picks(_ steps: [DecisionContent.Next], several: Bool, _ model: DecisionModel) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("What comes next").font(.headline).accessibilityAddTraits(.isHeader)
+                Text(several ? "Pick one or more, for when you accept it" : "Pick one, for when you accept it").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(steps) { step in
+                let isPicked = model.picked.contains(step.id)
+                Button { model.pick(step.id) } label: { PickLabel(text: step.name, more: step.label, isPicked: isPicked, several: several) }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isPicked ? .isSelected : [])
+            }
+        }
+    }
+
     @ViewBuilder private func actions(_ model: DecisionModel) -> some View {
         VStack(spacing: 10) {
             ProblemText(problem: model.problem)
@@ -97,6 +115,8 @@ struct DecisionSheet: View {
                 Text(obstacle).font(.footnote).foregroundStyle(.secondary)
             } else if !model.hasSeenEnd {
                 Label("Read to the end first", systemImage: "arrow.down").font(.footnote).foregroundStyle(.secondary)
+            } else if model.lacksPick {
+                Text("Pick what comes next to accept it").font(.footnote).foregroundStyle(.secondary)
             }
             switch model.subject {
             case .approval(let approval):
@@ -104,11 +124,11 @@ struct DecisionSheet: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(!model.mayApprove)
             case .gate:
-                TextField("A comment, or what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                TextField("A comment. To return it, say what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
                 HStack {
                     AsyncButton { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
                         .buttonStyle(.bordered)
-                        .disabled(model.phase != .ready || model.obstacle != nil)
+                        .disabled(!model.mayReturn)
                     AsyncButton { await model.review(accept: true) } label: {
                         Label("Accept", systemImage: "faceid").frame(maxWidth: .infinity)
                     }
@@ -144,7 +164,7 @@ private struct ContentView: View {
                 CodeText(details)
             }
             options(choices)
-        case .gate(let work, let next):
+        case .gate(let work, let next, _):
             ForEach(Array(work.enumerated()), id: \.offset) { item in
                 let work = item.element
                 VStack(alignment: .leading, spacing: 8) {
@@ -157,7 +177,9 @@ private struct ContentView: View {
                     if let comment = work.comment { Text("Your comment: \(comment)").font(.callout) }
                 }
             }
-            Text(next.isEmpty ? "Accepting it ends the pipeline." : "Accepting it starts \(next.joined(separator: ", ")).").font(.callout)
+            if content.pick == nil {
+                Text(next.isEmpty ? "Accepting it ends the pipeline." : "Accepting it starts \(next.map(\.name).joined(separator: ", ")).").font(.callout)
+            }
         case .start(let start): StartView(start: start)
         case .outside(let label, let url, let authors, let project, let starts):
             VStack(alignment: .leading, spacing: 12) {
@@ -172,9 +194,43 @@ private struct ContentView: View {
                     AgentBox { ForEach(Array(starts.enumerated()), id: \.offset) { Text("• \($0.element)").font(.callout) } }
                 }
             }
+        case .action(let action):
+            VStack(alignment: .leading, spacing: 12) {
+                Text(action.title).font(.headline)
+                if let about = action.about {
+                    VStack(alignment: .leading, spacing: 4) {
+                        CodeText(about.title)
+                        if !about.url.isEmpty { Text(about.url).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                    }
+                }
+                if !action.details.isEmpty || !action.text.isEmpty {
+                    AgentBox {
+                        ForEach(Array(action.details.enumerated()), id: \.offset) { Text($0.element).font(.callout) }
+                        if !action.text.isEmpty { CodeText(action.text) }
+                    }
+                }
+                ForEach(Array(action.comments.enumerated()), id: \.offset) { item in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(item.element.title).font(.subheadline.weight(.semibold))
+                        if let url = item.element.url { Text(url).font(.footnote.monospaced()).foregroundStyle(.secondary).textSelection(.enabled) }
+                        CodeText(item.element.text)
+                    }
+                }
+                Label("It asks because \(action.because).", systemImage: "hand.raised").font(.callout)
+                whole(action.whole)
+            }
+        case .paused(let message, let all):
+            AgentBox { Text(message).font(.callout) }
+            Text("It goes on where it stopped.").font(.callout)
+            whole(all)
         case .facts(let text):
             AgentBox { CodeText(text) }
         }
+    }
+
+    /// Every field, for whoever wants to check.
+    private func whole(_ text: String) -> some View {
+        DisclosureGroup("All of its details") { CodeText(text).padding(.top, 6) }.font(.footnote)
     }
 
     @ViewBuilder private func options(_ choices: [String]) -> some View {
@@ -214,7 +270,7 @@ private struct StartView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let name = item.element.name { Text(name).font(.subheadline.weight(.semibold)) }
                     Facts(facts: item.element.facts)
-                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").font(.footnote).foregroundStyle(.orange) }
+                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
                     if !item.element.instructions.isEmpty {
                         Text("Its instructions").font(.caption).foregroundStyle(.secondary)
                         CodeText(item.element.instructions)

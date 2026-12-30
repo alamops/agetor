@@ -44,7 +44,7 @@ enum Services {
         #if DEBUG
             guard let app else { return }
             do { try await Seam.pair(app) } catch { fatalError("-device: \(error)") }
-            if ProcessInfo.processInfo.arguments.contains("-demo"), app.mac == nil { await app.showDemo() }
+            if Seam.isDemoFull || ProcessInfo.processInfo.arguments.contains("-demo"), app.mac == nil { await app.showDemo(isFull: Seam.isDemoFull) }
         #endif
     }
 }

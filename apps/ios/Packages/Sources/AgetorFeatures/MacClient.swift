@@ -13,7 +13,7 @@ public protocol MacClient: Sendable {
     func openTerminal(of owner: TerminalOwner) async throws -> OpenTerminal
     func challenge(_ target: DecisionTarget) async throws -> Challenge
     func decide(
-        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String?, nextSteps: [String]?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) async throws -> Request
     func unlock(with key: any SigningKey) async throws
     func lock() async

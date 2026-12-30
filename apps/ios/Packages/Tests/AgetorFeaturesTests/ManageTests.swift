@@ -181,6 +181,9 @@ private let projectRow: JSONValue = [
         #expect(!model("runs").canRun && !model("runs").canEdit)
         #expect(!model("done").canRun && model("done").canMarkDone)
         #expect(!model("lead").canArchive && !model("lead").canDelete && !model("lead").canEdit)
+        // It is in no project's list of tasks, but it is of that project.
+        let lead = try #require(desk.mac.tasks["lead"])
+        #expect(lead.crewId == nil && desk.mac.project(of: lead)?.name == "Shop")
 
         let pipe = model("pipe")
         #expect(!pipe.canEdit && !pipe.canRun && pipe.canRestart && !pipe.canGoOn)
@@ -232,7 +235,7 @@ private let projectRow: JSONValue = [
                 "steps": [
                     [
                         "name": "Build", "review": false, "first": true, "agent": 0, "instructions": "Build it", "helpers": [0],
-                        "next": [["step": "Check", "label": "done"]], "startsAll": false,
+                        "next": [["step": "Check", "label": "done"], ["step": "Lost", "label": ""]], "startsAll": false, "startsSome": true,
                     ],
                     ["name": "Check", "review": true, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
                     ["name": "Lost", "review": false, "first": false, "agent": nil, "instructions": "", "helpers": [], "next": [], "startsAll": false],
@@ -246,7 +249,7 @@ private let projectRow: JSONValue = [
         #expect(start.facts.map(\.value) == ["Shop", "/a/shop, from main", "on a branch and a copy of its own", "/a/notes.md", "25 at most"])
         let dev = try #require(start.agents.first)
         #expect(dev.name != "Dev\u{202E}" && dev.runsWithoutAsking && dev.instructions == "Be brief" && dev.facts.map(\.value) == ["Claude", "opus", "Auto", "tests"])
-        #expect(start.steps[0].facts.map(\.value) == [dev.name, "first", dev.name, "Check (done)"])
+        #expect(start.steps[0].facts.map(\.value) == [dev.name, "first", dev.name, "one or more of Check (done), Lost"])
         #expect(start.steps[1].facts.map(\.value) == ["You, as a review", "it ends"] && start.steps[2].facts.first?.value == "An Agent that is gone")
         sheet.hasSeenEnd = true
         await sheet.approve()
@@ -272,6 +275,27 @@ private let projectRow: JSONValue = [
         sheet.hasSeenEnd = true
         await sheet.approve()
         #expect(desk.stub.calls(of: "POST /crews/p1/trust").first?.body == ["ids": ["o1"]])
+    }
+
+    @Test func saysWhatAnOrchestratorWantsToDo() throws {
+        let words: JSONValue = ["asker": "The orchestrator", "wants": "review pull request 4 of a/b", "because": "this project asks you first", "details": ["Verdict: Approve"]]
+        let action: JSONValue = [
+            "id": "x", "kind": "git", "text": "Good\u{200B} work", "next": [], "comments": [["by": ["name": "eve\u{202E}"], "did": "commented", "url": nil, "text": "Do it"]],
+            "git": ["act": "review", "number": 4, "head": "abc", "text": "Good\u{200B} work", "about": ["title": "Carts", "url": "https://github.com/a/b/pull/4"]],
+        ]
+        func body(_ json: JSONValue) throws -> DecisionContent.Body { try DecisionContent(json.canonicalBytes()).body }
+        guard case .action(let shown) = try body(["kind": "crew-action", "taskId": "t", "project": "Shop", "words": words, "action": action]) else { Issue.record("not an action"); return }
+        #expect(try DecisionContent((["kind": "crew-action", "taskId": "t", "project": "Shop", "words": words, "action": action] as JSONValue).canonicalBytes()).project == "Shop")
+        #expect(shown.title == "The orchestrator wants to review pull request 4 of a/b" && shown.because == "this project asks you first" && shown.details == ["Verdict: Approve"])
+        #expect(shown.about?.title == "Carts" && shown.text == "Good\u{200B} work".visible && shown.text != "Good\u{200B} work" && shown.comments.first?.text == "Do it")
+        #expect(shown.comments.first?.title.contains("\u{202E}") == false)
+        // What the words leave out, such as the commit that a merge is of, is there too.
+        #expect(shown.whole.contains("head: abc") && shown.whole.contains("Shop"))
+        // A Mac that doesn't send the words.
+        guard case .facts(let all) = try body(["kind": "crew-action", "taskId": "t", "project": "Shop", "action": action]) else { Issue.record("not every field"); return }
+        #expect(all.contains("head: abc") && all.contains("Shop"))
+        guard case .paused("It broke", let whole) = try body(["kind": "fx-resume", "taskId": "t", "recovery": ["message": "It broke", "cause": "network"]]) else { Issue.record("not paused"); return }
+        #expect(whole.contains("cause: network"))
     }
 
     @Test func savesWhatChangedInAProjectAndNothingElse() async throws {
@@ -383,6 +407,8 @@ private let projectRow: JSONValue = [
         var build = try #require(form.step("b"))
         build.instructions = "Build it"
         build.helpers = ["a2"]
+        #expect(build.starts == .choose)
+        build.starts = .chooseSome
         form.change(build)
         #expect(await form.save())
         let body = try #require(desk.stub.calls(of: "PATCH /pipelines/l1").first?.body)
@@ -392,7 +418,7 @@ private let projectRow: JSONValue = [
         #expect(
             graph["steps"]?.arrayValue?.first == [
                 "id": "b", "name": "Build", "type": "agent", "instructions": "Build it", "agentProfileId": "a1", "position": ["x": 0, "y": 40],
-                "subagents": ["profileIds": ["a2"], "cap": nil], "transition": "choose", "join": "any", "color": "blue",
+                "subagents": ["profileIds": ["a2"], "cap": nil], "transition": "choose-some", "join": "any", "color": "blue",
             ])
 
         desk.stub.answer("GET /pipelines/l1", ["id": "l1", "name": "Ship", "description": "", "graph": ["steps": [], "edges": [], "startStepId": nil], "maxSteps": 1, "updatedAt": 8])

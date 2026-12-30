@@ -85,11 +85,11 @@ public struct Board: Sendable, Equatable {
 
     public let columns: [Column]
 
-    /// `filter` is looked for in the titles, whatever the case or the accents.
-    public init(_ tasks: some Sequence<BoardTask>, filter: String = "") {
+    /// `filter` is looked for in the titles, whatever the case or the accents. With a project, only its tasks.
+    public init(_ tasks: some Sequence<BoardTask>, of project: String? = nil, filter: String = "") {
         let words = filter.trimmingCharacters(in: .whitespacesAndNewlines)
         let shown = tasks.filter {
-            $0.isOnBoard && (words.isEmpty || $0.title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
+            $0.isOnBoard && (project == nil || $0.crewId == project) && (words.isEmpty || $0.title.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) != nil)
         }
         let groups = Dictionary(grouping: shown, by: \.column)
         let known: [ColumnId] = [.backlog, .ready, .running, .blocked, .review, .done]

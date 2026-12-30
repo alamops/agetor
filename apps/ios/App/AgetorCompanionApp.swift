@@ -52,6 +52,9 @@ struct AgetorCompanionApp: App {
             do { app = AppModel(services: try Services.live()) } catch { return hasFailed = true }
             hasFailed = false
         }
+        #if DEBUG
+            if let app { await Seam.lock(app) }
+        #endif
         await app?.load()
         await app?.becameActive()
         await Services.finishStart(app)

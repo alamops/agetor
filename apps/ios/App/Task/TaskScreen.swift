@@ -136,16 +136,24 @@ private struct Header: View {
         return [harness, task.phone?.model ?? task.model, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
     }
 
+    /// The chat of an orchestrator is no work to start or to review.
+    private var status: TaskStatus? {
+        switch model.status {
+        case .notStarted, .backlog, .ready, .review, .done: task.crewLeadOf == nil ? model.status : nil
+        default: model.status
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
-                if let status = model.status { StatusLabel(status: status) }
+                if let status { StatusLabel(status: status) }
                 Spacer()
                 UnlockChip(mac: model.mac)
             }
             Text(agent.visible).font(.caption).foregroundStyle(.secondary)
             if task.phone?.runsWithoutAsking == true {
-                Label("Acts without asking you", systemImage: "bolt.fill").font(.caption).foregroundStyle(.orange)
+                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -195,7 +203,7 @@ private struct Composer: View {
             ProblemText(problem: model.problem)
             if let drafts = model.task?.backlog, !drafts.isEmpty { Drafts(drafts: drafts, model: model) }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("Write to the agent", text: $model.text, axis: .vertical)
+                TextField((model.task?.crewLeadOf == nil ? "Write to the agent" : "Write to the orchestrator") as LocalizedStringKey, text: $model.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($isWriting)
                     .padding(.horizontal, 12)

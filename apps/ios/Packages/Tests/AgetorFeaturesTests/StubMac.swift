@@ -27,6 +27,7 @@ final class StubMac: MacClient {
         var stream: AsyncStream<TaskUpdate>.Continuation?
         var content: JSONValue = [:]
         var signed: [(decision: Decision, comment: String?, shown: Bytes)] = []
+        var picked: [[String]] = []
         var unlocks = 0
         /// The user closes the Face ID prompt.
         var refusesUnlock = false
@@ -153,10 +154,12 @@ final class StubMac: MacClient {
     }
 
     func decide(
-        _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
+        _ decision: Decision, comment: String?, nextSteps: [String]?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey
     ) throws -> Request {
         guard shown == challenge.content else { throw DecisionError.contentDiffers }
-        state.withLock { $0.signed.append((decision, comment, shown)) }
+        state.withLock { $0.signed.append((decision, comment, shown))
+            if let nextSteps { $0.picked.append(nextSteps) }
+        }
         return request
     }
 

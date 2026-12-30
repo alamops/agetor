@@ -130,6 +130,7 @@ struct LiveQuestions: ViewModifier {
         content
             // Pulling it down is a no.
             .sheet(isPresented: Binding { choice != nil } set: { if !$0, let choice { model.answer(choice.ask, accept: false) } }) { if let choice { choices(choice.ask, choice.options) } }
+            .darkens(while: question != nil)
             .alert(title, isPresented: Binding { question != nil } set: { _ in }, presenting: question) { ask in
                 switch ask {
                 case .dialog(_, let type, _, _):

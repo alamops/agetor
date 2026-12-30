@@ -26,6 +26,8 @@ export interface DecisionPayload {
   contentHash: string;
   decision: (typeof DECISIONS)[number];
   comment: string | null;
+  /** The steps that the user picked at a pipeline's review, where it leads to several and doesn't start them all. */
+  nextStepIds?: string[];
   ts: number;
 }
 
