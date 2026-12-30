@@ -391,6 +391,7 @@ const ROWS: Record<ClientMethod, Row> = {
       return crew;
     },
   },
+  listConnections: { expect: [200], why: "the names of the MCP servers", call: () => client.listConnections() },
   listCrews: { expect: [200], why: "v2 project list", call: () => client.listCrews() },
   getCrew: { expect: [200], why: "the project above", call: () => client.getCrew(scopeCrewId) },
   updateCrew: {

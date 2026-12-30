@@ -27,6 +27,7 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 19, Pipelines | [pipelines.md](pipelines.md) |
 | New with v2 (no old section): projects, "crews" in code | [crews.md](crews.md) |
 | New with v2 (no old section): a project's orchestrator, its "lead" in code | [crew-lead.md](crew-lead.md) |
+| New with v2 (no old section): the MCP servers of a project, "connections" in code | [connections.md](connections.md) |
 | New with v2 (no old section): the browser in the app | [browser.md](browser.md) |
 | New with v2 (no old section): phones and tablets in the browser panel | [devices.md](devices.md); how their lines are kept in [security.md](security.md) |
 | New with the Companion (no old section): the relay Agetor runs on Cloudflare | [relay.md](relay.md) |

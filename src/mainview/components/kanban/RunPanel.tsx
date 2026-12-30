@@ -12121,6 +12121,8 @@ function FxPermissionCard({
                 : browser
                   ? req.toolCall.toolCallId.startsWith("browser-profile:")
                     ? "The agent asks for your accounts"
+                    : req.toolCall.toolCallId.startsWith("service:")
+                    ? "The agent asks to use a service"
                     : "The agent asks for a program"
                   : "Fx is requesting permission"}
         </span>
@@ -12136,7 +12138,7 @@ function FxPermissionCard({
       </div>
       <div className="rounded-md border border-border/40 bg-muted/20 p-2">
         <div className="flex items-center gap-1.5 text-[12px] font-medium">
-          <span className="truncate">{title}</span>
+          <span className={browser ? "[overflow-wrap:anywhere]" : "truncate"}>{title}</span>
           {req.toolCall.kind && (
             <Badge variant="outline" className="shrink-0 px-1.5 py-0 text-[9px] uppercase text-muted-foreground">
               {req.toolCall.kind}

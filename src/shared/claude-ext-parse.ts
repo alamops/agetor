@@ -132,7 +132,7 @@ const CURLY_QUOTES = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f";
  * So the two it begins with stay, and the rest is read as in any double quotes. Written out for bash (`"\\\\srv\\share"`) it
  * reads as bash reads it.
  */
-function shellWords(line: string): { ok: true; words: string[] } | Failure {
+export function shellWords(line: string): { ok: true; words: string[] } | Failure {
   const words: string[] = [];
   let word: string | null = null;
   let quote: "'" | '"' | null = null;
@@ -200,7 +200,7 @@ function shellWords(line: string): { ok: true; words: string[] } | Failure {
       if (word !== null) words.push(word);
       word = null;
     } else if (";|&<>()".includes(c)) {
-      return fail(`"${c}" needs a shell. Paste only the "claude mcp add" command, or put the text in quotes.`);
+      return fail(`"${c}" needs a shell. Paste only the command itself, or put the text in quotes.`);
     } else {
       const dash = word === null ? TYPOGRAPHIC_DASHES[c] : undefined;
       if (dash !== undefined) return fail(`A part of the line starts with “${c}”, which is ${dash} and not the “-” of an option. Type “-” or “--” there, or put the text in quotes to keep it as it is.`);

@@ -1372,6 +1372,11 @@ export async function announceCrew(crewId: string): Promise<void> {
   await emitGlobal({ kind: "crew", crewId, ts: Date.now() });
 }
 
+/** The MCP servers the user connected changed (docs/architecture/connections.md). */
+export async function announceConnections(): Promise<void> {
+  await emitGlobal({ kind: "connections", ts: Date.now() });
+}
+
 /** Tell the user something about a task's pull request or issue that nobody works on (docs/architecture/crew-lead.md#following). */
 export async function announceFollow(taskId: string, text: string): Promise<void> {
   await emitGlobal({ kind: "follow", taskId, text, ts: Date.now() });

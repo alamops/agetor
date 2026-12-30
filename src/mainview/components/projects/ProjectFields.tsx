@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { Folder, GitBranch, Pencil, Plus, TriangleAlert, Workflow, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Folder, GitBranch, Pencil, Plug, Plus, TriangleAlert, Workflow, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
@@ -10,21 +11,24 @@ import { SelectProjectsDialog } from "@/components/kanban/SelectProjectsDialog";
 import { SkillsPicker } from "@/components/kanban/SkillsPicker";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
+import { connectionSays, levelsSay } from "@/lib/connection-form";
+import { useConnections } from "@/lib/connections";
 import { usePipelines } from "@/lib/pipelines";
 import { projectRowLabels } from "@/lib/repo-selection";
-import { abbreviateHome } from "@/lib/utils";
+import { abbreviateHome, cn } from "@/lib/utils";
 import { CREW_LIMITS, type Crew, type CrewPatch } from "../../../shared/crew.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import type { AgentStatus, Harness } from "../../../shared/types.ts";
 import { AttachDialog, type Attachable } from "./AttachDialog";
+import { ConnectionDialog } from "./ConnectionDialog";
 
 /** What a person selects for a project, before it exists as well as after. */
-export type ProjectSelection = Pick<Crew, "name" | "instructions" | "folders" | "skills" | "pipelines" | "agents"> & {
+export type ProjectSelection = Pick<Crew, "name" | "instructions" | "folders" | "skills" | "pipelines" | "agents" | "connections"> & {
   /** Absent for a new project until Settings is read. */
   leadOff?: boolean;
 };
 
-export const EMPTY_SELECTION: ProjectSelection = { name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [] };
+export const EMPTY_SELECTION: ProjectSelection = { name: "", instructions: "", folders: [], skills: [], pipelines: [], agents: [], connections: [] };
 
 interface Props {
   /** Prefix of the control ids: the dialog and the Setup tab can both be there. */
@@ -36,6 +40,8 @@ interface Props {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
+  /** Why the last change could not be saved, for a dialog that covers where it is said. */
+  saveError?: string | null;
 }
 
 // Whether a folder is a Git repository. A yes is asked for once per window; a no can also mean that Git could not answer, so
@@ -70,11 +76,17 @@ function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
  * this form (docs/architecture/crews.md#the-screen). It keeps nothing itself,
  * every change goes out through `onChange`.
  */
-export function ProjectFields({ idPrefix, value, fixedName = false, onChange, harnesses, agentStatuses, homeDir }: Props) {
+export function ProjectFields({ idPrefix, value, fixedName = false, onChange, harnesses, agentStatuses, homeDir, saveError = null }: Props) {
   const { pipelines, loaded: pipelinesLoaded } = usePipelines();
   const { profiles, loaded: profilesLoaded } = useAgentProfiles();
+  const { connections, loaded: connectionsLoaded, error: connectionsError } = useConnections();
   const [pickingFolders, setPickingFolders] = useState(false);
   const [attaching, setAttaching] = useState<{ kind: Attachable; id: string | null } | null>(null);
+  /** The MCP server that is open, or null for a new one. */
+  const [connecting, setConnecting] = useState<{ id: string | null } | null>(null);
+  // Connecting one takes a while, so its change is made to the list as it is then.
+  const latest = useRef(value.connections);
+  latest.current = value.connections;
   const paths = useMemo(() => value.folders.map((f) => f.path), [value.folders]);
   const labels = useMemo(() => projectRowLabels(paths), [paths]);
   const isGit = useGitFolders(paths);
@@ -164,6 +176,29 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
         <SkillsPicker value={value.skills} onChange={(skills) => onChange({ skills })} harnessId={skillHarness} />
       </div>
 
+      <Section title="MCP servers" action="Connect" testId="project-connections" onAction={() => setConnecting({ id: null })} empty="None connected. Connect Slack, Jira, a database or another service, and every agent here can use it.">
+        {value.connections.map((entry) => {
+          const connection = connections.find((c) => c.id === entry.connectionId);
+          const says = connection && connectionSays(connection);
+          const name = connection?.name ?? (connectionsLoaded ? "Removed MCP server" : "…");
+          return (
+            <Row
+              key={entry.connectionId}
+              icon={<Plug className="size-4" />}
+              title={name}
+              detail={(connection && connection.state !== "ready" && connection.problem) || levelsSay(entry)}
+              note={says?.text}
+              noteTone={says && says.tone !== "ready" && connection?.state !== "new" ? says.tone : undefined}
+              editLabel={`What agents may do with ${name}`}
+              onEdit={connection && (() => setConnecting({ id: entry.connectionId }))}
+              removeLabel={`Take ${name} out of the project`}
+              onRemove={() => onChange({ connections: value.connections.filter((c) => c.connectionId !== entry.connectionId) })}
+            />
+          );
+        })}
+      </Section>
+      {!connectionsLoaded && connectionsError && <Notice tone="danger">Your MCP servers can't be read: {connectionsError}</Notice>}
+
       <Section title="Pipelines" action="Attach" testId="project-pipelines" onAction={() => setAttaching({ kind: "pipeline", id: null })} empty="No pipelines attached.">
         {value.pipelines.map((entry) => {
           const pipeline = pipelines.find((p) => p.id === entry.pipelineId);
@@ -209,6 +244,18 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
         value={value.folders.map((f) => ({ path: f.path, root: null, ...(f.base ? { baseRef: f.base } : {}) }))}
         onSave={(next) => onChange({ folders: next.map((r) => ({ path: r.path, base: r.baseRef?.trim() || null })) })}
       />
+      {connecting && (
+        <ConnectionDialog
+          id={connecting.id}
+          value={value.connections}
+          saveError={saveError}
+          onChange={(edit) => {
+            latest.current = edit(latest.current);
+            onChange({ connections: latest.current });
+          }}
+          onClose={() => setConnecting(null)}
+        />
+      )}
       {attaching && (
         <AttachDialog
           kind={attaching.kind}
@@ -247,7 +294,7 @@ export function Section({ title, action, onAction, empty, testId, children }: {
     <section aria-label={title} data-testid={testId} className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-xs font-medium text-muted-foreground">{title}</h3>
-        <Button type="button" size="sm" variant="outline" onClick={onAction} aria-label={`${action} ${title.toLowerCase()}`}>
+        <Button type="button" size="sm" variant="outline" onClick={onAction} aria-label={`${action} ${title.startsWith("MCP") ? title : title.toLowerCase()}`}>
           <Plus className="size-3.5" aria-hidden /> {action}
         </Button>
       </div>
@@ -260,14 +307,16 @@ export function Section({ title, action, onAction, empty, testId, children }: {
   );
 }
 
-function Row({ icon, title, detail, mono = false, note, noteTitle, onEdit, removeLabel, onRemove }: {
+function Row({ icon, title, detail, mono = false, note, noteTitle, noteTone, onEdit, editLabel = `What ${title} is for`, removeLabel, onRemove }: {
   icon: React.ReactNode;
   title: string;
   detail: string;
   mono?: boolean;
   note?: string;
   noteTitle?: string;
+  noteTone?: "waits" | "wrong";
   onEdit?: () => void;
+  editLabel?: string;
   removeLabel: string;
   onRemove: () => void;
 }) {
@@ -278,9 +327,9 @@ function Row({ icon, title, detail, mono = false, note, noteTitle, onEdit, remov
         <p className="truncate text-sm" title={title}>{title}</p>
         <p className={mono ? "truncate font-mono text-2xs text-muted-foreground" : "truncate text-xs text-muted-foreground"} title={detail}>{detail}</p>
       </div>
-      {note && <span className="max-w-[45%] shrink-0 truncate text-xs text-muted-foreground" title={noteTitle ?? note}>{note}</span>}
+      {note && <span className={cn("max-w-[45%] shrink-0 truncate text-xs", noteTone === "wrong" ? "text-danger" : noteTone === "waits" ? "text-warning" : "text-muted-foreground")} title={noteTitle ?? note}>{note}</span>}
       {onEdit && (
-        <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label={`What ${title} is for`} title="What it's for in this project" onClick={onEdit}>
+        <Button type="button" size="icon" variant="ghost" className="size-7 shrink-0" aria-label={editLabel} title={editLabel} onClick={onEdit}>
           <Pencil className="size-3.5" aria-hidden />
         </Button>
       )}

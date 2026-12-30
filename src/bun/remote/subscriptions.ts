@@ -40,6 +40,8 @@ export const GLOBAL_EVENT_FORWARD = {
   crew: true,
   // As its notification does, for the desktop.
   follow: false,
+  // A phone does not show them.
+  connections: false,
 } as const satisfies Record<GlobalEvent["kind"], boolean>;
 
 export interface SubscriptionDeps {

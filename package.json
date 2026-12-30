@@ -73,6 +73,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@fontsource-variable/geist": "^5.2.8",
     "@lobehub/icons": "^5.8.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/addon-web-links": "^0.12.0",
     "@xterm/headless": "^6.0.0",

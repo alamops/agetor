@@ -6,6 +6,7 @@
  * all import it.
  */
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "./agent-profile.ts";
+import { allowsMoreConnections, type CrewConnection, parseCrewConnection } from "./connections.ts";
 import { CREW_FOLLOW, type CrewFollow, type HeldComment } from "./crew-follow.ts";
 import { allowsMoreGit, type GitAuthor, type GitCall, type GitPermissions, parseGitPermissions } from "./crew-git.ts";
 import { type DefaultDevices, type DefaultDevicesPatch, parseDefaultDevices } from "./device.ts";
@@ -140,6 +141,8 @@ export interface Crew {
   skills: string[];
   pipelines: CrewPipeline[];
   agents: CrewAgent[];
+  /** The MCP servers its agents use, and what they may do there (docs/architecture/connections.md). */
+  connections: CrewConnection[];
   /** Oldest first. Each is written by itself (`PUT /crews/:id/notes/:noteId`), never through a patch. */
   notes: CrewNote[];
   /** Who leads it once the turn of its orchestrator that is under way has ended (docs/architecture/crew-lead.md). Null: nothing changes. */
@@ -221,6 +224,8 @@ export interface CrewInput {
   skills?: string[];
   pipelines?: { pipelineId: string; purpose?: string | null; leadReviews?: boolean }[];
   agents?: { profileId: string; purpose?: string | null }[];
+  /** Only the app may add one, or allow more. */
+  connections?: (Pick<CrewConnection, "connectionId"> & Partial<CrewConnection>)[];
   /** Only the app may set it. */
   maxParallel?: number | null;
   /** Left out for a new project: what Settings says (`NEW_PROJECT_LEAD_PREF`). */
@@ -260,6 +265,7 @@ export interface ParsedCrewPatch {
   skills?: string[];
   pipelines?: CrewPipeline[];
   agents?: CrewAgent[];
+  connections?: CrewConnection[];
   maxParallel?: number | null;
   leadOff?: boolean;
   autonomy?: CrewAutonomy;
@@ -286,6 +292,10 @@ export const setsCrewLimit = (patch: ParsedCrewPatch): boolean =>
 
 /** Whether a body lets its agents do more in Git than before, which only the app may. */
 export const opensGit = (patch: ParsedCrewPatch, before: Pick<Crew, "git">): boolean => patch.git !== undefined && allowsMoreGit(patch.git, before.git);
+
+/** Whether a body lets its agents do more with MCP servers than before, which only the app may. */
+export const opensConnections = (patch: ParsedCrewPatch, before: Pick<Crew, "connections"> | null): boolean =>
+  patch.connections !== undefined && allowsMoreConnections(patch.connections, before?.connections ?? []);
 
 /** Whether a body lets the orchestrator put more together by itself than before, which only the app may. */
 export const allowsMoreCustom = (patch: ParsedCrewPatch, before: Pick<Crew, "customPipelines">): boolean =>
@@ -453,6 +463,7 @@ export function parseCrewPatch(raw: unknown): Parsed<ParsedCrewPatch> {
     take("skills", (v) => parseList(v, "skills", parseSkill, (s) => s)) ??
     take("pipelines", (v) => parseList(v, "pipelines", parsePipeline, (p) => p.pipelineId)) ??
     take("agents", (v) => parseList(v, "Agents", parseAgent, (a) => a.profileId)) ??
+    take("connections", (v) => parseList(v, "MCP servers", parseCrewConnection, (c) => c.connectionId)) ??
     take("maxParallel", parseLimit("maxParallel", CREW_LIMITS.maxParallel)) ??
     take("leadOff", parseFlag("leadOff")) ??
     take("autonomy", parseOneOf("autonomy", CREW_AUTONOMY)) ??

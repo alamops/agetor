@@ -703,6 +703,11 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   },
   "/terminals/:id": { DELETE: APP },
   "/terminals/:id/ws-ticket": { POST: APP },
+  // The command line gets names, and no address: it can hold a key.
+  "/connections": { GET: CLI, POST: APP },
+  "/connections/:id": { PATCH: APP, DELETE: APP },
+  "/connections/:id/check": { POST: APP },
+  "/connections/:id/sign-in": { POST: APP, DELETE: APP },
   "/browser": { GET: APP },
   "/browser/ticket": { POST: APP },
   "/browser/profiles": { GET: APP, POST: APP },

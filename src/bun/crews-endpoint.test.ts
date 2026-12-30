@@ -183,6 +183,21 @@ test("the command line can use the routes, and an unknown project is a 404", asy
   expect((await fetch(`${BASE}/crews`)).status).toBe(401);
 });
 
+test("only the app connects an MCP server or lets agents do more with one", async () => {
+  const { db } = await import("./db.ts");
+  db.run(`INSERT INTO connections (id, name, name_key, url, auth, created_at) VALUES ('chat', 'Chat', 'chat', 'http://127.0.0.1:9/mcp', 'none', 1)`);
+  const crew = await create();
+  const patch = (more: object, token?: string) => call("PATCH", `/crews/${crew.id}`, { connections: [{ connectionId: "chat", read: "ask", change: "ask", ...more }] }, token);
+  expect((await patch({}, cliToken)).status).toBe(403);
+  expect((await patch({})).status).toBe(200);
+  for (const more of [{ change: "allowed" }, { trusted: true }, { tools: { drop: "allowed" } }]) expect((await patch(more, cliToken)).status).toBe(403);
+  expect(await (await patch({ read: "off", tools: { drop: "off" } }, cliToken)).json()).toMatchObject({ connections: [{ read: "off", change: "ask", tools: { drop: "off" }, trusted: false }] });
+  expect((await call("PATCH", `/crews/${crew.id}`, { connections: [] }, cliToken)).status).toBe(200);
+  for (const [method, route] of [["POST", ""], ["PATCH", "/chat"], ["POST", "/chat/sign-in"], ["DELETE", "/chat"]] as const) expect((await call(method, `/connections${route}`, method === "DELETE" ? undefined : {}, cliToken)).status).toBe(403);
+  expect(await (await call("GET", "/connections", undefined, cliToken)).json()).toEqual([{ id: "chat", name: "Chat", state: "new" }]);
+  db.run(`DELETE FROM connections`);
+});
+
 test("only the app opens a permission for Git, trusts an author or decides what waits", async () => {
   const crew = await create();
   expect(crew.git).toEqual({ read: "allowed", push: "allowed", comment: "public", issues: "public", merge: "ask", remove: "off" });

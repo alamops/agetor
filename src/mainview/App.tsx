@@ -43,6 +43,7 @@ import { isAppMenuAction, isSettingsShortcut, MENU_ACTION_BLOCKING_LAYERS } from
 import { KanbanFilters } from "@/components/kanban/KanbanFilters";
 import { isMacPlatform } from "@/lib/platform";
 import { activeLeaveGuard } from "@/lib/leave-guard";
+import { connectionsMayHaveChanged } from "@/lib/connections";
 import { crewActivity, crewToOpen, readLastProject, refreshCrews, useCrews, writeLastProject } from "@/lib/crews";
 import { ImportBundleDialog } from "@/components/bundle";
 import { NoProjects } from "@/components/projects/NoProjects";
@@ -1606,6 +1607,7 @@ function AppInner() {
       // toast logic below never sees it. Skipped while the window is hidden;
       // the visibility handler refreshes on return.
       if (ev.kind === "crew") return void refreshCrews();
+      if (ev.kind === "connections") return connectionsMayHaveChanged();
       if (ev.kind === "tasks-changed") {
         if (!document.hidden) taskDeltaRef.current!.notify(ev.cursor);
         return;
@@ -1960,6 +1962,7 @@ function AppInner() {
       if (connected) {
         void refresh();
         void refreshCrews();
+        connectionsMayHaveChanged();
       }
     });
     return () => {

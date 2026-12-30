@@ -136,7 +136,7 @@ export interface BundlePipeline {
 }
 
 /** A project (docs/architecture/crews.md) without what belongs to one machine
- *  or to one person's trust: its folders, its notes, its limits, what its
+ *  or to one person's trust: its folders, its MCP servers, its notes, its limits, what its
  *  agents may do on a Git host and the reviews it hands over. */
 export interface BundleProject {
   name: string;

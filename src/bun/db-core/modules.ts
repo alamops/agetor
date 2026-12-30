@@ -8,6 +8,7 @@ import { makeSavedPrompts } from "./saved-prompts.ts";
 import { makeAgentProfiles } from "./agent-profiles.ts";
 import { makePipelines } from "./pipelines.ts";
 import { makeCrews } from "./crews.ts";
+import { makeConnections } from "./connections.ts";
 import { makeBrowser } from "./browser.ts";
 import { makeRuns } from "./runs.ts";
 import { makeCursorAsks, makeOpencodeStoppedChildren, makeOpencodeWatchTombstones, makeSubagents } from "./subagents.ts";
@@ -43,6 +44,7 @@ export function buildDbModules(conn: Database, decorations?: TaskDecorationDeps)
     pipelines: makePipelines(conn),
     crews: makeCrews(conn),
     browser: makeBrowser(conn),
+    connections: makeConnections(conn),
     runs,
     subagents: makeSubagents(conn),
     opencodeStoppedChildren: makeOpencodeStoppedChildren(conn),

@@ -135,6 +135,7 @@ import type {
   BundleSaveResponse,
   BundleSelection,
 } from "../../shared/bundle.ts";
+import type { Connection, ConnectionInput } from "../../shared/connections.ts";
 import type { Crew, CrewInput, CrewNote, CrewPatch, QueuedStart } from "../../shared/crew.ts";
 import type { TaskFollow } from "../../shared/crew-follow.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../../shared/bundle-import.ts";
@@ -2351,6 +2352,14 @@ export const api = {
   },
   /** Whether there is a Chrome for the browser in the app. */
   browserFound: () => j<{ found: boolean }>("/browser").then((r) => r.found),
+  listConnections: () => j<Connection[]>("/connections"),
+  addConnection: (input: ConnectionInput) => j<Connection>("/connections", { method: "POST", body: JSON.stringify(input) }, { retry: false }),
+  updateConnection: (id: string, patch: Partial<ConnectionInput>) => j<Connection>(`/connections/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),
+  removeConnection: (id: string) => j<void>(`/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, { retry: false }),
+  /** Reads its tools again, and answers when that is done. */
+  checkConnection: (id: string) => j<Connection>(`/connections/${encodeURIComponent(id)}/check`, { method: "POST" }, { retry: false }),
+  beginConnectionSignIn: (id: string) => j<{ url: string }>(`/connections/${encodeURIComponent(id)}/sign-in`, { method: "POST" }, { retry: false }),
+  signOutConnection: (id: string) => j<Connection>(`/connections/${encodeURIComponent(id)}/sign-in`, { method: "DELETE" }, { retry: false }),
   browserProfiles: () => j<BrowserProfile[]>("/browser/profiles"),
   addBrowserProfile: (profile: BrowserProfilePatch) => j<BrowserProfile>("/browser/profiles", { method: "POST", body: JSON.stringify(profile) }, { retry: false }),
   updateBrowserProfile: (id: string, patch: BrowserProfilePatch) => j<BrowserProfile>(`/browser/profiles/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) }),

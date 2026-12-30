@@ -157,7 +157,7 @@ const isUsageSource = (file: string): boolean => file.startsWith("src/bun/usage/
 const FORBIDDEN_NAMES = /\b(readClaudeToken|readKeychainClaudeToken|readCodexToken|claudeCredentialsPath|fetchCursorQuota|discoverCursorCookie|parseCodexUsage)\b/;
 
 /**
- * Files that name something on `FORBIDDEN_CODE` without reading it, and why. Keyed by file, then by rule name.
+ * Files that name something on `FORBIDDEN_CODE` without reading it from an agent's login, and why. Keyed by file, then by rule name.
  * The "allowlist is honest" row fails on an entry whose file is gone or no longer names what the entry says.
  */
 const ABSENCE_ALLOWLIST: Record<string, { reason: string; rules: string[] }> = {
@@ -185,6 +185,11 @@ const ABSENCE_ALLOWLIST: Record<string, { reason: string; rules: string[] }> = {
     reason: "plants a token in a harness's own env to prove the status probe passes the harness env through, not that anything reads it",
     rules: ["Claude OAuth token variable"],
   },
+  ...Object.fromEntries(["src/bun/connections/secrets.ts", "src/bun/connections/sign-in.ts", "src/test-mcp-service.ts"].map((file) => [
+    file,
+    { reason: "Agetor's own sign-in to an MCP server the user connected (docs/architecture/connections.md), never an agent's login", rules: ["OAuth access token", "OAuth refresh token"] },
+  ])),
+  "src/bun/connections/client.ts": { reason: "sends the token of that sign-in to its server", rules: ["OAuth access token"] },
 };
 
 /** Files that may mention a credential file's name, and what they may do with it. */

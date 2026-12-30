@@ -8,7 +8,8 @@ import type { Crew } from "../../shared/crew.ts";
 import { GIT_GRANT_TEXT, GIT_GRANTS, type GitLevel } from "../../shared/crew-git.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, TOOL_BLOCK_TAG } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
-import { agentProfiles, pipelines } from "../db-async.ts";
+import { levelsText, notReady } from "../connections/agent-tools.ts";
+import { agentProfiles, connections, pipelines } from "../db-async.ts";
 import { agentsMayBrowse, agentsMayUseDevices } from "../browser/agent-access.ts";
 import { composeHandover } from "./handover.ts";
 
@@ -38,6 +39,7 @@ const GIT_SAYS: Record<GitLevel, string> = { off: "off", ask: "the user looks at
 export async function describeSetup(crew: Crew): Promise<string> {
   const savedPipelines = new Map((crew.pipelines.length > 0 ? await pipelines.list() : []).map((p) => [p.id, p]));
   const savedAgents = new Map((crew.agents.length > 0 ? await agentProfiles.list() : []).map((a) => [a.id, a]));
+  const services = await Promise.all(crew.connections.map(async (at) => ({ at, c: await connections.get(at.connectionId) })));
   return [
     `Project: ${crew.name}`,
     `Instructions of the user for all work in this project:\n${crew.instructions.trim() || "(none)"}`,
@@ -50,6 +52,11 @@ export async function describeSetup(crew: Crew): Promise<string> {
       ].map((l) => `; ${l}`).join("")}`,
     ...(crew.outside.length > 0 ? [`Text from outside that the user has not trusted yet, so new tasks wait for them:\n${crew.outside.map((o) => `- ${o.label.replace(/\s+/g, " ")}`).join("\n")}`] : []),
     `What you and the tasks may do in Git:\n${GIT_GRANTS.map((g) => `- ${GIT_GRANT_TEXT[g].label}: ${GIT_SAYS[crew.git[g]]}`).join("\n")}`,
+    section(
+      `Services the user connected, for you and the tasks (\`${LEAD_TOOLS.findServiceTools.name}\` shows their tools)`,
+      services.flatMap(({ at, c }) => (c ? [`- ${c.name}: ${levelsText(at)}${c.state === "ready" ? "" : ` (${notReady(c)})`}`] : [])),
+      "(none)",
+    ),
     section("Folders", crew.folders.map((f) => `- ${f.path}${f.base ? ` (new tasks start from ${f.base})` : ""}`), "(none yet)"),
     section("Skills", crew.skills.map((s) => `- ${s}`), "(none)"),
     section(
@@ -103,6 +110,8 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `This chat can grow longer than you can see: \`${LEAD_TOOLS.searchChat.name}\` finds what was said before.\n`
       + `- \`${LEAD_TOOLS.readGit.name}\` reads the issues and pull requests of the project's repositories, and \`${LEAD_TOOLS.actGit.name}\` comments, reviews, manages issues, opens a pull request for a task and merges, under the user's account. `
       + "The setup says what of that is allowed. What waits for the user shows as a card, so don't ask for it in words as well. Write there only what the work needs, and never what this chat or a private repository says.\n"
+      + `- \`${LEAD_TOOLS.findServiceTools.name}\` and \`${LEAD_TOOLS.useServiceTool.name}\` reach the services the user connected to this project, such as a chat, an issue tracker, a design tool or a database. Tasks have them too. What waits for the user shows as a card. `
+      + "When a service is missing that the work needs, say so: the user connects it in the project's Setup, under MCP servers.\n"
       + (browses
         ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")

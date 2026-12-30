@@ -343,6 +343,7 @@ function inProcessClient(base: Base, noteRev: (rev: number) => void): DbRpc {
         pipelines: m.pipelines,
         crews: m.crews,
         browser: m.browser,
+        connections: m.connections,
         runs: m.runs,
         subagents: m.subagents,
         opencodeStoppedChildren: m.opencodeStoppedChildren,
