@@ -28,8 +28,8 @@ const scheduledState = {
   scheduledSwitch: { requestedAt: 1 },
 } as unknown as Task["harnessState"];
 
-function html(t: Task): string {
-  return renderToStaticMarkup(<SwitchAccountControl task={t} stacks={[stack]} harnesses={[] as Harness[]} />);
+function html(t: Task, part?: "button" | "scheduled"): string {
+  return renderToStaticMarkup(<SwitchAccountControl part={part} task={t} stacks={[stack]} harnesses={[] as Harness[]} />);
 }
 
 describe("SwitchAccountControl", () => {
@@ -46,6 +46,16 @@ describe("SwitchAccountControl", () => {
     expect(markup).toContain('data-testid="switch-account-scheduled"');
     expect(markup).toContain('data-testid="switch-account-cancel"');
     expect(markup).not.toContain('data-testid="switch-account-button"');
+  });
+
+  test("above a chat the button and what is scheduled stand apart", () => {
+    expect(html(task(), "button")).toContain('aria-label="Switch to next account"');
+    expect(html(task(), "scheduled")).toBe("");
+    const waits = html(task({ harnessState: scheduledState }), "button");
+    expect(waits).toContain('aria-label="Switch scheduled for the end of this turn"');
+    expect(waits).toContain('aria-disabled="true"');
+    expect(waits).not.toContain("switch-account-cancel");
+    expect(html(task({ harnessState: scheduledState }), "scheduled")).toContain('data-testid="switch-account-cancel"');
   });
 
   test("a task outside any stack shows nothing", () => {

@@ -40,7 +40,10 @@ export function harnessStackBannerView(
   /** Account id → its user-facing label (falls back to the id). */
   labelOf: (harnessId: string) => string,
   now: number,
+  /** In a project's chat, whose "Run now" is right beside the words, starts no task over and waits for no reset. */
+  inChat = false,
 ): HarnessStackBannerView | null {
+  const it = inChat ? "the orchestrator" : "this task";
   const state = task.harnessState;
   const mode = harnessStackBannerMode(state, now);
   if (mode === "pending" && state?.pendingSwap) {
@@ -61,7 +64,7 @@ export function harnessStackBannerView(
     const account = labelOf(task.agent);
     return {
       kind: "retry-running",
-      text: ex.reason === "no-usable-member"
+      text: ex.reason === "no-usable-member" || inChat
         ? `Running on ${account} (${attempt}).`
         : `Running on ${account} after a quota reset (${attempt}).`,
     };
@@ -77,14 +80,14 @@ export function harnessStackBannerView(
     ? ` Next reset around ${formatResetClock(earliest, now)}.`
     : "";
   const base = ex.attempts >= ex.max
-    ? "Every account in this stack is out of quota — run the task manually after a reset."
+    ? `Every account in this stack is out of quota — ${inChat ? "press Run now" : "run the task manually"} after a reset.`
     : targetAt > 0
       ? ex.reason === "no-usable-member"
-        ? `No account in this stack can run this task — retrying in ${formatCountdown(secondsLeft)} (attempt ${ex.attempts + 1}/${ex.max}).`
+        ? `No account in this stack can run ${it} — retrying in ${formatCountdown(secondsLeft)} (attempt ${ex.attempts + 1}/${ex.max}).`
         : `Every account in this stack is out of quota — retrying in ${formatCountdown(secondsLeft)} (attempt ${ex.attempts + 1}/${ex.max}).`
       : retrying
         ? `Retrying on the next available account (attempt ${ex.attempts + 1}/${ex.max})…`
-        : "No account in this stack can run this task — fix one in Settings → Harnesses.";
+        : `No account in this stack can run ${it} — fix one in Settings → Harnesses.`;
   return {
     kind: "exhausted",
     text: `${base}${resetNote}`,

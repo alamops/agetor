@@ -10,6 +10,8 @@ import { DEFAULT_MODEL, type Task } from "../../shared/types.ts";
 import { harnesses, op, runs, tasks } from "../db-async.ts";
 import {
   announceCrew,
+  cancelScheduledAccountSwitch,
+  isScheduledSwitchUnderway,
   defaultEffortFor,
   isTaskRunLive,
   moveIdleTask,
@@ -59,7 +61,7 @@ async function picked(current: CrewLeadPick, choice: LeadChoice): Promise<CrewLe
   return { agent, model, effort };
 }
 
-async function waitsToLead(crewId: string, next: CrewLeadPick | null): Promise<void> {
+export async function waitsToLead(crewId: string, next: CrewLeadPick | null): Promise<void> {
   await op("crew.setLeadNext", [crewId, next]);
   void announceCrew(crewId);
 }
@@ -86,8 +88,11 @@ export async function applyChoice(crew: Crew, lead: Task, choice: LeadChoice): P
   if (next.agent !== lead.agent) {
     const problem = await cannotLead(next.agent);
     if (problem) return problem;
-    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) await waitsToLead(crew.id, next);
-    else if (crew.leadNext) await waitsToLead(crew.id, null);
+    if ((await isTaskRunLive(lead.id)) || !(await move(lead, next))) {
+      // The later pick counts: not two moves when the turn ends.
+      if (!(await isScheduledSwitchUnderway(lead.id))) await cancelScheduledAccountSwitch(lead.id);
+      await waitsToLead(crew.id, next);
+    } else if (crew.leadNext) await waitsToLead(crew.id, null);
     return null;
   }
   if (crew.leadNext) await waitsToLead(crew.id, null);

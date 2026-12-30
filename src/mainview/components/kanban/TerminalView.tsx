@@ -3,7 +3,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import "@xterm/xterm/css/xterm.css";
-import { Plus, X, TerminalSquare } from "lucide-react";
+import { Plus, Smartphone, X, TerminalSquare } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, type TerminalOwner } from "@/lib/api";
 import { openLink, showLinkMenu } from "@/lib/open-link";
@@ -73,6 +73,8 @@ const XTERM_THEME_LIGHT: ITheme = {
   brightWhite: "#18181b", // zinc-900 — default #eeeeec is ~1.1:1 on white, unreadable
 };
 
+const LIST_MS = 3000;
+
 /**
  * One xterm.js instance bound to a backend PTY over a WebSocket. The PTY is the
  * source of truth and lives on the bun side even when this component unmounts;
@@ -81,6 +83,10 @@ const XTERM_THEME_LIGHT: ITheme = {
  * All open panes stay mounted (positioned absolutely so each always has the
  * container's real size — `display:none` would zero the size and break fit()).
  * Only the active one is visible; the rest keep streaming in the background.
+ *
+ * A PTY has one size. While a phone shows this terminal the phone's counts: the
+ * pane draws in it, says whose phone it is, and can take the terminal back
+ * (docs/architecture/phone-terminal.md).
  */
 function TerminalPane({
   terminalId,
@@ -97,12 +103,12 @@ function TerminalPane({
   onExit: (id: string) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
-  const fitRef = useRef<FitAddon | null>(null);
+  // What the effects below and the notice do with the mount effect's terminal
+  // and WebSocket. `fit` does nothing while a phone's size counts.
+  const fitRef = useRef<{ fit: () => void; sendSize: () => void; take: () => void } | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  // Mirrors the mount effect's local `ws` so the font-size reactivity effect
-  // below can send a resize frame after a live refit without needing its own
-  // WebSocket plumbing.
-  const wsRef = useRef<WebSocket | null>(null);
+  /** The name of the phone that shows this terminal. */
+  const [phone, setPhone] = useState<string | null>(null);
   // Flips once the PTY has sent its first output frame — exposed as
   // `data-ready` on the pane so e2e can wait for a live shell rather than for
   // xterm's canvas, which renders before the socket has delivered anything.
@@ -163,8 +169,11 @@ function TerminalPane({
     term.loadAddon(fit);
     term.open(host);
     termRef.current = term;
-    fitRef.current = fit;
-    try { fit.fit(); } catch { /* host may be 0-size on first paint */ }
+    let onPhone = false;
+    const fitHere = () => {
+      if (!onPhone) fit.fit();
+    };
+    try { fitHere(); } catch { /* host may be 0-size on first paint */ }
 
     const enc = new TextEncoder();
     let ws: WebSocket | null = null;
@@ -174,11 +183,19 @@ function TerminalPane({
     let attempts = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const sendResize = () => {
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ t: "resize", cols: term.cols, rows: term.rows }));
-      }
+    const tell = (message: object) => {
+      if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
     };
+    // The size of this pane, which the core keeps for when a phone is done.
+    const sendResize = () => {
+      const size = onPhone ? fit.proposeDimensions() : term;
+      if (size) tell({ t: "resize", cols: size.cols, rows: size.rows });
+    };
+    const showPhone = (name: string | null) => {
+      onPhone = name !== null;
+      setPhone(name);
+    };
+    fitRef.current = { fit: fitHere, sendSize: sendResize, take: () => tell({ t: "take" }) };
 
     // Each connect (first and every reconnect) mints its own single-use
     // ticket; a failed mint counts as a failed attempt so the bounded loop
@@ -207,18 +224,31 @@ function TerminalPane({
       const sock = new WebSocket(url);
       sock.binaryType = "arraybuffer";
       ws = sock;
-      wsRef.current = sock;
-      sock.onopen = () => { attempts = 0; sendResize(); };
+      sock.onopen = () => {
+        attempts = 0;
+        // The core says it again when a phone still has it.
+        if (onPhone) {
+          showPhone(null);
+          try { fitHere(); } catch { /* not visible yet */ }
+        }
+        sendResize();
+      };
       sock.onmessage = (ev) => {
         if (typeof ev.data === "string") {
-          // Control frame (currently only "exit").
           try {
-            const msg = JSON.parse(ev.data) as { t?: string; code?: number | null };
+            const msg = JSON.parse(ev.data) as { t: "exit" } | { t: "size"; cols: number; rows: number; phone: string | null };
             if (msg.t === "exit") {
               disposed = true; // server-side exit — don't reconnect
               // Who typed `exit` goes on in the next one. Who is elsewhere stays there.
               if (host.contains(document.activeElement)) takesFocus.current = true;
               onExit(terminalId);
+            } else if (msg.t === "size") {
+              showPhone(msg.phone);
+              if (onPhone) term.resize(msg.cols, msg.rows);
+              else {
+                fitHere();
+                sendResize();
+              }
             }
           } catch { /* ignore */ }
           return;
@@ -260,7 +290,7 @@ function TerminalPane({
       if (resizeTimer) clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => {
         resizeTimer = null;
-        try { fit.fit(); } catch { /* not visible yet */ }
+        try { fitHere(); } catch { /* not visible yet */ }
         sendResize();
       }, 80);
     });
@@ -278,7 +308,6 @@ function TerminalPane({
         ws.onmessage = null;
         ws.close();
       }
-      wsRef.current = null;
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -317,10 +346,7 @@ function TerminalPane({
     term.options.fontSize = terminalFontSize(fontSizePercent);
     const id = requestAnimationFrame(() => {
       try { fitRef.current?.fit(); } catch { /* not visible yet */ }
-      const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ t: "resize", cols: term.cols, rows: term.rows }));
-      }
+      fitRef.current?.sendSize();
     });
     return () => cancelAnimationFrame(id);
   }, [fontSizePercent]);
@@ -342,15 +368,29 @@ function TerminalPane({
 
   return (
     <div
-      ref={hostRef}
       data-testid="terminal-pane"
       data-terminal-id={terminalId}
       data-ready={ready ? "true" : "false"}
       className={cn(
-        "absolute inset-0 p-1",
+        "absolute inset-0 flex flex-col",
         visible ? "z-10 opacity-100" : "-z-10 opacity-0 pointer-events-none",
       )}
-    />
+    >
+      {phone !== null && (
+        <div role="status" data-testid="terminal-on-phone" className="flex shrink-0 items-center gap-2 border-b border-info/30 bg-info/10 px-2 py-1 text-xs">
+          <Smartphone className="size-3.5 shrink-0 text-info" aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="font-medium">{phone}</span> is using this terminal, in the size of its screen.
+          </span>
+          <Button size="sm" variant="outline" className="h-6 shrink-0 px-2 text-xs" onClick={() => fitRef.current?.take()}>
+            Take it back
+          </Button>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-auto p-1">
+        <div ref={hostRef} className="size-full" />
+      </div>
+    </div>
   );
 }
 
@@ -420,9 +460,15 @@ export function TerminalView({
   // another task) resets to the workspace root.
   useEffect(() => { setPlace(activePlace); }, [activePlace]);
 
+  // What was opened and closed here, which a list from before doesn't know.
+  const changes = useRef(0);
+  const closed = useRef(new Set<string>());
+
   // Drop a tab locally (its pane unmounts → WebSocket closes). Stable identity
   // so it can be a TerminalPane effect dep without re-running on every render.
   const removeTab = useCallback((id: string) => {
+    changes.current++;
+    closed.current.add(id);
     setTabs((cur) => cur.filter((t) => t.id !== id));
     setActiveId((cur) => (cur === id ? null : cur));
   }, []);
@@ -432,6 +478,7 @@ export function TerminalView({
     setBusy(true);
     try {
       const tab = await api.createTerminal({ kind, id: ownerId }, at);
+      changes.current++;
       setTabs((cur) => (cur.some((t) => t.id === tab.id) ? cur : [...cur, tab]));
       // Only now: a tab picked in the meantime would have used it up.
       takesFocus.current = true;
@@ -467,6 +514,22 @@ export function TerminalView({
     return () => { gone = true; };
   }, [kind, ownerId, openTerminal]);
 
+  // A phone opens and closes terminals here too (docs/architecture/phone-terminal.md).
+  useEffect(() => {
+    let asking = false;
+    const timer = setInterval(() => {
+      if (asking || document.hidden) return;
+      asking = true;
+      const before = changes.current;
+      void api.listTerminals({ kind, id: ownerId }).then((all) => {
+        if (changes.current !== before) return;
+        const list = all.filter((t) => !closed.current.has(t.id));
+        setTabs((cur) => (cur.length === list.length && cur.every((t, i) => t.id === list[i]!.id) ? cur : list));
+      }).catch(() => undefined).finally(() => { asking = false; });
+    }, LIST_MS);
+    return () => clearInterval(timer);
+  }, [kind, ownerId]);
+
   const hadTabs = useRef(false);
   const onEmptiedRef = useRef(onEmptied);
   onEmptiedRef.current = onEmptied;
@@ -482,9 +545,9 @@ export function TerminalView({
     try { await api.closeTerminal(id); } catch { /* best-effort */ }
   }, [removeTab, activeId, tabs.length]);
 
-  // Keep an active selection as tabs change.
+  // Keep an active selection as tabs change. The list may drop the active one before its pane hears that it ended.
   useEffect(() => {
-    if (!activeId && tabs.length) setActiveId(tabs[tabs.length - 1]!.id);
+    if (tabs.length && !tabs.some((t) => t.id === activeId)) setActiveId(tabs[tabs.length - 1]!.id);
   }, [tabs, activeId]);
 
   return (

@@ -34,6 +34,10 @@ final class StubMac: MacClient {
         var live: AsyncStream<LiveUpdate>.Continuation?
         var said: [LiveCommand] = []
         var opened: [String] = []
+        /// The same for a terminal.
+        var terminal: AsyncStream<TerminalUpdate>.Continuation?
+        var typed: [TerminalCommand] = []
+        var owners: [TerminalOwner] = []
         var registered: [String] = []
         var refusesRegistration = false
     }
@@ -121,6 +125,24 @@ final class StubMac: MacClient {
         }
         return line
     }
+
+    func openTerminal(of owner: TerminalOwner) throws -> OpenTerminal {
+        let (line, commands, updates) = OpenTerminal.make()
+        try state.withLock {
+            if $0.refusals["terminal"]?.isEmpty == false { throw $0.refusals["terminal"]!.removeFirst() }
+            $0.owners.append(owner)
+            $0.terminal = updates
+        }
+        Task {
+            for await command in commands { state.withLock { $0.typed.append(command) } }
+            state.withLock { $0.terminal = nil }
+        }
+        return line
+    }
+
+    func tell(_ update: TerminalUpdate) { state.withLock { _ = $0.terminal?.yield(update) } }
+    var typed: [TerminalCommand] { state.withLock { $0.typed } }
+    var keys: [TerminalAct] { typed.compactMap { if case .act(let act) = $0 { act } else { nil } } }
 
     func send(_ update: LiveUpdate) { state.withLock { _ = $0.live?.yield(update) } }
     var said: [LiveCommand] { state.withLock { $0.said } }

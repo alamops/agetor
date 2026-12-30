@@ -48,7 +48,7 @@ actor FakeMac {
     private(set) var requests: [RequestMessage] = []
     private(set) var subscriptions: [SubscribeTaskMessage] = []
     private(set) var unlocks: [UnlockMessage] = []
-    /// What came for live views, each as the text of its JSON.
+    /// What came for live views and terminals, each as the text of its JSON.
     private(set) var live: [String] = []
     private(set) var rekeys = 0
     private(set) var challenges = 0
@@ -177,7 +177,12 @@ actor FakeMac {
             live.append("open \(open.taskId)")
             guard !unlocks.isEmpty else { return try send(ErrorMessage(id: open.id, code: "unlock", message: "")) }
             try send(OkMessage(id: open.id))
-        case .liveShow, .liveDrawn, .liveAct, .liveClose: live.append(String(decoding: message.body, as: UTF8.self))
+        case .terminalOpen:
+            let open = try TerminalOpenMessage(strict: json, at: "terminal-open")
+            live.append("terminal \(open.owner)")
+            guard !unlocks.isEmpty else { return try send(ErrorMessage(id: open.id, code: "unlock", message: "")) }
+            try send(OkMessage(id: open.id))
+        case .liveShow, .liveDrawn, .liveAct, .liveClose, .terminalShow, .terminalDrawn, .terminalAct, .terminalClose: live.append(String(decoding: message.body, as: UTF8.self))
         case .rekey:
             try transport!.receive.rekey()
             rekeys += 1

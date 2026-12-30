@@ -10,6 +10,7 @@ public protocol MacClient: Sendable {
     func call(_ request: Request) async throws -> Response
     func follow(task: String, after event: Int64?, maxBytes: Int64) async -> AsyncStream<TaskUpdate>
     func openLive(task: String) async throws -> LiveLine
+    func openTerminal(of owner: TerminalOwner) async throws -> OpenTerminal
     func challenge(_ target: DecisionTarget) async throws -> Challenge
     func decide(
         _ decision: Decision, comment: String?, on challenge: Challenge, shown: Bytes, for request: Request, with key: any SigningKey

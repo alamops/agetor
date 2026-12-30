@@ -19,13 +19,14 @@ import {
   deleteTask,
   isTaskRunLive,
   restartClaudeSession,
+  retryOnStackNow,
   sendInput,
   unarchiveTask,
 } from "../orchestrator.ts";
 import { hideOpenAsks, showOpenAsks } from "./asks.ts";
 import { withLeadLock } from "./keyed-lock.ts";
 import { forgetTheOld, tellSoon, tryAgain } from "./news.ts";
-import { applyChoice, applyNext, cannotLead, defaultHarness, type LeadChoice, needsNewSession, startSession } from "./session.ts";
+import { applyChoice, applyNext, cannotLead, defaultHarness, type LeadChoice, needsNewSession, startSession, waitsToLead } from "./session.ts";
 
 export interface LeadMessage extends LeadChoice {
   text: string;
@@ -133,6 +134,35 @@ export function messageLead(crewId: string, message: LeadMessage): Promise<LeadM
     const started = await startSession(lead, message.text);
     if ("error" in started) return refused(409, started.error, started.code);
     return { ok: true, taskId: lead.id, ...started };
+  });
+}
+
+/** Go on now with a turn that waits because every account of the orchestrator's stack is out of quota. */
+export function retryLead(crewId: string): Promise<{ ok: true; task: Task } | LeadRefusal> {
+  return withLeadLock(crewId, async () => {
+    const [crew, lead] = [await crews.get(crewId), await tasks.leadOf(crewId)];
+    if (!crew || !lead) return refused(404, "project not found");
+    const rests = resting(crew);
+    if (rests) return rests;
+    const retried = await retryOnStackNow(lead.id);
+    if (!retried.ok) return refused(409, retried.error);
+    // As when the user writes: after Stop all it may act again.
+    if (await op("crew.userWrote", [crewId, false])) void announceCrew(crewId);
+    tryAgain(crewId);
+    return { ok: true, task: (await tasks.get(lead.id))! };
+  });
+}
+
+/**
+ * "Switch to next account" for an orchestrator. Not while a message looks
+ * which session it goes on in. Another harness that waited to take over is
+ * forgotten: the later choice counts.
+ */
+export function switchLeadAccount<T>(crewId: string, move: () => Promise<{ moved: T } | { refused: Response }>): Promise<{ moved: T } | { refused: Response }> {
+  return withLeadLock(crewId, async () => {
+    const result = await move();
+    if ("moved" in result && (await crews.get(crewId))?.leadNext) await waitsToLead(crewId, null);
+    return result;
   });
 }
 

@@ -20,7 +20,7 @@ The tabs can be signed in to the user's accounts, so this is more than reading a
 - **It ends** with the session, and so with a revoke, Revoke all and Remote access off, when the relay says that the phone is gone, when the app leaves the screen, and when the task or project is deleted. A finger or a button that is down in a tab is lifted when that tab leaves the screen, whoever turned to another one. Closing is a removal and is never refused as busy.
 - **The computer says so.** Opening raises `remote_action` (`live-opened`) with a toast and a notification, and the tab that a phone looks at has a phone beside its title for as long as it does.
 - **The log** gets `live-open` with the task or project before anything is sent, `live-use` with the tab the first time something is done in it and then once in ten minutes, and `live-close`. What is typed, what a page shows and its address are in no log.
-- **Nothing raises a right.** The view is no route, so it is in no HTTP scope. It carries keys to a page or a device, never to a terminal or an agent.
+- **Nothing raises a right.** The view is no route, so it is in no HTTP scope. It carries keys to a page or a device, never to a terminal or an agent. A terminal is [another view](phone-terminal.md) with rules of its own.
 
 What is left: whoever holds an unlocked phone within the ten minutes can use the accounts of those tabs, as with everything behind the unlock window; and a view that was opened goes on showing the tab until it is closed or the phone locks.
 

@@ -64,6 +64,30 @@ export interface TerminalSocketData {
 
 type TerminalWebSocket = ServerWebSocket<TerminalSocketData>;
 
+interface Size {
+  cols: number;
+  rows: number;
+}
+
+/** What a phone that shows a terminal hears of it (docs/architecture/phone-terminal.md). */
+export interface PhoneScreen {
+  data(chunk: Uint8Array): void;
+  /** `gone`: the shell ended. `taken`: somebody wants it back at the computer. `replaced`: another phone shows it. Nothing comes after it. */
+  end(reason: "gone" | "taken" | "replaced"): void;
+}
+
+/** What it can do with it. */
+export interface PhoneHold {
+  size(): Size;
+  /** The output that a panel would get when it connects. */
+  recent(): Uint8Array;
+  write(data: string): void;
+  resize(size: Size): void;
+  /** A panel on the computer shows it too, and answers what programs ask their terminal. */
+  hasPanel(): boolean;
+  release(): void;
+}
+
 interface TerminalEntry {
   id: string;
   /** Whose it is: a task's, or a project's (`crewId`). The other one is null. */
@@ -80,6 +104,9 @@ interface TerminalEntry {
   buffer: Uint8Array[];
   bufferBytes: number;
   sockets: Set<TerminalWebSocket>;
+  /** The size that the panel wants. While a phone shows the terminal, its size counts. */
+  panelSize: Size | null;
+  phone: { name: string; screen: PhoneScreen } | null;
   exited: boolean;
   exitCode: number | null;
   /** Workspace subdirectory this shell sits in (multi-repo tasks), or the short
@@ -97,6 +124,20 @@ const inFlight = new Map<string, number>();
  *  second "Terminal 3"). Reset when a task's terminals are all torn down, and
  *  for a project when none is open. */
 const labelSeq = new Map<string, number>();
+
+const listeners = new Set<() => void>();
+
+/** Hears that a terminal was opened or is gone. */
+export function onTerminalsChange(fn: () => void): () => void {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+
+function changed(e: TerminalEntry): void {
+  // A task shows how many of its terminals are open.
+  if (e.taskId) noteDecorationChanged(e.taskId);
+  for (const fn of [...listeners]) fn();
+}
 
 function toTab(e: TerminalEntry): TerminalTab {
   return {
@@ -137,19 +178,71 @@ function broadcast(e: TerminalEntry, data: Uint8Array): void {
   }
 }
 
-function notifyExit(e: TerminalEntry): void {
-  const frame = JSON.stringify({ t: "exit", code: e.exitCode });
+function tellPanels(e: TerminalEntry, frame: object): void {
   for (const ws of e.sockets) {
-    if (ws.readyState === 1) ws.send(frame);
+    if (ws.readyState === 1) ws.send(JSON.stringify(frame));
   }
 }
 
-type TerminalOwner = { taskId: string; crewId: null } | { taskId: null; crewId: string };
+/** The size that counts, and the phone it is for. */
+const sizeFrame = (e: TerminalEntry) => ({ t: "size", cols: e.cols, rows: e.rows, phone: e.phone?.name ?? null });
 
-/** A task shows how many of its terminals are open. */
-function noteOpenCount(e: TerminalEntry): void {
-  if (e.taskId) noteDecorationChanged(e.taskId);
+function applySize(e: TerminalEntry, { cols, rows }: Size): void {
+  if (e.exited || (e.cols === cols && e.rows === rows)) return;
+  e.cols = cols;
+  e.rows = rows;
+  e.term.resize(cols, rows);
 }
+
+/** Ends what a phone shows of it. */
+function dropPhone(e: TerminalEntry, reason: Parameters<PhoneScreen["end"]>[0]): void {
+  const { phone } = e;
+  e.phone = null;
+  phone?.screen.end(reason);
+}
+
+/** The size of the panel counts again. */
+function backToPanel(e: TerminalEntry): void {
+  if (e.sockets.size > 0 && e.panelSize) applySize(e, e.panelSize);
+  tellPanels(e, sizeFrame(e));
+}
+
+/** Shows a terminal on a phone, in the size of the phone. One phone at a time: a later one takes it over. Null when it is gone. */
+export function holdForPhone(id: string, name: string, screen: PhoneScreen): PhoneHold | null {
+  const e = terminals.get(id);
+  if (!e || e.exited) return null;
+  dropPhone(e, "replaced");
+  const phone = { name, screen };
+  e.phone = phone;
+  const mine = () => e.phone === phone && !e.exited;
+  tellPanels(e, sizeFrame(e));
+  return {
+    size: () => ({ cols: e.cols, rows: e.rows }),
+    recent: () => snapshotBuffer(e),
+    write: (data) => void (mine() && e.term.write(data)),
+    resize(size) {
+      if (!mine()) return;
+      applySize(e, size);
+      tellPanels(e, sizeFrame(e));
+    },
+    hasPanel: () => e.sockets.size > 0,
+    release() {
+      if (!mine()) return;
+      e.phone = null;
+      backToPanel(e);
+    },
+  };
+}
+
+/** Somebody at the computer wants it back. */
+export function takeFromPhone(id: string): void {
+  const e = terminals.get(id);
+  if (!e?.phone) return;
+  dropPhone(e, "taken");
+  backToPanel(e);
+}
+
+type TerminalOwner = { taskId: string; crewId: null } | { taskId: null; crewId: string };
 
 /** Start the user's shell in `cwd` and register its tab. Synchronous, so a
  *  teardown that begins after the caller's last check finds the new tab. */
@@ -177,6 +270,8 @@ function spawnShell(owner: TerminalOwner, cwd: string, repoName: string | null):
     buffer: [],
     bufferBytes: 0,
     sockets: new Set(),
+    panelSize: null,
+    phone: null,
     exited: false,
     exitCode: null,
   };
@@ -197,21 +292,24 @@ function spawnShell(owner: TerminalOwner, cwd: string, repoName: string | null):
         const chunk = new Uint8Array(data);
         appendToBuffer(entry, chunk);
         broadcast(entry, chunk);
+        entry.phone?.screen.data(chunk);
       },
     },
   });
   entry.proc = proc;
   entry.term = proc.terminal!;
   terminals.set(id, entry);
-  noteOpenCount(entry); // open-terminal count moved (task delta + push)
+  changed(entry);
 
   // The PTY `exit` callback reports stream lifecycle, not the child's code;
   // use the real process exit for that, then tear the tab down.
   void proc.exited.then((code) => {
     entry.exited = true;
     entry.exitCode = typeof code === "number" ? code : null;
-    notifyExit(entry);
-    if (terminals.delete(id)) noteOpenCount(entry);
+    tellPanels(entry, { t: "exit", code: entry.exitCode });
+    const wasOpen = terminals.delete(id);
+    dropPhone(entry, "gone");
+    if (wasOpen) changed(entry);
   });
 
   return toTab(entry);
@@ -479,16 +577,16 @@ export function resizeTerminal(id: string, cols: number, rows: number): boolean 
   const e = terminals.get(id);
   if (!e || e.exited) return false;
   if (!Number.isFinite(cols) || !Number.isFinite(rows) || cols < 1 || rows < 1) return false;
-  e.cols = Math.floor(cols);
-  e.rows = Math.floor(rows);
-  e.term.resize(e.cols, e.rows);
+  e.panelSize = { cols: Math.floor(cols), rows: Math.floor(rows) };
+  if (!e.phone) applySize(e, e.panelSize);
   return true;
 }
 
-/** Explicit close (tab X button). Kills the shell and drops the tab. */
+/** Explicit close (tab X button, or a phone). Kills the shell and drops the tab. */
 export function closeTerminal(id: string): boolean {
   const e = terminals.get(id);
   if (!e) return false;
+  tellPanels(e, { t: "exit", code: null });
   for (const ws of e.sockets) {
     if (ws.readyState === 1) ws.close();
   }
@@ -496,7 +594,8 @@ export function closeTerminal(id: string): boolean {
   try { e.term.close(); } catch { /* already closed */ }
   try { e.proc.kill(); } catch { /* already exited */ }
   terminals.delete(id);
-  noteOpenCount(e);
+  dropPhone(e, "gone");
+  changed(e);
   return true;
 }
 
@@ -529,6 +628,8 @@ export function attachSocket(id: string, ws: TerminalWebSocket): boolean {
   const e = terminals.get(id);
   if (!e) return false;
   e.sockets.add(ws);
+  // Before the output, which was written for this size.
+  if (e.phone) ws.send(JSON.stringify(sizeFrame(e)));
   if (e.bufferBytes > 0) ws.sendBinary(snapshotBuffer(e));
   if (e.exited) ws.send(JSON.stringify({ t: "exit", code: e.exitCode }));
   return true;

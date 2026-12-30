@@ -557,6 +557,27 @@ export async function planRetryMember(
   return planNextMember(retryTask, { now, currentId: current });
 }
 
+/**
+ * The account for a retry the user asked for now, when {@link planRetryMember}
+ * has none: limits don't count, so it is the current one, else the next that
+ * can run. Without one, what keeps each of them from it.
+ */
+export async function planForcedRetryMember(
+  task: Pick<Task, "id" | "agent" | "model" | "harnessState">,
+): Promise<{ member: HarnessStackMember } | { reasons: Array<{ harnessId: string; reason: string }> }> {
+  const resolved = await harnessStacks.resolveForTask(task);
+  if (!resolved || resolved.stack.members.length < 2) return { reasons: [] };
+  const { members } = resolved.stack;
+  const from = Math.max(0, members.findIndex((m) => m.harnessId === resolved.current));
+  const reasons: Array<{ harnessId: string; reason: string }> = [];
+  for (const member of [...members.slice(from), ...members.slice(0, from)]) {
+    const reason = await memberUnusableReason(member, task);
+    if (reason === null) return { member };
+    reasons.push({ harnessId: member.harnessId, reason });
+  }
+  return { reasons };
+}
+
 function clampWait(ms: number): number {
   return Math.max(retryMinMs(), Math.min(HARNESS_STACK_RETRY_MAX_WAIT_MS, ms));
 }

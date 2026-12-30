@@ -201,7 +201,7 @@ export class AndroidScreen implements DeviceScreen {
     return androidParts(xml, this.#scale, this.size);
   }
 
-  /** After the keys and touches that came before it. */
+  /** After what was typed and touched before it. */
   press(button: DeviceButton): Promise<void> {
     return this.#turn.ask(async () => {
       const key = BUTTONS[button];

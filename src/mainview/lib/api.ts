@@ -1048,6 +1048,8 @@ export const api = {
   /** The project's orchestrator, made now when it has none, with `choice` applied while it has never run. */
   openCrewLead: (id: string, choice: { agent?: string; model?: string; effort?: string | null } = {}) =>
     j<Task>(`/crews/${encodeURIComponent(id)}/lead`, { method: "POST", body: JSON.stringify(choice) }),
+  /** Go on now with what the orchestrator waits to do until an account has quota again. Never retried: it starts a turn. */
+  retryCrewLead: (id: string) => j<Task>(`/crews/${encodeURIComponent(id)}/lead/retry`, { method: "POST" }, { retry: false }),
   /** Stop all: end every task of a project; its orchestrator rests until the user writes to it. */
   stopCrew: (id: string) => j<{ stopped: number }>(`/crews/${encodeURIComponent(id)}/stop`, { method: "POST" }, { retry: false }),
   /** Trust texts from outside that the project's orchestrator read (`Crew.outside`). */

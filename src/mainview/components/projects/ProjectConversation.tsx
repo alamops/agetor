@@ -95,7 +95,7 @@ export function ProjectConversation({ crew, lead: listed, tasks, taskCards, onOp
   return (
     <ChatTasksProvider tasks={tasks} wiring={taskCards}>
       <LeadHolds crew={crew} lead={lead} tasks={tasks} onReview={taskCards.onReviewPipeline} onOpen={taskCards.onOpenAttention} openTaskId={taskCards.selectedTaskId} />
-      <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} {...shared} />
+      <ProjectChat key={lead.id} crew={crew} lead={lead} empty={empty} onTaskFieldsChanged={changed} onOpenSettingsHarnesses={onOpenSettingsHarnesses} {...shared} />
     </ChatTasksProvider>
   );
 }

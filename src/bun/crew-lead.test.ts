@@ -283,6 +283,88 @@ test("a harness picked during a turn waits for its end, and can be taken back", 
   expect(crewNow(crew).leadNext).toBeNull();
 });
 
+/** Two Claude accounts in one stack. */
+async function twoAccounts(tag: string): Promise<[string, string]> {
+  const { harnessStacks } = await import("./harness-stacks.ts");
+  const ids = [`${tag}-a`, `${tag}-b`] as [string, string];
+  for (const id of ids) {
+    const home = path.join(dataDir, "harnesses", id);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(path.join(home, ".credentials.json"), "{}");
+    mod.harnesses.insert({ id, kind: "claude-code", label: id, home, env: {} } as never);
+  }
+  await harnessStacks.create({ label: tag, kind: "claude-code", members: ids });
+  return ids;
+}
+const LIMIT = "__agetor_fake_claude_limit__";
+const cool = (id: string): void => void mod.db.run(
+  `INSERT OR REPLACE INTO harness_limit_state (harness_id, model, reason, source, message, exhausted_until_ms, updated_at) VALUES (?, '', 'quota', 'claude-sdk', NULL, ?, ?)`,
+  [id, Date.now() + 3_600_000, Date.now()],
+);
+
+test.skipIf(process.platform === "win32")("with every account of its stack out of quota it goes on at once when the user says so", async () => {
+  const [a, b] = await twoAccounts("lead-retry");
+  const crew = await makeCrew();
+  const retry = (token?: string) => call("POST", `/crews/${crew.id}/lead/retry`, undefined, token);
+  expect((await retry()).status).toBe(404);
+  cool(b);
+  const sent = await say(crew, `Plan it. ${LIMIT}`, { agent: a });
+  await until("every account is out", () => mod.tasks.get(sent.taskId)!.harnessState?.allExhausted != null);
+  expect(mod.tasks.get(sent.taskId)).toMatchObject({ agent: a, column: "blocked" });
+
+  expect((await retry(cliToken)).status).toBe(403);
+  // A task's Run would start the chat over.
+  expect((await call("POST", `/tasks/${sent.taskId}/start`)).status).toBe(409);
+
+  // With no account that can run at all, the countdown goes on.
+  const waits = mod.tasks.get(sent.taskId)!.harnessState!.allExhausted!;
+  expect(waits.nextAttemptAt).toBeGreaterThan(Date.now());
+  const bin = process.env.AGETOR_CLAUDE_BIN;
+  process.env.AGETOR_CLAUDE_BIN = path.join(dataDir, "no-such-claude");
+  try {
+    const none = await retry();
+    expect(none.status).toBe(409);
+    expect(((await none.json()) as { error: string }).error).toBe(`no account in the stack can run it now (${a}: CLI not installed; ${b}: CLI not installed)`);
+  } finally {
+    if (bin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
+    else process.env.AGETOR_CLAUDE_BIN = bin;
+  }
+  const still = mod.tasks.get(sent.taskId)!.harnessState!.allExhausted!;
+  expect(still).toMatchObject({ reason: waits.reason, attempts: 0 });
+  expect(still.nextAttemptAt).toBeGreaterThan(Date.now());
+
+  // After Stop all it may act again.
+  mod.db.run(`UPDATE crews SET paused_at = ? WHERE id = ?`, [Date.now(), crew.id]);
+  expect(await ok<Task>(retry())).toMatchObject({ id: sent.taskId });
+  expect(crewNow(crew).pausedAt).toBeNull();
+  await until("it went on", () => mod.runs.listForTask(sent.taskId).length === 2 && mod.runs.listForTask(sent.taskId).every((r) => r.status !== "running"));
+  expect(mod.runs.latestForTask(sent.taskId)).toMatchObject({ agent: a, status: "succeeded", claudeSessionId: mod.runs.get(sent.runId)!.claudeSessionId });
+  expect(mod.tasks.get(sent.taskId)!.harnessState?.allExhausted ?? null).toBeNull();
+  const again = await retry();
+  expect(again.status).toBe(409);
+  expect(((await again.json()) as { error: string }).error).toContain("no longer waits");
+});
+
+test.skipIf(process.platform === "win32")("of a harness that was picked and a scheduled switch of accounts the later one counts", async () => {
+  const [a, b] = await twoAccounts("lead-switch");
+  const crew = await makeCrew();
+  mod.harnesses.setEnabled("codex", true);
+  const sent = await say(crew, HANG, { agent: a });
+  const change = () => call("POST", `/tasks/${sent.taskId}/switch-account`);
+  expect(await ok<{ status: string }>(change())).toMatchObject({ status: "scheduled" });
+  expect(mod.tasks.get(sent.taskId)!.harnessState?.scheduledSwitch).toBeTruthy();
+  await ok(call("POST", `/crews/${crew.id}/lead`, { agent: "codex" }));
+  expect(mod.tasks.get(sent.taskId)!.harnessState?.scheduledSwitch ?? null).toBeNull();
+  expect(crewNow(crew).leadNext).toMatchObject({ agent: "codex" });
+  expect(await ok<{ status: string }>(change())).toMatchObject({ status: "scheduled" });
+  expect(crewNow(crew).leadNext).toBeNull();
+  await ok(call("DELETE", `/tasks/${sent.taskId}/switch-account`));
+  await orchestrator.cancelRun(sent.runId);
+  await ended(sent);
+  expect(await ok<{ status: string }>(change())).toMatchObject({ status: "switched" });
+  expect(mod.tasks.get(sent.taskId)!.agent).toBe(b);
+});
+
 test("a long conversation goes on in a new session, with the oldest messages cut", async () => {
   const session = await import("./crew/session.ts");
   const crew = await makeCrew();

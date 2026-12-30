@@ -137,7 +137,8 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 The header of the middle (`ProjectMain`, `project-header`) is one line, as high as the headers of the panels beside it: the name, the tabs, on Conversation what the chat has to say and to pick (`ProjectChatBar`, [crew-lead.md](crew-lead.md#the-chat)), and the buttons of [the terminal](#the-terminal) and the browser.
 
 - **The chat's part is a portal.** `ProjectMain` gives `ProjectChat` the place for it (`barSlot`), because what it shows is the state of the chat. The place exists only while the chat is on the screen. The part carries `data-project-chat` itself, so Cmd/Ctrl+F in it searches the chat.
-- **On less room things give way**, by the width of the header (a container query in rem, so a larger font size counts). Under 66rem the harness is its icon, Stop has no word and the name takes 15% at most. Under 52rem the status has no word, and one that waits for you is only in the bar below. Under 48rem the name is left to the list on the left. What is cut stays there for a screen reader. The model and the effort shrink, the effort first.
+- **On less room things give way**, by the width of the header (a container query in rem, so a larger font size counts). Under 66rem the harness is its icon, Stop has no word and the name takes 15% at most. Under 53rem the status has no word, and one that waits for you is only in the bar below. Under 48rem the name is left to the list on the left. What is cut stays there for a screen reader. The model and the effort shrink, the effort first.
+- **A harness stack** adds its position and a button to the chat's part (`data-in-stack`), so more gives way: the name already under 53rem, the count of started tasks, the words of the status and its time under 64rem, and under 48rem all of the status while the lead works and Stop is there, and all but its dot when it stopped or failed.
 - **Under 42rem**, as beside the browser, the chat's part gets a line of its own and the name comes back.
 - `e2e/project-header.spec.ts` holds the one line and that nothing lies over anything else.
 
@@ -151,7 +152,7 @@ The terminal button in the header opens shells in the project's folders, below t
 - **It gives way to the chat's box.** With large text or little room the panel is lower than the height the user chose, down to 140 px. Everything above it that scrolls has `contain: size`, or a long conversation would push it down too, and what waits for the user above the chat gets a limit in `vh` meanwhile (`--holds`).
 - **The focus** goes to the shell once, when the user opens it or picks a tab. It stays where it is when the panel is there again after another screen, or when another shell ends. Cmd/Ctrl+F in it is the shell's.
 - **In the core** it is `createCrewTerminal`, `listCrewTerminals` and `closeTerminalsOfCrew`: at most 8 per project, only in a folder the project has, closed when it is archived or deleted. The core never looks at the folder first; a shell that can't start there says so. Taking a folder out of the project leaves its shells alone.
-- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket.
+- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket. A phone has messages of its own for these terminals ([phone-terminal.md](phone-terminal.md)).
 
 ### The board
 
