@@ -57,12 +57,7 @@ private struct UserMessage: View {
 
 extension Transcript.Line {
     /// What Agetor puts in front of the user's words can be pages long.
-    fileprivate var isFolded: Bool {
-        #if DEBUG
-            if Seam.isOldChat { return false }
-        #endif
-        return [.machine, .tag].contains(tone) && text.utf8.count > 400
-    }
+    fileprivate var isFolded: Bool { [.machine, .tag].contains(tone) && text.utf8.count > 400 }
     fileprivate var title: String {
         switch label {
         case "brief›": "Project brief"
