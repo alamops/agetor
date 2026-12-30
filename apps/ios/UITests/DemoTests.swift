@@ -248,37 +248,6 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
-    /// Temporary: what the chat did before.
-    @MainActor private func firstAnswer(_ name: String, _ more: [String]) {
-        let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-long-brief"] + more
-        app.launch()
-        XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
-        app.buttons["New"].tap()
-        app.buttons["New project"].tap()
-        type("Newsletter", into: field(app, "Name"))
-        app.buttons["Add a folder"].tap()
-        XCTAssertTrue(app.buttons["Look through the computer"].waitForExistence(timeout: 20))
-        app.buttons["Look through the computer"].tap()
-        XCTAssertTrue(app.buttons["newsletter"].waitForExistence(timeout: 20))
-        app.buttons["newsletter"].tap()
-        XCTAssertTrue(app.buttons["Add this repository"].waitForExistence(timeout: 20))
-        app.buttons["Add this repository"].tap()
-        XCTAssertTrue(app.buttons["Create"].wait(for: \.isEnabled, toEqual: true, timeout: 20))
-        app.buttons["Create"].tap()
-        type("What can you do?", into: field(app, "Write to the orchestrator"))
-        app.buttons["Send"].tap()
-        for second in 1...6 {
-            Thread.sleep(forTimeInterval: 1)
-            keep("\(name) \(second)")
-        }
-        let last = app.staticTexts["What should come first?"]
-        print("PROBE \(name): exists \(last.exists), frame \(last.exists ? last.frame : .zero), send \(app.buttons["Send"].frame), jump \(app.buttons["Jump to the latest"].exists)")
-    }
-
-    @MainActor func testAOldChat() { firstAnswer("OLD", ["-old-chat"]) }
-    @MainActor func testANewChat() { firstAnswer("NEW", []) }
-
     @MainActor func testTheWayToTheEndLeavesSendFree() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         let row = app.staticTexts["Sign in with passkeys"]

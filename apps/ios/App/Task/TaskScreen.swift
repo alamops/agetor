@@ -138,15 +138,7 @@ private struct ChatScreen: View {
     }
 
     /// Its position is the end already while it follows, so setting that again would do nothing.
-    private func toEnd(_ proxy: ScrollViewProxy) {
-        #if DEBUG
-            if Seam.isOldChat {
-                if follow.isAtEnd { position = Self.end }
-                return
-            }
-        #endif
-        proxy.scrollTo(Self.end, anchor: .bottom)
-    }
+    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
