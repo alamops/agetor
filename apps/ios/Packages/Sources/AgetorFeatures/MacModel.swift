@@ -230,7 +230,7 @@ import Observation
     /// Whether the Mac takes this call from this phone, as it names its routes: `POST /tasks/:id/start`. Never while it is away.
     public func offers(_ route: String) -> Bool { offered.contains(route) }
 
-    private func unlocked(until: Date?) {
+    func unlocked(until: Date?) {
         locking?.cancel()
         unlockedUntil = until
         guard let until else { return }
@@ -245,7 +245,9 @@ import Observation
 
     /// One Face ID, for ten minutes at most.
     public func unlock() async throws(Problem) {
-        do { try await client.unlock(with: try signer("Unlock sending to tasks that run without asking on \(record.name)")) } catch { throw Problem(error) }
+        do { try await client.unlock(with: try signer("Unlock writing to tasks that run without asking, and their browsers, on \(record.name)")) } catch { throw Problem(error) }
+        // The exact time comes with the updates, a moment later.
+        if !isUnlocked { unlocked(until: .now + 570) }
     }
 
     public func lock() async { await client.lock() }

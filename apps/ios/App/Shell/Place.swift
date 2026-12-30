@@ -25,6 +25,8 @@ import SwiftUI
     var column = NavigationSplitViewColumn.sidebar
     var steps: [String] = []
     var sheet: DecisionSheet.Item?
+    /// The browser and the devices of a task, over everything else.
+    var live: LiveModel?
     /// What is open to manage something, the screens on top of it, and the decision that it leads to.
     var panel: Panel? {
         didSet {

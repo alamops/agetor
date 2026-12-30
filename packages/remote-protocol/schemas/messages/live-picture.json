@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/live-picture.json",
+  "title": "live-picture",
+  "x-direction": "core",
+  "x-bytes": 4194304,
+  "type": "object",
+  "properties": {
+    "live": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "tab": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20000
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 20000
+    },
+    "across": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8192
+    },
+    "down": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8192
+    },
+    "x": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8192
+    },
+    "y": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 8192
+    },
+    "partWidth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8192
+    },
+    "partHeight": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 8192
+    }
+  },
+  "required": [
+    "live",
+    "tab",
+    "n",
+    "width",
+    "height",
+    "across",
+    "down",
+    "x",
+    "y",
+    "partWidth",
+    "partHeight"
+  ],
+  "additionalProperties": false
+}

@@ -3286,20 +3286,24 @@ export interface TaskRepoGitStatus extends TaskGitStatus {
   path: string;
 }
 
-/** A live terminal tab for a task. Returned by the terminal REST endpoints;
+/** A live terminal tab of a task or a project. Returned by the terminal REST endpoints;
  *  state lives only in memory in `src/bun/terminals.ts`. */
 export interface TerminalTab {
   id: string;
-  taskId: string;
+  /** The task it belongs to; null for a project's. */
+  taskId: string | null;
+  /** The project it belongs to; null for a task's. */
+  crewId: string | null;
   /** Display label for the tab (e.g. "Terminal 1"). */
   title: string;
-  /** Working directory the shell was spawned in (worktree path or workdir). */
+  /** Working directory the shell was spawned in (worktree path, workdir, or the project's folder). */
   cwd: string;
   createdAt: number;
   /**
    * For a multi-repository task, the workspace subdirectory the shell was
    * spawned in (issue #291); `null`/absent for a terminal at the workspace
-   * root or for a single-repository task.
+   * root or for a single-repository task. For a project, the short name of
+   * the folder (`crewFileScopes`).
    */
   repoName?: string | null;
 }
@@ -7553,7 +7557,7 @@ export type AppEvent =
       type: "remote_action";
       taskId: string | null;
       deviceName: string;
-      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "task-started" | "task-removed" | "settings-changed" | "terminal-attached" | "device-paired" | "device-revoked";
+      action: "plan-approved" | "card-allowed" | "gate-decided" | "auto-mode-approved" | "task-started" | "task-removed" | "settings-changed" | "terminal-attached" | "device-paired" | "device-revoked" | "live-opened";
       ts: number;
     }
   | {

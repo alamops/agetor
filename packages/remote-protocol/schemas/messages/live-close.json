@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/live-close.json",
+  "title": "live-close",
+  "x-direction": "phone",
+  "type": "object",
+  "properties": {
+    "live": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    }
+  },
+  "required": [
+    "live"
+  ],
+  "additionalProperties": false
+}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buttonOf, keyMessage, modifiersOf, problemText, shortcutOf, wheelBy } from "./browser-input.ts";
+import { buttonOf, keyMessage, modifiersOf, shortcutOf, wheelBy } from "./browser-input.ts";
 
 const none = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 const key = (k: string, more: Partial<KeyboardEvent> = {}) => ({ ...none, key: k, code: `Key${k.toUpperCase()}`, keyCode: k.toUpperCase().charCodeAt(0), location: 0, repeat: false, ...more });
@@ -36,12 +36,4 @@ test("buttons, modifiers and the wheel", () => {
   expect(wheelBy({ deltaX: 0, deltaY: 3, deltaMode: 1 }, 600)).toEqual({ dx: 0, dy: 48 });
   expect(wheelBy({ deltaX: 1, deltaY: 1, deltaMode: 2 }, 600)).toEqual({ dx: 600, dy: 600 });
   expect(wheelBy({ deltaX: 5, deltaY: -7, deltaMode: 0 }, 600)).toEqual({ dx: 5, dy: -7 });
-});
-
-test("why a page isn't there, in words", () => {
-  expect(problemText({ kind: "load", code: "ERR_CONNECTION_REFUSED" }, "http://localhost:5173/a")).toEqual({
-    title: "This page did not load", text: "Nothing answers at localhost:5173. Is its server running?", code: "ERR_CONNECTION_REFUSED",
-  });
-  expect(problemText({ kind: "load", code: "ERR_ODD" }, "https://shop.example/").text).toBe("shop.example can't be shown.");
-  expect(problemText({ kind: "certificate", code: "ERR_CERT_AUTHORITY_INVALID" }, "https://shop.example/").title).toContain("shop.example");
 });

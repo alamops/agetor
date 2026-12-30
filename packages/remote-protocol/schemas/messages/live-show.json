@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agetor.dev/schemas/remote/messages/live-show.json",
+  "title": "live-show",
+  "x-direction": "phone",
+  "type": "object",
+  "properties": {
+    "live": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:~-]+$"
+    },
+    "n": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "tab": {
+      "anyOf": [
+        {
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._:~-]+$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 4000
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 4000
+    },
+    "scale": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4
+    },
+    "wide": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "live",
+    "n",
+    "tab",
+    "width",
+    "height",
+    "scale",
+    "wide"
+  ],
+  "additionalProperties": false
+}

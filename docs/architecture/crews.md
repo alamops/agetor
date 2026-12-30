@@ -134,12 +134,24 @@ It is the app's home: what the window opens on, and what leaving Pipelines or a 
 
 ### The header
 
-The header of the middle (`ProjectMain`, `project-header`) is one line, as high as the headers of the panels beside it: the name, the tabs, on Conversation what the chat has to say and to pick (`ProjectChatBar`, [crew-lead.md](crew-lead.md#the-chat)), and the browser button.
+The header of the middle (`ProjectMain`, `project-header`) is one line, as high as the headers of the panels beside it: the name, the tabs, on Conversation what the chat has to say and to pick (`ProjectChatBar`, [crew-lead.md](crew-lead.md#the-chat)), and the buttons of [the terminal](#the-terminal) and the browser.
 
 - **The chat's part is a portal.** `ProjectMain` gives `ProjectChat` the place for it (`barSlot`), because what it shows is the state of the chat. The place exists only while the chat is on the screen. The part carries `data-project-chat` itself, so Cmd/Ctrl+F in it searches the chat.
 - **On less room things give way**, by the width of the header (a container query in rem, so a larger font size counts). Under 66rem the harness is its icon, Stop has no word and the name takes 15% at most. Under 52rem the status has no word, and one that waits for you is only in the bar below. Under 48rem the name is left to the list on the left. What is cut stays there for a screen reader. The model and the effort shrink, the effort first.
 - **Under 42rem**, as beside the browser, the chat's part gets a line of its own and the name comes back.
 - `e2e/project-header.spec.ts` holds the one line and that nothing lies over anything else.
+
+### The terminal
+
+The terminal button in the header opens shells in the project's folders, below the conversation or the board and as wide as the middle, browser included (`ProjectTerminal`). It is the `TerminalView` of the [task panel](run-panel.md), with tabs.
+
+- **It belongs to the project**, not to its orchestrator. So it is there before the first message, on every tab, and in a project whose orchestrator is off. An archived project has none.
+- **A shell starts in the folder itself**, as it is on disk, not in a worktree. With one folder it opens at once. With several the user picks one. Each tab says which it is in.
+- **Hiding it ends nothing.** The shells live in the core (`terminals.ts`) and show their last output again when the panel is back. Whether it shows is kept per project for as long as the window is open, its height in `localStorage`. Closing the last tab, or `exit` in it, hides the panel.
+- **It gives way to the chat's box.** With large text or little room the panel is lower than the height the user chose, down to 140 px. Everything above it that scrolls has `contain: size`, or a long conversation would push it down too, and what waits for the user above the chat gets a limit in `vh` meanwhile (`--holds`).
+- **The focus** goes to the shell once, when the user opens it or picks a tab. It stays where it is when the panel is there again after another screen, or when another shell ends. Cmd/Ctrl+F in it is the shell's.
+- **In the core** it is `createCrewTerminal`, `listCrewTerminals` and `closeTerminalsOfCrew`: at most 8 per project, only in a folder the project has, closed when it is archived or deleted. The core never looks at the folder first; a shell that can't start there says so. Taking a folder out of the project leaves its shells alone.
+- **The routes** are `GET` and `POST /crews/:id/terminals` (`{folder?}`, a path as in `folders`), only for the app. Everything after goes by the terminal's own id, as for a task's: `/terminals/:id`, its ticket and its WebSocket.
 
 ### The board
 
@@ -182,9 +194,9 @@ A pipeline and an Agent each have a `purpose`: up to 2,000 characters on when to
 
 ## Routes
 
-`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId`, `PUT /tasks/:id/follow` and `PUT /tasks/:id/project` never for the command line.
+`GET` and `POST /crews`, `GET`, `PATCH` and `DELETE /crews/:id`, `PUT` and `DELETE /crews/:id/notes/:noteId`, `POST /crews/:id/stop`, and `POST /tasks/:id/unqueue`, for the app and the command line, `GET /tasks/:id/follow` for both, and `POST /crews/:id/trust`, `POST /crews/:id/actions/:actionId`, `PUT /tasks/:id/follow` and `PUT /tasks/:id/project` never for the command line. `/crews/:id/terminals` is only for the app ([The terminal](#the-terminal)).
 
-A paired phone may call them too, except `POST /tasks/:id/follow`: `GET /crews` gives it a shorter row (`phoneProject`) and `GET /crews/:id` the settings (`phoneProjectSetup`), and what changes a project takes a phone of level `configure` and its unlock window. Where this doc says that only the app may do something, such a phone may as well ([remote-gateway.md](remote-gateway.md#managing-from-a-phone)).
+A paired phone may call them too, except `/crews/:id/terminals` and `POST /tasks/:id/follow`: `GET /crews` gives it a shorter row (`phoneProject`) and `GET /crews/:id` the settings (`phoneProjectSetup`), and what changes a project takes a phone of level `configure` and its unlock window. Where this doc says that only the app may do something, such a phone may as well ([remote-gateway.md](remote-gateway.md#managing-from-a-phone)).
 
 | Answer | When |
 |---|---|
@@ -210,6 +222,7 @@ A paired phone may call them too, except `POST /tasks/:id/follow`: `GET /crews` 
 | `src/mainview/lib/crews.test.ts` | what the screen saves, counts and warns of |
 | `e2e/upgrade.spec.ts` | the first start of 2.0 on the data of a 1.x |
 | `e2e/project-header.spec.ts` | the header's one line at every width, and the chat's part in it |
+| `e2e/project-terminal.spec.ts` | the terminal: real shells in one folder and in several, its height, its focus, and what closes it |
 | `e2e/projects.spec.ts` | the screen: create, set up, attach, the line, moving a task, Earlier tasks and the way back |
 | `e2e/project-chat.spec.ts`, `e2e/project-run.spec.ts` | the chat with the orchestrator, and what it does by itself |
 | `e2e/board-keyboard.spec.ts`, `e2e/board-scroll-position.spec.ts` | the board: moving a card with the keyboard, and its scroll position |

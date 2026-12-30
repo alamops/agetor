@@ -14,6 +14,11 @@ public enum MessageType: String, Sendable, CaseIterable {
     case unlock = "unlock"
     case pushRegister = "push-register"
     case revokeSelf = "revoke-self"
+    case liveOpen = "live-open"
+    case liveShow = "live-show"
+    case liveDrawn = "live-drawn"
+    case liveAct = "live-act"
+    case liveClose = "live-close"
     case pairingResult = "pairing-result"
     case hello = "hello"
     case response = "response"
@@ -24,7 +29,20 @@ public enum MessageType: String, Sendable, CaseIterable {
     case challengeIssued = "challenge-issued"
     case unlockOk = "unlock-ok"
     case ok = "ok"
+    case liveState = "live-state"
+    case liveDevices = "live-devices"
+    case liveNote = "live-note"
+    case livePicture = "live-picture"
+    case liveOver = "live-over"
     case error = "error"
+
+    /// How many bytes that are no JSON may follow it.
+    public var maxBytes: Int {
+        switch self {
+        case .livePicture: 4194304
+        default: 0
+        }
+    }
 }
 
 /// A message the Mac sends.
@@ -40,12 +58,18 @@ public enum CoreMessage: Sendable, Equatable {
     case challengeIssued(ChallengeIssuedMessage)
     case unlockOk(UnlockOkMessage)
     case ok(OkMessage)
+    case liveState(LiveStateMessage)
+    case liveDevices(LiveDevicesMessage)
+    case liveNote(LiveNoteMessage)
+    case livePicture(LivePictureMessage, Bytes)
+    case liveOver(LiveOverMessage)
     case error(ErrorMessage)
 
     /// Nil for a type this app does not know. Throws when the body is not exactly what the type says.
     public init?(type: String, body: Bytes) throws {
         guard let type = MessageType(rawValue: type) else { return nil }
-        let json = try JSONValue(strict: body)
+        let (head, bytes) = try Strict.split(body, maxBytes: type.maxBytes)
+        let json = try JSONValue(strict: head)
         switch type {
         case .rekey: self = .rekey(try RekeyMessage(strict: json, at: "rekey"))
         case .pairingResult: self = .pairingResult(try PairingResultMessage(strict: json, at: "pairing-result"))
@@ -58,6 +82,11 @@ public enum CoreMessage: Sendable, Equatable {
         case .challengeIssued: self = .challengeIssued(try ChallengeIssuedMessage(strict: json, at: "challenge-issued"))
         case .unlockOk: self = .unlockOk(try UnlockOkMessage(strict: json, at: "unlock-ok"))
         case .ok: self = .ok(try OkMessage(strict: json, at: "ok"))
+        case .liveState: self = .liveState(try LiveStateMessage(strict: json, at: "live-state"))
+        case .liveDevices: self = .liveDevices(try LiveDevicesMessage(strict: json, at: "live-devices"))
+        case .liveNote: self = .liveNote(try LiveNoteMessage(strict: json, at: "live-note"))
+        case .livePicture: self = .livePicture(try LivePictureMessage(strict: json, at: "live-picture"), bytes)
+        case .liveOver: self = .liveOver(try LiveOverMessage(strict: json, at: "live-over"))
         case .error: self = .error(try ErrorMessage(strict: json, at: "error"))
         default: return nil
         }
@@ -98,6 +127,30 @@ public enum RouteRate: String, Sendable, Hashable, CaseIterable {
     case normal = "normal"
     case heavy = "heavy"
     case stop = "stop"
+}
+
+public enum Platform: String, Sendable, Hashable, CaseIterable {
+    case ios = "ios"
+    case android = "android"
+}
+
+public enum LiveKey: String, Sendable, Hashable, CaseIterable {
+    case enter = "Enter"
+    case backspace = "Backspace"
+    case delete = "Delete"
+    case tab = "Tab"
+    case escape = "Escape"
+    case arrowLeft = "ArrowLeft"
+    case arrowRight = "ArrowRight"
+    case arrowUp = "ArrowUp"
+    case arrowDown = "ArrowDown"
+}
+
+public enum LiveButton: String, Sendable, Hashable, CaseIterable {
+    case home = "home"
+    case back = "back"
+    case recents = "recents"
+    case turn = "turn"
 }
 
 public enum DecisionTargetClaudePlanRow: String, Sendable, Hashable, CaseIterable {
@@ -310,15 +363,10 @@ public struct BindingMessage: Sendable, Equatable, ProtocolMessage {
     }
 }
 
-public enum PairingRequestPlatform: String, Sendable, Hashable, CaseIterable {
-    case ios = "ios"
-    case android = "android"
-}
-
 public struct PairingRequestMessage: Sendable, Equatable, ProtocolMessage {
     public static let type = MessageType.pairingRequest
     public var name: String
-    public var platform: PairingRequestPlatform
+    public var platform: Platform
     public var appVersion: String
     public var sessionPub: Bytes
     public var approvePub: Bytes
@@ -326,7 +374,7 @@ public struct PairingRequestMessage: Sendable, Equatable, ProtocolMessage {
     public var sessionSig: Bytes
     public var approveSig: Bytes
 
-    public init(name: String, platform: PairingRequestPlatform, appVersion: String, sessionPub: Bytes, approvePub: Bytes, pushPub: Bytes, sessionSig: Bytes, approveSig: Bytes) {
+    public init(name: String, platform: Platform, appVersion: String, sessionPub: Bytes, approvePub: Bytes, pushPub: Bytes, sessionSig: Bytes, approveSig: Bytes) {
         self.name = name
         self.platform = platform
         self.appVersion = appVersion
@@ -615,6 +663,281 @@ public struct RevokeSelfMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["id"] = .string(id)
+        return .object(object)
+    }
+}
+
+public struct LiveOpenMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveOpen
+    public var id: String
+    public var live: String
+    public var taskId: String
+
+    public init(id: String, live: String, taskId: String) {
+        self.id = id
+        self.live = live
+        self.taskId = taskId
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "live", "taskId"], at: location)
+        id = try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id")
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        taskId = try Strict.string(try object.required("taskId"), 1...128, .id, at: "\(location).taskId")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["live"] = .string(live)
+        object["taskId"] = .string(taskId)
+        return .object(object)
+    }
+}
+
+public struct LiveShowMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveShow
+    public var live: String
+    public var n: Int64
+    public var tab: String?
+    public var width: Int64
+    public var height: Int64
+    public var scale: Int64
+    public var wide: Bool
+
+    public init(live: String, n: Int64, tab: String?, width: Int64, height: Int64, scale: Int64, wide: Bool) {
+        self.live = live
+        self.n = n
+        self.tab = tab
+        self.width = width
+        self.height = height
+        self.scale = scale
+        self.wide = wide
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "n", "tab", "width", "height", "scale", "wide"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
+        tab = try Strict.nullable(try object.required("tab")) { try Strict.string($0, 1...64, .id, at: "\(location).tab") }
+        width = try Strict.integer(try object.required("width"), 100...4000, at: "\(location).width")
+        height = try Strict.integer(try object.required("height"), 100...4000, at: "\(location).height")
+        scale = try Strict.integer(try object.required("scale"), 1...4, at: "\(location).scale")
+        wide = try Strict.bool(try object.required("wide"), at: "\(location).wide")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["n"] = JSONValue(n)
+        object["tab"] = tab.map { .string($0) } ?? .null
+        object["width"] = JSONValue(width)
+        object["height"] = JSONValue(height)
+        object["scale"] = JSONValue(scale)
+        object["wide"] = .bool(wide)
+        return .object(object)
+    }
+}
+
+public struct LiveDrawnMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveDrawn
+    public var live: String
+    public var n: Int64
+
+    public init(live: String, n: Int64) {
+        self.live = live
+        self.n = n
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "n"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["n"] = JSONValue(n)
+        return .object(object)
+    }
+}
+
+public enum LiveActTouchPhase: String, Sendable, Hashable, CaseIterable {
+    case down = "down"
+    case move = "move"
+    case up = "up"
+}
+
+public enum LiveActMoveTo: String, Sendable, Hashable, CaseIterable {
+    case back = "back"
+    case forward = "forward"
+    case reload = "reload"
+    case stop = "stop"
+}
+
+public enum LiveAct: Sendable, Equatable {
+    case tap(tab: String, x: Int64, y: Int64)
+    case touch(tab: String, phase: LiveActTouchPhase, x: Int64, y: Int64)
+    case scroll(tab: String, x: Int64, y: Int64, dx: Int64, dy: Int64)
+    case text(tab: String, text: String)
+    case key(tab: String, key: LiveKey)
+    case press(tab: String, button: LiveButton)
+    case go(tab: String, address: String)
+    case move(tab: String, to: LiveActMoveTo)
+    case open(address: String)
+    case close(tab: String)
+    case answer(ask: String, accept: Bool, choice: Int64?, text: String?)
+    case devices
+    case device(device: String, fresh: Bool)
+
+    public init(strict json: JSONValue, at location: String) throws {
+        switch json["kind"]?.stringValue {
+        case "tap":
+            let object = try StrictObject(json, fields: ["kind", "tab", "x", "y"], at: location)
+            self = .tap(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
+                y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"))
+        case "touch":
+            let object = try StrictObject(json, fields: ["kind", "tab", "phase", "x", "y"], at: location)
+            self = .touch(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                phase: try Strict.choice(try object.required("phase"), at: "\(location).phase"),
+                x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
+                y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"))
+        case "scroll":
+            let object = try StrictObject(json, fields: ["kind", "tab", "x", "y", "dx", "dy"], at: location)
+            self = .scroll(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                x: try Strict.integer(try object.required("x"), 0...20000, at: "\(location).x"),
+                y: try Strict.integer(try object.required("y"), 0...20000, at: "\(location).y"),
+                dx: try Strict.integer(try object.required("dx"), -20000...20000, at: "\(location).dx"),
+                dy: try Strict.integer(try object.required("dy"), -20000...20000, at: "\(location).dy"))
+        case "text":
+            let object = try StrictObject(json, fields: ["kind", "tab", "text"], at: location)
+            self = .text(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                text: try Strict.string(try object.required("text"), 1...10000, .any, at: "\(location).text"))
+        case "key":
+            let object = try StrictObject(json, fields: ["kind", "tab", "key"], at: location)
+            self = .key(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                key: try Strict.choice(try object.required("key"), at: "\(location).key"))
+        case "press":
+            let object = try StrictObject(json, fields: ["kind", "tab", "button"], at: location)
+            self = .press(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                button: try Strict.choice(try object.required("button"), at: "\(location).button"))
+        case "go":
+            let object = try StrictObject(json, fields: ["kind", "tab", "address"], at: location)
+            self = .go(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                address: try Strict.string(try object.required("address"), 1...4000, .any, at: "\(location).address"))
+        case "move":
+            let object = try StrictObject(json, fields: ["kind", "tab", "to"], at: location)
+            self = .move(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"),
+                to: try Strict.choice(try object.required("to"), at: "\(location).to"))
+        case "open":
+            let object = try StrictObject(json, fields: ["kind", "address"], at: location)
+            self = .open(
+                address: try Strict.string(try object.required("address"), 0...4000, .any, at: "\(location).address"))
+        case "close":
+            let object = try StrictObject(json, fields: ["kind", "tab"], at: location)
+            self = .close(
+                tab: try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab"))
+        case "answer":
+            let object = try StrictObject(json, fields: ["kind", "ask", "accept", "choice", "text"], at: location)
+            self = .answer(
+                ask: try Strict.string(try object.required("ask"), 1...64, .id, at: "\(location).ask"),
+                accept: try Strict.bool(try object.required("accept"), at: "\(location).accept"),
+                choice: try Strict.nullable(try object.required("choice")) { try Strict.integer($0, 0...100000, at: "\(location).choice") },
+                text: try Strict.nullable(try object.required("text")) { try Strict.string($0, 0...10000, .any, at: "\(location).text") })
+        case "devices":
+            _ = try StrictObject(json, fields: ["kind"], at: location)
+            self = .devices
+        case "device":
+            let object = try StrictObject(json, fields: ["kind", "device", "fresh"], at: location)
+            self = .device(
+                device: try Strict.string(try object.required("device"), 1...200, .any, at: "\(location).device"),
+                fresh: try Strict.bool(try object.required("fresh"), at: "\(location).fresh"))
+        default: throw ParseError("\(location): unknown kind")
+        }
+    }
+
+    public var json: JSONValue {
+        switch self {
+        case .tap(let tab, let x, let y):
+            ["kind": "tap", "tab": .string(tab), "x": JSONValue(x), "y": JSONValue(y)]
+        case .touch(let tab, let phase, let x, let y):
+            ["kind": "touch", "tab": .string(tab), "phase": .string(phase.rawValue), "x": JSONValue(x), "y": JSONValue(y)]
+        case .scroll(let tab, let x, let y, let dx, let dy):
+            ["kind": "scroll", "tab": .string(tab), "x": JSONValue(x), "y": JSONValue(y), "dx": JSONValue(dx), "dy": JSONValue(dy)]
+        case .text(let tab, let text):
+            ["kind": "text", "tab": .string(tab), "text": .string(text)]
+        case .key(let tab, let key):
+            ["kind": "key", "tab": .string(tab), "key": .string(key.rawValue)]
+        case .press(let tab, let button):
+            ["kind": "press", "tab": .string(tab), "button": .string(button.rawValue)]
+        case .go(let tab, let address):
+            ["kind": "go", "tab": .string(tab), "address": .string(address)]
+        case .move(let tab, let to):
+            ["kind": "move", "tab": .string(tab), "to": .string(to.rawValue)]
+        case .open(let address):
+            ["kind": "open", "address": .string(address)]
+        case .close(let tab):
+            ["kind": "close", "tab": .string(tab)]
+        case .answer(let ask, let accept, let choice, let text):
+            ["kind": "answer", "ask": .string(ask), "accept": .bool(accept), "choice": choice.map { JSONValue($0) } ?? .null, "text": text.map { .string($0) } ?? .null]
+        case .devices:
+            ["kind": "devices"]
+        case .device(let device, let fresh):
+            ["kind": "device", "device": .string(device), "fresh": .bool(fresh)]
+        }
+    }
+}
+
+public struct LiveActMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveAct
+    public var live: String
+    public var act: LiveAct
+
+    public init(live: String, act: LiveAct) {
+        self.live = live
+        self.act = act
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "act"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        act = try LiveAct(strict: try object.required("act"), at: "\(location).act")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["act"] = act.json
+        return .object(object)
+    }
+}
+
+public struct LiveCloseMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveClose
+    public var live: String
+
+    public init(live: String) {
+        self.live = live
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
         return .object(object)
     }
 }
@@ -1081,6 +1404,405 @@ public struct OkMessage: Sendable, Equatable, ProtocolMessage {
     public var json: JSONValue {
         var object = JSONObject()
         object["id"] = .string(id)
+        return .object(object)
+    }
+}
+
+public struct LiveDevice: Sendable, Equatable {
+    public var platform: Platform
+    public var os: String
+    public var buttons: [LiveButton]
+
+    public init(platform: Platform, os: String, buttons: [LiveButton]) {
+        self.platform = platform
+        self.os = os
+        self.buttons = buttons
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["platform", "os", "buttons"], at: location)
+        platform = try Strict.choice(try object.required("platform"), at: "\(location).platform")
+        os = try Strict.string(try object.required("os"), 0...100, .any, at: "\(location).os")
+        buttons = try Strict.array(try object.required("buttons"), max: 8, at: "\(location).buttons") { try Strict.choice($0, at: "\(location).buttons") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["platform"] = .string(platform.rawValue)
+        object["os"] = .string(os)
+        object["buttons"] = .array(buttons.map { .string($0.rawValue) })
+        return .object(object)
+    }
+}
+
+public struct LiveTab: Sendable, Equatable {
+    public var id: String
+    public var title: String
+    public var address: String
+    public var accounts: String?
+    public var agents: Bool
+    public var loading: Bool
+    public var canGoBack: Bool
+    public var canGoForward: Bool
+    public var problem: String?
+    public var watchOnly: Bool
+    public var device: LiveDevice?
+
+    public init(id: String, title: String, address: String, accounts: String?, agents: Bool, loading: Bool, canGoBack: Bool, canGoForward: Bool, problem: String?, watchOnly: Bool, device: LiveDevice?) {
+        self.id = id
+        self.title = title
+        self.address = address
+        self.accounts = accounts
+        self.agents = agents
+        self.loading = loading
+        self.canGoBack = canGoBack
+        self.canGoForward = canGoForward
+        self.problem = problem
+        self.watchOnly = watchOnly
+        self.device = device
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "title", "address", "accounts", "agents", "loading", "canGoBack", "canGoForward", "problem", "watchOnly", "device"], at: location)
+        id = try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id")
+        title = try Strict.string(try object.required("title"), 0...300, .any, at: "\(location).title")
+        address = try Strict.string(try object.required("address"), 0...4000, .any, at: "\(location).address")
+        accounts = try Strict.nullable(try object.required("accounts")) { try Strict.string($0, 0...40, .any, at: "\(location).accounts") }
+        agents = try Strict.bool(try object.required("agents"), at: "\(location).agents")
+        loading = try Strict.bool(try object.required("loading"), at: "\(location).loading")
+        canGoBack = try Strict.bool(try object.required("canGoBack"), at: "\(location).canGoBack")
+        canGoForward = try Strict.bool(try object.required("canGoForward"), at: "\(location).canGoForward")
+        problem = try Strict.nullable(try object.required("problem")) { try Strict.string($0, 0...1000, .any, at: "\(location).problem") }
+        watchOnly = try Strict.bool(try object.required("watchOnly"), at: "\(location).watchOnly")
+        device = try Strict.nullable(try object.required("device")) { try LiveDevice(strict: $0, at: "\(location).device") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["title"] = .string(title)
+        object["address"] = .string(address)
+        object["accounts"] = accounts.map { .string($0) } ?? .null
+        object["agents"] = .bool(agents)
+        object["loading"] = .bool(loading)
+        object["canGoBack"] = .bool(canGoBack)
+        object["canGoForward"] = .bool(canGoForward)
+        object["problem"] = problem.map { .string($0) } ?? .null
+        object["watchOnly"] = .bool(watchOnly)
+        object["device"] = device.map { $0.json } ?? .null
+        return .object(object)
+    }
+}
+
+public struct LiveOption: Sendable, Equatable {
+    public var label: String
+    public var group: String?
+    public var selected: Bool
+    public var disabled: Bool
+
+    public init(label: String, group: String?, selected: Bool, disabled: Bool) {
+        self.label = label
+        self.group = group
+        self.selected = selected
+        self.disabled = disabled
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["label", "group", "selected", "disabled"], at: location)
+        label = try Strict.string(try object.required("label"), 0...300, .any, at: "\(location).label")
+        group = try Strict.nullable(try object.required("group")) { try Strict.string($0, 0...300, .any, at: "\(location).group") }
+        selected = try Strict.bool(try object.required("selected"), at: "\(location).selected")
+        disabled = try Strict.bool(try object.required("disabled"), at: "\(location).disabled")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["label"] = .string(label)
+        object["group"] = group.map { .string($0) } ?? .null
+        object["selected"] = .bool(selected)
+        object["disabled"] = .bool(disabled)
+        return .object(object)
+    }
+}
+
+public enum LiveAskDialogType: String, Sendable, Hashable, CaseIterable {
+    case alert = "alert"
+    case confirm = "confirm"
+    case prompt = "prompt"
+    case beforeunload = "beforeunload"
+}
+
+public enum LiveAsk: Sendable, Equatable {
+    case choose(id: String, options: [LiveOption])
+    case dialog(id: String, type: LiveAskDialogType, message: String, value: String)
+    case files(id: String)
+
+    public init(strict json: JSONValue, at location: String) throws {
+        switch json["kind"]?.stringValue {
+        case "choose":
+            let object = try StrictObject(json, fields: ["kind", "id", "options"], at: location)
+            self = .choose(
+                id: try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id"),
+                options: try Strict.array(try object.required("options"), max: 500, at: "\(location).options") { try LiveOption(strict: $0, at: "\(location).options") })
+        case "dialog":
+            let object = try StrictObject(json, fields: ["kind", "id", "type", "message", "value"], at: location)
+            self = .dialog(
+                id: try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id"),
+                type: try Strict.choice(try object.required("type"), at: "\(location).type"),
+                message: try Strict.string(try object.required("message"), 0...5000, .any, at: "\(location).message"),
+                value: try Strict.string(try object.required("value"), 0...5000, .any, at: "\(location).value"))
+        case "files":
+            let object = try StrictObject(json, fields: ["kind", "id"], at: location)
+            self = .files(
+                id: try Strict.string(try object.required("id"), 1...64, .id, at: "\(location).id"))
+        default: throw ParseError("\(location): unknown kind")
+        }
+    }
+
+    public var json: JSONValue {
+        switch self {
+        case .choose(let id, let options):
+            ["kind": "choose", "id": .string(id), "options": .array(options.map { $0.json })]
+        case .dialog(let id, let type, let message, let value):
+            ["kind": "dialog", "id": .string(id), "type": .string(type.rawValue), "message": .string(message), "value": .string(value)]
+        case .files(let id):
+            ["kind": "files", "id": .string(id)]
+        }
+    }
+}
+
+public struct LiveStateMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveState
+    public var live: String
+    public var shows: Int64
+    public var tabs: [LiveTab]
+    public var shown: String?
+    public var ask: LiveAsk?
+    public var typing: Bool
+
+    public init(live: String, shows: Int64, tabs: [LiveTab], shown: String?, ask: LiveAsk?, typing: Bool) {
+        self.live = live
+        self.shows = shows
+        self.tabs = tabs
+        self.shown = shown
+        self.ask = ask
+        self.typing = typing
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "shows", "tabs", "shown", "ask", "typing"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        shows = try Strict.integer(try object.required("shows"), 0...9007199254740991, at: "\(location).shows")
+        tabs = try Strict.array(try object.required("tabs"), max: 50, at: "\(location).tabs") { try LiveTab(strict: $0, at: "\(location).tabs") }
+        shown = try Strict.nullable(try object.required("shown")) { try Strict.string($0, 1...64, .id, at: "\(location).shown") }
+        ask = try Strict.nullable(try object.required("ask")) { try LiveAsk(strict: $0, at: "\(location).ask") }
+        typing = try Strict.bool(try object.required("typing"), at: "\(location).typing")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["shows"] = JSONValue(shows)
+        object["tabs"] = .array(tabs.map { $0.json })
+        object["shown"] = shown.map { .string($0) } ?? .null
+        object["ask"] = ask.map { $0.json } ?? .null
+        object["typing"] = .bool(typing)
+        return .object(object)
+    }
+}
+
+public struct FoundDevice: Sendable, Equatable {
+    public var id: String
+    public var name: String
+    public var os: String
+    public var running: Bool
+
+    public init(id: String, name: String, os: String, running: Bool) {
+        self.id = id
+        self.name = name
+        self.os = os
+        self.running = running
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["id", "name", "os", "running"], at: location)
+        id = try Strict.string(try object.required("id"), 1...200, .any, at: "\(location).id")
+        name = try Strict.string(try object.required("name"), 0...300, .any, at: "\(location).name")
+        os = try Strict.string(try object.required("os"), 0...100, .any, at: "\(location).os")
+        running = try Strict.bool(try object.required("running"), at: "\(location).running")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["id"] = .string(id)
+        object["name"] = .string(name)
+        object["os"] = .string(os)
+        object["running"] = .bool(running)
+        return .object(object)
+    }
+}
+
+public struct LiveSystem: Sendable, Equatable {
+    public var platform: Platform
+    public var missing: String?
+    public var devices: [FoundDevice]
+
+    public init(platform: Platform, missing: String?, devices: [FoundDevice]) {
+        self.platform = platform
+        self.missing = missing
+        self.devices = devices
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["platform", "missing", "devices"], at: location)
+        platform = try Strict.choice(try object.required("platform"), at: "\(location).platform")
+        missing = try Strict.nullable(try object.required("missing")) { try Strict.string($0, 0...1000, .any, at: "\(location).missing") }
+        devices = try Strict.array(try object.required("devices"), max: 200, at: "\(location).devices") { try FoundDevice(strict: $0, at: "\(location).devices") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["platform"] = .string(platform.rawValue)
+        object["missing"] = missing.map { .string($0) } ?? .null
+        object["devices"] = .array(devices.map { $0.json })
+        return .object(object)
+    }
+}
+
+public struct LiveDevicesMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveDevices
+    public var live: String
+    public var systems: [LiveSystem]
+
+    public init(live: String, systems: [LiveSystem]) {
+        self.live = live
+        self.systems = systems
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "systems"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        systems = try Strict.array(try object.required("systems"), max: 4, at: "\(location).systems") { try LiveSystem(strict: $0, at: "\(location).systems") }
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["systems"] = .array(systems.map { $0.json })
+        return .object(object)
+    }
+}
+
+public struct LiveNoteMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveNote
+    public var live: String
+    public var text: String
+
+    public init(live: String, text: String) {
+        self.live = live
+        self.text = text
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "text"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        text = try Strict.string(try object.required("text"), 1...1000, .any, at: "\(location).text")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["text"] = .string(text)
+        return .object(object)
+    }
+}
+
+public struct LivePictureMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.livePicture
+    public var live: String
+    public var tab: String
+    public var n: Int64
+    public var width: Int64
+    public var height: Int64
+    public var across: Int64
+    public var down: Int64
+    public var x: Int64
+    public var y: Int64
+    public var partWidth: Int64
+    public var partHeight: Int64
+
+    public init(live: String, tab: String, n: Int64, width: Int64, height: Int64, across: Int64, down: Int64, x: Int64, y: Int64, partWidth: Int64, partHeight: Int64) {
+        self.live = live
+        self.tab = tab
+        self.n = n
+        self.width = width
+        self.height = height
+        self.across = across
+        self.down = down
+        self.x = x
+        self.y = y
+        self.partWidth = partWidth
+        self.partHeight = partHeight
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "tab", "n", "width", "height", "across", "down", "x", "y", "partWidth", "partHeight"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        tab = try Strict.string(try object.required("tab"), 1...64, .id, at: "\(location).tab")
+        n = try Strict.integer(try object.required("n"), 1...9007199254740991, at: "\(location).n")
+        width = try Strict.integer(try object.required("width"), 1...20000, at: "\(location).width")
+        height = try Strict.integer(try object.required("height"), 1...20000, at: "\(location).height")
+        across = try Strict.integer(try object.required("across"), 1...8192, at: "\(location).across")
+        down = try Strict.integer(try object.required("down"), 1...8192, at: "\(location).down")
+        x = try Strict.integer(try object.required("x"), 0...8192, at: "\(location).x")
+        y = try Strict.integer(try object.required("y"), 0...8192, at: "\(location).y")
+        partWidth = try Strict.integer(try object.required("partWidth"), 1...8192, at: "\(location).partWidth")
+        partHeight = try Strict.integer(try object.required("partHeight"), 1...8192, at: "\(location).partHeight")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["tab"] = .string(tab)
+        object["n"] = JSONValue(n)
+        object["width"] = JSONValue(width)
+        object["height"] = JSONValue(height)
+        object["across"] = JSONValue(across)
+        object["down"] = JSONValue(down)
+        object["x"] = JSONValue(x)
+        object["y"] = JSONValue(y)
+        object["partWidth"] = JSONValue(partWidth)
+        object["partHeight"] = JSONValue(partHeight)
+        return .object(object)
+    }
+}
+
+public enum LiveOverReason: String, Sendable, Hashable, CaseIterable {
+    case gone = "gone"
+    case replaced = "replaced"
+    case failed = "failed"
+}
+
+public struct LiveOverMessage: Sendable, Equatable, ProtocolMessage {
+    public static let type = MessageType.liveOver
+    public var live: String
+    public var reason: LiveOverReason
+
+    public init(live: String, reason: LiveOverReason) {
+        self.live = live
+        self.reason = reason
+    }
+
+    public init(strict json: JSONValue, at location: String) throws {
+        let object = try StrictObject(json, fields: ["live", "reason"], at: location)
+        live = try Strict.string(try object.required("live"), 1...64, .id, at: "\(location).live")
+        reason = try Strict.choice(try object.required("reason"), at: "\(location).reason")
+    }
+
+    public var json: JSONValue {
+        var object = JSONObject()
+        object["live"] = .string(live)
+        object["reason"] = .string(reason.rawValue)
         return .object(object)
     }
 }

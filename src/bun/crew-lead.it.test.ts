@@ -48,6 +48,7 @@ const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
 const { messageLead, openLead, deleteCrew, followCrewChange } = await import("./crew/lead.ts");
 const { __setSessionCharsForTest } = await import("./crew/session.ts");
 const restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
+const { sdkHoldOf } = await import("./claude-sdk-driver.ts");
 const registry = await import("./host/registry.ts");
 const interactions = await import("./interactions.ts");
 const { trustCardId } = await import("./claude-cards.ts");
@@ -68,6 +69,13 @@ async function until(what: string, check: () => boolean | Promise<boolean>): Pro
   }
   throw new Error(`never happened: ${what}`);
 }
+
+/** A run is settled a moment before its session says that it rests, and a session at work is not restarted. */
+const rests = (taskId: string): Promise<void> =>
+  until("the session rests", () => {
+    const hold = sdkHoldOf(taskId);
+    return hold === null || (hold.known && !hold.holding && !hold.turnRunning);
+  });
 
 /** The sessions that were started, without the runs of `claude` that only ask it for its models. */
 const launches = (): string[][] =>
@@ -122,6 +130,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   projects.upsert(api, "api");
   const changed = await op("crew.update", [crew.id, { folders: [{ path: shop, base: null }, { path: api, base: null }] }, []]);
   if (!changed.ok) throw new Error(changed.error);
+  await rests(sent.taskId);
   await followCrewChange(crew, changed.crew);
   const third = await messageLead(crew.id, { text: "read the new one" });
   if (!third.ok) throw new Error(third.error);
@@ -155,6 +164,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a full session and another harness each start 
     await until(`the turn of "${text}" ends`, () => runs.get(sent.runId)?.status !== "running");
     const run = runs.get(sent.runId)!;
     expect(run.status).toBe("succeeded");
+    await rests(sent.taskId);
     return run;
   };
   const alive = async (taskId: string) => (await registry.findHostsOfTask(dataDir, taskId)).owned.length;

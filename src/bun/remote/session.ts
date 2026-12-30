@@ -41,6 +41,8 @@ export const MAX_HANDSHAKE_BYTES = 1024;
 const MIN_HANDSHAKE_BYTES = 48;
 const ENDED_TAGS_KEPT = 64;
 const PUMP_HIGH_WATER_BYTES = 1024 * 1024;
+/** Fills the second largest padding size, so that a picture of 20 KB does not take the way of one of 60 KB. */
+const PICTURE_CHUNK_BYTES = 12_100;
 /** Ops of one session that may run at once. Decryption stays strictly ordered; the ops it yields do not wait for each other. */
 export const MAX_INFLIGHT_OPS = 64;
 /** The slots past `MAX_INFLIGHT_OPS` only a removal may take, so the cap never refuses a Stop and a flood of removals is still bounded. */
@@ -264,7 +266,8 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           continue;
         }
         let remaining = item.bytes.length;
-        for (const plaintext of sealStream(item.type, item.id, item.bytes)) {
+        const chunk = item.type === "live-picture" ? PICTURE_CHUNK_BYTES : CHUNK_RAW_BYTES;
+        for (const plaintext of sealStream(item.type, item.id, item.bytes, chunk)) {
           while (!isEnded(s) && deps.link.queuedBytes(s.deviceId) > PUMP_HIGH_WATER_BYTES) await new Promise((r) => setTimeout(r, 5));
           if (isEnded(s)) return;
           const ct = s.send.encrypt(new Uint8Array(0), plaintext);
@@ -275,7 +278,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
           // Keep the message counted until each chunk is actually sent: the
           // old up-front subtraction made queuedBytes read 0 while a large
           // message still had chunks waiting (and under-fed the 4 MB cap).
-          const chunkBodyBytes = Math.min(remaining, CHUNK_RAW_BYTES);
+          const chunkBodyBytes = Math.min(remaining, chunk);
           remaining -= chunkBodyBytes;
           s.queuedBytesInQueue -= chunkBodyBytes;
           // Yield between chunks so a big message never holds the main thread.

@@ -828,6 +828,13 @@ export interface ClaudeSessionList {
   livenessCheckedAt: number | null;
 }
 
+/** Whose terminals they are. */
+export interface TerminalOwner {
+  kind: "task" | "crew";
+  id: string;
+}
+const terminalsOf = ({ kind, id }: TerminalOwner): string => `/${kind === "task" ? "tasks" : "crews"}/${encodeURIComponent(id)}/terminals`;
+
 export const api = {
   defaults: () => j<AppDefaults>("/defaults"),
   info: () => j<{ version: string }>("/info"),
@@ -2312,11 +2319,12 @@ export const api = {
 
   // Terminal tabs. State is in-memory on the bun side; the live byte stream
   // runs over the WebSocket whose URL `terminalSocketUrl` builds.
-  listTerminals: (taskId: string) => j<TerminalTab[]>(`/tasks/${taskId}/terminals`),
-  createTerminal: (taskId: string, repo?: string | null) =>
-    j<TerminalTab>(`/tasks/${taskId}/terminals`, {
+  listTerminals: (owner: TerminalOwner) => j<TerminalTab[]>(terminalsOf(owner)),
+  /** `place` is where the shell starts: a repository's name for a task, a folder's path for a project. */
+  createTerminal: (owner: TerminalOwner, place: string | null) =>
+    j<TerminalTab>(terminalsOf(owner), {
       method: "POST",
-      body: JSON.stringify(repo ? { repo } : {}),
+      body: JSON.stringify(place === null ? {} : owner.kind === "task" ? { repo: place } : { folder: place }),
     }),
   closeTerminal: (id: string) => j<void>(`/terminals/${id}`, { method: "DELETE" }),
   /** Mint a single-use, 30 s ticket for a terminal's duplex stream and return

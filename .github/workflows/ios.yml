@@ -98,6 +98,10 @@ jobs:
       - name: Take the pictures out
         if: always()
         run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1000 40
+      # Where an app or a test ended by itself.
+      - name: Crashes in the log
+        if: failure()
+        run: apps/ios/scripts/crashes.sh "$RUNNER_TEMP"
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -177,6 +181,10 @@ jobs:
       - name: Take the pictures out
         if: always()
         run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1500 55
+      # Where an app or a test ended by itself.
+      - name: Crashes in the log
+        if: failure()
+        run: apps/ios/scripts/crashes.sh "$RUNNER_TEMP"
       - name: Keep the pictures
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

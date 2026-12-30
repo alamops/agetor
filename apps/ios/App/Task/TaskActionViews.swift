@@ -75,6 +75,9 @@ struct TaskMenu: View {
     var body: some View {
         Menu {
             Button("Details", systemImage: "info.circle") { showsDetails = true }
+            if place.mac.may(.operate) {
+                Button("Browser and devices", systemImage: "macwindow") { place.live = LiveModel(task: model.id, on: place.mac) }.disabled(!place.mac.isConnected)
+            }
             Section {
                 if model.canMarkDone { action("Mark as done", "checkmark.circle") { await model.markDone() } }
                 if model.canEdit, let task = model.task { Button("Edit…", systemImage: "pencil") { place.panel = .task(TaskForm(on: place.mac, editing: task)) } }

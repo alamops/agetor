@@ -169,5 +169,14 @@ export function writeTasksPanelWidth(width: number, storage: PanelStorage | null
 export const CHAT_BESIDE_BROWSER = { min: 320, max: 1200, fallback: 440 } as const;
 const CHAT_WIDTH_KEY = "agetor:projectChatWidth";
 
+/** The terminal below a project. What stands above it keeps `rest`, which grows with the font size. */
+export const PROJECT_TERMINAL = { min: 140, max: 1200, fallback: 280, rest: 340 } as const;
+const PROJECT_TERMINAL_KEY = "agetor:projectTerminalHeight";
+
+export const clampTerminalHeight = (height: number, windowHeight: number, scale: number): number =>
+  clampWidth(height, { ...PROJECT_TERMINAL, viewportWidth: windowHeight, minRemaining: Math.round(PROJECT_TERMINAL.rest * scale) });
+export const readTerminalHeight = (storage: PanelStorage | null = defaultStorage()): number => clampWidth(readNumber(PROJECT_TERMINAL_KEY, storage), PROJECT_TERMINAL);
+export const writeTerminalHeight = (height: number, storage: PanelStorage | null = defaultStorage()): void => writeNumber(PROJECT_TERMINAL_KEY, height, storage);
+
 export const readChatWidth = (storage: PanelStorage | null = defaultStorage()): number => clampWidth(readNumber(CHAT_WIDTH_KEY, storage), CHAT_BESIDE_BROWSER);
 export const writeChatWidth = (width: number, storage: PanelStorage | null = defaultStorage()): void => writeNumber(CHAT_WIDTH_KEY, width, storage);

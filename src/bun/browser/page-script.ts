@@ -113,6 +113,14 @@ export const chooseExpression = (index: number): string => `(() => {
   list.dispatchEvent(new Event("change", { bubbles: true }));
 })()`;
 
+/** Whether a field has the cursor. */
+export const IS_TYPING = `(() => {
+  let el = document.activeElement;
+  while (el && (el.shadowRoot || el.contentDocument)) el = (el.shadowRoot || el.contentDocument).activeElement;
+  if (!el || el.disabled || el.readOnly) return false;
+  return el.isContentEditable || el.localName === "textarea" || (el.localName === "input" && !/^(button|checkbox|color|file|image|radio|range|reset|submit)$/.test(el.type));
+})()`;
+
 /** What is selected on the page, from a field or from its text. Never a password. */
 export const SELECTED_TEXT = `(() => {
   let el = document.activeElement;
