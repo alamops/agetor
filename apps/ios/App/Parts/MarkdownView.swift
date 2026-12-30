@@ -150,7 +150,7 @@ struct HandoffView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !handoff.purpose.isEmpty { Text(handoff.purpose).font(.headline) }
-            if handoff.status == .blocked { Label("The step says that it is blocked", systemImage: "exclamationmark.octagon").foregroundStyle(.red) }
+            if handoff.status == .blocked { Label("The step says that it is blocked", systemImage: "exclamationmark.octagon").foregroundStyle(Color.bad) }
             Text(handoff.summary)
             part("Why", handoff.reason)
             part("Next", handoff.next ?? "")

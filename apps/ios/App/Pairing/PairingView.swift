@@ -181,7 +181,7 @@ private struct Naming: View {
     @Bindable var model: PairingModel
 
     var body: some View {
-        Form {
+        CardForm {
             Section {
                 LabeledContent("Computer", value: model.macName)
             } footer: {
@@ -200,7 +200,6 @@ private struct Naming: View {
                 Text("Face ID or Touch ID comes next: this phone approves with it from now on.")
             }
         }
-        .formLook()
     }
 }
 

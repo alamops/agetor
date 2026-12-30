@@ -24,6 +24,7 @@ struct LiveScreen: View {
                 .ignoresSafeArea(.keyboard)
                 LiveBar(model: model, showsTabs: $showsTabs)
             }
+            .background { Sky() }
             .navigationTitle("Browser")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
@@ -38,14 +39,14 @@ struct LiveScreen: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .opening: ProgressView("Opening the browser on your computer…")
+        case .opening: Waiting(text: "Opening the browser on your computer…")
         case .over(let why):
             ContentUnavailableView {
                 Label("Not open", systemImage: "macwindow")
             } description: {
                 if let why { Text(why) }
             } actions: {
-                Button("Open again") { model.open() }.buttonStyle(.borderedProminent)
+                Button("Open again") { model.open() }.buttonStyle(.main)
             }
         case .open:
             if let tab = model.tab {
@@ -54,7 +55,7 @@ struct LiveScreen: View {
                 } else {
                     LivePad(model: model, tab: tab, picture: model.picture, isWriting: model.isWriting)
                         // The screen of a phone has edges; a page goes on to the sides of this one.
-                        .background(tab.device == nil ? Color(.systemBackground) : Color(.systemGray5))
+                        .background(tab.device == nil ? Color.canvas : Color.inset)
                         .overlay { if model.picture == nil { ProgressView() } }
                 }
             } else {
@@ -63,7 +64,7 @@ struct LiveScreen: View {
                 } description: {
                     Text("Pages and devices that an agent opens for this task show here. You can open one yourself too.")
                 } actions: {
-                    Button("Open a page or a device") { showsTabs = true }.buttonStyle(.borderedProminent)
+                    Button("Open a page or a device") { showsTabs = true }.buttonStyle(.main)
                 }
             }
         }
@@ -71,13 +72,13 @@ struct LiveScreen: View {
 
     private var locked: some View {
         HStack {
-            Label("You can look, and not touch.", systemImage: "lock").font(.footnote)
+            Label("You can look, and not touch.", systemImage: "lock.fill").font(.footnote.weight(.medium)).foregroundStyle(Color.asks)
             Spacer()
             Button("Unlock") { model.unlock() }.font(.footnote.weight(.semibold))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar, in: .rect(cornerRadius: 12))
+        .glass(in: .rect(cornerRadius: 16, style: .continuous))
         .padding(8)
     }
 
@@ -87,7 +88,7 @@ struct LiveScreen: View {
                 .font(.footnote)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.bar, in: .rect(cornerRadius: 12))
+                .glass(in: .rect(cornerRadius: 16, style: .continuous))
                 .padding(8)
                 .onTapGesture { model.note = nil }
                 .task(id: note) {
@@ -149,11 +150,13 @@ struct LiveBar: View {
         }
         .labelStyle(.iconOnly)
         .imageScale(.large)
-        .padding(.horizontal, 4)
-        .frame(height: Self.height)
+        .padding(.horizontal, 6)
+        .frame(height: Self.height - 6)
         .frame(maxWidth: .infinity)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .glass(in: Capsule())
+        .padding(.horizontal, 10)
+        .frame(height: Self.height)
+        .animation(.snappy, value: model.isWriting)
         .disabled(model.phase != .open)
     }
 

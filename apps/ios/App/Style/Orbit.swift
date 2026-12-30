@@ -94,3 +94,17 @@ struct Emblem: View {
             .accessibilityHidden(true)
     }
 }
+
+/// While something is read or opened on the Mac.
+struct Waiting: View {
+    let text: LocalizedStringKey
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Orbit(works: 1).frame(width: 120)
+            Text(text).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .combine)
+    }
+}

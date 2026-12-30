@@ -13,7 +13,7 @@ struct SettingsView: View {
     @State private var addressVersion: Int64?
 
     var body: some View {
-        List {
+        CardRows {
             if app.isDemo {
                 Section {
                     AsyncButton { await app.leaveDemo() } label: { Label("Leave the demo", systemImage: "theatermasks") }
@@ -66,7 +66,6 @@ struct SettingsView: View {
                 LabeledContent("Addresses", value: addressVersion.map { "\($0)" } ?? "None yet")
             }
         }
-        .formLook()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $isPairing) { PairingView(app: app) }

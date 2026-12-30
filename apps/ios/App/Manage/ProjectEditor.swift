@@ -14,7 +14,7 @@ struct ProjectEditor: View {
     var body: some View {
         Group {
             if form.isRead {
-                Form {
+                CardForm {
                     if !form.isEarlierTasks { words }
                     folders
                     if !isNew { notes }
@@ -33,10 +33,10 @@ struct ProjectEditor: View {
                 } description: {
                     Text(text)
                 } actions: {
-                    AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
+                    AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.other)
                 }
             } else {
-                ProgressView("Reading from your computer")
+                Waiting(text: "Reading from your computer")
             }
         }
         .modifier(
@@ -270,7 +270,7 @@ struct FolderList: View {
 
     var body: some View {
         let new = form.mac.library.folders.filter { folder in !form.setup.folders.contains { $0.path == folder.path } }
-        List {
+        CardRows {
             if !new.isEmpty {
                 Section("On your computer") {
                     ForEach(new, id: \.path) { folder in
@@ -278,7 +278,7 @@ struct FolderList: View {
                             form.setup.folders.append(ProjectFolder(path: folder.path))
                             place.panelSteps = []
                         } label: {
-                            TitledText(folder.name.oneLine, folder.path.visible)
+                            TiledText(folder.name.oneLine, folder.path.visible, icon: "folder.fill")
                         }
                         .tint(.primary)
                     }
@@ -302,7 +302,7 @@ struct FolderBrowser: View {
     @State private var problem: Problem?
 
     var body: some View {
-        List {
+        CardRows {
             if let listing {
                 if path == nil, let parent = listing.parent {
                     NavigationLink(value: Panel.Step.browse(form, parent)) { Label("The folder above", systemImage: "arrow.turn.left.up") }
@@ -320,7 +320,7 @@ struct FolderBrowser: View {
         }
         .navigationTitle((listing?.path ?? path)?.folderName.oneLine ?? "Your computer")
         .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .bar(.bottom) {
             VStack(alignment: .leading, spacing: 8) {
                 ProblemText(problem: problem)
                 if let listing {
@@ -328,13 +328,14 @@ struct FolderBrowser: View {
                     AsyncButton { await choose(listing.path) } label: {
                         Text(listing.isRepository ? "Add this repository" : "Add this folder").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(.main)
                     .disabled(form.setup.folders.contains { $0.path == listing.path })
                 }
             }
-            .padding()
-            .background(.bar)
+            .padding(14)
+            .glass(in: .rect(cornerRadius: 24, style: .continuous))
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
         }
         .task {
             do throws(Problem) {
@@ -363,7 +364,7 @@ struct NoteEditor: View {
     private var text: String { form.notes[key] ?? saved }
 
     var body: some View {
-        Form {
+        CardForm {
             Section {
                 let words = Binding { text } set: { form.notes[key] = $0 }
                 TextField("What they should know", text: words, axis: .vertical).lineLimit(5...20).dictates(into: words)
@@ -400,7 +401,7 @@ struct LeadEditor: View {
 
     var body: some View {
         LibraryGate(mac: form.mac) {
-            Form {
+            CardForm {
                 Section {
                     if let start, let options = form.mac.library.options {
                         LaunchFields(launch: Binding { form.leader ?? start } set: { form.leader = $0 == current ? nil : $0 }, options: options, isLead: true)
@@ -439,7 +440,7 @@ struct OutsideView: View {
     let place: Place
 
     var body: some View {
-        List {
+        CardRows {
             Section {
                 ForEach(form.setup.outside) { text in
                     VStack(alignment: .leading, spacing: 8) {
@@ -449,7 +450,7 @@ struct OutsideView: View {
                         if let address = text.url, let url = URL(string: address), url.scheme == "https" { Link(address.visible, destination: url).font(.footnote) }
                         if let project = form.id, let lead = form.mac.lead(of: project) {
                             Button("Trust it…") { place.decide(.approval(Approval(.trust(text, project: project), of: lead.id))) }
-                                .buttonStyle(.bordered)
+                                .buttonStyle(.other)
                                 .disabled(!form.mac.isConnected || !form.mac.may(.operate) || !form.mac.offers("POST /crews/:id/trust"))
                         }
                     }
@@ -469,10 +470,10 @@ struct OutsideView: View {
                     } description: {
                         Text(text)
                     } actions: {
-                        AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
+                        AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.other)
                     }
                 } else {
-                    ProgressView("Reading from your computer")
+                    Waiting(text: "Reading from your computer")
                 }
             }
         }

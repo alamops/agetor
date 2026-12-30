@@ -10,7 +10,7 @@ struct PipelineEditor: View {
     var body: some View {
         Group {
             if form.isRead {
-                Form {
+                CardForm {
                     Section {
                         TextField("Name", text: $form.name)
                         TextField("When to use it (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5).dictates(into: $form.purpose)
@@ -29,10 +29,10 @@ struct PipelineEditor: View {
                 } description: {
                     Text(text)
                 } actions: {
-                    AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.bordered)
+                    AsyncButton { await form.load() } label: { Text("Try again") }.buttonStyle(.other)
                 }
             } else {
-                ProgressView("Reading from your computer")
+                Waiting(text: "Reading from your computer")
             }
         }
         .modifier(
@@ -88,13 +88,13 @@ private struct StepLine: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: step.isReview ? "person.crop.circle.badge.checkmark" : "gearshape.2").foregroundStyle(.secondary).frame(minWidth: 28).accessibilityHidden(true)
+        HStack(alignment: .top, spacing: 13) {
+            Tile(icon: step.isReview ? "hand.raised.fill" : "gearshape.2.fill", tone: step.isReview ? .asks : .accent, base: 36)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(step.name.isEmpty ? "Without a name" : step.name.oneLine).font(.body.weight(.medium))
                     if form.start == step.id || form.startWith.contains(step.id) {
-                        Text("First").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2).background(Color(.tertiarySystemFill), in: .capsule)
+                        Text("First").font(.caption2.weight(.semibold)).padding(.horizontal, 6).padding(.vertical, 2).foregroundStyle(Color.good).background(Tone.good.light.opacity(0.18), in: .capsule)
                     }
                 }
                 Text(who).font(.footnote).foregroundStyle(.secondary)
@@ -125,7 +125,7 @@ private struct StepFields: View {
     let place: Place
 
     var body: some View {
-        Form {
+        CardForm {
             Section {
                 TextField("Name", text: $step.name)
                 Picker("Done by", selection: $step.isReview) {

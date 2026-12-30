@@ -23,6 +23,8 @@ struct DecisionSheet: View {
                     if let content = model.content { shown(content, model) } else { loading(model) }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background { Sky() }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() }.keyboardShortcut(.cancelAction) } }

@@ -154,24 +154,12 @@ struct NothingToShow<Content: View>: View {
         if mac.isCurrent {
             content
         } else if mac.isConnected {
-            Connecting(text: "Reading from your computer")
+            Waiting(text: "Reading from your computer")
         } else if mac.status == .connecting {
-            Connecting(text: "Connecting to your computer")
+            Waiting(text: "Connecting to your computer")
         } else {
             ContentUnavailableView(mac.badge, systemImage: "moon.zzz", description: Text("Open Agetor on your computer, and leave it awake."))
         }
-    }
-}
-
-private struct Connecting: View {
-    let text: LocalizedStringKey
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Orbit(works: 1).frame(width: 120)
-            Text(text).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 

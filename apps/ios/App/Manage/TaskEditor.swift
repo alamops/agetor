@@ -11,7 +11,7 @@ struct TaskEditor: View {
 
     var body: some View {
         LibraryGate(mac: form.mac) {
-            Form {
+            CardForm {
                 Section {
                     TextField("What should it do?", text: $form.prompt, axis: .vertical).lineLimit(4...14).dictates(into: $form.prompt)
                     TextField(isNew ? "Title (optional)" : "Title", text: $form.title)
@@ -105,7 +105,7 @@ struct WorkerEditor: View {
 
     var body: some View {
         LibraryGate(mac: form.mac) {
-            Form {
+            CardForm {
                 if let launch = form.launch, let options = form.mac.library.options {
                     Section {
                         LaunchFields(launch: Binding { form.launch ?? launch } set: { form.launch = $0 }, options: options).disabled(form.isWorking)
@@ -142,6 +142,7 @@ struct PlanEditor: View {
             .font(.callout.monospaced())
             .autocorrectionDisabled()
             .padding(.horizontal, 12)
+            .formLook()
             .modifier(
                 EditorBar(
                     title: "Edit the plan", verb: "Next", isChanged: edit.isChanged, canSave: edit.isChanged && !edit.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -162,7 +163,7 @@ struct SkipView: View {
 
     var body: some View {
         let choices = skip.model.nextSteps
-        Form {
+        CardForm {
             Section {
                 if let step = skip.stop.step { LabeledContent("Skips", value: step.oneLine) }
                 Text(skip.stop.message.visible).font(.callout)

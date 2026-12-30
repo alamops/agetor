@@ -10,11 +10,13 @@ struct PipelineList: View {
     var body: some View {
         let library = place.mac.library
         LibraryGate(mac: place.mac) {
-            List {
+            CardRows {
                 ProblemText(problem: problem)
                 ForEach(library.pipelines) { pipeline in
                     Button { place.panelSteps = [.pipeline(PipelineForm(pipeline, on: place.mac))] } label: {
-                        TitledText(pipeline.name.oneLine, pipeline.purpose.flatMap { $0.isEmpty ? nil : $0.visible } ?? pipeline.graph.steps.map(\.name.oneLine).joined(separator: ", "))
+                        TiledText(
+                            pipeline.name.oneLine, pipeline.purpose.flatMap { $0.isEmpty ? nil : $0.visible } ?? pipeline.graph.steps.map(\.name.oneLine).joined(separator: ", "),
+                            icon: "point.3.connected.trianglepath.dotted", tone: .shows)
                     }
                     .tint(.primary)
                     .swipeActions { Button("Delete", role: .destructive) { deleting = pipeline } }
@@ -54,11 +56,11 @@ struct AgentList: View {
     var body: some View {
         let library = place.mac.library
         LibraryGate(mac: place.mac) {
-            List {
+            CardRows {
                 ProblemText(problem: problem)
                 ForEach(library.agents) { agent in
                     Button { place.panelSteps = [.agent(AgentForm(agent, on: place.mac))] } label: {
-                        TitledText(agent.name.oneLine, library.options?.line(agent.harness, agent.model) ?? agent.harness.oneLine)
+                        TiledText(agent.name.oneLine, library.options?.line(agent.harness, agent.model) ?? agent.harness.oneLine, icon: "person.fill", tone: .works)
                     }
                     .tint(.primary)
                     .swipeActions { Button("Delete", role: .destructive) { deleting = agent } }
@@ -93,7 +95,7 @@ struct AgentEditor: View {
     let place: Place
 
     var body: some View {
-        Form {
+        CardForm {
             Section {
                 TextField("Name", text: $form.name)
                 TextField("What it is for (optional)", text: $form.purpose, axis: .vertical).lineLimit(1...5).dictates(into: $form.purpose)
@@ -133,7 +135,7 @@ struct AccountList: View {
     var body: some View {
         let library = place.mac.library
         LibraryGate(mac: place.mac) {
-            List {
+            CardRows {
                 ProblemText(problem: problem)
                 if let options = library.options {
                     Section {
@@ -141,7 +143,7 @@ struct AccountList: View {
                             Toggle(isOn: changing { account.enabled } to: { on throws(Problem) in try await library.turn(account, on: on) }) {
                                 TitledText(account.label.oneLine, account.enabled ? account.obstacle?.visible ?? account.account?.oneLine : account.obstacle?.visible)
                             }
-                            .swipeActions { if !account.builtIn { rename(account).tint(.blue) } }
+                            .swipeActions { if !account.builtIn { rename(account).tint(.accentColor) } }
                             .contextMenu { if !account.builtIn { rename(account) } }
                             if account.enabled, let loads = account.profileMcpServers {
                                 Toggle("Loads the MCP servers of its profile", isOn: changing { loads } to: { on throws(Problem) in try await library.loadServers(account, on) })
@@ -216,31 +218,41 @@ struct ArchiveView: View {
     var body: some View {
         let projects = place.mac.projects.filter { $0.archivedAt != nil }
         List {
-            ProblemText(problem: problem)
+            if problem != nil { ProblemText(problem: problem).bareRow(above: 14) }
             if !projects.isEmpty {
-                Section("Projects") {
-                    ForEach(projects) { project in
-                        Button(project.name.oneLine) { place.panel = .project(ProjectForm(project.id, on: place.mac)) }.tint(.primary)
+                PartTitle(text: "Projects", count: projects.count).bareRow(above: 14)
+                ForEach(projects) { project in
+                    Button { place.panel = .project(ProjectForm(project.id, on: place.mac)) } label: {
+                        HStack(spacing: 13) {
+                            Monogram(name: project.name.visible)
+                            Text(project.name.oneLine).font(.body.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(14)
+                        .card()
                     }
+                    .buttonStyle(.press)
+                    .bareRow()
                 }
             }
             if let tasks, !tasks.isEmpty {
-                Section("Tasks") {
-                    ForEach(tasks) { task in
-                        Button {
-                            place.panel = nil
-                            place.task = task.id
-                        } label: {
-                            TaskRow(task: task, mac: place.mac)
-                        }
-                        .tint(.primary)
+                PartTitle(text: "Tasks", count: tasks.count).bareRow(above: 14)
+                ForEach(tasks) { task in
+                    Button {
+                        place.panel = nil
+                        place.task = task.id
+                    } label: {
+                        TaskRow(task: task, mac: place.mac)
                     }
+                    .buttonStyle(.press)
+                    .bareRow()
                 }
             }
         }
+        .cardList()
+        .background { Sky() }
         .overlay {
             if tasks == nil, problem == nil {
-                ProgressView("Reading from your computer")
+                Waiting(text: "Reading from your computer")
             } else if tasks?.isEmpty == true, projects.isEmpty {
                 ContentUnavailableView("Nothing is archived", systemImage: "archivebox")
             }
