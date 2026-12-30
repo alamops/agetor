@@ -318,6 +318,12 @@ A question, a permission request, a plan or a trust card of any task of the proj
 - **The lead can't answer them.** Its news says what is asked, and that the user has the card in front of them, so it does not ask the same again.
 - With the orchestrator off there is no chat, and the cards are in the tasks only.
 
+## What waits can be talked about
+
+**Chat about it** on each card above the chat, and under a task that waits for Run, quotes the card in the message to the orchestrator ([run-panel.md](run-panel.md#chat-about-a-card)). The card stays open: the lead waits for none of them, and what a task asks is answered on its card. The cards find the message box through `useMessageTarget` (`chatAbout`), so with the orchestrator off they have no such button.
+
+The quote is part of the user's own message, which nothing marks as text from outside. So the words of a stranger stay out of it: an issue, a pull request or a comment is named by its address and not by its title, a comment that waits by who wrote it and where, an act held as `outside` by what it is, and what a task on such a text (`worksOnOutside`) asks by the task alone.
+
 ## News
 
 The lead is told what happened without asking: a task finished, failed, was stopped or could not start, a pipeline is done, blocked or waits at a review, a task asks the user something, its agent [wrote to the lead](#messages-from-tasks), the user answered a card, an action it asked for came to nothing, or something happened on a [pull request](#following).

@@ -32,6 +32,7 @@ import { parseHandoffInner } from "../../shared/pipeline.ts";
 import { SENT_FILES_TOOL_NAME, parseSentFilesToolResult, parseSentFilesToolUse, sanitizeToolResultAttachments } from "../../shared/sent-files.ts";
 import { deriveTodoProgress } from "../../shared/todo-progress.ts";
 import { trimToolResultData, utf8Length } from "../../shared/tool-result-trim.ts";
+import { isTurnBookkeepingStatus } from "../../shared/turn-bookkeeping.ts";
 import { HARNESS_SWAP_STATUS_PREFIX, PHONE_TOOL_RESULT_BYTES, isInternalStatusSentinel, type Handoff, type RunEvent } from "../../shared/types.ts";
 import { canonicalizeUserText, normalizeDeliveredUserText, userMessageLines } from "../../shared/user-message.ts";
 
@@ -82,7 +83,7 @@ function projectStatus(ev: RunEvent): Record<string, unknown> | null {
   if (git) return { kind: "status", text: gitNoticeText(git) };
   const shots = parseBrowserShots(ev.data);
   if (shots) return { kind: "status", text: browserShotsText(shots) };
-  return isInternalStatusSentinel(ev.data) ? { kind: "hidden" } : null;
+  return isInternalStatusSentinel(ev.data) || isTurnBookkeepingStatus(ev.data) ? { kind: "hidden" } : null;
 }
 
 function projectAssistant(ev: RunEvent): Record<string, unknown> | null {

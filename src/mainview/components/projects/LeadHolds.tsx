@@ -1,18 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CirclePause, GitPullRequest, MessageCircleQuestion, ShieldAlert, UserCheck } from "lucide-react";
 import { ExternalLink } from "@/components/kanban/md-components";
+import { ChatAboutButton } from "@/components/kanban/ChatAboutButton";
 import { InteractionCard } from "@/components/kanban/RunPanel";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
+import { actionQuote, commentsQuote, interactionQuote, outsideQuote, reviewQuote, taskAskQuote } from "@/lib/card-chat";
 import { createCardHold, watchCardHold } from "@/lib/card-hold";
 import { crewTasks, decideAction, leadDecides, openActions, trustOutside } from "@/lib/crews";
 import { useSubmitScope } from "@/lib/dictation/submit-scope";
+import { useMessageTarget } from "@/lib/message-target";
 import { type TaskAsk, useTaskAsks } from "@/lib/task-asks";
 import { dismissPending } from "@/lib/toasts";
 import { renderLinkified } from "@/lib/linkify";
 import { outgoingSteps, stepNameById } from "../../../shared/pipeline.ts";
+import { browserOwnerKey } from "../../../shared/browser.ts";
 import type { Crew, CrewAction } from "../../../shared/crew.ts";
 import { type GitAct, type GitCall, gitDetails } from "../../../shared/crew-git.ts";
 import { actionText, askerText, heldText } from "../../../shared/crew-lead.ts";
@@ -34,10 +38,13 @@ interface Props {
   openTaskId: string | null;
 }
 
-const byKind = (crewId: string) => (a: CrewAction) =>
-  a.git ? <GitAction key={a.id} crewId={crewId} action={a} git={a.git} />
-    : a.comments ? <Comments key={a.id} crewId={crewId} action={a} comments={a.comments} />
-    : <Action key={a.id} crewId={crewId} action={a} />;
+/** Quotes a card in the message box of the chat below. */
+type ChatAbout = (card: string, quote: string) => void;
+
+const byKind = (crewId: string, onChat?: ChatAbout) => (a: CrewAction) =>
+  a.git ? <GitAction key={a.id} crewId={crewId} action={a} git={a.git} onChat={onChat} />
+    : a.comments ? <Comments key={a.id} crewId={crewId} action={a} comments={a.comments} onChat={onChat} />
+    : <Action key={a.id} crewId={crewId} action={a} onChat={onChat} />;
 
 /** Above the board of a project whose orchestrator is off: what its tasks want to do in Git, and what strangers wrote to them. */
 export function TaskHolds({ crew }: { crew: Crew }) {
@@ -54,6 +61,8 @@ const ASKS = "max-h-[var(--holds,60%)] shrink-0 space-y-3 overflow-y-auto [overf
 export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: Props) {
   const own = useMemo(() => crewTasks(tasks, crew.id), [tasks, crew.id]);
   const { asks, onResolved } = useTaskAsks(own, openTaskId);
+  const chat = useMessageTarget(browserOwnerKey({ kind: "crew", id: crew.id }));
+  const onChat = chat && !chat.blocked ? chat.chatAbout : undefined;
   // What comes and goes above the card that is being answered doesn't move it.
   const holdsRef = useRef<HTMLDivElement>(null);
   const [cardHold] = useState(() => createCardHold(() => holdsRef.current));
@@ -72,10 +81,10 @@ export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: P
           You stopped everything. The orchestrator does nothing until you write to it.
         </Notice>
       )}
-      {crew.outside.length > 0 && <Outside crew={crew} />}
-      {asks.map((ask, i) => <Ask key={ask.card.id} ask={ask} place={asks.length > 1 ? `${i + 1} of ${asks.length}` : ""} onResolved={onResolved} onOpen={() => onOpen(ask.task)} />)}
-      {crew.actions.map(byKind(crew.id))}
-      {reviews.map(({ task, gate }) => <Review key={`${task.id}:${gate.seq}`} task={task} gate={gate} onOpen={() => onReview(task)} />)}
+      {crew.outside.length > 0 && <Outside crew={crew} onChat={onChat} />}
+      {asks.map((ask, i) => <Ask key={ask.card.id} ask={ask} place={asks.length > 1 ? `${i + 1} of ${asks.length}` : ""} onResolved={onResolved} onOpen={() => onOpen(ask.task)} onChat={onChat} />)}
+      {crew.actions.map(byKind(crew.id, onChat))}
+      {reviews.map(({ task, gate }) => <Review key={`${task.id}:${gate.seq}`} task={task} gate={gate} onOpen={() => onReview(task)} onChat={onChat} />)}
     </div>
   );
 }
@@ -93,9 +102,11 @@ function useSaving(): { saving: boolean; failed: ReactNode; save: (run: () => Pr
 }
 
 const BTN = "h-7 text-xs";
+/** Beside the text of a card, one under the other, so the text keeps its room. */
+const ACTIONS = "flex flex-col items-end gap-1.5";
 const LINK = "rounded font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [overflow-wrap:anywhere]";
 
-function Outside({ crew: { id, outside } }: { crew: Crew }) {
+function Outside({ crew: { id, outside }, onChat }: { crew: Crew; onChat?: ChatAbout }) {
   const { saving, failed, save } = useSaving();
   const authors = [...new Map(outside.flatMap((o) => o.authors).filter((a) => a.key).map((a) => [a.key, a])).values()];
   return (
@@ -105,7 +116,12 @@ function Outside({ crew: { id, outside } }: { crew: Crew }) {
       icon={<ShieldAlert className="size-3.5" />}
       data-testid="lead-outside"
       // Exactly what is on the screen: a text that is read meanwhile is asked about by itself.
-      action={<Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(id, { ids: outside.map((o) => o.id) }))} data-testid="lead-outside-trust">Trust {outside.length === 1 ? "it" : "them"}</Button>}
+      action={
+        <div className={ACTIONS}>
+          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(id, { ids: outside.map((o) => o.id) }))} data-testid="lead-outside-trust">Trust {outside.length === 1 ? "it" : "them"}</Button>
+          {onChat && <ChatAboutButton onClick={() => onChat("outside", outsideQuote(outside))} />}
+        </div>
+      }
     >
       <p>
         The orchestrator read text by people who can't write to the repository, and such text can hide instructions. Until you trust it, new
@@ -134,7 +150,7 @@ function Outside({ crew: { id, outside } }: { crew: Crew }) {
 const YES: Partial<Record<CrewAction["kind"], string>> = { message: "Send", retry: "Try again", review: "Allow" };
 
 /** Something the orchestrator wants to do with a task, word for word. */
-function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
+function Action({ crewId, action, onChat }: { crewId: string; action: CrewAction; onChat?: ChatAbout }) {
   const { saving, failed, save } = useSaving();
   const decide = (allow: boolean) => save(() => decideAction(crewId, action.id, { allow }));
   return (
@@ -144,9 +160,12 @@ function Action({ crewId, action }: { crewId: string; action: CrewAction }) {
       icon={<MessageCircleQuestion className="size-3.5" />}
       data-testid="lead-action"
       action={
-        <div className="flex gap-1.5">
-          <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => decide(false)} data-testid="lead-action-no">Don't</Button>
-          <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{YES[action.kind]}</Button>
+        <div className={ACTIONS}>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => decide(false)} data-testid="lead-action-no">Don't</Button>
+            <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => decide(true)} data-testid="lead-action-yes">{YES[action.kind]}</Button>
+          </div>
+          {onChat && <ChatAboutButton onClick={() => onChat(action.id, actionQuote(action))} />}
         </div>
       }
     >
@@ -169,7 +188,7 @@ const GIT_YES: Partial<Record<GitAct, string>> = {
 const ownTexts = new Map<string, string>();
 
 /** Something an agent wants to do on a Git host, word for word. The person can change its text first. */
-function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction; git: GitCall }) {
+function GitAction({ crewId, action, git, onChat }: { crewId: string; action: CrewAction; git: GitCall; onChat?: ChatAbout }) {
   const { saving, failed, save } = useSaving();
   /** The person's own version; null while it stands as the agent wrote it. */
   const [text, setText] = useState<string | null>(() => ownTexts.get(action.id) ?? null);
@@ -202,7 +221,8 @@ function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction
         )}
         <p className="text-muted-foreground">It asks because {heldText(action)}. It is done under your account.</p>
         {failed}
-        <div className="flex flex-wrap justify-end gap-1.5">
+        <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {onChat && <span className="mr-auto"><ChatAboutButton onClick={() => onChat(action.id, actionQuote(action))} /></span>}
           {git.text !== undefined && text === null && <Button size="sm" variant="ghost" className={BTN} onClick={() => change(git.text!)} data-testid="git-action-change">Edit</Button>}
           <Button size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => void decide(false)} data-testid="git-action-no">Don't</Button>
           {action.held !== "outside" && (
@@ -216,7 +236,7 @@ function GitAction({ crewId, action, git }: { crewId: string; action: CrewAction
 }
 
 /** What people wrote on a task's pull request or issue who can't write to the repository, or bots it answered often enough. The task gets it when the person says so. */
-function Comments({ crewId, action, comments }: { crewId: string; action: CrewAction; comments: HeldComment[] }) {
+function Comments({ crewId, action, comments, onChat }: { crewId: string; action: CrewAction; comments: HeldComment[]; onChat?: ChatAbout }) {
   const { saving, failed, save } = useSaving();
   const decide = (allow: boolean) => save(() => decideAction(crewId, action.id, { allow }));
   // That a bot wrote too often is no question of trust.
@@ -236,6 +256,7 @@ function Comments({ crewId, action, comments }: { crewId: string; action: CrewAc
         <p className="text-muted-foreground">You are asked because {heldText(action)}.</p>
         {failed}
         <div className="flex flex-wrap items-center justify-end gap-1.5">
+          {onChat && <span className="mr-auto"><ChatAboutButton onClick={() => onChat(action.id, commentsQuote(action))} /></span>}
           {people.slice(0, LISTED).map((a) => (
             <Button key={a.key} size="sm" variant="ghost" className={BTN} blocked={saving} onClick={() => save(() => trustOutside(crewId, { authors: [a.key] }))} data-testid="comment-action-trust">Always trust {a.name}</Button>
           ))}
@@ -248,7 +269,7 @@ function Comments({ crewId, action, comments }: { crewId: string; action: CrewAc
 }
 
 /** What the agent of a task asks, with the card its panel has. */
-function Ask({ ask: { card, task, step }, place, onResolved, onOpen }: { ask: TaskAsk; place: string; onResolved: (id: string) => void; onOpen: () => void }) {
+function Ask({ ask: { card, task, step }, place, onResolved, onOpen, onChat }: { ask: TaskAsk; place: string; onResolved: (id: string) => void; onOpen: () => void; onChat?: ChatAbout }) {
   // As when the task is opened: a toast from before this was on the screen has said it.
   useEffect(() => dismissPending(task.id), [task.id]);
   return (
@@ -257,13 +278,13 @@ function Ask({ ask: { card, task, step }, place, onResolved, onOpen }: { ask: Ta
         <p className="min-w-0 font-medium [overflow-wrap:anywhere]">“{task.title}” waits for your answer{step && `, at its step ${step}`}{place && <span className="font-normal text-muted-foreground"> · {place}</span>}</p>
         <Button size="sm" variant="ghost" className={BTN} onClick={onOpen} data-testid="task-ask-open">Open task</Button>
       </div>
-      <InteractionCard req={card} onResolved={onResolved} apart />
+      <InteractionCard req={card} onResolved={onResolved} apart onChat={onChat && (() => onChat(card.id, taskAskQuote(task, step, interactionQuote(card))))} />
     </section>
   );
 }
 
 /** A step of a task's pipeline where the person decides. */
-function Review({ task, gate, onOpen }: { task: Task; gate: PipelineHumanStep; onOpen: () => void }) {
+function Review({ task, gate, onOpen, onChat }: { task: Task; gate: PipelineHumanStep; onOpen: () => void; onChat?: ChatAbout }) {
   // As for `Ask`.
   useEffect(() => dismissPending(task.id), [task.id]);
   const { saving, failed, save } = useSaving();
@@ -280,11 +301,14 @@ function Review({ task, gate, onOpen }: { task: Task; gate: PipelineHumanStep; o
       icon={<UserCheck className="size-3.5" />}
       data-testid="lead-review"
       action={
-        <div className="flex gap-1.5">
-          <Button size="sm" variant="ghost" className={BTN} onClick={onOpen} data-testid="lead-review-open">Review</Button>
-          {!choice && (
-            <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => api.reviewPipeline(task.id, { stepId: gate.stepId, seq: gate.seq, decision: "accept" }))} data-testid="lead-review-accept">Accept</Button>
-          )}
+        <div className={ACTIONS}>
+          <div className="flex gap-1.5">
+            <Button size="sm" variant="ghost" className={BTN} onClick={onOpen} data-testid="lead-review-open">Review</Button>
+            {!choice && (
+              <Button size="sm" variant="outline" className={BTN} blocked={saving} onClick={() => save(() => api.reviewPipeline(task.id, { stepId: gate.stepId, seq: gate.seq, decision: "accept" }))} data-testid="lead-review-accept">Accept</Button>
+            )}
+          </div>
+          {onChat && <ChatAboutButton onClick={() => onChat(`review:${task.id}:${gate.seq}`, reviewQuote(task, gate))} />}
         </div>
       }
     >
