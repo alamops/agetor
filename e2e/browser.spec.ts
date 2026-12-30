@@ -101,7 +101,8 @@ test.describe("The browser in the app", () => {
     await openTask(page, freshBackend);
     await page.keyboard.type(site);
     await page.keyboard.press("Enter");
-    await expect(tabs(page)).toHaveText(["Checkout"]);
+    // Chrome's first start on this computer. Agetor waits 20 s for it (`START_MS` in chrome.ts), longer than a test does.
+    await expect(tabs(page)).toHaveText(["Checkout"], { timeout: 30_000 });
     await expect(picture(page)).toBeVisible();
     await expect(page.getByTestId("browser-keys")).toBeFocused();
 
