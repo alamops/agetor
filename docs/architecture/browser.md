@@ -49,7 +49,7 @@ Archiving a task closes its pages and keeps its tabs. Deleting the task or proje
 
 A right-click on a tab opens a menu like that of any browser (`components/browser/tab-menu.ts`), and one beside the tabs a short one with **New tab** and **Reopen closed tab**, which is there also when no tab is left.
 
-- **New tab to the right** and **Duplicate** put the new tab beside this one (`after` of `open` and `device`, `duplicate`). A new tab still gets the default profile. A double keeps its tab's, and in incognito its sign-ins too.
+- **New tab to the right** and **Duplicate** put the new tab beside this one (`after` of `open` and `device`, `duplicate`). A new tab still gets the default profile. A double keeps its tab's, and in incognito its sign-ins too. An address that only its page can open, such as `blob:`, is neither doubled nor brought back.
 - **Close other tabs** and **Close tabs to the right** close the tabs that were there when the menu opened (`closeOthers`), not one an agent opened meanwhile. When the shown one goes, the tab of the menu comes to the screen.
 - **Reopen closed tab** brings back what the user closed last, with its address and profile, where it was. Each owner's core keeps up to `BROWSER_LIMITS.tabs` of them (`Owner.closed`), in memory only. Tabs in incognito, with a device or with a test don't come back, and neither does one that an agent or the page closed itself.
 - **Reload** works on a tab that isn't on the screen, and leaves it there. A tab with a device has only what is about tabs, and one with a test can't be loaded again or doubled.

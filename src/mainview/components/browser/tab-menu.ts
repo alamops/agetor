@@ -4,7 +4,7 @@
 import { ArrowRightToLine, Copy, CopyPlus, CopyX, ExternalLink, Plus, RotateCw, Undo2, X } from "lucide-react";
 import { copyText } from "@/components/handoff/HandoffArtifactChips";
 import type { ContextMenuItem } from "@/components/ui/context-menu";
-import { type BrowserClientMessage, type BrowserTab, TEST_PROFILE } from "../../../shared/browser.ts";
+import { type BrowserClientMessage, type BrowserTab, browserUrl, TEST_PROFILE } from "../../../shared/browser.ts";
 
 export interface TabActions {
   /** Beside this tab, or at the end. */
@@ -32,9 +32,9 @@ export function tabMenu(tab: BrowserTab, tabs: BrowserTab[], actions: TabActions
       : [
           { type: "separator", id: "page" } as const,
           { id: "reload", label: "Reload", icon: RotateCw, disabled: !url || tested, onSelect: () => send({ t: "history", tab: id, to: "reload" }) },
-          { id: "duplicate", label: "Duplicate", icon: CopyPlus, disabled: !url || tested, onSelect: () => send({ t: "duplicate", tab: id }) },
+          { id: "duplicate", label: "Duplicate", icon: CopyPlus, disabled: !browserUrl(url) || tested, onSelect: () => send({ t: "duplicate", tab: id }) },
           { id: "copy", label: "Copy address", icon: Copy, disabled: !url, onSelect: () => void copyText(url) },
-          { id: "own", label: "Open in your browser", icon: ExternalLink, disabled: !url, onSelect: () => openOutside(url) },
+          { id: "own", label: "Open in your browser", icon: ExternalLink, disabled: !browserUrl(url), onSelect: () => openOutside(url) },
         ]),
     { type: "separator", id: "closing" },
     { id: "close", label: "Close", icon: X, onSelect: () => send({ t: "close", tab: id }) },

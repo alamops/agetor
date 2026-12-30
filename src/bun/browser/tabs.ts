@@ -364,7 +364,7 @@ function removeTab(tab: Tab): void {
 function closeTab(tab: Tab): void {
   const { owner, url, profile, device } = tab;
   // Incognito forgets everything when its tab closes, and a test is over by itself.
-  if (url && !device && profile !== INCOGNITO && profile !== TEST_PROFILE) {
+  if (browserUrl(url) && !device && profile !== INCOGNITO && profile !== TEST_PROFILE) {
     owner.closed.push({ url, profile, at: owner.tabs.indexOf(tab) });
     if (owner.closed.length > BROWSER_LIMITS.tabs) owner.closed.shift();
   }
@@ -628,7 +628,11 @@ export class Panel {
       }
       case "duplicate": {
         const tab = find(m.tab);
-        if (!tab?.url || this.#isFull()) return;
+        // An address like `blob:` is only its page's own.
+        if (!tab || !browserUrl(tab.url)) return;
+        // Its first page is on its way, and the sign-ins to share come with it.
+        if (tab.profile === INCOGNITO && !tab.context && tab.waking) return done(tab.waking.then(() => this.#owner.panels.has(this) && this.receive(m)));
+        if (this.#isFull()) return;
         const made = addTab(this.#owner, tab.url, tab.profile, besideOf(tab));
         // One in incognito goes on with the same sign-ins.
         joinContext(made, tab.context);
@@ -766,8 +770,12 @@ export class Panel {
 
   async #again(tab: Tab): Promise<void> {
     tab.problem = null;
-    if (tab === this.shown) this.#put(tab);
-    else await (tab.device ? wakeDevice(tab, tab.device) : wake(tab));
+    const on = [...this.#owner.panels].filter((p) => p.shown === tab);
+    for (const p of on) p.again();
+    if (on.length > 0) return;
+    const page = tab.device ? wakeDevice(tab, tab.device) : wake(tab);
+    changed(this.#owner);
+    await page;
   }
 
   close(): void {
