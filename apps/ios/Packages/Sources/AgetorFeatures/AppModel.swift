@@ -97,8 +97,8 @@ public struct AppServices: Sendable {
         let store = services.store
         locksItself = (try? await store.setting(Setting.lock)) == "on"
         isLocked = locksItself
-        Task { [dictation] in await dictation?.load() }
         showsToolCalls = (try? await store.setting(Setting.toolCalls)) == "shown"
+        Task { [dictation] in await dictation?.load() }
         macs = (try? await store.macs()) ?? []
         let last = try? await store.setting(Setting.mac)
         if let record = macs.first(where: { $0.id == last }) ?? macs.first { await show(record) }
