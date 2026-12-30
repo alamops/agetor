@@ -185,6 +185,61 @@ test.describe("The browser in the app", () => {
     await expect(tabs(page)).toHaveText(["Checkout"]);
   });
 
+  test("a right-click on a tab: another beside it, the others closed, and one brought back", async ({ page, context, freshBackend }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openTask(page, freshBackend);
+    const menu = page.getByTestId("browser-tab-menu");
+    const choose = async (at: Locator, name: string) => {
+      await at.click({ button: "right" });
+      await menu.getByRole("menuitem", { name, exact: true }).click();
+      await expect(menu).toHaveCount(0);
+    };
+    await page.keyboard.type(site);
+    await page.keyboard.press("Enter");
+    await expect(tabs(page)).toHaveText(["Checkout"]);
+
+    await tabs(page).first().click({ button: "right" });
+    await expect(menu.getByRole("menuitem")).toHaveText(["New tab to the right", "Reload", "Duplicate", "Copy address", "Open in your browser", "Close", "Close other tabs", "Close tabs to the right", "Reopen closed tab"]);
+    for (const name of ["Close other tabs", "Close tabs to the right", "Reopen closed tab"]) await expect(menu.getByRole("menuitem", { name })).toBeDisabled();
+    // Escape is the menu's, not the task's.
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+    await expect(page.getByTestId("browser-panel")).toBeVisible();
+
+    await choose(tabs(page).first(), "Duplicate");
+    await expect(tabs(page)).toHaveText(["Checkout", "Checkout"]);
+    await expect(tabs(page).nth(1)).toHaveAttribute("aria-selected", "true");
+    // The keyboard is in the address of the new one, which stands beside the first.
+    await choose(tabs(page).first(), "New tab to the right");
+    await expect(address(page)).toBeFocused();
+    await page.keyboard.type(`${site}/receipt`);
+    await page.keyboard.press("Enter");
+    await expect(tabs(page)).toHaveText(["Checkout", "Receipt", "Checkout"]);
+    // Also from the page of a new tab.
+    await page.getByTestId("browser-new-tab").click();
+    await choose(tabs(page).nth(1), "New tab to the right");
+    await expect(address(page)).toBeFocused();
+    await tabs(page).nth(1).click();
+
+    await choose(tabs(page).nth(1), "Copy address");
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(`http://${site}/receipt`);
+    const own = inOwnBrowser(page);
+    await choose(tabs(page).nth(1), "Open in your browser");
+    await own;
+
+    await choose(tabs(page).first(), "Close tabs to the right");
+    await expect(tabs(page)).toHaveText(["Checkout"]);
+    await expect(tabs(page).first()).toHaveAttribute("aria-selected", "true");
+    await expect(picture(page)).toBeVisible();
+    // Beside the tabs, there also when none is left.
+    await choose(tabs(page).first(), "Close");
+    await expect(tabs(page)).toHaveCount(0);
+    for (let i = 0; i < 3; i++) await choose(page.getByTestId("browser-tabs"), "Reopen closed tab");
+    await expect(tabs(page)).toHaveText(["Checkout", "Receipt", "Checkout"]);
+    await choose(tabs(page).nth(1), "Close other tabs");
+    await expect(tabs(page)).toHaveText(["Receipt"]);
+  });
+
   test("each tab has a profile with accounts of its own, and a project a default one", async ({ page, freshBackend }) => {
     const crew = await call<Crew>(freshBackend, "POST", "/crews", { leadOff: false, name: "Storefront", folders: [] });
     await gotoApp(page, freshBackend.bootBase);

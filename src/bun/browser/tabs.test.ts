@@ -97,6 +97,7 @@ let firstStart = 60_000;
 
 class Screen {
   tabs: BrowserTab[] = [];
+  canReopen = false;
   shown: string | null = null;
   ask: BrowserAsk | null = null;
   cursor = "";
@@ -115,7 +116,7 @@ class Screen {
     const s = new Screen();
     s.panel = await mod.openPanel(owner, {
       send: (m) => {
-        if (m.t === "tabs") s.tabs = m.tabs;
+        if (m.t === "tabs") Object.assign(s, { tabs: m.tabs, canReopen: m.canReopen });
         else if (m.t === "shown") {
           s.shown = m.tab;
           s.show(m.tab);
@@ -499,6 +500,64 @@ withChrome("a page that opens another one gets a tab beside it, and one that clo
   await s.until("no tab", () => s.tabs.length === 0 && s.shown === null);
   s.panel.close();
 }, 40_000);
+
+withChrome("a tab is doubled, brought back where it was, and kept while the others close", async () => {
+  const s = await Screen.open();
+  const urls = () => s.tabs.map((t) => t.url.slice(at("").length)).join(" ");
+  await s.visit(at("/"), "Shop");
+  const first = s.shown!;
+  await s.visit(at("/cart"), "Cart");
+  const cart = s.shown!;
+
+  s.say({ t: "duplicate", tab: first });
+  await s.until("the same page beside it", () => s.tabs[1]?.id === s.shown && s.tab?.title === "Shop");
+  expect(urls()).toBe("/ / /cart");
+  s.say({ t: "open", url: at("/who"), after: first });
+  await s.until("the new one beside the first", () => s.tabs[1]?.id === s.shown && s.tab?.title === "nobody");
+  expect(urls()).toBe("/ /who / /cart");
+  expect(s.canReopen).toBe(false);
+
+  s.say({ t: "close", tab: s.shown! });
+  await s.until("three tabs", () => s.tabs.length === 3 && s.canReopen);
+  s.say({ t: "reopen" });
+  await s.until("it is back", () => s.tabs[1]?.id === s.shown && s.tab?.title === "nobody");
+  expect(urls()).toBe("/ /who / /cart");
+  expect(s.canReopen).toBe(false);
+
+  // The one that stays comes to the screen, and one that nobody named stays too.
+  const [, who, second] = s.tabs.map((t) => t.id);
+  s.say({ t: "closeOthers", tab: cart, others: [who!, second!, "gone"] });
+  await s.until("the one that stays", () => s.tabs.length === 2 && s.shown === cart && s.canReopen);
+  expect(s.tabs.map((t) => t.id)).toEqual([first, cart]);
+  // The last one closed is the first one back.
+  s.say({ t: "reopen" });
+  s.say({ t: "reopen" });
+  s.say({ t: "reopen" });
+  await s.until("both", () => s.tabs.length === 4 && !s.canReopen);
+  expect(urls()).toBe("/ /who / /cart");
+
+  // One that isn't on the screen loads again without coming there.
+  const { shown } = s;
+  s.say({ t: "history", tab: s.tabs[2]!.id, to: "reload" });
+  await s.until("its page", () => s.tabs[2]?.title === "Shop" && !s.tabs[2].loading);
+  expect(s.shown).toBe(shown);
+  s.panel.close();
+}, 60_000);
+
+withChrome("a tab in incognito is doubled with its sign-in, and never comes back", async () => {
+  const s = await Screen.open();
+  s.say({ t: "open", url: at("/who#Ann"), profile: INCOGNITO });
+  await s.until("the page", () => s.tab?.title === "nobody" && !s.tab.loading, firstStart);
+  s.say({ t: "go", tab: s.shown!, url: at("/who") });
+  await s.until("the sign-in", () => s.tab?.title === "Ann");
+  s.say({ t: "duplicate", tab: s.shown! });
+  await s.until("the same user", () => s.tabs.length === 2 && s.tabs[1]!.id === s.shown && s.tab?.title === "Ann");
+  expect(s.tab?.profile).toBe(INCOGNITO);
+  s.say({ t: "close", tab: s.shown! });
+  await s.until("one tab", () => s.tabs.length === 1);
+  expect(s.canReopen).toBe(false);
+  s.panel.close();
+}, 60_000);
 
 withChrome("a page that isn't there says why, and loads once it is", async () => {
   const s = await Screen.open();
