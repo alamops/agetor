@@ -716,7 +716,7 @@ withChrome("each profile has its own accounts, and incognito tabs share none and
   const owner = added.profile.id;
   const open = async (profile: string, who: string, title = "nobody") => {
     s.say({ t: "open", url: at(`/who${who && `#${who}`}`), profile });
-    await s.until(`${title} in ${profile}`, () => s.tab?.profile === profile && s.tab.title === title && !s.tab.loading);
+    await s.until(`${title} in ${profile}`, () => s.tab?.profile === profile && s.tab.title === title && !s.tab.loading, 60_000); // Each profile starts a Chrome.
     return s.shown!;
   };
   await open(shopper, "ann");
@@ -746,7 +746,7 @@ withChrome("each profile has its own accounts, and incognito tabs share none and
   expect(s.tabs.filter((t) => t.profile === owner)).toEqual([]);
   expect(await browser.removeProfile("main")).toBeNull();
   s.panel.close();
-}, 60_000);
+}, 150_000);
 
 test("the default of a project is what its tasks start with, and Main when that profile goes", async () => {
   const added = await browser.addProfile({ name: "Tester", color: "green" });
