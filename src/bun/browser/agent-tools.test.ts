@@ -105,6 +105,132 @@ test("an address that only looks like one of this network is held back like any 
   expect(asked).toEqual(["http://10.example.test/?q=secret"]);
 });
 
+withChrome("a page says that a program works on it when an agent does, and not when the user does", async () => {
+  // As each page and its frames hear it, when they load and from then on.
+  const heard = new Map<string, boolean>();
+  const say = (page: string, who: string, more = "") => `<script>const tell = (when) => fetch("/heard?${page} ${who} " + when + "=" + navigator.webdriver); tell("at first"); setInterval(tell, 50, "later")</script>${more}`;
+  const driven = Bun.serve({
+    port: 0,
+    fetch: (req) => {
+      const { pathname, search } = new URL(req.url);
+      const asked = decodeURIComponent(search.slice(1));
+      if (pathname === "/heard") {
+        const [who, is] = asked.split("=");
+        heard.set(who!, is === "true");
+        return new Response();
+      }
+      const name = pathname.slice(1);
+      const html = pathname === "/frame" ? say(asked, "frame", `<iframe src="http://localhost:${driven.port}/inner?${asked}"></iframe>`)
+        : pathname === "/inner" ? say(asked, "inner frame")
+        : `<title>${name}</title><a id="next" href="/${name}-next" style="position:absolute;left:20px;top:200px;width:100px;height:30px">Next</a><a id="new" target="_blank" href="/new">New</a>${say(name, "page", `<iframe src="http://127.0.0.1:${driven.port}/frame?${name}"></iframe>`)}`;
+      return new Response(html, { headers: { "content-type": "text/html" } });
+    },
+  }) as ReturnType<typeof Bun.serve>;
+  const who = await newTask("Driven");
+  const owner = { kind: "task", id: who.id } as const;
+  const { agentTabs, openPanel } = await import("./tabs.ts");
+  let tabs: { id: string; title: string; loading: boolean; canGoBack: boolean }[] = [];
+  let shown: string | null = null;
+  const panel = await openPanel(owner, {
+    send: (m) => {
+      if (m.t === "tabs") tabs = m.tabs;
+      if (m.t === "shown") panel.receive({ t: "show", tab: (shown = m.tab), width: 800, height: 600, scale: 1 });
+    },
+    sendFrame: () => panel.receive({ t: "drawn" }),
+  });
+  const until = async (what: string, is: () => boolean) => {
+    for (const end = Date.now() + 15_000; !is(); await Bun.sleep(20)) {
+      if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ on: tabs.find((t) => t.id === shown), heard: Object.fromEntries(heard) })}`);
+    }
+  };
+  /** What the page on the screen and all its frames say from now on, or as they load. */
+  const says = async (title: string, when: "at first" | "later", is: boolean) => {
+    if (when === "later") heard.clear();
+    await until(`${title} to say ${is} ${when}`, () => {
+      const on = tabs.find((t) => t.id === shown);
+      return on?.title === title && !on.loading && ["page", "frame", "inner frame"].every((w) => heard.get(`${title} ${w} ${when}`) === is);
+    });
+  };
+  /** What loads a page, and what that then says as it loads. */
+  const loads = async (title: string, is: boolean, load: () => unknown) => {
+    heard.clear();
+    await load();
+    await says(title, "at first", is);
+  };
+  const act = (...steps: Record<string, unknown>[]) => use("act", { steps }, who);
+  const open = (name: string, here = true) => use("open", { url: address + name, ...(here ? { tab: shown!.slice(0, 6) } : {}) }, who);
+  const reload = () => panel.receive({ t: "history", tab: shown!, to: "reload" });
+  const shift = () => [true, false].forEach((down) => panel.receive({ t: "key", down, key: "Shift", code: "ShiftLeft", keyCode: 16, text: "", modifiers: 0, location: 1, repeat: false }));
+  const address = `http://localhost:${driven.port}/`;
+  try {
+    // The user's own tab, also while an agent looks at it.
+    await loads("mine", false, () => panel.receive({ t: "open", url: `${address}mine`, profile: "incognito" }));
+    expect(words(await use("look", {}, who))).toContain("Next");
+    await says("mine", "later", false);
+    // The agent does something in it, and the user goes on.
+    await act({ do: "hover", on: "#next" });
+    await says("mine", "later", true);
+    shift();
+    await says("mine", "later", false);
+    // Not in the middle of what the agent does.
+    const step = act({ do: "wait", ms: 6000 });
+    await says("mine", "later", true);
+    shift();
+    await says("mine", "later", true);
+    await step;
+    await says("mine", "later", false);
+    // What an agent opens from there says it too, and what the user opens by hand doesn't.
+    await loads("mine-next", true, () => act({ do: "click", on: "#next" }));
+    await loads("new", true, () => act({ do: "click", on: "#new" }));
+    panel.receive({ t: "mouse", type: "move", x: 60, y: 210, button: "none", buttons: 0, clicks: 0, modifiers: 0 });
+    await says("new", "later", true);
+    await loads("new-next", false, () => {
+      panel.receive({ t: "mouse", type: "down", x: 60, y: 210, button: "left", buttons: 1, clicks: 1, modifiers: 0 });
+      panel.receive({ t: "mouse", type: "up", x: 60, y: 210, button: "left", buttons: 0, clicks: 1, modifiers: 0 });
+    });
+    // One an agent opened, which the user then loads, and the agent again.
+    await loads("opened", true, async () => {
+      await open("opened", false);
+      shown = tabs.at(-1)!.id;
+      panel.receive({ t: "show", tab: shown, width: 800, height: 600, scale: 1 });
+    });
+    await loads("opened", false, reload);
+    await loads("again", true, () => open("again"));
+    await loads("again", false, reload);
+
+    // A page of the user's that asks something takes nothing in, and is still there to go back to.
+    const page = async () => (await agentTabs(owner)).find((t) => t.id === shown)!.page();
+    const asks = await page();
+    void asks.send("Runtime.evaluate", { expression: "alert('Hello')" }).catch(() => {});
+    await until("the question", () => asks.isAsking);
+    await loads("after", true, () => open("after"));
+    await until("a way back", () => tabs.find((t) => t.id === shown)!.canGoBack);
+    // Chrome can have kept it as it was, so it needn't load.
+    panel.receive({ t: "history", tab: shown!, to: "back" });
+    await says("again", "later", false);
+
+    // Neither does one that crashed.
+    const crash = async () => {
+      const it = await page();
+      // Not Page.crash: with the Google Chrome on CI's Linux the page was still there after 15 s.
+      void it.send("Page.navigate", { url: "chrome://kill" }).catch(() => {});
+      await until("the crash", () => it.state.problem?.kind === "crashed");
+    };
+    await crash();
+    await loads("again", true, () => open("again"));
+    await crash();
+    await loads("again", true, () => act({ do: "reload" }));
+    await crash();
+    await loads("mine", false, () => panel.receive({ t: "go", tab: shown!, url: `${address}mine` }));
+    await loads("again", true, () => open("again"));
+    await crash();
+    await loads("again", false, reload);
+  } finally {
+    panel.close();
+    await driven.stop(true);
+  }
+}, 180_000);
+
 withChrome("an agent opens a page, fills its form and reads what became of it", async () => {
   const first = words(await use("open", { url: at("/") }));
   expect(first).toContain('heading "Shop"');
@@ -299,6 +425,98 @@ withChrome("a profile of the user is used only when they allow it", async () => 
   await (await import("./profiles.ts")).addProfile({ name: "Mine", agents: "never" });
   expect(words(await use("open", { url: at("/"), profile: "Mine" }))).toContain('the user keeps "Mine" from agents. There is "Main".');
   expect(words(await use("open", { url: at("/"), profile: "Boss" }))).toContain('there is no profile "Boss"');
+}, 60_000);
+
+withChrome("a page the user has open in their profile is read as it is once they share it", async () => {
+  const { openPanel, agentTabs, signOutProfile } = await import("./tabs.ts");
+  const { updateProfile } = await import("./profiles.ts");
+  await signOutProfile(MAIN_PROFILE);
+  const other = await newTask("Theirs");
+  const started = await core.startTask(other.id);
+  if ("error" in started) throw new Error(started.error);
+  const until = async <T>(what: string, get: () => T | undefined | Promise<T | undefined>): Promise<T> => {
+    for (const end = Date.now() + 10_000; Date.now() < end; await Bun.sleep(20)) {
+      const got = await get();
+      if (got) return got;
+    }
+    return expect.unreachable(what);
+  };
+  await until("the task to run", () => db.tasks.get(other.id)!.column === "review" || undefined);
+  const owner = { kind: "task", id: other.id } as const;
+  const card = () => until("a card", () => cards.listPendingForTask(other.id).find((c) => c.kind === "fx_permission"));
+  const panel = await openPanel(owner, { send: () => {}, sendFrame: () => queueMicrotask(() => panel.receive({ t: "drawn" })) });
+  try {
+    panel.receive({ t: "open", url: at("/order") });
+    const [theirs] = await until("the user's tab", async () => {
+      const tabs = await agentTabs(owner);
+      return tabs[0]?.isShown ? tabs : undefined;
+    });
+    expect(theirs!.profile).toBe(MAIN_PROFILE);
+    const page = await theirs!.page();
+    await page.settled();
+    await page.send("Runtime.evaluate", { expression: "document.querySelector('#name').value = 'Written by hand'" });
+
+    // Only a look asks for it.
+    expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain('the user has a page open in their browser profile "Main", but it is not shared with you. browser_look with tab: "user" asks');
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+
+    const refused = use("look", { what: ["log"] }, other);
+    const asked = await card();
+    const { title, rawInput } = asked.toolCall;
+    expect(title).toBe("Use your browser profile “Main”");
+    // The site, and not the whole address.
+    expect(rawInput).toBe(`The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\nIt asks to look at a page you have open on localhost:${site.port}.`);
+    cards.answerFxPermission(asked.id, { optionId: "reject" });
+    const no = words(await refused);
+    expect(no).toContain('a page open in their browser profile "Main", but it is not shared with you: they said no');
+    expect(no).not.toContain("no page is open");
+    // It isn't asked for again by itself.
+    expect(words(await use("look", {}, other))).toContain("they said no");
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+
+    // Beside a page of its own it hears that there is another one.
+    const own = words(await use("open", { url: at("/") }, other));
+    const beside = words(await use("look", {}, other));
+    expect(beside).toContain('heading "Shop"');
+    expect(beside).toContain('The user has another page on the screen. To see that one, call this with tab: "user": they are asked first.');
+    const shared = use("look", { tab: "user", what: ["log"] }, other);
+    const again = await card();
+    // Another page of theirs is on the screen by the time they answer: the one that was asked for is read.
+    panel.receive({ t: "open", url: at("/ask") });
+    await until("their other page", async () => (await agentTabs(owner)).find((t) => t.isShown && t.id !== theirs!.id));
+    const joined = use("look", { tab: "user" }, other);
+    // It waits for the same card by then.
+    await Bun.sleep(500);
+    cards.answerFxPermission(again.id, { optionId: "allow" });
+    const log = words(await shared);
+    expect(log).toContain(`Tab ${theirs!.id.slice(0, 6)}: Order`);
+    expect(log).toContain("answered 404");
+    // The same page, not loaded again.
+    expect(words(await joined)).toContain("Written by hand");
+    expect(words(await use("look", { tab: "user" }, other))).toContain('button "Move"');
+    // What is done without a tab goes to its own, once the user's is gone.
+    expect((await use("act", { steps: [{ do: "close" }] }, other)).isError).toBe(false);
+    expect(words(await use("act", { steps: [{ do: "wait", ms: 1 }] }, other))).toContain('heading "Shop"');
+    await use("act", { tab: /Tab (\w+):/.exec(own)![1]!, steps: [{ do: "close" }] }, other);
+    expect(words(await use("act", { steps: [{ do: "close" }] }, other))).toContain("no page of yours is open. The user has ");
+
+    await updateProfile(MAIN_PROFILE, { agents: "never" });
+    expect(words(await use("look", { tab: "user" }, other))).toContain("not shared with you: they keep this profile from agents");
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
+  } finally {
+    await updateProfile(MAIN_PROFILE, { agents: "ask" });
+    panel.close();
+  }
+}, 60_000);
+
+withChrome("nothing is done on another tab when the one used last is gone", async () => {
+  const other = await newTask("Gone");
+  const home = /Tab (\w+):/.exec(words(await use("open", { url: at("/") }, other)))![1]!;
+  await use("open", { url: at("/order") }, other);
+  const { agentTabs } = await import("./tabs.ts");
+  (await agentTabs({ kind: "task", id: other.id })).at(-1)!.close();
+  expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain(`the tab you used last was closed or is not shared with you any more. Open are ${home}`);
+  expect(words(await use("look", { tab: home }, other))).toContain('heading "Shop"');
 }, 60_000);
 
 test("which tasks get the tools", async () => {

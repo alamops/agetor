@@ -33,7 +33,7 @@ struct TaskScreen: View {
                 TaskMenu(model: model, place: place, showsDetails: $showsDetails)
             }
         }
-        .sheet(isPresented: $showsDetails) { TaskDetails(model: model) }
+        .sheet(isPresented: $showsDetails) { TaskDetails(model: model).endsDictation() }
         .onAppear { Task { await model.open() } }
         .onDisappear { model.close() }
     }
@@ -267,18 +267,19 @@ private struct Composer: View {
                 TextField((model.task?.crewLeadOf == nil ? "Write to the agent" : "Write to the orchestrator") as LocalizedStringKey, text: $model.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($isWriting)
+                    .dictates(into: $model.text, isEnabled: !model.isSending)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
                 Menu {
-                    AsyncButton { await model.saveDraft() } label: { Label("Save as a draft", systemImage: "tray.and.arrow.down") }
+                    AsyncButton(sendsText: true) { await model.saveDraft() } label: { Label("Save as a draft", systemImage: "tray.and.arrow.down") }
                         .disabled(!model.canSaveDraft)
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.title2)
                 }
                 .accessibilityLabel("Message options")
                 .padding(.bottom, 4)
-                AsyncButton { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
+                AsyncButton(sendsText: true) { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
                     .accessibilityLabel("Send")
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(!model.canSend)

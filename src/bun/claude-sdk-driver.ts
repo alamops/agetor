@@ -208,6 +208,8 @@ const STOP_UNVERIFIED_TEXT = "Stop could not end the agent host or check that it
 const AGENT_UNVERIFIED_TEXT = "The agent host is gone but the agent it started could not be checked: it may still be working. The run stays open until that can be checked; deleting the task gives up on it.";
 
 const SWEEP_RETRY_MS = 500;
+/** A line that opens the next turn can be stamped a moment before the record of the turn before it: this much is let through. */
+const TURN_RECORD_MARGIN_MS = 1_000;
 const SWEEP_RETRY_MAX_MS = 30_000;
 /** The pause before a stopped run's messages are put away again after a failed write: doubled each time, up to the maximum. */
 const SETTLE_RETRY_MS = 250;
@@ -263,6 +265,8 @@ interface RunEntry {
   stopSettle: Promise<void> | null;
   /** A run the transcript opened (a background task finishing, a wake-up). */
   continuation: boolean;
+  /** A continuation a line of Claude's own opened, not a notification: its turn had started by then. */
+  openedInTurn: boolean;
   /** Boot replay: a host that is dead with no end in its log orphans the run (§3.3 row 8) instead of failing it loudly. */
   bootReplay: boolean;
   /** A replayed run's `firstMsg` was taken from the host's log (the first of its messages shown sent). */
@@ -474,6 +478,10 @@ export class SdkSession {
   authError: string | null = null;
   /** The host's last `state` event was not `idle`: Claude is in a turn (including one that answers a finished task). */
   hostTurnRunning = false;
+  /** The host has said whether Claude is in a turn (a `state` event): with none, `hostTurnRunning` says nothing. */
+  private sawState = false;
+  /** When the last `turn` record that was handled was written: the turn of every line before it is over. */
+  private lastTurnAt: number | null = null;
   /** When the agent was started (the `launched` record), or when this core first saw the host. */
   startedAt = Date.now();
   /** The turns this host has finished, the replayed ones included. */
@@ -601,10 +609,15 @@ export class SdkSession {
    *    lines are written after that;
    *  - a user line with nothing a person typed (a `tool_result`, or the `[Request interrupted by user]` marker): the agent writes it when
    *    its pipe to a killed host closes. On a host the agent is never at a terminal, so an interrupt that Agetor did not send (Stop
-   *    sets `stopping`) is the end of a turn, not a new one. A turn starts with an assistant line, a notification or our own message.
+   *    sets `stopping`) is the end of a turn, not a new one. A turn starts with an assistant line, a notification or our own message;
+   *  - after a restart, a line written before the last `turn` record: the turn it belongs to is over, and no other `turn` will come
+   *    for it. The whole transcript is read again then, and a line nothing remembers would open a run that never ends on a task
+   *    that is done.
    */
   private cannotStartTurn(evt: ParsedJsonlEvent): boolean {
     if (this.ended) return true;
+    const lineAt = typeof evt.timestamp === "string" ? Date.parse(evt.timestamp) : NaN;
+    if (this.replayMode && this.lastTurnAt !== null && lineAt + TURN_RECORD_MARGIN_MS < this.lastTurnAt) return true;
     return evt.type === "user" && evt.origin?.kind !== "task-notification" && !userLineHasHumanContent(evt);
   }
 
@@ -850,6 +863,7 @@ export class SdkSession {
     // The cards of the open asks come first, and only then do waiting messages go: a message must not pass the gate
     // (`gate` reads the cards) between the end of the replay and the card of a question that was open (§7.4).
     this.chain = this.chain.then(async () => {
+      await this.settleOverContinuations();
       await this.flushParkedAsks();
       await this.sweepNeverSent();
       this.kick();
@@ -860,6 +874,23 @@ export class SdkSession {
     });
     if (!this.ended) this.watchForFile();
     this.noteHold(true);
+  }
+
+  /**
+   * After a restart: a continuation run an earlier core left open for a turn that was over already (it was opened for an old line
+   * of the transcript, so the log holds no `turn` for it). Nothing would ever end it: it ends now, and its task leaves Running.
+   * Claude must be in no turn, and the run's own turn must be known to be over: a `turn` came after the run was opened, or a line
+   * Claude wrote inside a turn opened it. A run a notification opened may still wait for its turn to start, so it stays open.
+   */
+  private async settleOverContinuations(): Promise<void> {
+    if (this.hostTurnRunning) return;
+    for (const run of [...this.runs]) {
+      if (run.settled || run.stopRequested || !run.bootReplay || !run.continuation || run.msgIds.size > 0) continue;
+      const turnSince = run.openedAt !== null && this.lastTurnAt !== null && run.openedAt <= this.lastTurnAt;
+      if (!turnSince && !(run.openedInTurn && this.sawState)) continue;
+      run.onChunk("status", "turn complete", `sdkover:${this.hostId}:${run.runId}`);
+      await this.settleRun(run, 0);
+    }
   }
 
   /** Since when the session has been idle (`isIdle`), or null while it is not: how `refreshIdle` tells that it just went idle. */
@@ -1073,6 +1104,7 @@ export class SdkSession {
     msgId: string | null;
     msgIds?: readonly string[];
     continuation?: boolean;
+    openedInTurn?: boolean;
     bootReplay?: boolean;
     onOrphan?: () => void;
     onSessionId?: (id: string) => void;
@@ -1106,6 +1138,7 @@ export class SdkSession {
       stopTurn: null,
       stopSettle: null,
       continuation: a.continuation === true,
+      openedInTurn: a.openedInTurn === true,
       bootReplay: a.bootReplay === true,
       firstSeen: false,
       onOrphan: a.onOrphan ?? null,
@@ -1428,7 +1461,12 @@ export class SdkSession {
         return;
       case "turn":
         this.finishedTurns += 1;
-        await this.onTurn(r);
+        try {
+          await this.onTurn(r);
+        } finally {
+          // Only now: reading this turn's own lines may open the run it ends (rule 6).
+          this.lastTurnAt = r.at;
+        }
         return;
       case "exit":
         await this.onExit(r);
@@ -1542,6 +1580,7 @@ export class SdkSession {
       case "state": {
         const was = this.hostTurnRunning;
         this.hostTurnRunning = ev.state !== "idle";
+        this.sawState = true;
         // The turn is over on the host: whatever the release of a held card waited for it to settle is decided again now. A
         // turn that opened no run of ours (the transcript said nothing, or the line was our own) would otherwise leave the
         // card in Running with nothing left to end it.
@@ -1960,6 +1999,7 @@ export class SdkSession {
     this.sawEnd = true;
     this.markEnded();
     await this.sweepNeverSent(); // the log is complete
+    await this.settleOverContinuations();
     const detail = [r.error, ...(r.stderr ?? []).slice(-6)].filter(Boolean).join("\n");
     for (const run of [...this.runs]) {
       if (run.stopRequested) {
@@ -2034,6 +2074,7 @@ export class SdkSession {
       await this.awaitStoppedAgent();
       if (this.disposed) return;
       await this.sweepNeverSent();
+      await this.settleOverContinuations();
     }
     if (!hadEnd && this.runs.length > 0) {
       for (const run of [...this.runs]) {
@@ -2905,6 +2946,8 @@ export interface SdkAttachArgs {
   onOrphan: () => void;
   /** The run was a continuation the transcript opened (a finished task, a wake-up): its `turn` has no ids and is matched as one (rule 6). */
   continuation?: boolean;
+  /** That continuation was opened by a line Claude wrote inside a turn, not by a notification that comes before one. */
+  openedInTurn?: boolean;
 }
 
 export type SdkAttachResult =
@@ -2968,6 +3011,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
       bootReplay: true,
       onOrphan: a.onOrphan,
       ...(a.continuation ? { continuation: true } : {}),
+      ...(a.openedInTurn ? { openedInTurn: true } : {}),
       ...(a.onSessionId ? { onSessionId: a.onSessionId } : {}),
       ...(a.openedAt !== undefined ? { openedAt: a.openedAt } : {}),
     });

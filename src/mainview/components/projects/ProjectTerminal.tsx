@@ -89,6 +89,7 @@ function usePanelHeight() {
     height,
     handle: {
       value: shownHeight,
+      measure: () => ref.current?.offsetHeight ?? shownHeight,
       min: PROJECT_TERMINAL.min,
       max: clamp(PROJECT_TERMINAL.max),
       onChange: setHeight,

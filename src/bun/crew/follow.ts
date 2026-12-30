@@ -21,7 +21,7 @@ import { sendBackPipeline } from "../pipeline-runner.ts";
 import { recordTaskPr } from "../task-prs.ts";
 import { hasCommit, isOnRemote } from "../worktree.ts";
 import { digestOf, quotaLow } from "./autonomy.ts";
-import { askers, clip } from "./describe.ts";
+import { askers, clip, wasMarkedDone } from "./describe.ts";
 import { accountProblem, outsidersAmong } from "./git-authors.ts";
 import { keyedLock } from "./keyed-lock.ts";
 import { fateOf, tellNew } from "./news.ts";
@@ -208,6 +208,20 @@ async function lookAt(f: DueFollow, counts: Map<string, number>): Promise<void> 
   else tellNew(f.crewId);
 }
 
+/** The pull requests of a task as they stand. What the last look found counts for one that is merged, or that can't be read now. */
+export async function pullStates(task: Task, crew: Crew): Promise<{ url: string; state: "open" | "merged" | "closed" | "unknown" }[]> {
+  const seen = new Map(((await op("follow.of", [task.id]))?.items ?? []).map((i) => [i.url, i.checkedAt === null ? undefined : i.state]));
+  const pulls = new Map(repositoriesForTask(task).flatMap((r) => (r.prs ?? []).map((p) => [p.url, r.path] as const)));
+  return Promise.all([...pulls].map(async ([url, dir]) => {
+    const last = seen.get(url) ?? "unknown";
+    const place = gitPlaceOf(url);
+    if (last === "merged" || !place || crew.git.read === "off") return { url, state: last };
+    const got = await host.pullDetail({ dir, number: place.number }).catch(() => null);
+    if (!got?.ok || !samePlace(got.item.htmlUrl, url)) return { url, state: last };
+    return { url, state: got.item.mergedAt ? "merged" as const : got.item.state === "closed" ? "closed" as const : "open" as const };
+  }));
+}
+
 async function look(): Promise<void> {
   await op("follow.sync", []);
   const { due, open } = await op("follow.due", [Date.now(), MAX_LOOKS]);
@@ -325,7 +339,7 @@ async function heldBack(task: Task, crew: Crew): Promise<string | null> {
   return (await quotaLow(crew, task)) ? "quota" : null;
 }
 
-const isWorking = async (task: Task): Promise<boolean> =>
+export const isWorking = async (task: Task): Promise<boolean> =>
   task.column === "running" || task.crewQueuedAt != null || task.pipelineRun?.status === "running" || startingTasks().includes(task.id) || (await isTaskRunLive(task.id));
 
 /** Whether the messages that went out arrived. True while one is still on its way. */
@@ -369,7 +383,8 @@ function howIs(h: News, follows: { url: string; state: string; seen: Partial<Fol
 /** Its pull requests came to an end: nothing is left to do, or the user has to say what now. */
 async function finish(task: Task, crew: Crew, ends: Ended[], follows: { url: string; state: string }[]): Promise<void> {
   const pulls = follows.filter((f) => gitPlaceOf(f.url)?.kind === "pull");
-  const to = pulls.every((f) => f.state === "merged") ? "done" : ends.some((e) => e.kind === "closed") ? "review" : null;
+  // One the orchestrator marked as done was closed because nobody needs it any more.
+  const to = pulls.every((f) => f.state === "merged") ? "done" : ends.some((e) => e.kind === "closed") && !(await wasMarkedDone(task)) ? "review" : null;
   if (to && task.column !== to && (!task.pipelineRun || task.pipelineRun.status === "done")) await moveRestingTask(task.id, to);
   if (crew.follow === "act") for (const e of ends) await noticeInTask(task.id, e);
   await op("follow.done", [ends.map((e) => e.id)]);

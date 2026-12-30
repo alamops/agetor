@@ -78,8 +78,23 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **A chat follows its end** until the user leaves it, by scrolling or by opening something long in it (`ChatFollow`, which `ChatScreen` asks whether to scroll). Setting `scrollPosition(id:)` to the end isn't enough: it is the end already, so nothing moves when rows come after it. What Agetor puts in front of the user's words (the project brief, an Agent's instructions) is folded.
 - **The live view** (`App/Live/`, `LiveModel`) shows a task's browser and devices and lets the user use them. It opens from the task's menu when the phone may operate, covers the whole window (`Place.live`), and ends when the app leaves the screen. All of it is in [live-view.md](live-view.md#on-the-phone).
 - **The terminal** (`App/Terminal/`, `TerminalModel`) is a shell of the computer in the folder of a task or a project, for a phone that may do everything (`Place.canUseTerminals`): [phone-terminal.md](phone-terminal.md#on-the-phone).
+- **Dictation** writes what the user says into a text field: [below](#dictation).
 - **The demo** (`DemoMac`, with `DemoSetup` for its projects, pipelines, Agents and accounts) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
 - **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` and `-device <json>` (a Mac that is paired already). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
+
+## Dictation
+
+`.dictates(into:)` (`App/Parts/DictationField.swift`) puts a microphone beside a text field. The message field, the answers and comments, and every field for longer text have it. Names, titles, numbers, addresses, the filter and the editor of a plan don't.
+
+- **Nothing that is said leaves the phone.** `PhoneSpeech` uses Apple's `SpeechAnalyzer`, which works on the phone only; Agetor's own servers, the computer and Apple get no sound, and none is kept. What it may load from Apple is the model of a language, once. The older `SFSpeechRecognizer` can send sound to Apple, so nothing uses it.
+- **iOS 26 and later.** On an older iOS, and where Apple offers no language, there is no microphone (`Dictation.isAvailable`); the one of the keyboard still works there.
+- **Two transcribers.** `SpeechTranscriber` where it knows the language and the phone can run it, else `DictationTranscriber`, which knows more languages and gets a list of words that people say to coding agents.
+- **The microphone starts before the transcriber is ready** and what it hears waits, so the first words aren't lost. "Listening" shows when it is on, never earlier.
+- **`Dictation` runs one recording at a time.** The words appear at the end of the field while the user speaks and are replaced as they get better. Typing meanwhile ends the recording and keeps the text as it is.
+- **A button that sends or saves a field** is an `AsyncButton(sendsText: true)`: it ends the recording, waits for the last words and then does its work. When words may be missing (`cutOff`), it does nothing and the field says so.
+- **It ends** with a tap, when the field or the app leaves the screen, when a sheet covers it (`.endsDictation()` on what the sheet shows), when a call comes in, and after 10 minutes.
+- **The language** is the first one of the phone that can be written down, or the one chosen in the settings (`Dictation.match`).
+- **In a test** `Seam` brings somebody who always says the same: a simulator can't listen. What `PhoneSpeech` and `Microphone` do is checked on a phone only.
 
 ## Notifications
 

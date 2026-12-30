@@ -32,6 +32,8 @@ public struct AppServices: Sendable {
     public let version: String
     /// nil where there are no notifications.
     var notifications: (any NotificationSystem)?
+    /// nil where the phone can't write down what is said.
+    var speech: (any SpeechSystem)?
     var gateway: @Sendable (String) -> PushGateway = { PushGateway(address: $0) }
     /// For a test that has the Mac at hand.
     var client: (@Sendable (MacRecord) -> any MacClient)?
@@ -39,7 +41,8 @@ public struct AppServices: Sendable {
     var timing = Timing()
 
     public init(
-        store: Store, keyring: Keyring, addresses: Addresses, biometrics: Biometrics, version: String, notifications: (any NotificationSystem)? = nil
+        store: Store, keyring: Keyring, addresses: Addresses, biometrics: Biometrics, version: String, notifications: (any NotificationSystem)? = nil,
+        speech: (any SpeechSystem)? = nil
     ) {
         self.store = store
         self.keyring = keyring
@@ -47,6 +50,7 @@ public struct AppServices: Sendable {
         self.biometrics = biometrics
         self.version = version
         self.notifications = notifications
+        self.speech = speech
     }
 }
 
@@ -62,6 +66,7 @@ public struct AppServices: Sendable {
     /// Something to tell once, such as that a Mac removed this phone.
     public var notice: String?
     public private(set) var notifications: Notifications?
+    public let dictation: Dictation?
     /// Where a tapped notification leads. The screen of its Mac goes there and sets it to nil.
     public var destination: Destination?
 
@@ -80,6 +85,7 @@ public struct AppServices: Sendable {
 
     public init(services: AppServices) {
         self.services = services
+        dictation = services.speech.map { Dictation(system: $0, store: services.store) }
         notifications = services.notifications.map { Notifications(system: $0, services: services, gateway: services.gateway, app: self) }
     }
 
@@ -89,6 +95,7 @@ public struct AppServices: Sendable {
         let store = services.store
         locksItself = (try? await store.setting(Setting.lock)) == "on"
         isLocked = locksItself
+        Task { [dictation] in await dictation?.load() }
         macs = (try? await store.macs()) ?? []
         let last = try? await store.setting(Setting.mac)
         if let record = macs.first(where: { $0.id == last }) ?? macs.first { await show(record) }
@@ -122,7 +129,9 @@ public struct AppServices: Sendable {
     public func enteredBackground() async {
         isActive = false
         left()
+        async let words = dictation?.finish()
         await mac?.close()
+        _ = await words
     }
 
     /// No session while the app is locked or off screen.

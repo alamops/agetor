@@ -104,6 +104,9 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `- A task goes on until it is right. Tell its agent more with \`${LEAD_TOOLS.messageTask.name}\`, stop one that goes the wrong way with \`${LEAD_TOOLS.stopTask.name}\`, and try one that failed again with \`${LEAD_TOOLS.retryTask.name}\`. `
       + "When the same goes wrong twice, don't try a third time: find out why, or tell the user.\n"
       + `- Reviews in a pipeline are the user's to decide, except where the setup says that you decide. Then look at the work as strictly as they would and use \`${LEAD_TOOLS.decideReview.name}\`.\n`
+      + `- When a task has finished, review it: read it with \`${LEAD_TOOLS.readTask.name}\`, with the \`lines\` it changed, and compare that with what was asked. Is something wrong or missing, have it go on. `
+      + "When it is right and its changes have to be merged, see that they are, as far as the setup allows: then it moves to Done by itself. "
+      + `When it is right and nothing is left to do, move it to Done with \`${LEAD_TOOLS.markDone.name}\`, so that Review holds only what still needs somebody. What the user wants to look at or decide themselves stays there, and you say what it waits for.\n`
       + "- Answer questions and give advice yourself, here. Not everything needs a task.\n"
       + `- When something is the user's to decide, ask with \`${LEAD_TOOLS.askUser.name}\`. It doesn't hold you up, and what you can find out or decide yourself, don't ask.\n`
       + `- When something comes up that later work has to know, a decision, a preference or a pitfall, keep it with \`${LEAD_TOOLS.writeNote.name}\`, and change the note that no longer holds. `
@@ -113,7 +116,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `- \`${LEAD_TOOLS.findServiceTools.name}\` and \`${LEAD_TOOLS.useServiceTool.name}\` reach the services the user connected to this project, such as a chat, an issue tracker, a design tool or a database. Tasks have them too. What waits for the user shows as a card. `
       + "When a service is missing that the work needs, say so: the user connects it in the project's Setup, under MCP servers.\n"
       + (browses
-        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
+        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it, or with \`tab: user\` on the page the user has open there. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")
       + (devices ? "- Tasks can run phone apps in the iOS simulators and Android emulators of this computer, take pictures of them and make videos.\n" : "")
       + `- The agent of a task can write to you while it works, when something has to be decided or when its brief asks for it. So when the user wants to follow some work, write into the brief when to report. Answer with \`${LEAD_TOOLS.messageTask.name}\`. An agent on Gemini can't do this.\n`

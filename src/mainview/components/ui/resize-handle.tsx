@@ -3,6 +3,8 @@ import { cn } from "@/lib/utils";
 
 export interface ResizeHandleProps {
   value: number;
+  /** Its size on the screen at this moment, where `value` follows the layout and can be a frame behind it. */
+  measure?: () => number;
   min: number;
   max: number;
   /** Called continuously while dragging / on each key press with the live size. */
@@ -27,6 +29,7 @@ export interface ResizeHandleProps {
  *  RunPanel's handle (`role="separator"`, `aria-valuenow`). */
 export function ResizeHandle({
   value,
+  measure = () => value,
   min,
   max,
   onChange,
@@ -56,7 +59,8 @@ export function ResizeHandle({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
-    const d = { start: at(e), startWidth: value, last: value, moved: false };
+    const size = measure();
+    const d = { start: at(e), startWidth: size, last: size, moved: false };
     drag.current = d;
     setDragging(true);
     const move = (ev: PointerEvent) => {
@@ -92,15 +96,16 @@ export function ResizeHandle({
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const delta = e.shiftKey ? step * 4 : step;
+    const size = measure();
     let next: number | null = null;
-    if (e.key === (across ? "ArrowRight" : "ArrowDown")) next = clamp(value + sign * delta);
-    else if (e.key === (across ? "ArrowLeft" : "ArrowUp")) next = clamp(value - sign * delta);
+    if (e.key === (across ? "ArrowRight" : "ArrowDown")) next = clamp(size + sign * delta);
+    else if (e.key === (across ? "ArrowLeft" : "ArrowUp")) next = clamp(size - sign * delta);
     else if (e.key === "Home") next = min;
     else if (e.key === "End") next = max;
     if (next === null) return;
     e.preventDefault();
     // Already at the limit: nothing changes, so nothing is saved.
-    if (next === value) return;
+    if (next === size) return;
     onChange(next);
     onCommit(next);
   };

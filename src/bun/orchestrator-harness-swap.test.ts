@@ -1330,6 +1330,35 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop sent for the run before the swap stops the run that went on with it, and nothing the user began after it", async () => {
+    const idA = `stop-late-a-${seq}`;
+    const idB = `stop-late-b-${seq}`;
+    alias(idA, home(idA));
+    alias(idB, home(idB));
+    const stack = await stacks.harnessStacks.create({ label: "stop-late", kind: "claude-code", members: [idA, idB] });
+    // The first turn hits the limit; every later one works until it is stopped.
+    const task = makeTask(idA, `limit ${FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER} __agetor_fake_helper_hang__`);
+    const works = (runId: string) => statusLines(runId).some((l) => l.includes("working until stopped"));
+
+    const { runId: limited } = (await orch.startTask(task.id)) as { runId: string };
+    await waitFor(() => db.tasks.get(task.id)!.runId !== limited && works(db.tasks.get(task.id)!.runId!));
+    const next = db.tasks.get(task.id)!.runId!;
+    expect(db.runs.get(next)?.origin).toBe("harness-swap");
+    expect(await orch.cancelRun(limited)).toBe(true);
+    await waitFor(() => db.tasks.get(task.id)?.column === "ready");
+    expect(db.runs.get(next)?.status).toBe("cancelled");
+
+    await orch.sendInput(next, "Go on");
+    await waitFor(() => works(db.tasks.get(task.id)!.runId!) && db.tasks.get(task.id)!.runId !== next);
+    const begun = db.tasks.get(task.id)!.runId!;
+    expect(await orch.cancelRun(limited)).toBe(false);
+    expect(await orch.cancelRun(next)).toBe(false);
+    expect(db.runs.get(begun)?.status).toBe("running");
+    expect(await orch.cancelRun(begun)).toBe(true);
+    await waitFor(() => db.runs.get(begun)?.status === "cancelled");
+    await stacks.harnessStacks.delete(stack.id);
+  }, 15_000);
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while the train is exhausted blocks no card and arms no retry", async () => {
     const idA = `stop-ex-a-${seq}`;
     const idB = `stop-ex-b-${seq}`;
