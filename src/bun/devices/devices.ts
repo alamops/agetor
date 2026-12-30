@@ -74,10 +74,16 @@ const UNUSED_MS = 60_000;
 /** How many Agetor uses now, those included that end in a moment. */
 export const devicesInUse = (): number => uses.size;
 
+export class DeviceLimitError extends Error {
+  constructor(readonly limit: number) {
+    super(`${limit === 1 ? "A device runs" : `${limit} devices run`} already, and more are not allowed. Close one, or change the limit on the page of a new tab.`);
+  }
+}
+
 function makeRoom(limit: number | null): void {
   if (limit === null) return;
   for (const [key, use] of uses) if (use.end && uses.size >= limit) void end(key, use);
-  if (uses.size >= limit) throw new Error(`${limit === 1 ? "A device runs" : `${limit} devices run`} already, and more are not allowed. Close one, or change the limit on the page of a new tab.`);
+  if (uses.size >= limit) throw new DeviceLimitError(limit);
 }
 
 function useOf(asked: DeviceUse, limit: number | null): Use {
@@ -158,5 +164,5 @@ export async function stopDevices(): Promise<void> {
   await Promise.race([Promise.all([stopAgentDevice(), ...[...uses].map(([key, use]) => end(key, use))]), Bun.sleep(1500)]);
 }
 
-/** Whether this computer has any, for those who only want to know that. Each start of a task does, so it only looks at files: Xcode's own answer can take a minute. */
-export const hasDevices = (): boolean => (findAndroidSdk() !== null && listAvds().length > 0) || (isMac() && hasSimulators());
+/** Whether this computer can have any, for those who only want to know that. Each start of a task does, so it only looks at files: Xcode's own answer can take a minute. An agent can make the first Android device itself, and needs the tools to open it then. */
+export const hasDevices = (): boolean => findAndroidSdk() !== null || (isMac() && hasSimulators());

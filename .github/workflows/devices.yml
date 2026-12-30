@@ -48,17 +48,20 @@ jobs:
       - name: Get the emulator and make a device
         run: |
           unset XDG_CONFIG_HOME
-          sudo apt-get install -y -qq libpulse0 libxkbfile1 libnss3 libxcursor1
+          sudo apt-get install -y -qq libpulse0 libxkbfile1 libnss3 libxcursor1 libxcb-cursor0 xvfb
           tools=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1)
           (yes || true) | "$tools/sdkmanager" --licenses > /dev/null
           "$tools/sdkmanager" --install emulator platform-tools "system-images;android-35;google_apis;x86_64" > /dev/null
           echo no | "$tools/avdmanager" create avd -n Trial -k "system-images;android-35;google_apis;x86_64" -d pixel_7
+          echo no | "$tools/avdmanager" create avd -n Plain -k "system-images;android-35;google_apis;x86_64"
 
       - name: Use it in the panel
         if: matrix.who == 'the panel'
         run: |
           unset XDG_CONFIG_HOME
-          AGETOR_REAL_ANDROID=Trial bun test src/bun/devices/real-android.test.ts --timeout 900000
+          # Where somebody's emulator can open its window.
+          Xvfb :99 -screen 0 1280x1024x24 &
+          AGETOR_REAL_ANDROID=Trial AGETOR_REAL_ANDROID_PLAIN=Plain AGETOR_REAL_DISPLAY=:99 bun test src/bun/devices/real-android.test.ts --timeout 1500000
 
       - name: Let an agent use it
         if: matrix.who == 'an agent'
