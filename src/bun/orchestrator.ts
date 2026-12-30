@@ -9907,7 +9907,8 @@ async function stopRunWithoutHandle(runId: string, taskId: string): Promise<bool
   return endedLinger;
 }
 
-/** Whether `later` only goes on with the work of `earlier`: harness stacks alone started it and every run between the two. */
+/** Whether `later` only goes on with the work of `earlier`: it and every run between the two is a move or a retry of the
+ *  harness stack, by itself or with Run now. None is a turn the user began. */
 async function wentOnInRun(taskId: string, earlier: string, later: string): Promise<boolean> {
   const newestFirst = await runs.listForTask(taskId);
   const from = newestFirst.findIndex((r) => r.id === later);

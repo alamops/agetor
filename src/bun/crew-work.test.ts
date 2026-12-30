@@ -1,7 +1,7 @@
 // What the orchestrator of a v2 project does with tasks (docs/architecture/crew-lead.md):
 // it prepares them, asks the user, and is told what happened.
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Crew, EARLIER_TASKS_ID, type PhoneProject } from "../shared/crew.ts";
@@ -715,6 +715,35 @@ test("work that is not merged stays in Review, unless nobody needs it merged", a
   }
 });
 
+test("changes that Git can't tell keep a task in Review", async () => {
+  const crew = await makeCrew({ autonomy: "run" });
+  const task = await start(crew);
+  await until("it has finished", () => statusOf(task) === "review");
+  const { worktreePath, baseRef } = mod.tasks.get(task.id)!;
+  writeFileSync(path.join(worktreePath!, "a.txt"), "4");
+  await git(worktreePath!, "commit", "-am", "four");
+  const args = { taskId: task.id, reason: "The total is right." };
+  for (const base of ["0".repeat(40), null]) {
+    mod.db.run(`UPDATE tasks SET base_ref = ? WHERE id = ?`, [base, task.id]);
+    expect(await use(crew, "mark_done", args), String(base)).toContain("it could not be found out what it changed");
+  }
+  mod.db.run(`UPDATE tasks SET base_ref = ? WHERE id = ?`, [baseRef, task.id]);
+  rmSync(worktreePath!, { recursive: true });
+  expect(await use(crew, "mark_done", args)).toContain("it could not be found out what it changed");
+  expect(statusOf(task)).toBe("review");
+});
+
+test("a finished pipeline that was reviewed says so in its last step", async () => {
+  const id = profile();
+  const pipelineId = pipeline(id);
+  const crew = await makeCrew({ autonomy: "run", agents: [{ profileId: id }], pipelines: [{ pipelineId }] });
+  const task = await start(crew, { brief: HANDOFF, pipelineId });
+  await until("it has finished", () => mod.tasks.get(task.id)?.pipelineRun?.status === "done" && statusOf(task) === "review");
+  expect(await use(crew, "mark_done", { taskId: task.id, reason: "It ships." })).toContain("It is in Done.");
+  expect(statusOf(task)).toBe("done");
+  expect(mod.runs.eventsForTask(stepTasks(task, "s1")[0]!.id).map((e) => e.data)).toContain(`${REVIEWED}It ships.`);
+});
+
 test("what still works, waits or was read from outside keeps a task where it is", async () => {
   const id = profile();
   const pipelineId = reviewed(id);
@@ -746,6 +775,7 @@ test("read_task shows the lines a task changed when they are asked for", async (
   const one = await use(crew, "read_task", { taskId: task.id, lines: true, file: "a.txt" });
   expect(one).toContain("+cents");
   expect(one).not.toContain("+a new file");
+  expect(await use(crew, "read_task", { taskId: task.id, lines: true, file: "b.txt" })).toContain("that file is not among the ones that changed here");
 });
 
 test("while finished tasks stand in Review, the news says to review them", async () => {

@@ -457,6 +457,42 @@ test("the orchestrator can't mark a task as done while its pull request is open,
   expect(column(task)).toBe("done");
 });
 
+test("what a task did after its pull request was merged keeps it in Review", async () => {
+  await allow({ follow: "off" });
+  const task = await worked();
+  const dir = db.tasks.get(task.id)!.worktreePath!;
+  const done = async () => JSON.stringify(await markDone({ taskId: task.id, reason: "It is right." }, now()));
+  writeFileSync(path.join(dir, "cart.txt"), "1");
+  await git(dir, "add", ".");
+  await git(dir, "commit", "-m", "the cart");
+  // Merged as a squash: the commit itself is on no other branch.
+  change({ state: "closed", merged: true, sha: await git(dir, "rev-parse", "HEAD") });
+  writeFileSync(path.join(dir, "cart.txt"), "2");
+  expect(await done()).toContain("it changed more after its pull request was merged");
+  await git(dir, "commit", "-am", "more");
+  expect(await done()).toContain("it changed more after its pull request was merged");
+  await git(dir, "reset", "--hard", "HEAD~1");
+  expect(await done()).toContain("It is in Done.");
+});
+
+test("a pull request that is closed after the orchestrator marked its task as done brings nothing back", async () => {
+  const task = await worked();
+  expect(JSON.stringify(await markDone({ taskId: task.id, reason: "The user is done with it.", unmerged: true }, now()))).toContain("It is in Done.");
+  change({ state: "closed" });
+  await look();
+  expect(column(task)).toBe("done");
+  expect(notices(task)).toEqual(["Pull request 12 of acme/shop was closed without a merge"]);
+  // Once it worked again, that no longer counts.
+  change({ state: "open" });
+  await look();
+  await core.sendInput(db.runs.latestForTask(task.id)!.id, "Go on.");
+  await rests(task);
+  await core.moveRestingTask(task.id, "done");
+  change({ state: "closed", ended: Date.now() + 1_000 });
+  await look();
+  expect(column(task)).toBe("review");
+});
+
 test("one closed without a merge brings a finished task back", async () => {
   const task = await worked();
   await core.moveRestingTask(task.id, "done");

@@ -22,7 +22,7 @@ import { announceCrew, isTaskRunLive, launchesFrozen, sendInput, subscribeGlobal
 import { listAllForTask } from "../queued-inputs.ts";
 import { answerText } from "./asks.ts";
 import { noteOutside, OUTSIDE_WAITS, reportOf } from "./autonomy.ts";
-import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, titleOf } from "./describe.ts";
+import { askers, canTryAgain, clip, decidesReviews, describeRequest, headLines, lastRun, pipelineSteps, projectTasks, STEP_CHARS, titleOf, wasMarkedDone } from "./describe.ts";
 import { withLeadLock } from "./keyed-lock.ts";
 import { applyNext, needsNewSession, startSession } from "./session.ts";
 import { readReply, toolManual } from "./tool-block.ts";
@@ -181,7 +181,7 @@ interface Told {
 }
 
 /** What happened on the pull request or the issue of a task. */
-async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Task, nonce: string): Promise<Told> {
+async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Task, nonce: string): Promise<Told | null> {
   const { what, url, comment, wrong } = news.payload;
   const title = inlineText(task.title, nonce);
   const place = gitPlaceOf(url);
@@ -194,7 +194,8 @@ async function followNews(news: Extract<CrewNews, { kind: "follow" }>, task: Tas
         ? `it still has ${open.length === 1 ? "one other pull request" : `${open.length} other pull requests`} open.`
         : "begin now with what waited for it, from the new state of the base branch.");
     }
-    case "closed": return say(`The task "${title}" was closed without a merge: ${where}.`, "ask the user what should become of the task, unless this chat says so.");
+    // It was marked as done without this one: nothing is left to ask.
+    case "closed": return (await wasMarkedDone(task)) ? null : say(`The task "${title}" was closed without a merge: ${where}.`, "ask the user what should become of the task, unless this chat says so.");
     case "stuck": return say(`The task "${title}" does not get ${where} right.`, "it went back to work on it as often as it may by itself, and this is still wrong. Look why, and say what you suggest.", { wrong });
     case "comment": return say(`${inlineText(comment!.by?.name ?? "Somebody", nonce)} ${inlineText(comment!.did, nonce)}, the issue of the task "${title}".`,
       "the task gets this too. See whether it changes what the project has to do.", { text: clip(comment!.text, STEP_CHARS) });

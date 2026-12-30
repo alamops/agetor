@@ -6,16 +6,18 @@
  * branch and the conversation stay, and the user can move the task back.
  */
 import type { Crew } from "../../shared/crew.ts";
+import { gitPlaceOf } from "../../shared/crew-follow.ts";
 import { CREW_DONE_STATUS, LEAD_TOOLS } from "../../shared/crew-lead.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { inlineText, randomHandoffNonce } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
 import { type ToolAnswer, toolText } from "../agent-mcp.ts";
-import { runs, tasks } from "../db-async.ts";
+import { crews, tasks } from "../db-async.ts";
+import * as host from "../git-host.ts";
 import { listPendingForTask } from "../interactions.ts";
 import { moveRestingTask, saveStatusLineQuietly } from "../orchestrator.ts";
-import { getTaskDiff, hasUncommittedChanges, isMergedIntoDefaultBranch } from "../worktree.ts";
-import { askers, statusLabel } from "./describe.ts";
+import { commitsSince, getTaskDiff, hasUncommittedChanges, isMergedIntoDefaultBranch } from "../worktree.ts";
+import { askers, closingRun, statusLabel } from "./describe.ts";
 import { isWorking, pullStates } from "./follow.ts";
 import { alreadyKnown } from "./news.ts";
 
@@ -34,6 +36,17 @@ export const MARK_DONE_ARGS = {
   required: ["taskId", "reason"],
 };
 
+/** Whether the checkout has commits on top of each pull request that was merged. A squash leaves none of its own on the default branch. */
+async function wentOnAfter(checkout: string, dir: string, merged: { url: string }[], crew: Crew): Promise<boolean> {
+  if (crew.git.read === "off") return false;
+  const more = await Promise.all(merged.map(async ({ url }) => {
+    const place = gitPlaceOf(url);
+    const pull = place && (await host.pullMergeability({ dir, number: place.number }).catch(() => null));
+    return pull?.ok ? ((await commitsSince(checkout, pull.headSha)) ?? 0) > 0 : false;
+  }));
+  return more.every(Boolean);
+}
+
 /** What of a task's work is not merged, in words; null when nothing is left out. */
 async function notMerged(task: Task, crew: Crew): Promise<string | null> {
   const pulls = await pullStates(task, crew);
@@ -46,11 +59,19 @@ async function notMerged(task: Task, crew: Crew): Promise<string | null> {
   if (task.isolation !== "worktree") return null;
   const repos = repositoriesForTask(task);
   for (const repo of repos) {
-    if (!repo.worktreePath || (repo.prs ?? []).some((pr) => pulls.some((p) => p.url === pr.url && p.state === "merged"))) continue;
-    const { files } = await getTaskDiff(task, repos.length > 1 ? repo.name : null);
-    if (files.length === 0) continue;
-    if ((await hasUncommittedChanges(repo.worktreePath)) === false && (await isMergedIntoDefaultBranch(repo.worktreePath))) continue;
-    return `it changed ${files.length} file${files.length === 1 ? "" : "s"}${repos.length > 1 ? ` in ${inlineText(repo.name, nonce)}` : ""}, and that is not merged`;
+    if (!repo.worktreePath) continue;
+    const where = repos.length > 1 ? ` in ${inlineText(repo.name, nonce)}` : "";
+    const merged = (repo.prs ?? []).filter((pr) => pulls.some((p) => p.url === pr.url && p.state === "merged"));
+    const { files, unknown } = await getTaskDiff(task, repos.length > 1 ? repo.name : null);
+    // Without its base only what is not committed shows.
+    if (files.length === 0 && (unknown ? merged.length > 0 : repo.baseRef)) continue;
+    if ((await hasUncommittedChanges(repo.worktreePath)) === false) {
+      if (await isMergedIntoDefaultBranch(repo.worktreePath)) continue;
+      if (merged.length > 0 && !(await wentOnAfter(repo.worktreePath, repo.path, merged, crew))) continue;
+    }
+    if (files.length === 0) return `it could not be found out what it changed${where}`;
+    if (merged.length > 0) return `it changed more${where} after its pull request was merged`;
+    return `it changed ${files.length} file${files.length === 1 ? "" : "s"}${where}, and that is not merged`;
   }
   return null;
 }
@@ -85,10 +106,13 @@ export async function markDone(args: Record<string, unknown>, crew: Crew): Promi
       return nothing(`${left}. Leave it in Review until it is merged, or until the user says what should become of it. If they said that they are done with it, or other work took its place, call this again with \`unmerged\``);
     }
   }
-  // It can have gone back to work while its pull requests were looked at.
+  // Looking takes a moment: the user can have stopped everything meanwhile, or the task can wait for them now.
+  const now = await crews.get(crew.id);
+  const fresh = await tasks.get(task.id);
+  if (!now || now.pausedAt !== null || now.outside.length > 0 || !fresh || (await notFinished(fresh, now))) return nothing("something changed just now. Look at it again");
   if (!(await moveRestingTask(task.id, "done", { columnIn: ["review"], runId: task.runId ?? null, notArchived: true }))) return nothing("it changed just now. Look at it again");
   await alreadyKnown(task.id);
-  const run = await runs.latestForTask(task.id);
-  if (run) await saveStatusLineQuietly(run.id, task.id, `${CREW_DONE_STATUS}${reason}`);
+  const run = await closingRun(fresh);
+  if (run) await saveStatusLineQuietly(run.id, run.taskId, `${CREW_DONE_STATUS}${reason}`);
   return toolText("It is in Done. Its checkout, branch and conversation stay, and it goes on when somebody writes to it.");
 }

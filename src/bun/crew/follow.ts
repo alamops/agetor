@@ -21,7 +21,7 @@ import { sendBackPipeline } from "../pipeline-runner.ts";
 import { recordTaskPr } from "../task-prs.ts";
 import { hasCommit, isOnRemote } from "../worktree.ts";
 import { digestOf, quotaLow } from "./autonomy.ts";
-import { askers, clip } from "./describe.ts";
+import { askers, clip, wasMarkedDone } from "./describe.ts";
 import { accountProblem, outsidersAmong } from "./git-authors.ts";
 import { keyedLock } from "./keyed-lock.ts";
 import { fateOf, tellNew } from "./news.ts";
@@ -383,7 +383,8 @@ function howIs(h: News, follows: { url: string; state: string; seen: Partial<Fol
 /** Its pull requests came to an end: nothing is left to do, or the user has to say what now. */
 async function finish(task: Task, crew: Crew, ends: Ended[], follows: { url: string; state: string }[]): Promise<void> {
   const pulls = follows.filter((f) => gitPlaceOf(f.url)?.kind === "pull");
-  const to = pulls.every((f) => f.state === "merged") ? "done" : ends.some((e) => e.kind === "closed") ? "review" : null;
+  // One the orchestrator marked as done was closed because nobody needs it any more.
+  const to = pulls.every((f) => f.state === "merged") ? "done" : ends.some((e) => e.kind === "closed") && !(await wasMarkedDone(task)) ? "review" : null;
   if (to && task.column !== to && (!task.pipelineRun || task.pipelineRun.status === "done")) await moveRestingTask(task.id, to);
   if (crew.follow === "act") for (const e of ends) await noticeInTask(task.id, e);
   await op("follow.done", [ends.map((e) => e.id)]);

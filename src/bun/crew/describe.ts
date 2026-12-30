@@ -3,10 +3,10 @@
  * answers of its tools (`lead-tools.ts`) and the news it is sent (`news.ts`).
  */
 import type { Crew } from "../../shared/crew.ts";
-import { isPrepared } from "../../shared/crew-lead.ts";
+import { CREW_DONE_STATUS, isPrepared } from "../../shared/crew-lead.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { inlineText } from "../../shared/pipeline.ts";
-import { COLUMNS, type DiffFile, type Task } from "../../shared/types.ts";
+import { COLUMNS, type DiffFile, type Run, type Task } from "../../shared/types.ts";
 import { runs, tasks } from "../db-async.ts";
 import { type AnyRequest, listPendingForTask } from "../interactions.ts";
 import { isTaskRunLive } from "../orchestrator.ts";
@@ -94,6 +94,18 @@ export function headLines(task: Task, crew: Pick<Crew, "pipelines">, nonce: stri
   ];
 }
 
+/** The run a line about the whole task is shown in: its last one, or that of the last step of its pipeline. */
+export async function closingRun(task: Task): Promise<Run | null> {
+  const step = task.pipelineRun?.history.findLast((h) => h.taskId !== null)?.taskId;
+  return (await runs.latestForTask(task.id)) ?? (step ? await runs.latestForTask(step) : null);
+}
+
+/** Whether the orchestrator marked this task as done, and it has not worked since. */
+export async function wasMarkedDone(task: Task): Promise<boolean> {
+  const run = task.column === "done" ? await closingRun(task) : null;
+  return run !== null && (await runs.lastStatusDataWithPrefix(run.id, CREW_DONE_STATUS)) !== null;
+}
+
 /** How a run of a task went, and the last thing its agent said; its last run when none is named. */
 export async function lastRun(task: Task, runId?: string): Promise<{ result: string; lastAnswer?: string; lastError?: string } | null> {
   const run = runId ? await runs.get(runId) : await runs.latestForTask(task.id);
@@ -169,7 +181,7 @@ export async function changedFiles(task: Task, lines: { file: string } | null = 
       files: shown ? shown.listed : files.slice(0, left).map((f) => `${f.status} ${f.path} (+${f.additions} -${f.deletions})`),
       ...(shown?.without ? { withoutLines: `${shown.without}: ask for one with \`file\`` } : {}),
       ...(files.length > left ? { notListed: files.length - left } : {}),
-      ...(diff.note ? { note: diff.note } : {}),
+      ...(lines?.file && files.length === 0 && diff.files.length > 0 ? { note: "that file is not among the ones that changed here: ask without `file` for the list" } : diff.note ? { note: diff.note } : {}),
     });
     left = Math.max(0, left - files.length);
   }

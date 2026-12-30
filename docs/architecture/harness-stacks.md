@@ -500,8 +500,8 @@ for the next owner, a Stop clears `pendingSwap` and records the run
 `cancelled`, so the next owner does not finish it.
 A Stop can also arrive late: it names the run before the swap or the retry, because
 its sender had not seen the successor yet. `cancelRun` then stops the successor
-(`wentOnInRun`), as long as every run since is one the stack started; a turn the
-user began after it is left alone.
+(`wentOnInRun`), as long as every run since is a move or a retry of the stack, Run
+now on an orchestrator included; a turn the user began after it is left alone.
 The post-transfer step also re-reads the task, so an archive/stack delete during
 the mirror/transfer can never resurrect a swap and spawn onto an archived task.
 
