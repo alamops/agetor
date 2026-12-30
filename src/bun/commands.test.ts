@@ -178,6 +178,10 @@ test("codex reads user and project skills", async () => {
     "---\ndescription: User skill\n---\nbody",
   );
   const project = mkdtempSync(path.join(tmpRoot, "codex-skill-proj-"));
+  const userHome = mkdtempSync(path.join(tmpRoot, "codex-user-home-"));
+  writeCmd(path.join(userHome, ".agents", "skills", "shared-user"), "SKILL.md", "---\ndescription: Shared user skill\n---\n");
+  writeCmd(path.join(harness, ".agents", "skills", "wrong-home"), "SKILL.md", "---\ndescription: Wrong home\n---\n");
+  writeCmd(path.join(project, ".agents", "skills", "shared-project"), "SKILL.md", "---\ndescription: Shared project skill\n---\n");
   writeCmd(
     path.join(project, ".codex", "skills", "project-skill"),
     "SKILL.md",
@@ -188,9 +192,13 @@ test("codex reads user and project skills", async () => {
     agent: "codex",
     workdir: project,
     harnessHome: harness,
+    harnessEnv: { HOME: userHome },
   });
   expect(all.find((c) => c.name === "/user-skill")?.source).toBe("user");
   expect(all.find((c) => c.name === "/project-skill")?.source).toBe("project");
+  expect(all.find((c) => c.name === "/shared-user")?.source).toBe("user");
+  expect(all.find((c) => c.name === "/wrong-home")).toBeUndefined();
+  expect(all.find((c) => c.name === "/shared-project")?.source).toBe("project");
 });
 
 test("project entry overrides user entry with the same name", async () => {

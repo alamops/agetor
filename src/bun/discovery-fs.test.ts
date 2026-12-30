@@ -386,6 +386,16 @@ describe.skipIf(process.platform !== "darwin")("listAgentCapabilities through th
     expect(rec2.children().sort()).toEqual(["/usr/bin/find", "/usr/bin/find", "/usr/bin/tar"]);
   });
 
+  test("codex reads shared project skills through the disclaimed reader", async () => {
+    const project = path.join(scratch, "codex-shared-project");
+    const userHome = path.join(scratch, "codex-shared-user");
+    w(path.join(project, ".agents/skills/project-shared/SKILL.md"), "---\ndescription: project\n---\n");
+    w(path.join(userHome, ".agents/skills/user-shared/SKILL.md"), "---\ndescription: user\n---\n");
+    recordingStub();
+    const result = await listAgentCapabilities({ agent: "codex", workdir: project, harnessHome: path.join(scratch, "codex-account"), harnessEnv: { HOME: userHome } });
+    expect(result.commands.map((c) => c.name)).toEqual(expect.arrayContaining(["/project-shared", "/user-shared"]));
+  });
+
   test("copilot reads its home and project through the disclaimed reader, same rows as in-process", async () => {
     const copilotHome = path.join(scratch, "copilot-home");
     const userHome = path.join(scratch, "copilot-user-home");
