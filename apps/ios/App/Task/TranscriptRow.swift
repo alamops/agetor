@@ -37,6 +37,8 @@ private struct UserMessage: View {
                 switch line.tone {
                 case .user: Text(line.text.visible)
                 case .error: Text(line.text.visible).foregroundStyle(.red)
+                case .machine where line.isFolded, .tag where line.isFolded:
+                    Folded(title: "\(line.title)", icon: "text.alignleft") { Text(line.text.visible).font(.footnote).foregroundStyle(.secondary) }
                 case .machine, .tag:
                     (Text(line.label.visible + " ").foregroundStyle(.secondary) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
@@ -48,8 +50,20 @@ private struct UserMessage: View {
         .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 40)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(lines.map(\.text).joined(separator: " "))")
+        .accessibilityElement(children: lines.contains(where: \.isFolded) ? .contain : .combine)
+        .accessibilityLabel("You: \(lines.filter { !$0.isFolded }.map(\.text).joined(separator: " "))")
+    }
+}
+
+extension Transcript.Line {
+    /// What Agetor puts in front of the user's words can be pages long.
+    fileprivate var isFolded: Bool { [.machine, .tag].contains(tone) && text.utf8.count > 400 }
+    fileprivate var title: String {
+        switch label {
+        case "brief›": "Project brief"
+        case "agent›": "Agent instructions"
+        default: label.replacing("›", with: "").visible
+        }
     }
 }
 

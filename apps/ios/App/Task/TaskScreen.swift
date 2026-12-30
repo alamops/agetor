@@ -61,6 +61,17 @@ private struct ChatScreen: View {
     let task: BoardTask
     @State private var position: Transcript.Row.ID?
     @State private var isAtEnd = true
+    /// Whether the chat stays at its end as it grows: until the user scrolls away from there.
+    @State private var follows = true
+    /// The user, or something other than this screen, moves it.
+    @State private var isMoving = false
+
+    /// What moves the end of the chat: its rows, and the room that the keyboard and the bars leave.
+    private struct Room: Equatable {
+        let content: CGFloat
+        let height: CGFloat
+        let bottom: CGFloat
+    }
 
     /// What the reading of older history starts again for.
     private struct Older: Equatable {
@@ -70,7 +81,9 @@ private struct ChatScreen: View {
 
     private static let end = Transcript.Row.ID(event: .max, part: 0)
 
-    var body: some View {
+    var body: some View { ScrollViewReader { proxy in chat(proxy) } }
+
+    private func chat(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model.hasOlder {
@@ -93,9 +106,18 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
+        .onScrollPhaseChange { _, phase in isMoving = phase != .idle }
+        // Its position is the end already, so setting that again would do nothing when rows come after it.
+        .onScrollGeometryChange(for: Room.self) { Room(content: $0.contentSize.height, height: $0.containerSize.height, bottom: $0.contentInsets.bottom) } action: { _, _ in
+            if follows, !isMoving { proxy.scrollTo(Self.end, anchor: .bottom) }
+        }
+        // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
-            if !isAtEnd {
-                Button("Jump to the latest", systemImage: "arrow.down") { withAnimation { position = Self.end } }
+            if !follows {
+                Button("Jump to the latest", systemImage: "arrow.down") {
+                    follows = true
+                    withAnimation { proxy.scrollTo(Self.end, anchor: .bottom) }
+                }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.circle)
@@ -104,11 +126,15 @@ private struct ChatScreen: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
         .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
-        .onAppear { position = place.positions[model.id] ?? Self.end }
-        .onChange(of: position) { place.positions[model.id] = position }
-        // Whoever reads further up stays there.
-        .onChange(of: model.transcript.lastId) { if isAtEnd { position = Self.end } }
-        .onChange(of: model.cards.map(\.id)) { if isAtEnd { position = Self.end } }
+        .onAppear {
+            let last = place.positions[model.id] ?? Self.end
+            position = last
+            follows = last == Self.end
+        }
+        // Whoever reads further up stays there, also when the chat is opened again.
+        .onChange(of: isAtEnd) { if isAtEnd || isMoving { follows = isAtEnd } }
+        .onChange(of: isMoving) { if !isMoving, follows { proxy.scrollTo(Self.end, anchor: .bottom) } }
+        .onChange(of: follows ? Self.end : position) { _, new in place.positions[model.id] = new }
     }
 
     @ViewBuilder private var waiting: some View {
