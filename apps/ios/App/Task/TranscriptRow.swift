@@ -170,7 +170,7 @@ private struct Notice: View {
     let mac: MacModel
 
     var body: some View {
-        let label = Text(text.visible).font(.footnote).foregroundStyle(.secondary)
+        let label = Text(text.visible).font(.footnote.weight(.medium)).foregroundStyle(Color.secondary)
         if let task, mac.tasks[task] != nil {
             NavigationLink(value: task) { Label { label } icon: { Image(systemName: "arrow.right.circle") } }
         } else {

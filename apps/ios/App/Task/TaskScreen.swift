@@ -100,6 +100,8 @@ private struct ChatScreen: View {
         }
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
+        // A short chat begins at the top.
+        .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model) }
         // Under the field to write in, or it would lie on the button that sends.
@@ -116,7 +118,7 @@ private struct ChatScreen: View {
             }
         }
         .animation(.spring(duration: 0.3, bounce: 0.3), value: isAtEnd)
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .bar(.bottom) { Composer(model: model) }
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             position = place.positions[model.id] ?? Self.end
@@ -176,7 +178,7 @@ private struct Header: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 10) {
                 if let status {
-                    StatusLabel(status: status).padding(.horizontal, 10).padding(.vertical, 5).background(status.color.opacity(0.14), in: .capsule)
+                    StatusLabel(status: status).padding(.horizontal, 10).padding(.vertical, 5).background(status.tone.light.opacity(0.18), in: .capsule)
                 }
                 Text(agent.visible).font(.caption.weight(.medium)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -188,7 +190,13 @@ private struct Header: View {
         .padding(.horizontal)
         .padding(.top, 4)
         .padding(.bottom, 10)
-        .background(.bar)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Color.canvas.opacity(0.7)
+            }
+            .ignoresSafeArea(edges: .top)
+        }
         .overlay(alignment: .bottom) {
             ZStack {
                 Rectangle().fill(Color.hairline).frame(height: 1)
@@ -260,7 +268,7 @@ private struct Composer: View {
                     AsyncButton { await model.saveDraft() } label: { Label("Save as a draft", systemImage: "tray.and.arrow.down") }
                         .disabled(!model.canSaveDraft)
                 } label: {
-                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary).frame(width: 32, height: 38).contentShape(.rect)
+                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(Color.secondary).frame(width: 32, height: 38).contentShape(.rect)
                 }
                 .accessibilityLabel("Message options")
                 AsyncButton {

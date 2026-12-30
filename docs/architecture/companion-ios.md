@@ -83,7 +83,7 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 
 `App/Style/` holds it, and a screen takes its colors, cards and motion from there, never a color of its own.
 
-- **Colors** (`Palette.swift`). Everything stands on `canvas`, in a `card`, with an `inset` for what is set into one. Five tones each say one thing: `asks` (waits for the user), `works`, `shows` (ready for a look), `good`, `bad`. Each is readable (4.5:1) also on a light tint of itself. `steel`, the logo's blue, is for what the user does or wrote; `amber` is for what waits.
+- **Colors** (`Palette.swift`). Everything stands on `canvas`, in a `card`, with an `inset` for what is set into one. Five tones each say one thing: `asks` (waits for the user), `works`, `shows` (ready for a look), `good`, `bad`. Each is readable (4.5:1) also on a tint of its `Tone`, which has a brighter light for what is under and around the words. `steel`, the logo's blue, is for what the user does or wrote; `amber` is for what waits.
 - **The wide letters** (`Font.place`, `Font.part`) are for names of places in the app, never for what somebody wrote.
 - **`Orbit`** is the ring of the logo as an instrument: a dot for each task that works, and it glows while something waits.
 - **Motion** (`Motion.swift`) says that something happened: a row comes in, a message arrives, a button gives way. What moves without an end (`Beam`, `Spinner`, `Orbit`) does so only while an agent works and `isLively` is true. That is off for Reduce Motion, in Low Power Mode, and while the window is not in front.

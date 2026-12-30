@@ -78,11 +78,11 @@ struct InboxView: View {
         }
     }
 
-    private func title(_ text: String, _ count: Int, _ color: Color) -> some View { PartTitle(text: text, count: count, color: color).bareRow(above: 16, below: 5) }
+    private func title(_ text: String, _ count: Int, _ tone: Tone) -> some View { PartTitle(text: text, count: count, tone: tone).bareRow(above: 16, below: 5) }
 
-    @ViewBuilder private func section(_ name: String, _ tasks: [BoardTask], _ color: Color, after index: Int) -> some View {
+    @ViewBuilder private func section(_ name: String, _ tasks: [BoardTask], _ tone: Tone, after index: Int) -> some View {
         if !tasks.isEmpty {
-            title(name, tasks.count, color)
+            title(name, tasks.count, tone)
             ForEach(Array(tasks.enumerated()), id: \.element.id) { item in
                 TaskLink(place: place, id: item.element.id) { TaskRow(task: item.element, mac: place.mac, isChosen: $0) }
                     .bareRow()
@@ -191,7 +191,7 @@ private struct NotificationOffer: View {
             VStack(spacing: 8) { buttons }
         }
         .padding(16)
-        .card(.accentColor)
+        .card(.accent)
     }
 
     @ViewBuilder private var buttons: some View {

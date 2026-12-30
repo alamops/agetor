@@ -36,7 +36,7 @@ struct Orbit: View {
             canvas.fill(
                 Path(ellipseIn: CGRect(x: center.x - glow, y: center.y - glow, width: glow * 2, height: glow * 2)),
                 with: .radialGradient(
-                    Gradient(colors: [.asks.opacity(0.42 + 0.14 * breath), .asks.opacity(0)]), center: center, startRadius: 0, endRadius: glow))
+                    Gradient(colors: [Tone.asks.light.opacity(0.42 + 0.14 * breath), Tone.asks.light.opacity(0)]), center: center, startRadius: 0, endRadius: glow))
         }
 
         let turn = works > 0 ? time * 0.12 : 0

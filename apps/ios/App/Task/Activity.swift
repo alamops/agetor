@@ -27,12 +27,12 @@ struct ActivityMark: View {
     @ScaledMetric(relativeTo: .footnote) private var size = 28.0
 
     var body: some View {
-        let color: Color = hasFailed ? .bad : isRunning ? .works : .accentColor
+        let tone: Tone = hasFailed ? .bad : isRunning ? .works : .accent
         Image(systemName: icon)
             .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(color)
+            .foregroundStyle(tone.ink)
             .frame(width: size, height: size)
-            .background(color.opacity(0.12), in: .circle)
+            .background(tone.light.opacity(0.15), in: .circle)
             .overlay { if isRunning { Spinner() } }
             .background(alignment: .top) {
                 if isJoined {
@@ -87,8 +87,11 @@ struct Working: View {
     var body: some View {
         HStack(spacing: 10) {
             Orbit(works: 2).frame(width: 34)
-            Text("Working").font(.footnote.weight(.semibold)).foregroundStyle(Color.works)
-                .phaseAnimator([1, 0.45]) { text, light in text.opacity(isLively ? light : 1) } animation: { _ in .easeInOut(duration: 1.1) }
+            // An animation that repeats takes a change of its place with it.
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: !isLively)) { context in
+                Text("Working").font(.footnote.weight(.semibold)).foregroundStyle(Color.works)
+                    .opacity(isLively ? 0.75 + 0.25 * cos(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 86_400) * 2.8) : 1)
+            }
         }
         .accessibilityElement(children: .combine)
     }

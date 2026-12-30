@@ -104,7 +104,7 @@ struct Beam: View {
                 let turn = context.date.timeIntervalSinceReferenceDate.remainder(dividingBy: 2.2) / 2.2 + 0.5
                 let width = size.width * 0.45
                 let start = isLively ? -width + (size.width + width) * turn : (size.width - width) / 2
-                let light = Gradient(colors: [.works.opacity(0), .works, .works.opacity(0)])
+                let light = Gradient(colors: [Tone.works.light.opacity(0), Tone.works.light, Tone.works.light.opacity(0)])
                 canvas.fill(
                     Path(CGRect(x: start, y: 0, width: width, height: size.height)),
                     with: .linearGradient(light, startPoint: CGPoint(x: start, y: 0), endPoint: CGPoint(x: start + width, y: 0)))
@@ -136,10 +136,10 @@ struct Spinner: View {
 /// How much of something is done.
 struct ProgressLine: View {
     let part: Double
-    var color = Color.works
+    private let color = Tone.works.light
 
     var body: some View {
-        Capsule().fill(color.opacity(0.16))
+        Capsule().fill(color.opacity(0.2))
             .overlay {
                 GeometryReader { proxy in
                     Capsule().fill(LinearGradient(colors: [color.opacity(0.65), color], startPoint: .leading, endPoint: .trailing))

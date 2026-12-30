@@ -13,8 +13,8 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $place.column) {
             ZStack { list }
-                .safeAreaInset(edge: .top, spacing: 0) { if app.isDemo { DemoBanner(app: app) } }
-                .safeAreaInset(edge: .bottom, spacing: 0) { Dock(tab: $place.tab, asks: place.mac.inbox.needsYou.count) }
+                .bar(.top) { if app.isDemo { DemoBanner(app: app) } }
+                .bar(.bottom) { Dock(tab: $place.tab, asks: place.mac.inbox.needsYou.count) }
                 .background { Sky(asks: !place.mac.inbox.needsYou.isEmpty) }
                 // A keyboard comes over it.
                 .ignoresSafeArea(.keyboard, edges: .bottom)

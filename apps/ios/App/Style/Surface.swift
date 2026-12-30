@@ -2,7 +2,7 @@ import SwiftUI
 
 extension View {
     /// Something that stands on the canvas by itself. A tone colors its corner and its edge.
-    func card(_ tone: Color? = nil, isChosen: Bool = false, radius: CGFloat = 22) -> some View { modifier(Card(tone: tone, isChosen: isChosen, radius: radius)) }
+    func card(_ tone: Tone? = nil, isChosen: Bool = false, radius: CGFloat = 22) -> some View { modifier(Card(tone: tone, isChosen: isChosen, radius: radius)) }
 
     /// A row of a list that draws itself.
     func bareRow(above: CGFloat = 5, below: CGFloat = 5) -> some View {
@@ -21,6 +21,15 @@ extension View {
         }
     }
 
+    /// Stays at an edge while the rest scrolls under it, and what comes near it fades.
+    @ViewBuilder func bar(_ edge: VerticalEdge, @ViewBuilder content: () -> some View) -> some View {
+        if #available(iOS 26, *) {
+            safeAreaBar(edge: edge, spacing: 0, content: content)
+        } else {
+            safeAreaInset(edge: edge, spacing: 0, content: content)
+        }
+    }
+
     /// A field to write in, on a card.
     func field() -> some View {
         textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 11).background(Color.inset, in: .rect(cornerRadius: 14, style: .continuous))
@@ -29,7 +38,7 @@ extension View {
 }
 
 private struct Card: ViewModifier {
-    let tone: Color?
+    let tone: Tone?
     let isChosen: Bool
     let radius: CGFloat
 
@@ -38,14 +47,14 @@ private struct Card: ViewModifier {
         content
             .background {
                 shape.fill(Color.card)
-                    .overlay { if let tone { shape.fill(LinearGradient(colors: [tone.opacity(0.16), tone.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)) } }
+                    .overlay { if let tone { shape.fill(LinearGradient(colors: [tone.light.opacity(0.17), tone.light.opacity(0.02)], startPoint: .topLeading, endPoint: UnitPoint(x: 0.75, y: 1))) } }
                     .shadow(color: Color(hex: 0x10203F).opacity(0.07), radius: 12, y: 5)
             }
             .overlay {
                 if isChosen {
                     shape.strokeBorder(Color.accentColor, lineWidth: 2)
                 } else if let tone {
-                    shape.strokeBorder(LinearGradient(colors: [tone.opacity(0.65), tone.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    shape.strokeBorder(LinearGradient(colors: [tone.light.opacity(0.75), tone.light.opacity(0.14)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 } else {
                     shape.strokeBorder(Color.hairline)
                 }
@@ -63,9 +72,9 @@ struct Sky: View {
             Color.canvas
             GeometryReader { proxy in
                 let width = proxy.size.width
-                light(.accentColor.opacity(0.24), width * 0.95).position(x: width * 0.1, y: 10)
-                light(.works.opacity(0.13), width * 0.8).position(x: width * 0.75, y: 190)
-                light(.asks.opacity(asks ? 0.24 : 0), width * 0.75).position(x: width * 1.0, y: 60)
+                light(Tone.accent.light.opacity(0.26), width * 0.95).position(x: width * 0.05, y: 0)
+                light(Tone.works.light.opacity(0.12), width * 0.8).position(x: width * 0.75, y: 190)
+                light(Tone.asks.light.opacity(asks ? 0.2 : 0), width * 0.6).position(x: width * 1.02, y: 150)
             }
         }
         .animation(.easeInOut(duration: 1.2), value: asks)
@@ -83,7 +92,7 @@ struct Tile: View {
     enum Look { case quiet, amber, steel }
 
     let icon: String
-    var color = Color.accentColor
+    var tone = Tone.accent
     var look = Look.quiet
     var base: CGFloat = 40
     @ScaledMetric private var scale = 1.0
@@ -94,11 +103,11 @@ struct Tile: View {
         let shape = RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
         Image(systemName: icon)
             .font(.system(size: size * 0.44, weight: .semibold))
-            .foregroundStyle(look == .quiet ? color : look == .amber ? .onAmber : .white)
+            .foregroundStyle(look == .quiet ? tone.ink : look == .amber ? .onAmber : .white)
             .frame(width: size, height: size)
             .background {
                 switch look {
-                case .quiet: shape.fill(color.opacity(0.14))
+                case .quiet: shape.fill(tone.light.opacity(0.17))
                 case .amber: shape.fill(.amber).shadow(color: Color(hex: 0xF59A1B).opacity(0.35), radius: 7, y: 3)
                 case .steel: shape.fill(.steel).shadow(color: Color(hex: 0x1449B8).opacity(0.3), radius: 7, y: 3)
                 }
@@ -111,7 +120,7 @@ struct Tile: View {
 struct PartTitle: View {
     let text: String
     var count: Int?
-    var color = Color.secondary
+    var tone = Tone.quiet
 
     var body: some View {
         HStack(spacing: 8) {
@@ -119,11 +128,11 @@ struct PartTitle: View {
             if let count {
                 Text("\(count)")
                     .font(.caption.weight(.bold).monospacedDigit())
-                    .foregroundStyle(color)
+                    .foregroundStyle(tone.ink)
                     .contentTransition(.numericText())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(color.opacity(0.15), in: .capsule)
+                    .background(tone.light.opacity(0.18), in: .capsule)
             }
             Spacer(minLength: 0)
         }
@@ -149,7 +158,8 @@ struct ActionStyle: ButtonStyle {
                 if isMain, isEnabled {
                     shape.fill(.steel).shadow(color: Color(hex: 0x1449B8).opacity(0.32), radius: 9, y: 4)
                 } else {
-                    shape.fill(isEnabled && configuration.role == .destructive ? Color.bad.opacity(0.12) : isEnabled ? Color.accentColor.opacity(0.12) : Color.inset)
+                    let tone = configuration.role == .destructive ? Tone.bad : .accent
+                    shape.fill(Color.card).overlay { shape.fill(isEnabled ? tone.light.opacity(0.14) : Color.inset) }.overlay { shape.strokeBorder(isEnabled ? tone.light.opacity(0.22) : Color.hairline) }
                 }
             }
             .contentShape(shape)

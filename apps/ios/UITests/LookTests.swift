@@ -14,7 +14,7 @@ final class LookTests: AppTestCase {
     @MainActor private func open(_ app: XCUIApplication, _ text: String) {
         let element = app.staticTexts[text].firstMatch
         XCTAssertTrue(scroll(app, to: element), "no “\(text)”")
-        if element.frame.maxY > app.frame.maxY - 140 { app.swipeUp() }
+        if element.frame.maxY > app.frame.maxY - 170 { app.swipeUp() }
         element.tap()
     }
 
@@ -59,27 +59,36 @@ final class LookTests: AppTestCase {
         try await shoot("9 board")
     }
 
-    @MainActor func testTour() async throws {
+    @MainActor func testTourOfLists() async throws {
         let app = launch()
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(3))
         dock(app, "Board").tap()
-        try await Task.sleep(for: .seconds(1.5))
-        dock(app, "Projects").tap()
         try await Task.sleep(for: .seconds(2))
-        dock(app, "Inbox").tap()
+        app.swipeUp()
         try await Task.sleep(for: .seconds(1))
+        dock(app, "Projects").tap()
+        try await Task.sleep(for: .seconds(2.5))
+        dock(app, "Inbox").tap()
+        try await Task.sleep(for: .seconds(2))
+        app.swipeUp()
+        try await Task.sleep(for: .seconds(1.5))
+    }
+
+    @MainActor func testTourOfChat() async throws {
+        let app = launch()
         open(app, "Show when an order arrives")
         let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 20))
+        try await Task.sleep(for: .seconds(1))
         option.tap()
         try await Task.sleep(for: .seconds(1))
         app.buttons["Send the answer"].tap()
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(3))
         let field = app.textFields["Write to the agent"].exists ? app.textFields["Write to the agent"] : app.textViews["Write to the agent"]
         field.tap()
         field.typeText("Use the short month")
         try await Task.sleep(for: .seconds(0.6))
         app.buttons["Send"].tap()
-        try await Task.sleep(for: .seconds(4))
+        try await Task.sleep(for: .seconds(3))
     }
 }

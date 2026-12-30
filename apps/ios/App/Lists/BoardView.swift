@@ -30,6 +30,8 @@ struct BoardView: View {
                     }
                     .pickerStyle(.menu)
                     .labelsHidden()
+                    .padding(.horizontal, 4)
+                    .card(radius: 18)
                 }
             }
             .bareRow(above: 10)
@@ -37,7 +39,7 @@ struct BoardView: View {
                 let isOpen = isOpen(column.title)
                 Button { withAnimation(.snappy) { isOpen.wrappedValue.toggle() } } label: {
                     HStack {
-                        PartTitle(text: column.title, count: column.tasks.count, color: column.color)
+                        PartTitle(text: column.title, count: column.tasks.count, tone: column.tone)
                         Image(systemName: "chevron.down").font(.footnote.weight(.bold)).foregroundStyle(.tertiary).rotationEffect(.degrees(isOpen.wrappedValue ? 0 : -90))
                     }
                     .contentShape(.rect)
@@ -86,13 +88,13 @@ struct BoardView: View {
 }
 
 extension Board.Column {
-    fileprivate var color: Color {
+    fileprivate var tone: Tone {
         switch id {
         case .running: .works
         case .blocked: .bad
         case .review: .shows
         case .done: .good
-        default: .secondary
+        default: .quiet
         }
     }
 }

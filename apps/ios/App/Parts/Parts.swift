@@ -102,7 +102,7 @@ struct StatusLabel: View {
         }
         .labelStyle(.close)
         .font(.caption.weight(.semibold))
-        .foregroundStyle(status.color)
+        .foregroundStyle(status.tone.ink)
     }
 }
 
@@ -122,14 +122,14 @@ extension TaskStatus {
         }
     }
 
-    var color: Color {
+    var tone: Tone {
         switch self {
         case .waiting: .asks
         case .running: .works
         case .review: .shows
         case .done: .good
         case .blocked, .failed: .bad
-        case .queued, .stopped, .archived, .notStarted, .backlog, .ready: .secondary
+        case .queued, .stopped, .archived, .notStarted, .backlog, .ready: .quiet
         }
     }
 }
@@ -230,7 +230,7 @@ struct UnlockChip: View {
                 .font(.footnote)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(Color.asks.opacity(0.18), in: .capsule)
+                .background(Tone.asks.light.opacity(0.2), in: .capsule)
             }
         }
     }

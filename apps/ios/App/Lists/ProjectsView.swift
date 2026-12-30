@@ -39,10 +39,10 @@ struct ProjectsView: View {
         .refreshable { await place.mac.refresh() }
     }
 
-    private func setUp(_ name: String, _ about: String, _ icon: String, _ color: Color, action: @escaping () -> Void) -> some View {
+    private func setUp(_ name: String, _ about: String, _ icon: String, _ tone: Tone, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 13) {
-                Tile(icon: icon, color: color, base: 38)
+                Tile(icon: icon, tone: tone, base: 38)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.body.weight(.medium))
                     Text(about).font(.footnote).foregroundStyle(.secondary)
@@ -112,7 +112,7 @@ private struct ProjectCard: View {
                     AsyncButton(role: .destructive) { await attempt { () throws(Problem) in try await mac.stop(project: project) } } label: {
                         Image(systemName: "stop.fill").font(.footnote.weight(.bold)).foregroundStyle(Color.bad)
                             .frame(width: 36, height: 36)
-                            .background(Color.bad.opacity(0.12), in: .circle)
+                            .background(Tone.bad.light.opacity(0.14), in: .circle)
                     }
                     .buttonStyle(.press)
                     .accessibilityLabel("Stop everything in it")
@@ -128,7 +128,7 @@ private struct ProjectCard: View {
                     Label("^[\(project.outside) text](inflect: true) from outside", systemImage: "envelope.badge.shield.half.filled").font(.subheadline.weight(.medium)).foregroundStyle(Color.asks)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(Color.asks.opacity(0.12), in: .rect(cornerRadius: 14, style: .continuous))
+                        .background(Tone.asks.light.opacity(0.16), in: .rect(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(.press)
                 .disabled(!mac.isConnected)
