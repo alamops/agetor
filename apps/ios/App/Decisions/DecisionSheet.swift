@@ -124,12 +124,13 @@ struct DecisionSheet: View {
                     .buttonStyle(.main)
                     .disabled(!model.mayApprove)
             case .gate:
-                TextField("A comment. To return it, say what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).field()
+                let comment = Binding { model.comment } set: { model.comment = $0 }
+                TextField("A comment. To return it, say what to change", text: comment, axis: .vertical).lineLimit(1...5).dictates(into: comment).field()
                 HStack {
-                    AsyncButton { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
+                    AsyncButton(sendsText: true) { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
                         .buttonStyle(.other)
                         .disabled(!model.mayReturn)
-                    AsyncButton { await model.review(accept: true) } label: {
+                    AsyncButton(sendsText: true) { await model.review(accept: true) } label: {
                         Label("Accept", systemImage: "faceid").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.main)

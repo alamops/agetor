@@ -240,6 +240,7 @@ struct FileView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { self.opened = nil } } }
             }
+            .endsDictation()
         }
     }
 

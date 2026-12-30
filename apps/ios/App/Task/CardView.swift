@@ -45,7 +45,7 @@ private struct CardButton: View {
     let action: @MainActor () async throws(Problem) -> Void
 
     var body: some View {
-        AsyncButton(role: role) {
+        AsyncButton(role: role, sendsText: true) {
             do throws(Problem) {
                 try await action()
                 problem = nil
@@ -79,7 +79,7 @@ private struct QuestionView: View {
                 }
             }
             ProblemText(problem: problem)
-            AsyncButton { await answer() } label: { Text("Send the answer").frame(maxWidth: .infinity) }
+            AsyncButton(sendsText: true) { await answer() } label: { Text("Send the answer").frame(maxWidth: .infinity) }
                 .buttonStyle(.main)
                 .disabled(!form.isComplete || !canAct)
             if form.canSkip {
@@ -116,8 +116,10 @@ private struct QuestionView: View {
                 if let preview = question.options[option].preview, !preview.isEmpty, isPicked { CodeText(preview.visible) }
             }
             if form.takesWords(index) {
-                TextField(question.options.isEmpty ? "Your answer" : "Something else, or a note", text: Binding { form.answers[index].words } set: { form.answers[index].words = $0 }, axis: .vertical)
+                let words = Binding { form.answers[index].words } set: { form.answers[index].words = $0 }
+                TextField(question.options.isEmpty ? "Your answer" : "Something else, or a note", text: words, axis: .vertical)
                     .lineLimit(1...6)
+                    .dictates(into: words)
                     .field()
             }
         }
@@ -199,7 +201,7 @@ private struct PermissionView: View {
             }
             if card.rejection != nil {
                 if card.allowReason == true {
-                    TextField("What should it do instead?", text: reason, axis: .vertical).lineLimit(1...4).field()
+                    TextField("What should it do instead?", text: reason, axis: .vertical).lineLimit(1...4).dictates(into: reason).field()
                 }
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason.wrappedValue) }
                     .disabled(!canAct)
