@@ -59,6 +59,8 @@ public struct AppServices: Sendable {
     public private(set) var isLoading = true
     public private(set) var isLocked = false
     public private(set) var locksItself = false
+    /// Whether the chat of an orchestrator shows its tool calls.
+    public private(set) var showsToolCalls = false
     /// Something to tell once, such as that a Mac removed this phone.
     public var notice: String?
     public private(set) var notifications: Notifications?
@@ -75,7 +77,7 @@ public struct AppServices: Sendable {
     @ObservationIgnored private var isActive = false
     @ObservationIgnored private var leftAt: Date?
 
-    private enum Setting { static let mac = "mac", lock = "lock" }
+    private enum Setting { static let mac = "mac", lock = "lock", toolCalls = "tool-calls" }
     static let lockAfter: TimeInterval = 60
 
     public init(services: AppServices) {
@@ -89,6 +91,7 @@ public struct AppServices: Sendable {
         let store = services.store
         locksItself = (try? await store.setting(Setting.lock)) == "on"
         isLocked = locksItself
+        showsToolCalls = (try? await store.setting(Setting.toolCalls)) == "shown"
         macs = (try? await store.macs()) ?? []
         let last = try? await store.setting(Setting.mac)
         if let record = macs.first(where: { $0.id == last }) ?? macs.first { await show(record) }
@@ -160,6 +163,14 @@ public struct AppServices: Sendable {
         }
     }
 
+    // MARK: The orchestrator's chat
+
+    public func setShowsToolCalls(_ on: Bool) async {
+        showsToolCalls = on
+        mac?.showsToolCalls = on
+        do { try await services.store.set(Setting.toolCalls, to: on ? "shown" : nil) } catch { notice = Problem(error).text }
+    }
+
     // MARK: The demo
 
     /// Whether the Mac on screen is the one that isn't there.
@@ -173,6 +184,7 @@ public struct AppServices: Sendable {
         guard let store = try? Store(folder: folder, secrets: NoSecrets()), (try? await store.save(DemoMac.record)) != nil else { return }
         // Nothing is signed for real, so nothing asks for Face ID.
         mac = MacModel(record: DemoMac.record, client: DemoMac(isFull: isFull), store: store) { _ in MemoryKey() }
+        mac?.showsToolCalls = showsToolCalls
         await connect()
     }
 
@@ -237,6 +249,7 @@ public struct AppServices: Sendable {
         let model = MacModel(record: record, client: services.client?(record) ?? link, store: services.store) { reason in
             try keyring.approveKey(of: record.id, reason: reason)
         }
+        model.showsToolCalls = showsToolCalls
         model.onSession = { [weak self, weak model] in
             reach.reached()
             if let self, let model, let index = macs.firstIndex(where: { $0.id == model.id }) { macs[index] = model.record }

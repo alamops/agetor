@@ -12,7 +12,9 @@
  *   - handoff blocks in assistant text (`handoff-locator.ts`),
  *   - compaction summaries (`compaction.ts`),
  *   - status lines that stand for something (an account swap, a task the orchestrator made, what an agent did on a Git host, pictures
- *     of a page) as the sentence the panel shows, and the rows it hides as `hidden`.
+ *     of a page) as the sentence the panel shows, and the rows it hides as `hidden`,
+ *   - what an orchestrator's chat needs to leave out its tool calls: which calls are for the user, the reply without the block that asks
+ *     for tools, and which news only answers such a block.
  * A user message comes twice, as it was sent and as the agent wrote it down; `same` is equal for the two, so the phone shows one.
  * Parsers that live only in `src/mainview` (the ask-card and pipeline-attention views, path shortening, the markdown-image
  * classifier) are NOT copied here: they are raw-only for the phone and listed in the plan's completeness ledger. A parse that fails
@@ -25,7 +27,7 @@ import { canonicalizeAttachmentText, isImageSourceMetaBreadcrumb } from "../../s
 import { browserShotsText, parseBrowserShots } from "../../shared/browser-tools.ts";
 import { compactionSummaryBytes, compactionSummaryLine } from "../../shared/compaction.ts";
 import { gitNoticeText, parseGitNotice } from "../../shared/crew-git.ts";
-import { newsHeadlines, parseCrewTaskNotice, projectNewsBody } from "../../shared/crew-lead.ts";
+import { isToolAnswers, newsHeadlines, parseCrewTaskNotice, projectNewsBody, TOOLS_FOR_THE_USER, withoutToolBlocks } from "../../shared/crew-lead.ts";
 import { findHandoffBlocks, mayContainHandoffOpenTag } from "../../shared/handoff-locator.ts";
 import { formatHarnessSwapNotice, isHarnessStackContinuation, parseHarnessSwapNotice } from "../../shared/harness-stack.ts";
 import { parseHandoffInner } from "../../shared/pipeline.ts";
@@ -66,7 +68,7 @@ function projectUser(ev: RunEvent): Record<string, unknown> | null {
   // A message Agetor sent itself to go on with another account; the panel hides it too.
   if (isHarnessStackContinuation(text)) return { kind: "hidden" };
   const news = projectNewsBody(text);
-  if (news !== null) return { kind: "news", headlines: newsHeadlines(news) };
+  if (news !== null) return { kind: "news", headlines: newsHeadlines(news), ...(isToolAnswers(news) && { answers: true }) };
   const same = canonicalizeAttachmentText(canonicalizeUserText(ev.data.replace(/\r\n?/g, "\n"))).trim().slice(0, 200).toWellFormed();
   return { kind: "user", lines: userMessageLines(ev.data), same };
 }
@@ -90,6 +92,16 @@ function projectAssistant(ev: RunEvent): Record<string, unknown> | null {
   // The assistant row is JSON `{text}` for most harnesses and plain text for others; read the text either way.
   const parsed = tryJson(ev.data);
   const text = isObject(parsed) && typeof parsed.text === "string" ? parsed.text : ev.data;
+  return projectHandoffs(text) ?? projectToolBlocks(text);
+}
+
+/** What an orchestrator's reply says besides the tools it asks for. */
+function projectToolBlocks(text: string): Record<string, unknown> | null {
+  const said = withoutToolBlocks(text);
+  return said === text ? null : { kind: "tool-block", text: said };
+}
+
+function projectHandoffs(text: string): Record<string, unknown> | null {
   if (!mayContainHandoffOpenTag(text)) return null;
   const blocks = findHandoffBlocks(text);
   if (blocks.length === 0) return null;
@@ -116,13 +128,13 @@ function projectToolUse(ev: RunEvent): Record<string, unknown> | null {
   if (!isObject(j) || typeof j.name !== "string") return null;
   if (j.name === SENT_FILES_TOOL_NAME) {
     const request = parseSentFilesToolUse(j.name, j.input);
-    return request ? { kind: "sent-files-request", request } : null;
+    if (request) return { kind: "sent-files-request", request };
   }
   if (j.name === "TodoWrite") {
     const progress = deriveTodoProgress([{ stream: "tool_use", data: ev.data }]);
     return progress ? { kind: "todo", progress } : null;
   }
-  return null;
+  return TOOLS_FOR_THE_USER.includes(j.name) ? { kind: "for-the-user" } : null;
 }
 
 function projectToolResult(ev: RunEvent): Record<string, unknown> | null {

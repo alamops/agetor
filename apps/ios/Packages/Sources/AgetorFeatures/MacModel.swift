@@ -19,6 +19,8 @@ import Observation
     /// The Mac's clock, by which the app says how long ago something was.
     public var now: Date { .now + clockOffset }
     private var clockOffset: TimeInterval = 0
+    /// Whether the chat of an orchestrator shows its tool calls. A setting of the app.
+    public internal(set) var showsToolCalls = false
     /// Whether the lists came from the Mac since the app came on screen, and are not what the phone kept.
     public private(set) var isCurrent = false
     /// The Mac's activity log is not the one that this phone saw last, continued.

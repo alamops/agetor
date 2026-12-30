@@ -76,9 +76,9 @@ private struct ChatScreen: View {
                 if model.hasOlder {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .task(id: Older(first: model.transcript.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
+                        .task(id: Older(first: model.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
-                ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
+                ForEach(model.rows) { TranscriptRow(row: $0, model: model) }
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .id(Self.end)
                     .onGeometryChange(for: Bool.self) { proxy in

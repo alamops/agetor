@@ -48,6 +48,35 @@ private func said(_ text: String) -> JSONValue {
         #expect(transcript.rows.count == 3)
     }
 
+    @Test func theTalkLeavesOutToolsThatAreNotForTheUser() {
+        var transcript = Transcript([
+            event(1, "tool_result", #"{"toolUseId":"z","content":"of an older call","isError":true}"#),
+            event(2, "tool_use", #"{"id":"a","name":"mcp__project_tools__read_task","input":{}}"#),
+            event(3, "tool_result", #"{"toolUseId":"a","content":"no such task","isError":true}"#),
+            event(4, "tool_use", #"{"id":"b","name":"AskUserQuestion","input":{}}"#, ["kind": "for-the-user"]),
+            event(5, "tool_result", #"{"toolUseId":"b","content":"Red","isError":false}"#),
+            event(6, "tool_use", #"{"id":"c","name":"SendUserFile","input":{}}"#, ["kind": "sent-files-request", "request": ["files": ["a.png"]]]),
+            event(7, "assistant", "I'll look.\n<project_tools>[…]</project_tools>", ["kind": "tool-block", "text": "I'll look."]),
+            event(8, "assistant", "<project_tools>[…]</project_tools>", ["kind": "tool-block", "text": ""]),
+            event(9, "user", "…", ["kind": "news", "headlines": ["Answered the orchestrator: read_task"], "answers": true]),
+            event(10, "user", "…", ["kind": "news", "headlines": ["Fix the login is done"]]),
+            event(11, "stderr", "it broke"),
+        ])
+        #expect(transcript.rows.map(\.id.event) == [1, 2, 4, 6, 7, 8, 9, 10, 11])
+        #expect(transcript.talk.map(\.id.event) == [4, 6, 7, 10, 11])
+        guard case .tool(let question) = transcript.talk[0].content else {
+            Issue.record("no question")
+            return
+        }
+        #expect(question.result?.text == "Red")
+        #expect(transcript.talk[2].content == .agent("I'll look."))
+        #expect(transcript.rows[4].content == .agent("I'll look.\n<project_tools>[…]</project_tools>"))
+
+        // A call that is rewritten where it is stays out.
+        transcript.add(event(2, "tool_use", #"{"id":"a","name":"mcp__project_tools__read_task","input":{"task":"t2"}}"#))
+        #expect(transcript.talk.count == 5)
+    }
+
     @Test func aHandoffStandsBetweenTheWords() {
         let handoff: JSONValue = ["purpose": "", "summary": "All green", "reason": "", "artifacts": ["a.ts"], "openQuestions": []]
         let transcript = Transcript([event(1, "assistant", "raw", ["kind": "handoff", "parts": [["text": "Done."], ["handoff": handoff]]])])

@@ -3,8 +3,7 @@
 // another, and what comes of them has a line or a card of its own in the chat.
 
 import type { TaskEventsPage } from "./api.ts";
-import { isToolAnswers, parseToolBlock, projectNewsBody, PROJECT_NEWS_TAG } from "../../shared/crew-lead.ts";
-import { SENT_FILES_TOOL_NAME } from "../../shared/sent-files.ts";
+import { isToolAnswers, projectNewsBody, PROJECT_NEWS_TAG, TOOLS_FOR_THE_USER, withoutToolBlocks } from "../../shared/crew-lead.ts";
 import type { RunEvent } from "../../shared/types.ts";
 import { normalizeDeliveredUserText } from "../../shared/user-message.ts";
 import { storedChoice } from "./stored-choice.ts";
@@ -12,30 +11,25 @@ import { storedChoice } from "./stored-choice.ts";
 /** Settings → General: whether that chat shows the tool calls. */
 export const leadToolCalls = storedChoice<"hidden" | "shown">("orchestratorToolCalls", ["hidden", "shown"], "hidden");
 
-/** Calls that are for the user: a question, a plan, files it sends. Antigravity names a call by its title. */
-const FOR_THE_USER = ["AskUserQuestion", "askQuestionToolCall", "Run ask_question", "ExitPlanMode", "createPlanToolCall", "copilot_plan", SENT_FILES_TOOL_NAME];
-
 /** The id of a call that is for the user; null for any other. */
 function idForTheUser(data: string): string | null {
   // Most calls name none of these, and their input can be long.
-  if (!FOR_THE_USER.some((name) => data.includes(`"${name}"`))) return null;
+  if (!TOOLS_FOR_THE_USER.some((name) => data.includes(`"${name}"`))) return null;
   try {
     const call = JSON.parse(data) as { id?: unknown; name?: unknown };
-    return typeof call.id === "string" && FOR_THE_USER.includes(call.name as string) ? call.id : null;
+    return typeof call.id === "string" && TOOLS_FOR_THE_USER.includes(call.name as string) ? call.id : null;
   } catch {
     return null;
   }
 }
 
-/** Its replies without the block that asks for tools. One that asks for none, or can't be read, stays: it may be all there is
- *  to say why no answer comes. Each is the same object every time, so the block that draws it is not drawn again. */
+/** Its replies as they are shown. Each is the same object every time, so the block that draws it is not drawn again. */
 const withoutBlock = new WeakMap<RunEvent, RunEvent | null>();
 
 function said(e: RunEvent): RunEvent | null {
   let shown = withoutBlock.get(e);
   if (shown === undefined) {
-    let text = e.data;
-    for (let asked = parseToolBlock(text); asked?.calls?.length; asked = parseToolBlock(text)) text = asked.before;
+    const text = withoutToolBlocks(e.data);
     shown = text === e.data ? e : text ? { ...e, data: text } : null;
     withoutBlock.set(e, shown);
   }
