@@ -55,6 +55,28 @@ final class DemoTests: AppTestCase {
         keep("7 follow-up")
     }
 
+    /// Sends while it still listens: the last words are written first, and sent.
+    @MainActor func testAMessageIsDictated() {
+        let app = launch()
+        app.staticTexts["Show when an order arrives"].tap()
+        let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        option.tap()
+        app.buttons["Send the answer"].tap()
+        XCTAssertTrue(app.staticTexts["Thanks. I'm going on with that."].waitForExistence(timeout: 20))
+        // The question had a microphone too.
+        let microphone = app.buttons["dictate"]
+        XCTAssertTrue(microphone.wait(for: \.isHittable, toEqual: true, timeout: 20))
+        microphone.tap()
+        XCTAssertTrue(app.staticTexts["Listening"].waitForExistence(timeout: 20))
+        let send = app.buttons["Send"]
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        keep("7 dictating")
+        send.tap()
+        XCTAssertTrue(app.staticTexts["Use the short month."].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["Listening"].exists)
+    }
+
     @MainActor func testTheOtherScreens() {
         let app = launch()
         app.staticTexts["One page checkout"].tap()
@@ -83,6 +105,7 @@ final class DemoTests: AppTestCase {
         app.buttons["Settings"].tap()
         XCTAssertTrue(app.buttons["Leave the demo"].waitForExistence(timeout: 20))
         keep("12 settings")
+        XCTAssertTrue(scroll(app, to: app.staticTexts["Dictation"]))
         XCTAssertTrue(scroll(app, to: app.staticTexts["Versions"]))
     }
 

@@ -13,7 +13,7 @@ struct TaskEditor: View {
         LibraryGate(mac: form.mac) {
             Form {
                 Section {
-                    TextField("What should it do?", text: $form.prompt, axis: .vertical).lineLimit(4...14)
+                    TextField("What should it do?", text: $form.prompt, axis: .vertical).lineLimit(4...14).dictates(into: $form.prompt)
                     TextField(isNew ? "Title (optional)" : "Title", text: $form.title)
                     Picker("Kind", selection: $form.type) {
                         Text("Task").tag(TaskType.task)
@@ -147,7 +147,7 @@ struct SkipView: View {
                 Text(skip.steps.isEmpty ? "Without a step the pipeline ends here." : "These steps start now.")
             }
             Section("What they should know") {
-                TextField("What was done, and what is left (optional)", text: $skip.summary, axis: .vertical).lineLimit(3...10)
+                TextField("What was done, and what is left (optional)", text: $skip.summary, axis: .vertical).lineLimit(3...10).dictates(into: $skip.summary)
             }
         }
         .modifier(

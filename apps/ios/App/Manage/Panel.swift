@@ -148,7 +148,7 @@ struct EditorBar: ViewModifier {
                         }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    AsyncButton { await save() } label: { Text(verb) }.disabled(!canSave)
+                    AsyncButton(sendsText: true) { await save() } label: { Text(verb) }.disabled(!canSave)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {

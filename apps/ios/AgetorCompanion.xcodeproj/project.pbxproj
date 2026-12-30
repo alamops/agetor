@@ -347,6 +347,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your computer shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To write down what you say into a text field. The sound stays on your phone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -366,6 +367,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your computer shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To write down what you say into a text field. The sound stays on your phone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
@@ -385,6 +387,7 @@
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSCameraUsageDescription = "To scan the pairing code that your computer shows.";
 				INFOPLIST_KEY_NSFaceIDUsageDescription = "To approve what an agent wants to do, and to unlock the app.";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "To write down what you say into a text field. The sound stays on your phone.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";

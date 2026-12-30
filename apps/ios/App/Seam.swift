@@ -65,7 +65,26 @@
                 addresses: Addresses(relay: relay, push: Self.has("-ask-notifications") ? "http://127.0.0.1:1" : nil),
                 biometrics: AppServices.Biometrics(
                     isReady: { true }, enrollment: { nil }, confirm: { if Self.has("-locked"), $0 == "Open Agetor" { throw ApprovalError.cancelled } }),
-                version: version, notifications: Self.has("-ask-notifications") ? NotAsked() : nil)
+                version: version, notifications: Self.has("-ask-notifications") ? NotAsked() : nil, speech: Spoken())
+        }
+
+        /// Somebody who says the same thing every time: a simulator can't listen.
+        private struct Spoken: SpeechSystem {
+            func languages() async -> [String] { ["en-US", "pt-BR"] }
+
+            func listen(in language: String) -> Recording {
+                let (updates, sender) = AsyncThrowingStream.makeStream(of: Recording.Update.self)
+                sender.yield(.listening)
+                let first = Task {
+                    try await Task.sleep(for: .milliseconds(300))
+                    sender.yield(.heard("Use the short"))
+                }
+                sender.onTermination = { _ in first.cancel() }
+                return Recording(updates: updates) {
+                    sender.yield(.heard("Use the short month."))
+                    sender.finish()
+                }
+            }
         }
 
         private struct NotAsked: NotificationSystem {
