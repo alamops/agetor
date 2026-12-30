@@ -88,8 +88,11 @@ export interface Question {
   no: string;
 }
 
-/** Null: they have not answered yet. The card stays, and asking again waits on. */
-export async function askUser({ speaker, who }: BrowserAgent, { key, title, more, yes, no }: Question, onYes: () => Promise<unknown>): Promise<boolean | null> {
+/** Whether this question is on a card now. */
+export const isAsking = ({ who }: BrowserAgent, key: string): boolean => asking.has(`${who.id}:${key}`);
+
+/** Null: they have not answered yet. The card stays, and asking again waits on. `onNo` isn't called for a card that went without an answer. */
+export async function askUser({ speaker, who }: BrowserAgent, { key, title, more, yes, no }: Question, onYes: () => Promise<unknown>, onNo?: () => void): Promise<boolean | null> {
   const run = await runs.latestForTask(speaker.id);
   if (!run) return refuse("the user can't be asked now");
   const id = `${who.id}:${key}`;
@@ -106,6 +109,7 @@ export async function askUser({ speaker, who }: BrowserAgent, { key, title, more
     open = answer.then(async (a) => {
       const said = "optionId" in a && a.optionId === "allow";
       if (said) await onYes();
+      else if ("optionId" in a) onNo?.();
       return said;
     }).finally(() => asking.delete(id));
     asking.set(id, open);

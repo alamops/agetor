@@ -356,6 +356,7 @@ withChrome("the name is known before the browser starts, so that it starts once"
 
 // Chrome opens no window on a Linux without a screen.
 test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.env.DISPLAY))("a check that somebody is human is passed in a Chrome window, and stays passed here", async () => {
+  // This one takes the window by its toolbar, which a page here has not.
   const asked: { name: string; passed: boolean }[] = [];
   let seen = 0;
   const checked = Bun.serve({
@@ -366,7 +367,7 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
       if (pathname !== "/") return new Response("nothing", { status: 404 });
       const passed = /passed=yes/.test(req.headers.get("cookie") ?? "");
       asked.push({ name: req.headers.get("user-agent") ?? "", passed });
-      const [status, body] = passed ? [200, `<title>Welcome</title><p>Welcome<script>setTimeout(() => fetch("/seen"), 1000)</script>`] : [403, `<title>Check</title><p>Are you human?</p><script>if (!navigator.webdriver) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
+      const [status, body] = passed ? [200, `<title>Welcome</title><p>Welcome<script>setTimeout(() => fetch("/seen"), 1000)</script>`] : [403, `<title>Check</title><p>Are you human?</p><script>if (outerHeight > innerHeight) { document.cookie = "passed=yes; max-age=9999"; location.reload(); }</script>`];
       return new Response(body as string, { status: status as number, headers: { "content-type": "text/html", ...(passed ? {} : { "cf-mitigated": "challenge" }) } });
     },
   });

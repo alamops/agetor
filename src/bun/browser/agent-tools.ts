@@ -14,7 +14,7 @@ import { countResults, failedStep, isFailed, type WebTestAsk, type WebTestResult
 import { type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { browser as saved, op } from "../db-async.ts";
 import { unlessGone } from "./agent-access.ts";
-import { ANSWER_MS, askUser, beforeOf, type BrowserAgent, fenced, inTurn, isRecord, listOf, nameFor, newFile, pngSize, refuse, safely, tell, text, whenTurnEnds } from "./agent-common.ts";
+import { ANSWER_MS, askUser, beforeOf, type BrowserAgent, fenced, inTurn, isAsking, isRecord, listOf, nameFor, newFile, pngSize, refuse, safely, tell, text, whenTurnEnds } from "./agent-common.ts";
 import { doStep, MAX_WAIT_MS, type Step, StepError } from "./hand.ts";
 import { clipLines, OUTLINE_CHARS, readOutline } from "./outline.ts";
 import type { LivePage, PageView } from "./page.ts";
@@ -42,6 +42,26 @@ const isLocalAddress = (url: string): boolean => isPrivateHost(new URL(url).host
 const mayUse = async ({ who }: BrowserAgent, profile: BrowserProfile): Promise<boolean> =>
   profile.agents === "always" || (profile.agents === "ask" && (await saved.isGranted(who.id, profile.id)));
 
+/** Profiles the user said no to, by task. Only an agent that names the user's page asks again. */
+const declined = new Set<string>();
+const profileKey = (profile: BrowserProfile): string => `browser-profile:${profile.id}`;
+
+/** Asks the user for one of their profiles, once for each task. Null: they have not answered yet. What a yes means comes first: an address can be long. */
+function askForProfile(agent: BrowserAgent, profile: BrowserProfile, why: string, no: string): Promise<boolean | null> {
+  const { who } = agent;
+  const id = `${who.id}:${profile.id}`;
+  return askUser(agent, {
+    key: profileKey(profile),
+    title: `Use your browser profile “${profile.name}”`,
+    more: `The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\n${why}`,
+    yes: "Allow for this task",
+    no,
+  }, () => {
+    declined.delete(id);
+    return op("browser.grant", [who.id, profile.id]);
+  }, () => declined.add(id));
+}
+
 /** The profile an agent named, once it may use it. */
 async function profileFor(agent: BrowserAgent, name: string | undefined, url: string): Promise<string> {
   if (!name || name.toLowerCase() === INCOGNITO) return INCOGNITO;
@@ -52,13 +72,7 @@ async function profileFor(agent: BrowserAgent, name: string | undefined, url: st
     return refuse(`${profile ? `the user keeps "${profile.name}" from agents` : `there is no profile "${name}"`}. ${open.length ? `There ${open.length === 1 ? "is" : "are"} ${open.join(", ")}. ` : ""}Without one you work in incognito`);
   }
   if (await mayUse(agent, profile)) return profile.id;
-  const answer = await askUser(agent, {
-    key: `browser-profile:${profile.id}`,
-    title: `Use your browser profile “${profile.name}”`,
-    more: `To open ${url}\nThe agent can then do what you can on the sites where this profile is signed in.`,
-    yes: "Allow for this task",
-    no: "Stay in incognito",
-  }, () => op("browser.grant", [agent.who.id, profile.id]));
+  const answer = await askForProfile(agent, profile, `To open ${url}`, "Stay in incognito");
   if (answer === null) return refuse(`the user has not answered yet whether you may use "${profile.name}". The question stays open: do something else, or work in incognito, and call this again later`);
   return answer ? profile.id : refuse(`the user does not want you to use "${profile.name}". Work in incognito`);
 }
@@ -72,21 +86,85 @@ const filmed = (page: LivePage, work: () => Promise<void>): Promise<void> => pag
 
 const nameOf = (tab: { id: string }): string => tab.id.slice(0, 6);
 
-/** The tabs it may see: its own, and those with a profile it was given. */
-async function visibleTabs(agent: BrowserAgent): Promise<AgentTab[]> {
-  const profiles = await saved.profiles();
-  const allowed = new Set([INCOGNITO]);
-  for (const p of profiles) if (await mayUse(agent, p)) allowed.add(p.id);
-  return (await agentTabs(agent.owner)).filter((t) => allowed.has(t.profile) && t.url);
+/** One of its owner's tabs. `kept`: the profile it is in, which the agent was not given. */
+interface OwnersTab {
+  tab: AgentTab;
+  kept: BrowserProfile | null;
 }
 
-async function tabFor(agent: BrowserAgent, name: string | undefined): Promise<AgentTab> {
-  const tabs = await visibleTabs(agent);
-  const wanted = name ?? lastTab.get(agent.speaker.id);
-  const tab = wanted === undefined ? tabs.at(-1) : tabs.find((t) => t.id.startsWith(wanted));
-  if (!tab) return refuse(name === undefined ? `no page is open: use ${BROWSER_TOOLS.open.name} first` : `there is no tab ${name}${tabs.length ? `. Open are ${tabs.map(nameOf).join(", ")}` : ""}`);
-  lastTab.set(agent.speaker.id, tab.id);
+async function tabsOf(agent: BrowserAgent): Promise<OwnersTab[]> {
+  const profiles = new Map<string, BrowserProfile | null>([[INCOGNITO, null]]);
+  for (const p of await saved.profiles()) profiles.set(p.id, (await mayUse(agent, p)) ? null : p);
+  return (await agentTabs(agent.owner)).flatMap((tab) => {
+    const kept = profiles.get(tab.profile);
+    return tab.url && kept !== undefined ? [{ tab, kept }] : [];
+  });
+}
+
+const seenOf = (tabs: OwnersTab[]): AgentTab[] => tabs.filter((t) => !t.kept).map((t) => t.tab);
+/** The tabs it may see: those in incognito, and those with a profile it was given. */
+const visibleTabs = async (agent: BrowserAgent): Promise<AgentTab[]> => seenOf(await tabsOf(agent));
+
+/** The name of the page the user has open, for an agent that can't know the one of its tab. */
+const USERS = "user";
+/** The user's tab an agent asked for last. */
+const askedFor = new Map<string, string>();
+
+/** `asks`: the user is asked to share the page they have open, when it is that one. */
+async function tabFor(agent: BrowserAgent, name: string | undefined, asks = false): Promise<AgentTab> {
+  const { id } = agent.speaker;
+  const all = await tabsOf(agent);
+  const seen = seenOf(all);
+  const names = seen.map(nameOf).join(", ");
+  const last = lastTab.get(id);
+  let tab: AgentTab | undefined;
+  if (name === USERS || (name === undefined && seen.length === 0)) tab = await usersTab(agent, all, asks, name === USERS);
+  else if (name !== undefined) tab = seen.find((t) => t.id.startsWith(name)) ?? refuse(`there is no tab ${name}${names && `. Open are ${names}`}`);
+  else {
+    // Only a look goes to a page of the user by itself: nothing is done on one that wasn't named or looked at.
+    tab = seen.find((t) => t.id === last) ?? (asks ? seen.find((t) => t.id === askedFor.get(id)) : undefined);
+    // Nor on another one in the place of the last.
+    if (!tab && last !== undefined) refuse(`the tab you used last was closed or is not shared with you any more. Open are ${names}: name one with tab`);
+    tab ??= asks ? (seen.find((t) => t.isShown) ?? seen.at(-1)) : (seen.findLast((t) => t.isAgents) ?? refuse(`no page of yours is open. The user has ${names}: name one with tab, or use ${BROWSER_TOOLS.open.name}`));
+  }
+  if (!tab) return refuse(`no page is open: use ${BROWSER_TOOLS.open.name} first`);
+  if (askedFor.get(id) === tab.id) askedFor.delete(id);
+  lastTab.set(id, tab.id);
   return tab;
+}
+
+/** The page the user has open themselves, once they said that the agent may see it. `again`: also after a no. */
+async function usersTab(agent: BrowserAgent, all: OwnersTab[], asks: boolean, again: boolean): Promise<AgentTab | undefined> {
+  const { speaker, who } = agent;
+  const theirs = all.filter((t) => !t.tab.isAgents);
+  // The one a card names, until it was looked at. Else the one of theirs they look at, whatever its profile says: a question about another one would puzzle them.
+  const found = all.find((t) => t.tab.id === askedFor.get(speaker.id) && (!t.kept || isAsking(agent, profileKey(t.kept))))
+    ?? theirs.find((t) => t.tab.isShown) ?? theirs.findLast((t) => t.kept?.agents !== "never") ?? theirs.at(-1)
+    ?? all.find((t) => t.tab.isShown) ?? all.at(-1);
+  if (!found?.kept) return found?.tab;
+  const { tab, kept: profile } = found;
+  const open = `the user has a page open in their browser profile "${profile.name}", but it is not shared with you`;
+  const own = `${BROWSER_TOOLS.open.name} opens a page of your own, in incognito`;
+  const isNo = `${open}: they said no. Ask again only when they want you to see it, with tab: "${USERS}". ${own}`;
+  if (profile.agents === "never") refuse(`${open}: they keep this profile from agents. ${own}`);
+  if (!asks) refuse(`${open}. ${BROWSER_TOOLS.look.name} with tab: "${USERS}" asks them for it, and ${own}`);
+  if (!again && declined.has(`${who.id}:${profile.id}`)) refuse(isNo);
+  askedFor.set(speaker.id, tab.id);
+  // Only the site: the rest of an address can hold what is the user's, and others than the user can read a card.
+  const { host } = new URL(tab.url);
+  const answer = await askForProfile(agent, profile, `It asks to look at a page you have open${host && ` on ${host}`}.`, "Don't share");
+  if (answer === null) refuse(`${open} yet: they have not answered whether you may see it. The question stays open: do something else, and later call this again with tab: "${USERS}"`);
+  askedFor.delete(speaker.id);
+  if (!answer) refuse(declined.has(`${who.id}:${profile.id}`) ? isNo : `${open}: the question went away without an answer. Call this again with tab: "${USERS}" to ask once more`);
+  // Closed or moved to another profile while they were asked.
+  return (await visibleTabs(agent)).find((t) => t.id === tab.id) ?? refuse("the user shared the page, but it is not open any more");
+}
+
+/** Said with a look at one page while the user looks at another one of their own. */
+async function elsewhere(agent: BrowserAgent, tab: AgentTab): Promise<string[]> {
+  const other = (await tabsOf(agent)).find((t) => t.tab.isShown && !t.tab.isAgents && t.tab.id !== tab.id);
+  if (!other || other.kept?.agents === "never") return [];
+  return [`The user has another page on the screen. To see that one, call this with tab: "${USERS}"${other.kept ? ": they are asked first" : ""}.`];
 }
 
 // ── what is answered ────────────────────────────────────────────────────────
@@ -114,9 +192,9 @@ const noteOf = async (agent: BrowserAgent, page: LivePage): Promise<string | nul
   agent.outside && page.state.url && !isLocalAddress(page.state.url) ? agent.outside.read(page.state.url) : null;
 
 async function describe(agent: BrowserAgent, tab: AgentTab, page: LivePage, element: number | null = null): Promise<string> {
-  if (page.state.problem) return headOf(tab, page).join("\n");
   // Before any of its words are handed out, those of its title and of what it asks too.
   const note = await noteOf(agent, page);
+  if (page.state.problem) return [note, ...headOf(tab, page)].filter(Boolean).join("\n");
   const lines = page.isAsking ? null : await page.unlessAsking(readOutline(page, element));
   const head = headOf(tab, page);
   if (!lines) return [note, ...head].filter(Boolean).join("\n");
@@ -133,7 +211,7 @@ async function describe(agent: BrowserAgent, tab: AgentTab, page: LivePage, elem
 
 // ── the tools ───────────────────────────────────────────────────────────────
 
-const TAB_ARG = { type: "string", description: "Which tab, by the name it was answered with. Omit for the one you used last." };
+const TAB_ARG = { type: "string", description: "Which tab, by the name it was answered with. Omit for the one you used last. user: the page the user has open." };
 
 const OPEN_ARGS = {
   type: "object",
@@ -244,12 +322,14 @@ async function open(args: Record<string, unknown>, agent: BrowserAgent): Promise
   lastTab.set(agent.speaker.id, tab.id);
   return inTurn(tab.id, async () => {
     const page = await tab.page();
-    if (size !== undefined) await page.unlessAsking(page.setSize(SIZES[size] ?? null));
-    if (named !== undefined) await filmed(page, async () => {
-      await page.unlessAsking(page.go(url));
-      await page.settled();
+    await tab.drive(async () => {
+      if (size !== undefined) await page.unlessAsking(page.setSize(SIZES[size] ?? null));
+      if (named !== undefined) await filmed(page, async () => {
+        await page.unlessAsking(page.go(url));
+        await page.settled();
+      });
+      else await page.settled();
     });
-    else await page.settled();
     return toolText(await describe(agent, tab, page));
   });
 }
@@ -259,10 +339,11 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
   const sizes = listOf(args.sizes, "sizes", Object.keys(SIZES));
   const themes = listOf(args.themes, "themes", ["light", "dark"]) as ("light" | "dark")[];
   if (what.length === 0) what.push(sizes.length || themes.length || args.whole === true ? "picture" : "page");
-  const tab = await tabFor(agent, text(args.tab, "tab"));
+  const tab = await tabFor(agent, text(args.tab, "tab"), true);
   return inTurn(tab.id, async () => {
     const page = await tab.page();
     await page.settled();
+    const { url } = page.state;
     const name = text(args.on, "on");
     let element: number | null = null;
     if (name !== undefined) {
@@ -271,6 +352,7 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
     }
     const content: ToolAnswer["content"] = [];
     const say = (t: string) => content.push({ type: "text", text: t });
+    for (const line of await elsewhere(agent, tab)) say(line);
     if (what.includes("page")) say(await describe(agent, tab, page, element));
     else say([await noteOf(agent, page), ...headOf(tab, page)].filter(Boolean).join("\n"));
     if (what.includes("log")) say(page.problems.length ? fenced(page.problems.map((p) => `- ${p.kind}: ${p.text.replace(/\s*\n\s*/g, " / ")}`).join("\n")) : "No errors, warnings or failed requests since it loaded.");
@@ -294,6 +376,9 @@ async function look(args: Record<string, unknown>, agent: BrowserAgent): Promise
       }
       await tell(agent, { label, url: page.state.url, shots });
     }
+    // The user can go on to another site in it meanwhile.
+    const note = page.state.url === url ? null : await noteOf(agent, page);
+    if (note) content.unshift({ type: "text", text: note });
     return { content, isError: false };
   });
 }
@@ -502,6 +587,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
     const done: string[] = [];
     let failed = false;
     const until = Date.now() + STEPS_MS;
+    if (page.isNew) await page.settled();
     for (const [i, step] of steps.entries()) {
       if (Date.now() > until) {
         done.push(`That took long, so steps ${i + 1} to ${steps.length} were not begun. Ask for them again.`);
@@ -513,7 +599,7 @@ async function act(args: Record<string, unknown>, agent: BrowserAgent): Promise<
         return toolText([...done, `${i + 1}. close: done. Tab ${nameOf(tab)} is gone.`].join("\n"));
       }
       try {
-        await filmed(page, () => doStep(page, step));
+        await tab.drive(() => filmed(page, () => doStep(page, step)));
         done.push(`${i + 1}. ${wordsOf(step)}: done`);
       } catch (e) {
         failed = true;
