@@ -146,8 +146,8 @@ export class LivePage {
   #fileField: number | null = null;
   /** The world the pointer is in, until the page shows another document. */
   #pointer: Promise<number> | null = null;
-  /** A picture is taken that isn't for the screen. */
-  #hiding = false;
+  /** So many pictures are being taken that aren't for the screen. */
+  #hiding = 0;
   /** A size of its own, whatever the panel has. */
   #size: PageView | null = null;
   /** The short names an agent has for the elements of this document. */
@@ -219,7 +219,7 @@ export class LivePage {
         const { data, metadata, sessionId } = params as { data: string; metadata: { deviceWidth: number; deviceHeight: number }; sessionId: number };
         void this.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
         if (this.#watched) this.view = { width: Math.round(metadata.deviceWidth), height: Math.round(metadata.deviceHeight), scale: 1 };
-        if (!this.#filming || this.#hiding) return;
+        if (!this.#filming || this.#hiding > 0) return;
         this.#keepSize(Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
         // Not one that was under way while it had another size.
         if (Math.round(metadata.deviceWidth) !== this.view.width) return;
@@ -622,7 +622,8 @@ export class LivePage {
     }
     if (other) this.#sizing++;
     try {
-      await Promise.all([stopped, other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]);
+      // One that asks something answers it only once that is answered.
+      await this.unlessAsking(Promise.all([stopped, other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]));
     } finally {
       if (other) this.#sizing--;
     }
@@ -631,8 +632,8 @@ export class LivePage {
 
   /** What is wanted by now: it can have left the screen while it got its size, or be there again. Chrome refuses a second start, and sends no picture for it. */
   async #begin(): Promise<void> {
-    // Not before it has its size: the user would click on a page that takes no click yet. One that asks something gets it only once that is answered.
-    if (!this.#filming || this.#rolling || (this.#sizing > 0 && !this.isAsking)) return;
+    // Not before it has its size: the user would click on a page that takes no click yet.
+    if (!this.#filming || this.#rolling || this.#sizing > 0) return;
     this.#rolling = true;
     this.#awaitPicture();
     await this.#roll();
@@ -648,7 +649,7 @@ export class LivePage {
         this.#sizing--;
         return this.#begin();
       };
-      this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).then(done, done).catch(() => {});
+      this.unlessAsking(this.send("Emulation.setDeviceMetricsOverride", metrics(this.view))).then(done, done).catch(() => {});
     }
   }
 
@@ -710,7 +711,7 @@ export class LivePage {
 
   async #shoot(as: PictureOf): Promise<PagePicture | null> {
     const view = as.view ?? this.view;
-    this.#hiding = true;
+    this.#hiding++;
     try {
       if (as.view) await this.sendUnlessAsking("Emulation.setDeviceMetricsOverride", metrics(view));
       if (as.theme) await this.sendUnlessAsking("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: as.theme }] });
@@ -738,7 +739,7 @@ export class LivePage {
         as.theme && this.send("Emulation.setEmulatedMedia", { features: [] }).catch(() => {}),
         as.view && this.send("Emulation.setDeviceMetricsOverride", metrics(this.view)).catch(() => {}),
       ]).then(() => {
-        this.#hiding = false;
+        this.#hiding--;
       });
       await this.unlessAsking(back);
     }
@@ -863,7 +864,7 @@ export class LivePage {
     const [dx, dy] = [Math.max(40, (480 - rect.width) / 2), Math.max(40, (320 - rect.height) / 2)];
     const shows = inView({ x: rect.x - dx, y: rect.y - dy, width: rect.width + 2 * dx, height: rect.height + 2 * dy }, width, height);
     if (shows.width < 1 || shows.height < 1) return null;
-    this.#hiding = true;
+    this.#hiding++;
     try {
       await this.#inPointer("hide(true)");
       if (framed) await this.#inPointer(`frame(${JSON.stringify(rect)})`);
@@ -873,7 +874,7 @@ export class LivePage {
     } finally {
       await this.#inPointer("hide(false)").catch(() => {});
       if (framed) await this.#inPointer("frame(null)").catch(() => {});
-      this.#hiding = false;
+      this.#hiding--;
     }
   }
 

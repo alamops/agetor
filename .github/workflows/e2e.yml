@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15]
+        os: [ubuntu-latest, macos-15, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -51,11 +51,7 @@ jobs:
         run: bun x playwright install ${{ matrix.os == 'ubuntu-latest' && '--with-deps' || '' }} chromium
 
       - name: Test
-        shell: bash
-        run: |
-          bun test src/bun/browser/diag.test.ts 2>&1 | grep -v migrations || true
-          bun x --bun playwright test --project=chromium --trace off --workers 2 --repeat-each 3 e2e/browser.spec -g "right-click on a tab|clicks, keys" || true
-          false
+        run: bun run test:e2e:v2 --workers 2
 
       - name: What was on the screen when a test failed
         if: failure()

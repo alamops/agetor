@@ -278,12 +278,18 @@ test("one that is refused while it goes to another address is asked again", asyn
 });
 
 test("one that asks something is shown without its new size, which it gets once that is answered", async () => {
-  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [() => new Promise(() => {})] });
-  page.handle({ method: "Page.javascriptDialogOpening", params: { type: "alert", message: "Hi", url: URL, defaultPrompt: "" }, sessionId: "s" });
-  void page.show({ width: 500, height: 400, scale: 1 });
-  void page.show(null);
-  await page.show({ width: 500, height: 400, scale: 1 });
-  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  const never = () => new Promise(() => {});
+  const { page, sent } = refusedPage({ "Emulation.setDeviceMetricsOverride": [never, never] });
+  const asks = () => page.handle({ method: "Page.javascriptDialogOpening", params: { type: "alert", message: "Hi", url: URL, defaultPrompt: "" }, sessionId: "s" });
+  // Also when it begins to ask while it is waited for.
+  const shown = page.show({ width: 500, height: 400, scale: 1 });
+  await Bun.sleep(0);
+  asks();
+  await shown;
+  expect(sent.splice(0)).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  await page.show(null);
+  await page.show({ width: 600, height: 400, scale: 1 });
+  expect(sent.splice(0)).toEqual(["Page.stopScreencast", "Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
   await page.show(null);
 });
 
