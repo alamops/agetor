@@ -105,6 +105,8 @@ export const setUpWatched = ({ send }: Sender, { sessionId }: ChromePage): Promi
 const metrics = (v: PageView) => ({ width: v.width, height: v.height, screenWidth: v.width, screenHeight: v.height, deviceScaleFactor: v.scale, mobile: v.mobile ?? false });
 const sameView = (a: PageView, b: PageView) => a.width === b.width && a.height === b.height && a.scale === b.scale && a.mobile === b.mobile;
 
+/** How long Chrome has for the first picture, and then for each time it is asked again. */
+const PICTURE_MS = [500, 1000, 2000, 4000, 8000];
 /** The longer side of the picture of a page whose size is a test's. */
 const LONGEST_WATCHED = 1440;
 /** Most of a page in one picture. */
@@ -130,6 +132,10 @@ export class LivePage {
   #filming = false;
   /** Chrome was told to make them. */
   #rolling = false;
+  /** Sizes it does not have yet. */
+  #sizing = 0;
+  /** Runs until the first picture is there. */
+  #missing: ReturnType<typeof setTimeout> | null = null;
   #press = { x: 0, y: 0 };
   /** The world beside the page in which the open list was seen. */
   #listWorld: number | null = null;
@@ -211,6 +217,7 @@ export class LivePage {
         if (this.#watched) this.view = { width: Math.round(metadata.deviceWidth), height: Math.round(metadata.deviceHeight), scale: 1 };
         // Not one that was under way while it had another size.
         if (!this.#filming || this.#hiding || Math.round(metadata.deviceWidth) !== this.view.width) return;
+        this.#gotPicture();
         this.#recorder?.frame(data, this.view);
         if (this.#watched && this.state.url) this.#hooks.onWatched?.(data, this.view);
         if (this.#seen) this.#hooks.onFrame(Buffer.from(data, "base64"), Math.round(metadata.deviceWidth), Math.round(metadata.deviceHeight));
@@ -602,18 +609,46 @@ export class LivePage {
     const other = !sameView(view, this.view);
     this.view = view;
     this.#filming = film;
-    if (this.#rolling && (!film || other)) {
+    const stopped = this.#rolling && (!film || other) ? this.send("Page.stopScreencast") : null;
+    if (stopped) {
       this.#rolling = false;
-      await Promise.all([this.send("Page.stopScreencast"), other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]);
-    } else if (other) await this.send("Emulation.setDeviceMetricsOverride", metrics(view));
+      this.#gotPicture();
+    }
+    if (other) this.#sizing++;
+    try {
+      await Promise.all([stopped, other && this.send("Emulation.setDeviceMetricsOverride", metrics(view))]);
+    } finally {
+      if (other) this.#sizing--;
+    }
     // What is wanted by now: it can have left the screen meanwhile, or be there again. Chrome refuses a second start, and sends no picture for it.
-    if (!this.#filming || this.#rolling) return;
+    // Not before it has its size: the user would click on a page that takes no click yet.
+    if (!this.#filming || this.#rolling || this.#sizing > 0) return;
     this.#rolling = true;
+    this.#awaitPicture();
+    await this.#roll();
+  }
+
+  #roll(): Promise<unknown> {
     const { width, height, scale } = this.view;
-    await this.send("Page.startScreencast", {
+    return this.send("Page.startScreencast", {
       format: "jpeg", quality: 85, everyNthFrame: 1,
       ...(this.#watched ? { maxWidth: LONGEST_WATCHED, maxHeight: LONGEST_WATCHED } : { maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) }),
     });
+  }
+
+  #gotPicture(): void {
+    if (this.#missing) clearTimeout(this.#missing);
+    this.#missing = null;
+  }
+
+  /** A page that stands still has only the picture Chrome sends as it begins, and that one can fail to come: on a Mac, when the tabs beside it close in that moment. */
+  #awaitPicture(asked = 0): void {
+    this.#missing = asked === PICTURE_MS.length ? null : setTimeout(() => {
+      this.#awaitPicture(asked + 1);
+      this.send("Page.stopScreencast").catch(() => {});
+      // It is gone.
+      this.#roll().catch(() => this.#gotPicture());
+    }, PICTURE_MS[asked]);
   }
 
   get recorder(): Recorder | null {

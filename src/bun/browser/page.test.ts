@@ -234,11 +234,34 @@ test("one that leaves the screen while it gets its size is not filmed, and is wh
   await page.show(null);
   expect(sent.splice(0)).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast", "Page.stopScreencast"]);
 
-  // Back before the size is there: begun once.
+  // Back before the size is there: begun once, and not before.
   void page.show({ ...view, width: 600 });
   void page.show(null);
   void page.show({ ...view, width: 600 });
+  await Bun.sleep(0);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride"]);
   sized.shift()!();
   await Bun.sleep(0);
   expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+});
+
+test("one whose first picture does not come is asked again, until it does or nobody looks", async () => {
+  const { page, sent } = refusedPage();
+  const view = { width: 500, height: 400, scale: 1 };
+  const began = () => sent.filter((m) => m === "Page.startScreencast").length;
+  const picture = () => page.handle({ method: "Page.screencastFrame", params: { data: "", metadata: { deviceWidth: 500, deviceHeight: 400 }, sessionId: 1 }, sessionId: "s" });
+  await page.show(view);
+  await Bun.sleep(600);
+  expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast", "Page.stopScreencast", "Page.startScreencast"]);
+  picture();
+  await Bun.sleep(1100);
+  expect(began()).toBe(2);
+  await page.show(null);
+  await page.show(view);
+  picture();
+  await page.show(null);
+  await page.show(view);
+  await page.show(null);
+  await Bun.sleep(600);
+  expect(began()).toBe(4);
 });
