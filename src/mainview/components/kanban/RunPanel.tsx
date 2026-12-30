@@ -12129,6 +12129,8 @@ function FxPermissionCard({
               : "OpenCode is requesting permission"
             : antigravity
               ? "Antigravity asks to do this"
+              : req.harness === "cursor"
+                ? "Cursor is requesting permission"
               : req.harness === "rovo"
                 ? "Rovo is requesting permission"
                 : browser

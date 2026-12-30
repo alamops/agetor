@@ -21,7 +21,7 @@ import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS
 import { LEAD_AGENT, LEAD_MCP_SERVER_NAME, stripProjectBrief } from "../shared/crew-lead.ts";
 import { CREW_LEAD_CLAUDE_TOOLS } from "./claude-sdk-options.ts";
 import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
-import { claudeMcpArgs, codexMcpArgs, copilotMcpArgs, PIPELINE_MCP_SERVER, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
+import { claudeMcpArgs, codexMcpArgs, copilotLeadArgs, copilotMcpArgs, PIPELINE_MCP_SERVER, type AgentMcpServer } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import { openContinuationRun } from "./claude-session-tailer.ts";
@@ -264,6 +264,10 @@ export interface AgentRunOptions {
    * Gemini, OpenCode and Cursor the settings file in its own folder.
    */
   lead?: boolean;
+  /** Copilot: the MCP servers of the user's own settings an orchestrator may use, by name (`crew/own-servers.ts`). */
+  leadServers?: readonly string[];
+  /** Gemini: the policy files and folders an orchestrator runs with. */
+  leadPolicies?: readonly string[];
   /** What a harness that asks before it uses a tool is answered for an orchestrator (`crew/lead-permission.ts`). */
   permissionPolicy?: PermissionPolicy;
 }
@@ -837,6 +841,7 @@ export function buildCommand(
       // Its settings file lists the tools it has. Gemini's plan mode would keep it from using ours, and its usual mode
       // refuses what would need a yes here. The file is read only in a folder that is trusted before the start.
       env.GEMINI_CLI_TRUST_WORKSPACE = "true";
+      for (const policy of opts.leadPolicies ?? []) args.push("--policy", policy);
     } else if (mode === "auto") {
       args.push("--yolo");
     } else {
@@ -1088,8 +1093,9 @@ export function buildCommand(
       args.push("--allow-all");
     }
     args.push("--usage-output-file", copilotUsagePath(opts.runId));
-    if (opts.pipelineMcp?.configPath) args.push(...copilotMcpArgs(opts.pipelineMcp.configPath, opts.pipelineMcp.server, opts.lead));
-    else if (opts.lead) args.push("--available-tools", "view", "grep", "glob");
+    const ownServer = opts.pipelineMcp?.configPath ? { configPath: opts.pipelineMcp.configPath, server: opts.pipelineMcp.server } : null;
+    if (opts.lead) args.push(...copilotLeadArgs(ownServer, opts.leadServers));
+    else if (ownServer) args.push(...copilotMcpArgs(ownServer.configPath, ownServer.server));
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     args.push(...extra);
 

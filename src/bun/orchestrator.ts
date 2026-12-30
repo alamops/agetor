@@ -341,8 +341,9 @@ import {
 } from "./worktree.ts";
 import { acpMcpServer, type AcpMcpServerHttp } from "./acp-mcp.ts";
 import { composeBrief } from "./crew/lead-brief.ts";
-import { writeLeadConfig } from "./crew/lead-config.ts";
+import { writeGeminiPolicy, writeLeadConfig } from "./crew/lead-config.ts";
 import { leadPermissionPolicy, ownToolsPolicy } from "./crew/lead-permission.ts";
+import { geminiOwn, noteAllowedCall, noteOwnServerCall, ownServerNames } from "./crew/own-servers.ts";
 import { resolveCrewFolders } from "./crew/task-folders.ts";
 import { taskServerOf } from "./crew/task-server.ts";
 import { leadLaunched } from "./crew/tool-contact.ts";
@@ -2406,9 +2407,15 @@ async function leadLaunchOpts(args: SpawnAgentArgs, folders: readonly string[]):
   const { kind } = harness;
   const server = LEAD_MCP_SERVER;
   const mcp = { url: leadMcpUrl(taskId), token: leadTokenFor(taskId), stepTaskId: taskId };
-  writeLeadConfig(kind, { cwd, folders, mcp, server, opencodeMajor: opencodeMajor(args.opts?.cliVersion) });
+  const major = opencodeMajor(args.opts?.cliVersion);
+  // These can't ask the user about a call of the user's own MCP servers.
+  const unasked = kind === "copilot" || kind === "gemini" || (kind === "opencode" && major === 1);
+  const withOwn = !unasked || !(await outsideWaits(taskId));
+  const servers = withOwn ? await ownServerNames(harness) : [];
+  writeLeadConfig(kind, { cwd, folders, mcp, server, opencodeMajor: major, servers });
+  const gemini = kind === "gemini" && withOwn ? geminiOwn(harness) : null;
   const permissionPolicy = leadPermissionPolicy(folders, cwd);
-  setPermissionPolicy(taskId, permissionPolicy);
+  setPermissionPolicy(taskId, permissionPolicy, noteAllowedCall(taskId, kind));
   // OpenCode's server holds one connection to the tools for all turns, and a stand-in for a harness holds none.
   if (!isFakeDriver(kind) && !(kind === "opencode" && opencodeTransportOfTurn(args.opts?.cliVersion) === "server")) leadLaunched(taskId);
   const blocker = await agentMcpBlocker(args, server);
@@ -2416,8 +2423,17 @@ async function leadLaunchOpts(args: SpawnAgentArgs, folders: readonly string[]):
   return {
     mode: crewLeadMode(kind),
     permissionPolicy,
-    ...(blocker ? {} : { pipelineMcp: { ...mcp, server, ...pipelineMcpRegistration(kind, mcp, server) } }),
+    ...(kind === "copilot" && { leadServers: servers }),
+    ...(gemini && { leadPolicies: [gemini.policies, writeGeminiPolicy(cwd, gemini.trusted)] }),
+    ...(blocker ? {} : { pipelineMcp: { ...mcp, server, ...pipelineMcpRegistration(kind, mcp, server, true) } }),
   };
+}
+
+/** Whether an orchestrator read a text from outside that waits for the user's trust, which could be what wants its next call. */
+async function outsideWaits(leadTaskId: string): Promise<boolean> {
+  const crewId = (await tasks.get(leadTaskId))?.crewLeadOf;
+  const crew = crewId ? await crews.get(crewId) : null;
+  return !crew || crew.outside.length > 0;
 }
 
 /** The options of a launch, with what its task adds to them. */
@@ -4553,6 +4569,7 @@ function makeChunkHandlerInner(
     // Taken synchronously, so this chunk's row is saved and sent in the order
     // the driver delivered it.
     const saved = saveAndEmit({ runId, taskId, stream, data, lineUuid });
+    if (stream === "tool_use" || stream === "tool_result") noteOwnServerCall({ runId, taskId, kind, stream, data, saved });
     const handle = active.get(runId);
     const flipSessionDied = handle !== undefined && noteOutcome(handle, stream, data);
     if (!handle && isOutcomeChunk(stream, data)) {
@@ -18086,7 +18103,7 @@ function readyAcp(
 }
 
 /** What {@link launchOptsFor} gave a turn that is followed again, for Agetor's own tools. */
-async function ownToolsReattachOpts(task: Task, cwd: string): Promise<{ mcpServers: AcpMcpServerHttp[]; permissionPolicy: PermissionPolicy } | null> {
+async function ownToolsReattachOpts(task: Task, kind: AgentKind, cwd: string): Promise<{ mcpServers: AcpMcpServerHttp[]; permissionPolicy: PermissionPolicy } | null> {
   if (!task.crewLeadOf) {
     const has = await taskServerOf(task);
     if (!has) return null;
@@ -18095,7 +18112,7 @@ async function ownToolsReattachOpts(task: Task, cwd: string): Promise<{ mcpServe
     return { mcpServers: [acpMcpServer(pipelineMcpUrl(task.id), stepTokenFor(task.id), has.server.name)], permissionPolicy };
   }
   const permissionPolicy = leadPermissionPolicy(await projectFoldersOf(task), cwd);
-  setPermissionPolicy(task.id, permissionPolicy);
+  setPermissionPolicy(task.id, permissionPolicy, noteAllowedCall(task.id, kind));
   return { mcpServers: [acpMcpServer(leadMcpUrl(task.id), leadTokenFor(task.id), LEAD_MCP_SERVER.name)], permissionPolicy };
 }
 
@@ -18110,7 +18127,7 @@ async function reattachAcpKind(
   const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => void recordRunSessionId(row.id, harness.kind, id) };
   const cwd = task.worktreePath ?? task.workdir;
   // Asked again, not frozen with the host: its token is not kept in a file.
-  const own = await ownToolsReattachOpts(task, cwd);
+  const own = await ownToolsReattachOpts(task, harness.kind, cwd);
   // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
   // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
   switch (harness.kind) {

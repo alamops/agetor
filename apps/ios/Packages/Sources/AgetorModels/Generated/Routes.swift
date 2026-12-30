@@ -2309,6 +2309,7 @@ public enum PermissionCardHarness: Sendable, Hashable, LenientChoice {
     case fx
     case opencode
     case antigravity
+    case cursor
     case rovo
     case browser
     /// A value this version of the app does not know.
@@ -2319,6 +2320,7 @@ public enum PermissionCardHarness: Sendable, Hashable, LenientChoice {
         case "fx": self = .fx
         case "opencode": self = .opencode
         case "antigravity": self = .antigravity
+        case "cursor": self = .cursor
         case "rovo": self = .rovo
         case "browser": self = .browser
         default: self = .unknown(rawValue)
@@ -2330,6 +2332,7 @@ public enum PermissionCardHarness: Sendable, Hashable, LenientChoice {
         case .fx: "fx"
         case .opencode: "opencode"
         case .antigravity: "antigravity"
+        case .cursor: "cursor"
         case .rovo: "rovo"
         case .browser: "browser"
         case .unknown(let value): value

@@ -11,6 +11,7 @@ import { LEAD_AGENT } from "../../shared/crew-lead.ts";
 import type { AgentKind } from "../../shared/types.ts";
 import { readTextNoFollow } from "../no-follow.ts";
 import { type AgentMcpServer, writePrivateFile } from "../pipeline-mcp-registration.ts";
+import { opencodeName } from "./own-servers.ts";
 
 export interface LeadConfigInput {
   /** The orchestrator's own folder. */
@@ -20,6 +21,8 @@ export interface LeadConfigInput {
   mcp: { url: string; token: string };
   server: AgentMcpServer;
   opencodeMajor: 1 | 2;
+  /** The MCP servers of the user's own settings it may use, by name: OpenCode needs them spelled out. */
+  servers: readonly string[];
 }
 
 function geminiSettings({ folders, mcp, server }: LeadConfigInput): object {
@@ -31,7 +34,25 @@ function geminiSettings({ folders, mcp, server }: LeadConfigInput): object {
   };
 }
 
-function opencodeConfig({ mcp, server, opencodeMajor, folders }: LeadConfigInput): object {
+/** Gemini's policies for it, in the same folder. */
+const GEMINI_POLICY = ".gemini/orchestrator.toml";
+
+/**
+ * What it may use of the user's own servers, of which `tools.core` leaves none. Gemini can't ask here: what only reads is
+ * allowed, and everything of a server the user told it never to ask about. The priority is above that of `tools.core`.
+ */
+export function writeGeminiPolicy(cwd: string, trusted: readonly string[]): string {
+  const rule = (which: string) => `[[rule]]\n${which}\ndecision = "allow"\npriority = 500\n`;
+  const file = join(cwd, GEMINI_POLICY);
+  writeOwnFile(file, [
+    rule(`toolName = "mcp_*"\ntoolAnnotations = { readOnlyHint = true }`),
+    // A JSON string is a TOML basic string too, but for DEL.
+    ...trusted.filter((name) => !name.includes("\x7f")).map((name) => rule(`mcpName = ${JSON.stringify(name)}\ntoolName = "*"`)),
+  ].join("\n"));
+  return file;
+}
+
+function opencodeConfig({ mcp, server, opencodeMajor, folders, servers }: LeadConfigInput): object {
   const remote = { type: "remote", url: mcp.url, headers: { Authorization: `Bearer ${mcp.token}` }, oauth: false };
   const elsewhere = folders.map((f) => `${f}/*`);
   const secrets = ["*.env", "*.env.*"];
@@ -44,6 +65,8 @@ function opencodeConfig({ mcp, server, opencodeMajor, folders }: LeadConfigInput
           mode: "primary",
           permission: {
             "*": "deny",
+            // OpenCode 1 can't ask here. Before the rules below, of which the last one that fits counts.
+            ...allow(servers.map((s) => `${opencodeName(s)}_*`)),
             read: { "*": "allow", ...Object.fromEntries(secrets.map((s) => [s, "deny"])), "*.env.example": "allow" },
             ...allow(["grep", "glob", "list", `${server.name}_*`]),
             external_directory: { "*": "deny", ...allow(elsewhere) },
@@ -52,7 +75,7 @@ function opencodeConfig({ mcp, server, opencodeMajor, folders }: LeadConfigInput
       },
     };
   }
-  const rule = (effect: "allow" | "deny", action: string, resource = "*") => ({ action, resource, effect });
+  const rule = (effect: "allow" | "ask" | "deny", action: string, resource = "*") => ({ action, resource, effect });
   return {
     // `codemode: false`: the tools themselves, not one that runs scripts which call them.
     mcp: { servers: { [server.name]: { ...remote, codemode: false } } },
@@ -61,6 +84,9 @@ function opencodeConfig({ mcp, server, opencodeMajor, folders }: LeadConfigInput
         mode: "primary",
         permissions: [
           rule("deny", "*"),
+          // It calls the tools of the user's own servers from a script that can do nothing else, and each call is asked about.
+          ...(servers.length > 0 ? [rule("allow", "execute")] : []),
+          ...servers.map((s) => rule("ask", `${opencodeName(s)}_*`)),
           rule("allow", "read"),
           ...secrets.map((s) => rule("deny", "read", s)),
           rule("allow", "read", "*.env.example"),
@@ -88,8 +114,10 @@ const FILES: Partial<Record<AgentKind, { file: string; content: (input: LeadConf
 export function writeLeadConfig(kind: AgentKind, input: LeadConfigInput): void {
   const config = FILES[kind];
   if (!config) return;
-  const file = join(input.cwd, config.file);
-  const text = JSON.stringify(config.content(input), null, 2);
+  writeOwnFile(join(input.cwd, config.file), JSON.stringify(config.content(input), null, 2));
+}
+
+function writeOwnFile(file: string, text: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   if (!lstatSync(dirname(file)).isDirectory()) throw new Error(`${dirname(file)} is not a folder`);
   try {

@@ -12,6 +12,7 @@ import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, worksOnOutside } from "../../shared/c
 import { fenceUntrusted, randomHandoffNonce } from "../../shared/pipeline.ts";
 import { COLUMNS, type ColumnId, type Task } from "../../shared/types.ts";
 import { handleMcp, type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
+import { drainSdkTranscript } from "../claude-sdk-driver.ts";
 import { FIND_ARGS, findServiceTools, USE_ARGS, useServiceTool } from "../connections/agent-tools.ts";
 import { crews, tasks } from "../db-async.ts";
 import { listPendingForTask } from "../interactions.ts";
@@ -24,6 +25,7 @@ import { READ_GIT_ARGS, readGit } from "./git-read.ts";
 import { describeSetup, LEAD_MCP_INSTRUCTIONS } from "./lead-brief.ts";
 import { leadBrowserTools } from "./lead-browser.ts";
 import { SEARCH_CHAT_ARGS, searchChat, WRITE_NOTE_ARGS, writeNote } from "./memory.ts";
+import { ownServersNoted } from "./own-servers.ts";
 import { START_TASK_ARGS, startTaskTool } from "./start.ts";
 import { leadConnected } from "./tool-contact.ts";
 
@@ -125,6 +127,9 @@ export async function leadTools(lead: Task): Promise<McpTool[]> {
 /** Answer one POST to an orchestrator's MCP route. */
 export async function handleLeadMcp(body: unknown, ctx: { leadTaskId: string }): Promise<Response> {
   leadConnected(ctx.leadTaskId);
+  // What a server of its harness just told it can be what wants this call: that is noted first.
+  drainSdkTranscript(ctx.leadTaskId);
+  await ownServersNoted(ctx.leadTaskId);
   const lead = await tasks.get(ctx.leadTaskId);
   return handleMcp(body, {
     name: LEAD_MCP_SERVER_NAME,

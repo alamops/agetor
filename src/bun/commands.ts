@@ -330,6 +330,12 @@ function homeForHomeKinds(opts: { harnessHome?: string | null; harnessEnv?: Reco
   return opts.harnessEnv?.HOME || opts.harnessHome || homedir();
 }
 
+/** Where an OpenCode of this harness reads the user's settings: as its launch sets it (`buildCommand`), then as the user's shell does. */
+function opencodeConfigDir(opts: { harnessHome?: string | null; harnessEnv?: Record<string, string> | null }): string {
+  const xdg = opts.harnessEnv?.XDG_CONFIG_HOME || (opts.harnessHome ? "" : process.env.XDG_CONFIG_HOME);
+  return path.join(xdg || path.join(homeForHomeKinds(opts), ".config"), "opencode");
+}
+
 function isDiscoveredCapabilityPath(relPath: string): boolean {
   return CAPABILITY_READ_PATTERNS.some((re) => re.test(relPath));
 }
@@ -678,7 +684,7 @@ function userSelectors(opts: DiscoveryOpts): DiscoverySelector[] {
       return [
         ...OPENCODE_USER_COMMAND_DIRS.map((d) => markdownTree(path.join(home, d))),
         ...OPENCODE_USER_SKILL_DIRS.map((d) => skillsDir(path.join(home, d))),
-        ...OPENCODE_CONFIG_FILES.map((f) => singleFile(path.join(home, ".config", "opencode", f))),
+        ...OPENCODE_CONFIG_FILES.map((f) => singleFile(path.join(opencodeConfigDir(opts), f))),
       ];
     }
     case "copilot": {
@@ -1500,7 +1506,7 @@ function discoverMcpAndPluginExtensions(opts: DiscoveryOpts, data: DiscoveryData
     // at the project root (project tree, so a ref reads the committed copy).
     // v1 `mcp` and v2 `mcp.servers` both parse; a project server replaces a
     // user server of the same name, disabled ones included.
-    const userDir = path.join(homeForHomeKinds(opts), ".config", "opencode");
+    const userDir = opencodeConfigDir(opts);
     all.push(
       ...opencodeMcpExtensions([
         ...OPENCODE_CONFIG_FILES.map((f) => ({ text: reader.text(path.join(userDir, f)) || null, source: "user" as const })),
@@ -1551,6 +1557,12 @@ function dedupeAndSortExtensions(all: AvailableExtension[]): AvailableExtension[
   return [...byKey.values()].sort(
     (a, b) => order[a.kind] - order[b.kind] || a.name.localeCompare(b.name),
   );
+}
+
+/** The names of the MCP servers in the user's own settings of a harness; a repository's are not among them. */
+export async function listUserMcpServers(opts: Pick<DiscoveryOpts, "agent" | "harnessHome" | "harnessEnv">): Promise<string[]> {
+  const own = { ...opts, workdir: null };
+  return discoverMcpAndPluginExtensions(own, await prepareDiscovery(own)).filter((e) => e.kind === "mcp").map((e) => e.name);
 }
 
 /** A skill's row of the Extensions picker, from its row of the `/` list. */
