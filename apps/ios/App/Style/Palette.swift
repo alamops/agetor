@@ -16,7 +16,7 @@ extension Color {
     static let works = Color(light: 0x00637C, dark: 0x5FD4F4)
     static let shows = Color(light: 0x6636CC, dark: 0xBBA2FF)
     static let good = Color(light: 0x086846, dark: 0x55DBA6)
-    static let bad = Color(light: 0xAB2340, dark: 0xFF7286)
+    static let bad = Color(light: 0xAB2340, dark: 0xFF8092)
 
     fileprivate init(light: UInt32, dark: UInt32) { self.init(uiColor: UIColor { UIColor(hex: $0.userInterfaceStyle == .dark ? dark : light) }) }
 
@@ -35,7 +35,7 @@ struct Tone {
     static let works = Tone(ink: .works, light: Color(light: 0x12B5DB, dark: 0x5FD4F4))
     static let shows = Tone(ink: .shows, light: Color(light: 0x8B5CF6, dark: 0xBBA2FF))
     static let good = Tone(ink: .good, light: Color(light: 0x1DBF85, dark: 0x55DBA6))
-    static let bad = Tone(ink: .bad, light: Color(light: 0xF2495C, dark: 0xFF7286))
+    static let bad = Tone(ink: .bad, light: Color(light: 0xF2495C, dark: 0xFF8092))
     static let accent = Tone(ink: .accentColor, light: Color(light: 0x3D82F6, dark: 0x5B9DFF))
     static let quiet = Tone(ink: .secondary, light: Color(light: 0x7D8CA8, dark: 0x8796B4))
 }
