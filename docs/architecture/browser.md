@@ -160,12 +160,14 @@ Phones and tablets have tools of their own, which come and go with these: [devic
 
 ### The user's accounts
 
-An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
+An agent works in incognito, signed out of everything. It gets one of the profiles only when it names it, or looks at a page the user has open there, and the user allows it, by what the profile says (`browser_profiles.agents`, in Manage profiles):
 
 - **`ask`** (the default): a card in the task, once. A yes counts for the task and the steps of its pipeline (`browser_grants`, migration 123), until the user signs out of the profile or sets it to `never`: who signs in next may be somebody else. The call waits 40 seconds for it, then tells the agent to go on with something else and ask again. The card is a permission card with `harness: "browser"`, and only the app can say yes: the command line gets `403 desktop-only`, because an agent can run it.
 - **`always`**, for a test account. **`never`**: it is refused, and not offered.
 
-It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight.
+It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight until they share it.
+
+**The page the user has open.** When an agent has no tab it may see, `browser_look` is about the user's own (`sharedTab`): the one on their screen, or else the last. For a profile on `ask` it shows the same card, and after a yes it reads that very tab as it is, with what is typed in its fields and the errors and failed requests since it loaded. After a no, or with a profile on `never`, the answer says that a page is open but not shared, never that none is. The other tools don't ask for the user's page: they say that `browser_look` does. When the tab an agent used last is gone while it has others, a call that names no tab is refused with their names, so that nothing is done on a page it wasn't meant for.
 
 ### Pictures
 
