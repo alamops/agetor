@@ -1060,6 +1060,17 @@ export interface AgentProfileSnapshot {
 }
 
 /**
+ * What starts after a step with several outgoing edges (with one edge, that
+ * one is always taken):
+ *  - `"choose"`: the agent's handoff `next` picks exactly one of them.
+ *  - `"choose-some"`: `next` picks one or more, which run in parallel. A
+ *    `join: "all"` step after them doesn't wait for the ones left out.
+ *  - `"all"`: every one starts in parallel (fan-out), regardless of `next`.
+ * At a human step the owner picks instead of an agent.
+ */
+export type PipelineTransition = "choose" | "choose-some" | "all";
+
+/**
  * One node in a {@link PipelineGraph} — a named, agent-profile-bound unit of
  * work. `name` is unique per pipeline (case-insensitive, trimmed): the
  * agent's handoff `next` field targets a step by this name (or by an edge
@@ -1093,11 +1104,8 @@ export interface PipelineStep {
   subagents: { profileIds: string[]; cap: number | null };
   /** This step and its helpers do not get the browser (docs/architecture/browser.md#agents). */
   browserOff?: boolean;
-  /** After this step settles: `"choose"` — the agent's handoff `next` field
-   *  picks exactly one outgoing edge (ignored when there's only one edge).
-   *  `"all"` — every outgoing step starts in parallel (fan-out), regardless
-   *  of `next`. */
-  transition: "choose" | "all";
+  /** After this step settles. See {@link PipelineTransition}. */
+  transition: PipelineTransition;
   /** How this step starts when it has multiple incoming edges: `"any"`
    *  (default) — every arrival starts a new execution (how cycles work).
    *  `"all"` — starts once every distinct incoming source has arrived in
@@ -1185,8 +1193,11 @@ export interface Handoff {
   /** Name of the next step to run (matched case-insensitively against a
    *  step name, then a step id, then an edge label by `resolveNextSteps`),
    *  or null when there's nothing left to hand off to (terminal step, or a
-   *  `transition: "all"` fan-out, where `next` is ignored entirely). */
+   *  `transition: "all"` fan-out, where `next` is ignored entirely). When the
+   *  agent named a list, this is the list in one line, for people to read. */
   next: string | null;
+  /** The steps the agent named, when it wrote `next` as a list. Only then set. */
+  nextSteps?: string[];
   /** Paths or URLs the next step (or the user) may want to look at. */
   artifacts: string[];
   /** Unresolved questions the next step or the user should address. */

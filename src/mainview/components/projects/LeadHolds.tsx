@@ -272,7 +272,7 @@ function Review({ task, gate, onOpen }: { task: Task; gate: PipelineHumanStep; o
   if (!graph || !step) return null;
   const last = gate.arrivals.at(-1);
   // Where the pipeline goes on is chosen in the review itself.
-  const choice = step.transition === "choose" && outgoingSteps(graph, step.id).length > 1;
+  const choice = step.transition !== "all" && outgoingSteps(graph, step.id).length > 1;
   return (
     <Notice
       tone="info"

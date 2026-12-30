@@ -65,13 +65,16 @@ export function HumanStepPanel({
 
   const [comment, setComment] = useState("");
   const [mode, setMode] = useState<"fresh" | "resume">("fresh");
-  const [target, setTarget] = useState<string | null>(null);
+  const [targets, setTargets] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [diffOpen, setDiffOpen] = useState(false);
 
   const outgoing = step ? outgoingSteps(graph, step.id) : [];
-  const needsTarget = !!step && step.transition === "choose" && outgoing.length > 1;
+  const needsTarget = !!step && step.transition !== "all" && outgoing.length > 1;
+  const several = step?.transition === "choose-some";
+  const pick = (id: string): void =>
+    setTargets((was) => (!several ? [id] : was.includes(id) ? was.filter((t) => t !== id) : [...was, id]));
   const terminal = outgoing.length === 0;
 
   const lastArrival = gate.arrivals[gate.arrivals.length - 1] ?? null;
@@ -125,11 +128,11 @@ export function HumanStepPanel({
         seq: gate.seq,
         decision,
         ...(comment.trim().length > 0 ? { comment } : {}),
-        ...(decision === "accept" && target ? { nextStepIds: [target] } : {}),
+        ...(decision === "accept" && targets.length > 0 ? { nextStepIds: targets } : {}),
         ...(decision === "return" ? { mode } : {}),
       });
       setComment("");
-      setTarget(null);
+      setTargets([]);
       setMode("fresh");
       await onDecided();
       onClose();
@@ -314,17 +317,18 @@ export function HumanStepPanel({
 
           {needsTarget && (
             <div data-testid="pipeline-human-targets" className="mt-2 flex flex-wrap items-center gap-1.5">
-              <span className="text-xs text-muted-foreground">Next step</span>
+              <span className="text-xs text-muted-foreground">{several ? "Next steps (one or more)" : "Next step"}</span>
               {outgoing.map((o) => (
                 <Button
                   key={o.step.id}
                   type="button"
-                  variant={target === o.step.id ? "secondary" : "outline"}
+                  variant={targets.includes(o.step.id) ? "secondary" : "outline"}
+                  aria-pressed={targets.includes(o.step.id)}
                   size="sm"
                   data-testid="pipeline-human-target"
                   className="h-6 text-xs"
                   disabled={archived || busy}
-                  onClick={() => setTarget(o.step.id)}
+                  onClick={() => pick(o.step.id)}
                 >
                   {o.step.name}
                 </Button>
@@ -355,7 +359,7 @@ export function HumanStepPanel({
               type="button"
               size="sm"
               data-testid="pipeline-human-accept"
-              disabled={archived || busy || (needsTarget && target === null)}
+              disabled={archived || busy || (needsTarget && targets.length === 0)}
               onClick={() => void decide("accept")}
               className="gap-1.5"
             >

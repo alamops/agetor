@@ -1315,8 +1315,9 @@ public struct PipelineSetup: Sendable, Equatable {
     }
 }
 
-public enum StepSetupTransition: Sendable, Hashable, LenientChoice {
+public enum PipelineTransition: Sendable, Hashable, LenientChoice {
     case choose
+    case chooseSome
     case all
     /// A value this version of the app does not know.
     case unknown(String)
@@ -1324,6 +1325,7 @@ public enum StepSetupTransition: Sendable, Hashable, LenientChoice {
     public init(rawValue: String) {
         switch rawValue {
         case "choose": self = .choose
+        case "choose-some": self = .chooseSome
         case "all": self = .all
         default: self = .unknown(rawValue)
         }
@@ -1332,6 +1334,7 @@ public enum StepSetupTransition: Sendable, Hashable, LenientChoice {
     public var rawValue: String {
         switch self {
         case .choose: "choose"
+        case .chooseSome: "choose-some"
         case .all: "all"
         case .unknown(let value): value
         }
@@ -1369,10 +1372,10 @@ public struct StepSetup: Sendable, Equatable, Identifiable {
     public var agentProfileId: String?
     public var subagents: StepHelpers
     public var browserOff: Bool?
-    public var transition: StepSetupTransition
+    public var transition: PipelineTransition
     public var join: StepSetupJoin
 
-    public init(id: String, name: String, type: StepType? = nil, instructions: String, agentProfileId: String? = nil, subagents: StepHelpers, browserOff: Bool? = nil, transition: StepSetupTransition, join: StepSetupJoin) {
+    public init(id: String, name: String, type: StepType? = nil, instructions: String, agentProfileId: String? = nil, subagents: StepHelpers, browserOff: Bool? = nil, transition: PipelineTransition, join: StepSetupJoin) {
         self.id = id
         self.name = name
         self.type = type
