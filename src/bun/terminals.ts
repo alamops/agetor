@@ -1,4 +1,4 @@
-// In-memory manager for per-task interactive terminal tabs.
+// In-memory manager for the interactive terminal tabs of a task or a project.
 //
 // Each tab is a real PTY spawned via Bun's native terminal support
 // (`Bun.spawn` with a `terminal` option, shipped in Bun 1.3.5) — NOT node-pty,
@@ -20,8 +20,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import type { ServerWebSocket } from "bun";
 import type { Task, TerminalTab } from "../shared/types.ts";
+import { crewFileScopes } from "../shared/crew-lead.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
-import { tasks } from "./db-async.ts";
+import { crews, tasks } from "./db-async.ts";
 import { childEnv } from "./core-spawn.ts";
 import { defaultTerminalShellArgv } from "./platform.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
@@ -32,8 +33,8 @@ import { noteDecorationChanged } from "./task-decoration-rev.ts";
 // before initialization". The `tasks` import above is fine because it's only
 // touched inside function bodies (same lazy contract as interactions.ts).
 
-/** Cap per task so a runaway loop of "+" clicks can't fork-bomb the box. */
-const MAX_TERMINALS_PER_TASK = 8;
+/** Cap per task, and per project, so a runaway loop of "+" clicks can't fork-bomb the box. */
+const MAX_TERMINALS = 8;
 
 /** `createTerminal`'s refusal for an archived task (archive closes a task's
  *  terminals and tears its worktree down). Exported for the tests. */
@@ -42,6 +43,10 @@ export const ARCHIVED_TERMINAL_ERROR = "task is archived — unarchive it to ope
 /** `createTerminal`'s refusal while a delete (or another teardown) of the task
  *  is in flight. Exported for the tests. */
 export const TEARDOWN_TERMINAL_ERROR = "task is being deleted";
+
+/** `createCrewTerminal`'s refusal for an archived project (archiving closes its
+ *  terminals). Exported for the tests. */
+export const ARCHIVED_CREW_TERMINAL_ERROR = "The project is archived. Unarchive it to open a terminal.";
 
 /** Recent-output ring buffer size. Replayed to a (re)connecting socket so
  *  reopening the sidebar or switching back to a tab restores scrollback
@@ -61,7 +66,9 @@ type TerminalWebSocket = ServerWebSocket<TerminalSocketData>;
 
 interface TerminalEntry {
   id: string;
-  taskId: string;
+  /** Whose it is: a task's, or a project's (`crewId`). The other one is null. */
+  taskId: string | null;
+  crewId: string | null;
   title: string;
   cwd: string;
   createdAt: number;
@@ -75,7 +82,8 @@ interface TerminalEntry {
   sockets: Set<TerminalWebSocket>;
   exited: boolean;
   exitCode: number | null;
-  /** Workspace subdirectory this shell sits in (multi-repo tasks only). */
+  /** Workspace subdirectory this shell sits in (multi-repo tasks), or the short
+   *  name of the project's folder it was opened in. */
   repoName?: string | null;
 }
 
@@ -84,15 +92,17 @@ const terminals = new Map<string, TerminalEntry>();
  *  alongside live terminals so two concurrent creates can't both slip past it
  *  during the async `prepareWorkdir` window. */
 const inFlight = new Map<string, number>();
-/** Monotonic per-task label counter, so tab numbers never collide or get
+/** Monotonic label counter per task or project, so tab numbers never collide or get
  *  reused after a close (e.g. closing "Terminal 2" then creating won't mint a
- *  second "Terminal 3"). Reset when a task's terminals are all torn down. */
+ *  second "Terminal 3"). Reset when a task's terminals are all torn down, and
+ *  for a project when none is open. */
 const labelSeq = new Map<string, number>();
 
 function toTab(e: TerminalEntry): TerminalTab {
   return {
     id: e.id,
     taskId: e.taskId,
+    crewId: e.crewId,
     title: e.title,
     cwd: e.cwd,
     createdAt: e.createdAt,
@@ -134,6 +144,79 @@ function notifyExit(e: TerminalEntry): void {
   }
 }
 
+type TerminalOwner = { taskId: string; crewId: null } | { taskId: null; crewId: string };
+
+/** A task shows how many of its terminals are open. */
+function noteOpenCount(e: TerminalEntry): void {
+  if (e.taskId) noteDecorationChanged(e.taskId);
+}
+
+/** Start the user's shell in `cwd` and register its tab. Synchronous, so a
+ *  teardown that begins after the caller's last check finds the new tab. */
+function spawnShell(owner: TerminalOwner, cwd: string, repoName: string | null): TerminalTab {
+  const id = randomUUID();
+  const shellArgv = defaultTerminalShellArgv();
+  // Monotonic label number (never collides, never reused after a close).
+  const key = owner.taskId ?? owner.crewId;
+  const seq = (labelSeq.get(key) ?? 0) + 1;
+  labelSeq.set(key, seq);
+
+  const entry: TerminalEntry = {
+    id,
+    taskId: owner.taskId,
+    crewId: owner.crewId,
+    title: `Terminal ${seq}`,
+    cwd,
+    ...(repoName ? { repoName } : {}),
+    createdAt: Date.now(),
+    // proc/term filled in immediately after spawn below.
+    proc: undefined as unknown as Bun.Subprocess,
+    term: undefined as unknown as Bun.Terminal,
+    cols: DEFAULT_COLS,
+    rows: DEFAULT_ROWS,
+    buffer: [],
+    bufferBytes: 0,
+    sockets: new Set(),
+    exited: false,
+    exitCode: null,
+  };
+
+  // Windows has no login shell: defaultTerminalShellArgv() names cmd.exe (or
+  // COMSPEC) with no `-l`; macOS/Linux keep the login shell.
+  // spawn-exempt(terminal-tab): the user's own interactive shell stays on Agetor's TCC identity (owner decision D8); it still gets a scrubbed env.
+  const proc = Bun.spawn(shellArgv, {
+    cwd,
+    // Inherit the user's env (minus the master API token); force a sane TERM
+    // so colors/cursor work in xterm.
+    env: childEnv({ TERM: "xterm-256color" }),
+    terminal: {
+      cols: DEFAULT_COLS,
+      rows: DEFAULT_ROWS,
+      data: (_t, data) => {
+        // Copy: Bun may reuse the backing buffer for the next read.
+        const chunk = new Uint8Array(data);
+        appendToBuffer(entry, chunk);
+        broadcast(entry, chunk);
+      },
+    },
+  });
+  entry.proc = proc;
+  entry.term = proc.terminal!;
+  terminals.set(id, entry);
+  noteOpenCount(entry); // open-terminal count moved (task delta + push)
+
+  // The PTY `exit` callback reports stream lifecycle, not the child's code;
+  // use the real process exit for that, then tear the tab down.
+  void proc.exited.then((code) => {
+    entry.exited = true;
+    entry.exitCode = typeof code === "number" ? code : null;
+    notifyExit(entry);
+    if (terminals.delete(id)) noteOpenCount(entry);
+  });
+
+  return toTab(entry);
+}
+
 /**
  * Create a new terminal tab for a task. Resolves the working directory via
  * `prepareWorkdir` — which MATERIALIZES the worktree for a worktree-isolation
@@ -166,8 +249,8 @@ export async function createTerminal(
   if (!(await tasks.get(taskId))) return { error: "task not found", notFound: true };
 
   const pending = inFlight.get(taskId) ?? 0;
-  if (countTerminals(taskId) + pending >= MAX_TERMINALS_PER_TASK) {
-    return { error: `terminal limit reached (${MAX_TERMINALS_PER_TASK} per task)` };
+  if (countTerminals(taskId) + pending >= MAX_TERMINALS) {
+    return { error: `terminal limit reached (${MAX_TERMINALS} per task)` };
   }
   // Reserve the slot for the whole async setup so concurrent creates can't both
   // pass the cap check during the `prepareWorkdir` await (the live count below
@@ -303,65 +386,7 @@ export async function createTerminal(
     // to restore a missing worktree, and later prepares take the reuse path.
     await noteRestoredCheckout(taskId, prepared);
 
-    const id = randomUUID();
-    const shellArgv = defaultTerminalShellArgv();
-    // Monotonic label number (never collides, never reused after a close).
-    const seq = (labelSeq.get(taskId) ?? 0) + 1;
-    labelSeq.set(taskId, seq);
-
-    const entry: TerminalEntry = {
-      id,
-      taskId,
-      title: `Terminal ${seq}`,
-      cwd: spawnCwd,
-      ...(repoName ? { repoName } : {}),
-      createdAt: Date.now(),
-      // proc/term filled in immediately after spawn below.
-      proc: undefined as unknown as Bun.Subprocess,
-      term: undefined as unknown as Bun.Terminal,
-      cols: DEFAULT_COLS,
-      rows: DEFAULT_ROWS,
-      buffer: [],
-      bufferBytes: 0,
-      sockets: new Set(),
-      exited: false,
-      exitCode: null,
-    };
-
-    // Windows has no login shell: defaultTerminalShellArgv() names cmd.exe (or
-    // COMSPEC) with no `-l`; macOS/Linux keep the login shell.
-    // spawn-exempt(terminal-tab): the user's own interactive shell stays on Agetor's TCC identity (owner decision D8); it still gets a scrubbed env.
-    const proc = Bun.spawn(shellArgv, {
-      cwd: spawnCwd,
-      // Inherit the user's env (minus the master API token); force a sane TERM
-      // so colors/cursor work in xterm.
-      env: childEnv({ TERM: "xterm-256color" }),
-      terminal: {
-        cols: DEFAULT_COLS,
-        rows: DEFAULT_ROWS,
-        data: (_t, data) => {
-          // Copy: Bun may reuse the backing buffer for the next read.
-          const chunk = new Uint8Array(data);
-          appendToBuffer(entry, chunk);
-          broadcast(entry, chunk);
-        },
-      },
-    });
-    entry.proc = proc;
-    entry.term = proc.terminal!;
-    terminals.set(id, entry);
-    noteDecorationChanged(taskId); // open-terminal count moved (task delta + push)
-
-    // The PTY `exit` callback reports stream lifecycle, not the child's code;
-    // use the real process exit for that, then tear the tab down.
-    void proc.exited.then((code) => {
-      entry.exited = true;
-      entry.exitCode = typeof code === "number" ? code : null;
-      notifyExit(entry);
-      if (terminals.delete(id)) noteDecorationChanged(entry.taskId);
-    });
-
-    return toTab(entry);
+    return spawnShell({ taskId, crewId: null }, spawnCwd, repoName);
   } finally {
     const cur = inFlight.get(taskId) ?? 1;
     if (cur <= 1) inFlight.delete(taskId);
@@ -369,10 +394,53 @@ export async function createTerminal(
   }
 }
 
+/**
+ * Create a new terminal tab for a project, in one of its folders as it is on
+ * disk (`folder` is a path of `crew.folders`; without it the first one). The
+ * project's orchestrator has no part in it: it need not exist, or be on.
+ *
+ * The folder is not looked at first: the core does not touch the user's
+ * folders in its own process (docs/architecture/security.md), and a shell that
+ * can't start there says so.
+ */
+export async function createCrewTerminal(
+  crewId: string,
+  opts?: { folder?: string | null },
+): Promise<TerminalTab | { error: string; notFound?: boolean }> {
+  const crew = await crews.get(crewId);
+  // Nothing below waits, so archiving or deleting the project finds this tab.
+  if (!crew) return { error: "project not found", notFound: true };
+  if (crew.archivedAt !== null) return { error: ARCHIVED_CREW_TERMINAL_ERROR };
+  const scopes = crewFileScopes(crew.folders);
+  const scope = opts?.folder ? scopes.find((s) => s.dir === opts.folder) : scopes[0];
+  if (!scope) {
+    return { error: opts?.folder ? `The project has no folder "${opts.folder}".` : "The project has no folders. Add one in Setup." };
+  }
+  const open = listCrewTerminals(crewId).length;
+  if (open >= MAX_TERMINALS) return { error: `terminal limit reached (${MAX_TERMINALS} per project)` };
+  if (open === 0) labelSeq.delete(crewId);
+  try {
+    return spawnShell({ taskId: null, crewId }, scope.dir, scope.name);
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    // The system names the shell when it is the folder that is missing.
+    const why = code === "ENOENT" || code === "ENOTDIR" ? "Is the folder still there?" : e instanceof Error ? e.message : String(e);
+    return { error: `Could not open a terminal in ${scope.dir}. ${why}` };
+  }
+}
+
 export function listTerminals(taskId: string): TerminalTab[] {
+  return tabsWhere((e) => e.taskId === taskId);
+}
+
+export function listCrewTerminals(crewId: string): TerminalTab[] {
+  return tabsWhere((e) => e.crewId === crewId);
+}
+
+function tabsWhere(mine: (e: TerminalEntry) => boolean): TerminalTab[] {
   const out: TerminalTab[] = [];
   for (const e of terminals.values()) {
-    if (e.taskId === taskId) out.push(toTab(e));
+    if (mine(e)) out.push(toTab(e));
   }
   out.sort((a, b) => a.createdAt - b.createdAt);
   return out;
@@ -390,7 +458,7 @@ export function countTerminals(taskId: string): number {
 export function terminalCountsByTask(): Map<string, number> {
   const counts = new Map<string, number>();
   for (const e of terminals.values()) {
-    counts.set(e.taskId, (counts.get(e.taskId) ?? 0) + 1);
+    if (e.taskId) counts.set(e.taskId, (counts.get(e.taskId) ?? 0) + 1);
   }
   return counts;
 }
@@ -428,7 +496,7 @@ export function closeTerminal(id: string): boolean {
   try { e.term.close(); } catch { /* already closed */ }
   try { e.proc.kill(); } catch { /* already exited */ }
   terminals.delete(id);
-  noteDecorationChanged(e.taskId);
+  noteOpenCount(e);
   return true;
 }
 
@@ -447,6 +515,13 @@ export async function killTerminalsForTask(taskId: string): Promise<void> {
   inFlight.delete(taskId);
   // Never block delete indefinitely if a shell ignores the signal.
   if (exits.length) await Promise.race([Promise.all(exits), Bun.sleep(2000)]);
+}
+
+/** Close every terminal of a project that was archived or deleted. Its folders
+ *  stay, so nothing waits for the shells to exit. */
+export function closeTerminalsOfCrew(crewId: string): void {
+  for (const tab of listCrewTerminals(crewId)) closeTerminal(tab.id);
+  labelSeq.delete(crewId);
 }
 
 /** Attach a WebSocket to a terminal: replay recent output, then stream live. */

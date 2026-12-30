@@ -45,9 +45,10 @@ export function TaskHolds({ crew }: { crew: Crew }) {
   return actions.length === 0 ? null : <div className={HOLDS} data-testid="task-holds">{actions.map(byKind(crew.id))}</div>;
 }
 
-const HOLDS = "max-h-[45%] shrink-0 space-y-2 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
+/** Beside an open terminal `ProjectMain` sets `--holds`: a share of the parent is no limit where the parent goes by what is in it. */
+const HOLDS = "max-h-[var(--holds,45%)] shrink-0 space-y-2 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
 /** With the card of a task in it: high enough for a question with its answers and its button. */
-const ASKS = "max-h-[60%] shrink-0 space-y-3 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
+const ASKS = "max-h-[var(--holds,60%)] shrink-0 space-y-3 overflow-y-auto [overflow-anchor:none] px-5 pt-3";
 
 /** Above the chat: what waits for the person, and why the orchestrator starts nothing by itself now. */
 export function LeadHolds({ crew, lead, tasks, onReview, onOpen, openTaskId }: Props) {

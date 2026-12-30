@@ -143,6 +143,14 @@ describe("Notice / Disclosure / ResizeHandle / Kbd", () => {
     expect(html).toContain('aria-valuemax="560"');
     expect(html).toContain('tabindex="0"');
   });
+  test("a resize handle on the top is a horizontal separator", () => {
+    const html = renderToStaticMarkup(
+      <ResizeHandle side="top" value={280} min={140} max={600} onChange={() => {}} onCommit={() => {}} onReset={() => {}} label="Resize" />,
+    );
+    expect(html).toContain('aria-orientation="horizontal"');
+    expect(html).toContain("cursor-row-resize");
+    expect(html).not.toContain("cursor-col-resize");
+  });
   test("Kbd renders a kbd element", () => {
     expect(renderToStaticMarkup(<Kbd aria-hidden>⌘↵</Kbd>)).toContain("<kbd");
   });

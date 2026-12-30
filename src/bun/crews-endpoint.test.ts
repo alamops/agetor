@@ -1,10 +1,11 @@
 // Route tests for v2 projects (docs/architecture/crews.md): what a write
 // checks, that it is all or nothing, and what a delete elsewhere does to it.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Crew } from "../shared/crew.ts";
+import type { TerminalTab } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crews-endpoint-"));
@@ -281,3 +282,68 @@ test("a project has a phone of its own for each system", async () => {
   for (const wrong of [{ ios: "android:Pixel_9" }, { tv: null }, { ios: "../x" }, [], "ios:1234"]) expect((await patch(wrong)).status).toBe(400);
   expect(((await (await call("PATCH", `/crews/${crew.id}`, { name: "Phone apps" })).json()) as Crew).devices).toEqual({ ios: "ios:1234" });
 });
+
+test.skipIf(process.platform === "win32")("a project opens terminals in its folders, only for the app, and they go when it is archived or deleted", async () => {
+  // A path the system has under one name only, for the shell to print back.
+  const dir = (name: string): string => realpathSync(mkdtempSync(path.join(tmpdir(), `agetor-crew-term-${name}-`)));
+  const [shop, api] = [dir("shop"), dir("api")];
+  const gone = path.join(shop, "gone");
+  for (const folder of [shop, api, gone]) mod.projects.upsert(folder, path.basename(folder));
+  const crew = await create({ folders: [{ path: shop }, { path: api }, { path: gone }] });
+  const route = `/crews/${crew.id}/terminals`;
+  const open = async (body: unknown): Promise<TerminalTab> => {
+    const res = await call("POST", route, body);
+    expect(res.status).toBe(201);
+    return (await res.json()) as TerminalTab;
+  };
+  const refused = async (body: unknown, at = route): Promise<{ status: number; error: string }> => {
+    const res = await call("POST", at, body);
+    return { status: res.status, error: ((await res.json()) as { error: string }).error };
+  };
+  const { attachSocket, getTerminal, writeTerminal, ARCHIVED_CREW_TERMINAL_ERROR } = await import("./terminals.ts");
+  const savedShell = process.env.SHELL;
+  process.env.SHELL = "/bin/sh";
+  try {
+    const first = await open({});
+    expect(first).toMatchObject({ taskId: null, crewId: crew.id, title: "Terminal 1", cwd: shop, repoName: path.basename(shop).toLowerCase() });
+    const second = await open({ folder: api });
+    expect(second).toMatchObject({ title: "Terminal 2", cwd: api });
+    expect(await (await call("GET", route)).json()).toEqual([first, second]);
+
+    // The shell really stands there.
+    let said = "";
+    const socket = { readyState: 1, sendBinary: (d: Uint8Array) => void (said += new TextDecoder().decode(d)), send: () => {}, close: () => {} };
+    attachSocket(second.id, socket as never);
+    writeTerminal(second.id, "echo at=$PWD\r");
+    for (const until = Date.now() + 20_000; !said.includes(`at=${api}`) && Date.now() < until;) await Bun.sleep(50);
+    expect(said).toContain(`at=${api}`);
+
+    expect((await call("GET", route, undefined, cliToken)).status).toBe(403);
+    expect((await call("POST", route, {}, cliToken)).status).toBe(403);
+    expect(await refused({ folder: "/repos/api" })).toEqual({ status: 400, error: 'The project has no folder "/repos/api".' });
+    expect(await refused({ folder: 7 })).toMatchObject({ status: 400 });
+    expect(await refused({ folder: gone })).toEqual({ status: 400, error: `Could not open a terminal in ${gone}. Is the folder still there?` });
+    expect(await refused({}, "/crews/nope/terminals")).toMatchObject({ status: 404 });
+    const empty = await create({ name: "Empty" });
+    expect(await refused({}, `/crews/${empty.id}/terminals`)).toMatchObject({ status: 400 });
+
+    for (let i = 2; i < 8; i++) await open({});
+    expect(await refused({})).toMatchObject({ status: 400, error: "terminal limit reached (8 per project)" });
+
+    expect((await call("PATCH", `/crews/${crew.id}`, { archived: true })).status).toBe(200);
+    expect(await (await call("GET", route)).json()).toEqual([]);
+    expect(await refused({})).toEqual({ status: 400, error: ARCHIVED_CREW_TERMINAL_ERROR });
+
+    expect((await call("PATCH", `/crews/${crew.id}`, { archived: false })).status).toBe(200);
+    // The numbers start again when none is open.
+    const last = await open({});
+    expect(last.title).toBe("Terminal 1");
+    expect((await call("DELETE", `/crews/${crew.id}`)).ok).toBe(true);
+    expect(getTerminal(last.id)).toBeNull();
+  } finally {
+    if (savedShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = savedShell;
+    const { closeTerminalsOfCrew } = await import("./terminals.ts");
+    closeTerminalsOfCrew(crew.id);
+  }
+}, 40_000);
