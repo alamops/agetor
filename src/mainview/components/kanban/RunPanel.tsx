@@ -1273,7 +1273,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
             className={cn(
               "whitespace-nowrap text-xs tabular-nums",
               crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "text-warning" : "text-muted-foreground",
-              stacked && "[@container_(max-width:60rem)]:sr-only",
+              stacked && "[@container_(max-width:64rem)]:sr-only",
             )}
             title="Tasks the orchestrator started since you last wrote to it"
           >
@@ -1286,12 +1286,12 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
           todo={null}
           className={cn(
             "pt-0",
-            status.kind === "waiting" && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
+            status.kind === "waiting" && (stacked ? "[@container_(max-width:64rem)]:sr-only" : "[@container_(max-width:52.99rem)]:sr-only"),
             status.kind === "running" && stacked && onStop && "[@container_(max-width:48rem)]:sr-only",
           )}
-          sinceClassName={stacked ? "[@container_(max-width:60rem)]:sr-only" : undefined}
+          sinceClassName={stacked ? "[@container_(max-width:64rem)]:sr-only" : undefined}
           labelClassName={cn(
-            status.since != null && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
+            status.since != null && (stacked ? "[@container_(max-width:64rem)]:sr-only" : "[@container_(max-width:52.99rem)]:sr-only"),
             status.since == null && stacked && "[@container_(max-width:48rem)]:sr-only",
           )}
         />}

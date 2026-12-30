@@ -21,7 +21,7 @@ async function crew(backend: E2EBackend, body: Partial<Crew>): Promise<Crew> {
 
 /** One line, on which nothing lies over anything else and the model and the effort still say something. */
 async function oneLine(page: Page, effort = 40): Promise<void> {
-  for (const width of [1400, 1056, 1000, 964, 900, 848, 834, 768, 760, 688, 672]) {
+  for (const width of [1400, 1056, 1030, 1000, 964, 900, 848, 834, 768, 760, 688, 672]) {
     await middle(page, width);
     expect(await height(page), `${width} px`).toBe(44);
     await fits(page, `${width} px`);
