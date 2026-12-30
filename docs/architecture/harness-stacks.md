@@ -2018,8 +2018,8 @@ against a core that predates `cancelled` it decides from the task as read
 before the request), the `⇄` marker in `agetor ls` and the TUI header, the `switch:`
 line in `agetor show`, and the card badge ("switch scheduled"). A project's chat
 has it for the orchestrator ([crew-lead.md](crew-lead.md#the-chat)); there the
-route runs under the lead's lock, and picking another harness that has to wait
-for the end of the turn cancels a scheduled switch.
+route runs under the lead's lock, and of a scheduled switch and another harness
+that waits for the end of the turn the later one counts.
 
 ## Logged-out Claude accounts
 
@@ -2078,9 +2078,10 @@ account move and every blocked outcome. The trigger per path is the table under
   | `POST /crews/:id/lead/retry` | "Run now" for a project's orchestrator (`retryOnStackNow`): the waiting retry at once, `force`d (below) | desktop-only |
 
   A forced retry (`fireHarnessAutoRetry(taskId, true)`) checks the logins afresh, skips
-  the attempt cap and starts it anew. `planRetryMember(…, { force: true })` takes an
-  account that can run now, else the current one although it is cooling, else the next
-  that is not unusable for another reason.
+  the attempt cap and starts it anew. When `planRetryMember` has no account,
+  `planForcedRetryMember` takes the current one although it is cooling, else the next
+  that is not unusable for another reason. When there is none either, the countdown
+  goes on as it was.
 
   `GET /harnesses` carries `stacks`, `limitStates` (one row per account and,
   for a per-model limit, per model) and `mirrorRestorable` (the ids of accounts

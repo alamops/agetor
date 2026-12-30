@@ -1,5 +1,5 @@
 import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtures";
-import { createStackAccount, createStackViaApi, gotoApp } from "./helpers";
+import { createStackAccount, createStackViaApi, gotoApp, withBackendDb } from "./helpers";
 import type { Crew } from "../src/shared/crew.ts";
 
 /** The project's header (docs/architecture/crews.md#the-header): one line, whatever the chat has to say in it. */
@@ -20,13 +20,13 @@ async function crew(backend: E2EBackend, body: Partial<Crew>): Promise<Crew> {
 }
 
 /** One line, on which nothing lies over anything else and the model and the effort still say something. */
-async function oneLine(page: Page): Promise<void> {
+async function oneLine(page: Page, effort = 40): Promise<void> {
   for (const width of [1400, 1056, 1000, 964, 900, 848, 834, 768, 760, 688, 672]) {
     await middle(page, width);
     expect(await height(page), `${width} px`).toBe(44);
     await fits(page, `${width} px`);
     expect((await header(page).getByTestId("lead-model").boundingBox())!.width, `the model at ${width} px`).toBeGreaterThan(56);
-    expect((await header(page).getByTestId("lead-effort").boundingBox())!.width, `the effort at ${width} px`).toBeGreaterThan(40);
+    expect((await header(page).getByTestId("lead-effort").boundingBox())!.width, `the effort at ${width} px`).toBeGreaterThan(effort);
   }
 }
 
@@ -61,9 +61,18 @@ async function fits(page: Page, where: string): Promise<void> {
 }
 
 test.describe("The header of a project", () => {
-  test("is one line with the name, the tabs and the chat's controls, down to where they can't fit", async ({ page, freshBackend }) => {
+  test("is one line with the name, the tabs and the chat's controls", async ({ page, freshBackend }) => {
+    await crew(freshBackend, { leadOff: false, name: "Storefront with a name that is much too long for the room it has here" });
+    await gotoApp(page, freshBackend.bootBase);
+    await page.getByTestId("project-chat").getByTestId("send-textarea").fill(ASK);
+    await page.getByTestId("project-chat").getByTestId("send-textarea").press("Enter");
+    // The longest thing the status says.
+    await expect(header(page).getByTestId("task-panel-status")).toHaveText("Waiting for you");
+    await oneLine(page, 33);
+  });
+
+  test("on a harness stack it is one line too, down to where that can't fit", async ({ page, freshBackend }) => {
     const { id } = await crew(freshBackend, { leadOff: false, name: "Storefront with a name that is much too long for the room it has here" });
-    // With everything a harness stack adds.
     for (const account of ["claude-code-at-work", "claude-code-at-home"]) await createStackAccount(freshBackend, account);
     await createStackViaApi(freshBackend, "Accounts", "claude-code", ["claude-code-at-work", "claude-code-at-home"]);
     await fetch(`${freshBackend.apiBase}/crews/${id}/lead`, {
@@ -75,7 +84,6 @@ test.describe("The header of a project", () => {
     const chat = page.getByTestId("project-chat");
     await chat.getByTestId("send-textarea").fill(ASK);
     await chat.getByTestId("send-textarea").press("Enter");
-    // The longest thing the status says.
     await expect(header(page).getByTestId("task-panel-status")).toHaveText("Waiting for you");
 
     await expect(header(page).getByTestId("switch-account-button")).toBeVisible();
@@ -97,6 +105,15 @@ test.describe("The header of a project", () => {
     await chat.getByTestId("send-textarea").fill(HANG);
     await chat.getByTestId("send-textarea").press("Enter");
     await expect(header(page).getByTestId("lead-stop")).toBeVisible();
+    // It has worked for a while, and started tasks.
+    withBackendDb(freshBackend, (db) => {
+      db.run("UPDATE crews SET lead_starts = 3 WHERE id = ?", [id]);
+      db.run("UPDATE runs SET started_at = started_at - 754000");
+    });
+    await page.reload();
+    await middle(page, 1400);
+    await expect(header(page).getByTestId("lead-starts")).toContainText("3");
+    await expect(header(page).getByTestId("task-panel-status")).toContainText("12m");
     await oneLine(page);
   });
 

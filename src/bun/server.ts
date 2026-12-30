@@ -381,8 +381,7 @@ import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
 import { CREW_MESSAGE_MAX, HELD_TEXT, waitsForYes } from "../shared/crew-lead.ts";
 import { answerCrewAsk, answersProblem } from "./crew/asks.ts";
 import { judgeComments, lookNow, personWrote } from "./crew/follow.ts";
-import { withLeadLock } from "./crew/keyed-lock.ts";
-import { deleteCrew, followCrewChange, messageLead, openLead, retryLead } from "./crew/lead.ts";
+import { deleteCrew, followCrewChange, messageLead, openLead, retryLead, switchLeadAccount } from "./crew/lead.ts";
 import type { LeadChoice } from "./crew/session.ts";
 import { decideAction, limitsChanged, trustOutside } from "./crew/actions.ts";
 import { taskTools } from "./crew/task-tools.ts";
@@ -6613,6 +6612,8 @@ export function startApiServer(
           if ("error" in choice) return bad(choice.error);
           const refusal = await gateLeadAccounts(req, req.params.id, choice);
           if (refusal) return refusal;
+          // It may wait for a conversation that is copied to another account.
+          server.timeout(req, 0);
           const result = await messageLead(req.params.id, {
             text,
             ...choice,
@@ -7705,26 +7706,32 @@ export function startApiServer(
       // members' roots, so a CLI-token caller is path-gated on all of them.
       "/tasks/:id/switch-account": {
         POST: authed(async (req) => {
-          const task = await tasks.get(req.params.id);
-          if (!task) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
-          if (task.archivedAt != null) {
-            return json(
-              { error: "this task is archived", code: "archived" } satisfies SwitchAccountRefusal,
-              { status: 409, headers: corsHeaders(req) },
-            );
-          }
-          const resolved = await harnessStacks.resolveForTask(task);
-          const rootRefusal = await gateStackMemberRoots(req, [
-            task.agent,
-            ...(resolved ? resolved.stack.members.map((m) => m.harnessId) : []),
-          ]);
-          if (rootRefusal) return rootRefusal;
+          const move = async (): Promise<{ moved: SwitchAccountResult } | { refused: Response }> => {
+            const task = await tasks.get(req.params.id);
+            if (!task) return { refused: json({ error: "not found" }, { status: 404, headers: corsHeaders(req) }) };
+            if (task.archivedAt != null) {
+              return {
+                refused: json(
+                  { error: "this task is archived", code: "archived" } satisfies SwitchAccountRefusal,
+                  { status: 409, headers: corsHeaders(req) },
+                ),
+              };
+            }
+            const resolved = await harnessStacks.resolveForTask(task);
+            const rootRefusal = await gateStackMemberRoots(req, [
+              task.agent,
+              ...(resolved ? resolved.stack.members.map((m) => m.harnessId) : []),
+            ]);
+            if (rootRefusal) return { refused: rootRefusal };
+            return { moved: await switchTaskAccountNow(req.params.id) };
+          };
+          const crewId = (await tasks.get(req.params.id))?.crewLeadOf;
           // An idle switch awaits the transcript copy.
           server.timeout(req, 0);
           try {
-            const move = (): Promise<SwitchAccountResult> => switchTaskAccountNow(req.params.id);
-            // Not while a message to an orchestrator looks which session it goes on in.
-            const result = await (task.crewLeadOf ? withLeadLock(task.crewLeadOf, move) : move());
+            const done = await (crewId ? switchLeadAccount(crewId, move) : move());
+            if ("refused" in done) return done.refused;
+            const result = done.moved;
             const fresh = await tasks.get(req.params.id);
             return json(
               { ...result, task: await withRunningSubagents(fresh ?? result.task) },
@@ -10235,6 +10242,7 @@ export function startApiServer(
           const task = run && (await tasks.get(run.taskId));
           const crewId = task?.crewLeadOf;
           if (crewId) {
+            server.timeout(req, 0);
             const sent = await messageLead(crewId, { text: line, ...typed, inApp: callerOf(req) !== "cli" });
             return json(sent.ok ? { delivered: true, runId: sent.runId, ...(sent.pending ? { pending: true } : {}), ...(sent.unresolvedRefs ? { unresolvedRefs: sent.unresolvedRefs } : {}) } : { delivered: false, reason: sent.error }, { headers: corsHeaders(req) });
           }

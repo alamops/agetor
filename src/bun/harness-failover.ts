@@ -521,11 +521,7 @@ async function memberUsableNow(
  */
 export async function planRetryMember(
   task: Pick<Task, "id" | "agent" | "model" | "harnessState">,
-  opts: {
-    now?: number;
-    /** The user asked to go on now: when every account is out of quota, the current one runs all the same, else the next that can. */
-    force?: boolean;
-  } = {},
+  opts: { now?: number } = {},
 ): Promise<NextMemberPlan> {
   const now = opts.now ?? Date.now();
   const resolved = await harnessStacks.resolveForTask(task);
@@ -558,10 +554,28 @@ export async function planRetryMember(
   // A retry starts a fresh lap: accounts tried in the previous lap are
   // eligible again once their reset has expired.
   const retryTask = { ...task, harnessState: task.harnessState ? { ...task.harnessState, tried: [] } : null };
-  const plan = await planNextMember(retryTask, { now, currentId: current });
-  if (!opts.force || plan.kind === "next") return plan;
-  if (currentMember && (await memberUnusableReason(currentMember, task)) === null) return { kind: "next", member: currentMember, skipped: [] };
-  return planNextMember(retryTask, { now, currentId: current, force: true });
+  return planNextMember(retryTask, { now, currentId: current });
+}
+
+/**
+ * The account for a retry the user asked for now, when {@link planRetryMember}
+ * has none: limits don't count, so it is the current one, else the next that
+ * can run. Without one, what keeps each of them from it.
+ */
+export async function planForcedRetryMember(
+  task: Pick<Task, "id" | "agent" | "model" | "harnessState">,
+): Promise<{ member: HarnessStackMember } | { reasons: Array<{ harnessId: string; reason: string }> }> {
+  const resolved = await harnessStacks.resolveForTask(task);
+  if (!resolved || resolved.stack.members.length < 2) return { reasons: [] };
+  const { members } = resolved.stack;
+  const from = Math.max(0, members.findIndex((m) => m.harnessId === resolved.current));
+  const reasons: Array<{ harnessId: string; reason: string }> = [];
+  for (const member of [...members.slice(from), ...members.slice(0, from)]) {
+    const reason = await memberUnusableReason(member, task);
+    if (reason === null) return { member };
+    reasons.push({ harnessId: member.harnessId, reason });
+  }
+  return { reasons };
 }
 
 function clampWait(ms: number): number {

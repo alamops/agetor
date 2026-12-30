@@ -40,7 +40,7 @@ export function harnessStackBannerView(
   /** Account id → its user-facing label (falls back to the id). */
   labelOf: (harnessId: string) => string,
   now: number,
-  /** In a project's chat, whose "Run now" is right beside the words and starts no task over. */
+  /** In a project's chat, whose "Run now" is right beside the words, starts no task over and waits for no reset. */
   inChat = false,
 ): HarnessStackBannerView | null {
   const it = inChat ? "the orchestrator" : "this task";
@@ -64,7 +64,7 @@ export function harnessStackBannerView(
     const account = labelOf(task.agent);
     return {
       kind: "retry-running",
-      text: ex.reason === "no-usable-member"
+      text: ex.reason === "no-usable-member" || inChat
         ? `Running on ${account} (${attempt}).`
         : `Running on ${account} after a quota reset (${attempt}).`,
     };

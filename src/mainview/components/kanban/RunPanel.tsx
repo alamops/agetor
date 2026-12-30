@@ -1221,7 +1221,7 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
   return (
     <div data-project-chat="" data-in-stack={stacked ? "" : undefined} className="flex min-w-0 flex-1 items-center gap-1.5" data-testid="project-chat-bar">
       {/* The effort gives way before the model: its list is wider than most of what is picked in it. */}
-      <div className="flex min-w-0 items-center gap-1.5 [&>div:last-of-type]:min-w-12 [&>div:last-of-type]:shrink-[3] [&>div]:min-w-0">
+      <div className={cn("flex min-w-0 items-center gap-1.5 [&>div:last-of-type]:shrink-[3] [&>div]:min-w-0", stacked && "[&>div:last-of-type]:min-w-12 [&>div:has(>[data-testid=lead-model])]:min-w-16")}>
         <span id={harnessLabelId} className="sr-only">Harness of the orchestrator</span>
         <HarnessPicker
           testId="lead-harness"
@@ -1270,21 +1270,26 @@ function ProjectChatBar({ crew, lead, status, onStop, searchOpen, onSearch, harn
         {crew.leadStarts > 0 && (
           <span
             data-testid="lead-starts"
-            className={cn("whitespace-nowrap text-xs tabular-nums", crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "text-warning" : "text-muted-foreground")}
+            className={cn(
+              "whitespace-nowrap text-xs tabular-nums",
+              crew.maxStarts !== null && crew.leadStarts >= crew.maxStarts ? "text-warning" : "text-muted-foreground",
+              stacked && "[@container_(max-width:60rem)]:sr-only",
+            )}
             title="Tasks the orchestrator started since you last wrote to it"
           >
             {crew.leadStarts}{crew.maxStarts === null ? "" : ` of ${crew.maxStarts}`}<span className="[@container_(max-width:66rem)]:sr-only"> started</span>
           </span>
         )}
-        {/* On less room the bar under the header says alone that something waits, and Stop alone that it works. */}
+        {/* On less room the bar under the header says alone that something waits, and Stop, while it is there, that it works. */}
         {says && <TaskStatusPill
           status={status}
           todo={null}
           className={cn(
             "pt-0",
             status.kind === "waiting" && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
-            status.kind === "running" && stacked && "[@container_(max-width:48rem)]:sr-only",
+            status.kind === "running" && stacked && onStop && "[@container_(max-width:48rem)]:sr-only",
           )}
+          sinceClassName={stacked ? "[@container_(max-width:60rem)]:sr-only" : undefined}
           labelClassName={cn(
             status.since != null && (stacked ? "[@container_(max-width:60rem)]:sr-only" : "[@container_(max-width:52rem)]:sr-only"),
             status.since == null && stacked && "[@container_(max-width:48rem)]:sr-only",
@@ -7803,13 +7808,13 @@ const STATUS_PILL_TONE: Record<TaskPanelStatus["tone"], string> = {
 
 /** Ticks once a second from `since`; its own state, so the panel body does
  *  not re-render every second. */
-function ElapsedSince({ since }: { since: number }) {
+function ElapsedSince({ since, className }: { since: number; className?: string }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const t = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(t);
   }, []);
-  return <span className="font-mono tabular-nums">{formatElapsed(now - since)}</span>;
+  return <span className={cn("font-mono tabular-nums", className)}>{formatElapsed(now - since)}</span>;
 }
 
 /**
@@ -7817,11 +7822,12 @@ function ElapsedSince({ since }: { since: number }) {
  * for you, Ready for review…), and while it runs, the step of its to-do list
  * the agent is on.
  */
-function TaskStatusPill({ status, todo, className, labelClassName }: {
+function TaskStatusPill({ status, todo, className, labelClassName, sinceClassName }: {
   status: TaskPanelStatus;
   todo: TodoProgress | null;
   className?: string;
   labelClassName?: string;
+  sinceClassName?: string;
 }) {
   const step = todo && todo.total > 0 && todo.completed < todo.total
     ? { n: todo.completed + 1, total: todo.total, text: todo.activeForm }
@@ -7839,7 +7845,7 @@ function TaskStatusPill({ status, todo, className, labelClassName }: {
           <span className="size-1.5 rounded-full bg-current" aria-hidden />
         )}
         <span className={labelClassName}>{status.label}</span>
-        {status.since != null && <ElapsedSince since={status.since} />}
+        {status.since != null && <ElapsedSince since={status.since} className={sinceClassName} />}
       </span>
       {step && (
         <span className="min-w-0 truncate text-xs text-muted-foreground" data-testid="task-panel-step" title={step.text ?? undefined}>
@@ -9409,7 +9415,7 @@ function HarnessStackBanner({
   if (!view || (inChat && view.kind === "moved")) return null;
   if (view.kind === "pending") {
     return (
-      <div className="mt-1 text-xs text-info" data-testid="harness-swap-pending">
+      <div className={cn("text-xs text-info", !inChat && "mt-1")} data-testid="harness-swap-pending">
         {view.text}
       </div>
     );
@@ -9423,7 +9429,7 @@ function HarnessStackBanner({
   }
   if (view.kind === "retry-running") {
     return (
-      <div className="mt-1 text-xs text-info" data-testid="harness-stack-retry-running">
+      <div className={cn("text-xs text-info", !inChat && "mt-1")} data-testid="harness-stack-retry-running">
         {view.text}
       </div>
     );
@@ -9442,7 +9448,7 @@ function HarnessStackBanner({
       });
   };
   return (
-    <div className="mt-1 space-y-1 text-xs text-warning" data-testid="harness-stack-exhausted">
+    <div className={cn("space-y-1 text-xs text-warning", !inChat && "mt-1")} data-testid="harness-stack-exhausted">
       <div className="flex flex-wrap items-center gap-2">
         <span>{view.text}</span>
         {onRunTask && view.runNow && (
@@ -9509,10 +9515,11 @@ export function SwitchAccountControl({
   part?: "button" | "scheduled";
 }) {
   const [busy, setBusy] = useState<{ taskId: string; op: "switch" | "cancel" } | null>(null);
+  const [said, setSaid] = useState<{ taskId: string; text: string } | null>(null);
   const scheduled = task.harnessState?.scheduledSwitch != null;
   const offerSwitch = task.archivedAt == null && stackPositionFor(stacks, task.agent) !== null;
   if (!offerSwitch && !scheduled) return null;
-  if (part && scheduled !== (part === "scheduled")) return null;
+  if (part === "scheduled" && !scheduled) return null;
   const taskBusy = busy?.taskId === task.id ? busy.op : null;
   const mergeResult = (updated: Task) => {
     onTaskFieldsChanged?.(task.id, { agent: updated.agent, harnessState: updated.harnessState });
@@ -9528,10 +9535,11 @@ export function SwitchAccountControl({
       } else {
         const res = await api.switchTaskAccount(id);
         mergeResult(res.task);
-        // Beside the harness list, that says it.
-        if (res.status === "switched" && part !== "button") {
-          const label = harnesses.find((h) => h.id === res.task.agent)?.label ?? res.task.agent;
-          toast.success(`Switched to ${label}`);
+        if (res.status === "switched") {
+          const text = `Switched to ${harnesses.find((h) => h.id === res.task.agent)?.label ?? res.task.agent}`;
+          // Beside the harness list, that shows it.
+          if (part === "button") setSaid({ taskId: id, text });
+          else toast.success(text);
         }
       }
     } catch (e) {
@@ -9542,13 +9550,18 @@ export function SwitchAccountControl({
     }
   };
   if (part === "button") {
-    const label = taskBusy === "switch" ? "Switching…" : "Switch to next account";
+    // It stays, and keeps the focus, while what it asked for waits.
+    const waits = scheduled ? "Switch scheduled for the end of this turn" : null;
+    const label = waits ?? (taskBusy === "switch" ? "Switching…" : "Switch to next account");
     return (
-      <Tooltip label={label} className="shrink-0">
-        <Button size="icon" variant="ghost" className="size-7" aria-label={label} blocked={taskBusy !== null} onClick={() => void run("switch")} data-testid="switch-account-button">
-          <ArrowRightLeft className={cn("size-3.5", taskBusy !== null && "animate-pulse")} aria-hidden />
-        </Button>
-      </Tooltip>
+      <>
+        <Tooltip label={label} className="shrink-0">
+          <Button size="icon" variant="ghost" className="size-7" aria-label={label} blocked={scheduled || taskBusy !== null} onClick={() => void run("switch")} data-testid="switch-account-button">
+            <ArrowRightLeft className={cn("size-3.5", taskBusy !== null && "animate-pulse")} aria-hidden />
+          </Button>
+        </Tooltip>
+        <span role="status" className="sr-only">{waits ?? (said?.taskId === task.id ? said.text : "")}</span>
+      </>
     );
   }
   return (

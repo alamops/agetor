@@ -57,6 +57,8 @@ describe("harnessStackBannerView", () => {
       harnessStackBannerView({ agent: "b", column: "blocked", harnessState: state({ allExhausted: exhausted(extra) }) }, labelOf, NOW, true)?.text;
     expect(said({ attempts: 3, nextAttemptAt: 0 })).toBe("Every account in this stack is out of quota — press Run now after a reset.");
     expect(said({ reason: "no-usable-member", nextAttemptAt: 0 })).toBe("No account in this stack can run the orchestrator — fix one in Settings → Harnesses.");
+    // Run now waits for no reset.
+    expect(said({ inFlight: true, nextAttemptAt: 0 })).toBe("Running on Personal (attempt 1/3).");
   });
 
   test("the live retry run (inFlight) is 'running after a quota reset' with no Run now (S20)", () => {

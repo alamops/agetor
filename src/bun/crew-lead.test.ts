@@ -315,7 +315,28 @@ test.skipIf(process.platform === "win32")("with every account of its stack out o
   expect((await retry(cliToken)).status).toBe(403);
   // A task's Run would start the chat over.
   expect((await call("POST", `/tasks/${sent.taskId}/start`)).status).toBe(409);
+
+  // With no account that can run at all, the countdown goes on.
+  const waits = mod.tasks.get(sent.taskId)!.harnessState!.allExhausted!;
+  expect(waits.nextAttemptAt).toBeGreaterThan(Date.now());
+  const bin = process.env.AGETOR_CLAUDE_BIN;
+  process.env.AGETOR_CLAUDE_BIN = path.join(dataDir, "no-such-claude");
+  try {
+    const none = await retry();
+    expect(none.status).toBe(409);
+    expect(((await none.json()) as { error: string }).error).toBe(`no account in the stack can run it now (${a}: CLI not installed; ${b}: CLI not installed)`);
+  } finally {
+    if (bin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
+    else process.env.AGETOR_CLAUDE_BIN = bin;
+  }
+  const still = mod.tasks.get(sent.taskId)!.harnessState!.allExhausted!;
+  expect(still).toMatchObject({ reason: waits.reason, attempts: 0 });
+  expect(still.nextAttemptAt).toBeGreaterThan(Date.now());
+
+  // After Stop all it may act again.
+  mod.db.run(`UPDATE crews SET paused_at = ? WHERE id = ?`, [Date.now(), crew.id]);
   expect(await ok<Task>(retry())).toMatchObject({ id: sent.taskId });
+  expect(crewNow(crew).pausedAt).toBeNull();
   await until("it went on", () => mod.runs.listForTask(sent.taskId).length === 2 && mod.runs.listForTask(sent.taskId).every((r) => r.status !== "running"));
   expect(mod.runs.latestForTask(sent.taskId)).toMatchObject({ agent: a, status: "succeeded", claudeSessionId: mod.runs.get(sent.runId)!.claudeSessionId });
   expect(mod.tasks.get(sent.taskId)!.harnessState?.allExhausted ?? null).toBeNull();
@@ -324,7 +345,7 @@ test.skipIf(process.platform === "win32")("with every account of its stack out o
   expect(((await again.json()) as { error: string }).error).toContain("no longer waits");
 });
 
-test.skipIf(process.platform === "win32")("a harness picked after a scheduled switch of accounts takes its place", async () => {
+test.skipIf(process.platform === "win32")("of a harness that was picked and a scheduled switch of accounts the later one counts", async () => {
   const [a, b] = await twoAccounts("lead-switch");
   const crew = await makeCrew();
   mod.harnesses.setEnabled("codex", true);
@@ -334,7 +355,10 @@ test.skipIf(process.platform === "win32")("a harness picked after a scheduled sw
   expect(mod.tasks.get(sent.taskId)!.harnessState?.scheduledSwitch).toBeTruthy();
   await ok(call("POST", `/crews/${crew.id}/lead`, { agent: "codex" }));
   expect(mod.tasks.get(sent.taskId)!.harnessState?.scheduledSwitch ?? null).toBeNull();
-  await ok(call("POST", `/crews/${crew.id}/lead`, { agent: a }));
+  expect(crewNow(crew).leadNext).toMatchObject({ agent: "codex" });
+  expect(await ok<{ status: string }>(change())).toMatchObject({ status: "scheduled" });
+  expect(crewNow(crew).leadNext).toBeNull();
+  await ok(call("DELETE", `/tasks/${sent.taskId}/switch-account`));
   await orchestrator.cancelRun(sent.runId);
   await ended(sent);
   expect(await ok<{ status: string }>(change())).toMatchObject({ status: "switched" });

@@ -304,7 +304,8 @@ test.describe("A project's chat", () => {
     await expect(harnessOption(page, "claude-code").getByTestId("stack-position-chip")).toHaveCount(0);
     await page.keyboard.press("Escape");
 
-    const next = page.getByTestId("project-chat-bar").getByRole("button", { name: "Switch to next account" });
+    const next = page.getByTestId("project-chat-bar").getByTestId("switch-account-button");
+    await expect(next).toHaveAccessibleName("Switch to next account");
     await expect(page.getByTestId("lead-stop")).toHaveCount(0);
     await next.click();
     await expect(harnessPicker(page)).toHaveAttribute("data-value", b);
@@ -317,7 +318,9 @@ test.describe("A project's chat", () => {
     await next.click();
     const strip = page.getByTestId("lead-stack");
     await expect(strip).toContainText("Switch scheduled for the end of this turn");
-    await expect(next).toHaveCount(0);
+    await expect(next).toHaveAccessibleName("Switch scheduled for the end of this turn");
+    await expect(next).toHaveAttribute("aria-disabled", "true");
+    await expect(next).toBeFocused();
     await strip.getByRole("button", { name: "Cancel" }).click();
     await expect(strip).toBeHidden();
     await page.getByTestId("lead-stop").click();
@@ -332,7 +335,7 @@ test.describe("A project's chat", () => {
     const before = await runs();
     await strip.getByRole("button", { name: "Run now" }).dblclick();
     // It works until it is stopped: what it goes on with still has the text above in it.
-    await expect(strip).toHaveText("Running on personal after a quota reset (attempt 1/3).");
+    await expect(strip).toHaveText("Running on personal (attempt 1/3).");
     await page.getByTestId("lead-stop").click();
     await expect(strip).toBeHidden();
     expect(await runs()).toBe(before + 1);

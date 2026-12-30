@@ -198,7 +198,7 @@ export function seedHarnessUsage(backend: E2EBackend, quota: HarnessQuota): void
 /** Opens a short-lived handle on the backend's SQLite file for an
  *  arrange-only write — same reasoning (and busy_timeout) as
  *  `seedHarnessUsage` above. */
-function withBackendDb<T>(backend: E2EBackend, fn: (db: Database) => T): T {
+export function withBackendDb<T>(backend: E2EBackend, fn: (db: Database) => T): T {
   const db = new Database(path.join(backend.dataDir, "agetor.sqlite"));
   try {
     db.exec("PRAGMA busy_timeout = 5000");

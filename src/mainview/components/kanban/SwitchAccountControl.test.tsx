@@ -51,7 +51,10 @@ describe("SwitchAccountControl", () => {
   test("above a chat the button and what is scheduled stand apart", () => {
     expect(html(task(), "button")).toContain('aria-label="Switch to next account"');
     expect(html(task(), "scheduled")).toBe("");
-    expect(html(task({ harnessState: scheduledState }), "button")).toBe("");
+    const waits = html(task({ harnessState: scheduledState }), "button");
+    expect(waits).toContain('aria-label="Switch scheduled for the end of this turn"');
+    expect(waits).toContain('aria-disabled="true"');
+    expect(waits).not.toContain("switch-account-cancel");
     expect(html(task({ harnessState: scheduledState }), "scheduled")).toContain('data-testid="switch-account-cancel"');
   });
 
