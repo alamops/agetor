@@ -849,6 +849,8 @@ export interface AgentTab {
   title: string;
   /** The user has it on the screen. */
   isShown: boolean;
+  /** An agent opened it. */
+  isAgents: boolean;
   /** Its page, made now when it sleeps. Somebody uses it from then on. */
   page(): Promise<LivePage>;
   /** Begin a video of it. Whoever asked takes the video from the recorder and then tells the page. */
@@ -862,6 +864,7 @@ const forAgent = (tab: Tab): AgentTab => ({
   url: tab.url,
   title: tab.title,
   isShown: [...tab.owner.panels].some((p) => p.shown === tab),
+  isAgents: tab.agents,
   page: () => {
     if (!tab.owner.tabs.includes(tab)) return Promise.reject(new Error("the tab was closed"));
     return wake(tab);

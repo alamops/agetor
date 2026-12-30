@@ -331,28 +331,47 @@ withChrome("a page the user has open in their profile is read as it is once they
     await page.send("Runtime.evaluate", { expression: "document.querySelector('#name').value = 'Written by hand'" });
 
     // Only a look asks for it.
-    expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain('the user has a page open in their browser profile "Main", but it is not shared with you. browser_look asks');
+    expect(words(await use("act", { steps: [{ do: "reload" }] }, other))).toContain('the user has a page open in their browser profile "Main", but it is not shared with you. browser_look with tab: "user" asks');
     expect(cards.listPendingForTask(other.id)).toEqual([]);
 
     const refused = use("look", { what: ["log"] }, other);
     const asked = await card();
-    expect(asked).toMatchObject({ toolCall: { title: "Use your browser profile “Main”", rawInput: expect.stringContaining(at("/order")) } });
+    const { title, rawInput } = asked.toolCall;
+    expect(title).toBe("Use your browser profile “Main”");
+    // The site, and not the whole address.
+    expect(rawInput).toBe(`The agent can then see every page you have open here in this profile, and do what you can on the sites where it is signed in.\nIt asks to look at the page you have open on localhost:${site.port}.`);
     cards.answerFxPermission(asked.id, { optionId: "reject" });
     const no = words(await refused);
     expect(no).toContain('a page open in their browser profile "Main", but it is not shared with you: they said no');
     expect(no).not.toContain("no page is open");
+    // It isn't asked for again by itself.
+    expect(words(await use("look", {}, other))).toContain("they said no");
+    expect(cards.listPendingForTask(other.id)).toEqual([]);
 
-    const shared = use("look", { what: ["log"] }, other);
-    cards.answerFxPermission((await card()).id, { optionId: "allow" });
+    // Beside a page of its own it hears that there is another one.
+    const own = words(await use("open", { url: at("/") }, other));
+    const beside = words(await use("look", {}, other));
+    expect(beside).toContain('heading "Shop"');
+    expect(beside).toContain('The user has another page on the screen. To see that one, call this with tab: "user": they are asked first.');
+    const shared = use("look", { tab: "user", what: ["log"] }, other);
+    const again = await card();
+    // Another page of theirs is on the screen by the time they answer: the one that was asked for is read.
+    panel.receive({ t: "open", url: at("/ask") });
+    await until("their other page", async () => (await agentTabs(owner)).find((t) => t.isShown && t.id !== theirs!.id));
+    const joined = use("look", { tab: "user" }, other);
+    // It waits for the same card by then.
+    await Bun.sleep(500);
+    cards.answerFxPermission(again.id, { optionId: "allow" });
     const log = words(await shared);
     expect(log).toContain(`Tab ${theirs!.id.slice(0, 6)}: Order`);
     expect(log).toContain("answered 404");
-    // The same page, not loaded again, and no second tab.
-    expect(words(await use("look", {}, other))).toContain("Written by hand");
-    expect(await agentTabs(owner)).toHaveLength(1);
+    // The same page, not loaded again.
+    expect(words(await joined)).toContain("Written by hand");
+    expect(words(await use("look", { tab: "user" }, other))).toContain('button "Move"');
+    await use("act", { tab: /Tab (\w+):/.exec(own)![1]!, steps: [{ do: "close" }] }, other);
 
     await updateProfile(MAIN_PROFILE, { agents: "never" });
-    expect(words(await use("look", {}, other))).toContain("not shared with you: they keep this profile from agents");
+    expect(words(await use("look", { tab: "user" }, other))).toContain("not shared with you: they keep this profile from agents");
     expect(cards.listPendingForTask(other.id)).toEqual([]);
   } finally {
     await updateProfile(MAIN_PROFILE, { agents: "ask" });

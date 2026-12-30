@@ -167,7 +167,14 @@ An agent works in incognito, signed out of everything. It gets one of the profil
 
 It sees only tabs in incognito and in profiles it was given, so a tab where the user is signed in stays out of its sight until they share it.
 
-**The page the user has open.** When an agent has no tab it may see, `browser_look` is about the user's own (`sharedTab`): the one on their screen, or else the last. For a profile on `ask` it shows the same card, and after a yes it reads that very tab as it is, with what is typed in its fields and the errors and failed requests since it loaded. After a no, or with a profile on `never`, the answer says that a page is open but not shared, never that none is. The other tools don't ask for the user's page: they say that `browser_look` does. When the tab an agent used last is gone while it has others, a call that names no tab is refused with their names, so that nothing is done on a page it wasn't meant for.
+**The page the user has open** (`usersTab`) is what `browser_look` shows with `tab: "user"`, or without a tab when the agent has none it may see: the one on their screen, or else the last they opened.
+
+- **For a profile on `ask`** it shows the same card, which names the site and not the whole address. After a yes it reads that very tab, not loaded again, with what is typed in its fields and the errors and failed requests since it loaded. While the card is open, calling again is about the tab it names, also when the user is in another one by then.
+- **After a no**, or with a profile on `never`, the answer says that a page is open but not shared, never that none is. After a no only `tab: "user"` asks again.
+- **A look at another page** says when the user has one of their own on the screen, without a word of what it is.
+- **The other tools** don't ask for it: they say that `browser_look` does.
+
+When the tab an agent used last is gone while it has others, a call that names no tab is refused with their names, so that nothing is done on a page it wasn't meant for.
 
 ### Pictures
 

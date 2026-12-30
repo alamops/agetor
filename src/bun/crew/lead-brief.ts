@@ -113,7 +113,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + `- \`${LEAD_TOOLS.findServiceTools.name}\` and \`${LEAD_TOOLS.useServiceTool.name}\` reach the services the user connected to this project, such as a chat, an issue tracker, a design tool or a database. Tasks have them too. What waits for the user shows as a card. `
       + "When a service is missing that the work needs, say so: the user connects it in the project's Setup, under MCP servers.\n"
       + (browses
-        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it, or on the page the user has open there. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
+        ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it, or with \`tab: user\` on the page the user has open there. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")
       + (devices ? "- Tasks can run phone apps in the iOS simulators and Android emulators of this computer, take pictures of them and make videos.\n" : "")
       + `- The agent of a task can write to you while it works, when something has to be decided or when its brief asks for it. So when the user wants to follow some work, write into the brief when to report. Answer with \`${LEAD_TOOLS.messageTask.name}\`. An agent on Gemini can't do this.\n`
