@@ -306,7 +306,7 @@ const ROUTES: ReadonlyArray<{ file: string; types: Record<string, RouteType> }> 
           "archivedAt", "runningSubagents", "queuedInputs", "stalledSince", "phone", "phoneHeld", "speed",
         ],
       },
-      PhoneTaskFacts: { swift: "TaskFacts", fields: ["kind", "harness", "mode", "model", "runsWithoutAsking", "runsCommandLines", "planApproval"] },
+      PhoneTaskFacts: { swift: "TaskFacts", fields: ["kind", "harness", "mode", "model", "effort", "runsWithoutAsking", "runsCommandLines", "planApproval"] },
       TaskPr: { swift: "TaskPullRequest", fields: ["url", "number"] },
       AgentProfileSnapshot: { swift: "AgentProfile", fields: ["name", "harnessKind", "harnessLabel", "model"] },
       PipelineRunState: { swift: "PipelineRun", fields: ["pipelineName", "snapshot", "status", "active", "blocked", "history", "humanSteps", "startedAt", "endedAt"] },

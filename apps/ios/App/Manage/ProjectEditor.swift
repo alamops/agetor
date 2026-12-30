@@ -389,31 +389,35 @@ struct NoteEditor: View {
 /// Whose session the orchestrator is.
 struct LeadEditor: View {
     @Bindable var form: ProjectForm
-    let place: Place
+    let close: @MainActor () -> Void
     @State private var problem: Problem?
 
     private var current: Launch? { form.id.flatMap { form.mac.lead(of: $0) }.map { Launch(of: $0) } }
     private var start: Launch? { current ?? form.mac.library.options.flatMap { Launch($0) } }
     private var isChanged: Bool { form.leader.map { $0 != current } ?? false }
+    private var isWorking: Bool { form.id.flatMap { form.mac.lead(of: $0) }.map { [.running, .blocked].contains($0.column) } ?? false }
 
     var body: some View {
-        Form {
-            Section {
-                if let start, let options = form.mac.library.options {
-                    LaunchFields(launch: Binding { form.leader ?? start } set: { form.leader = $0 == current ? nil : $0 }, options: options, isLead: true)
-                } else {
-                    Text("No coding agent is turned on.").foregroundStyle(.secondary)
+        LibraryGate(mac: form.mac) {
+            Form {
+                Section {
+                    if let start, let options = form.mac.library.options {
+                        LaunchFields(launch: Binding { form.leader ?? start } set: { form.leader = $0 == current ? nil : $0 }, options: options, isLead: true)
+                    } else {
+                        Text("No coding agent is turned on.").foregroundStyle(.secondary)
+                    }
+                } footer: {
+                    Text(isWorking ? "Another account takes over when this turn has ended. It gets a summary of the conversation." : "Another account gets a summary of the conversation, and goes on from there.")
                 }
-            } footer: {
-                Text("Another account gets a summary of the conversation, and goes on from there.")
             }
         }
+        .task { await form.mac.library.read() }
         .modifier(
             EditorBar(
                 title: "Who leads", isChanged: isChanged, canSave: isChanged && form.mac.isConnected, problem: problem, save: save,
                 close: {
                     form.leader = nil
-                    place.panelSteps = []
+                    close()
                 })
         )
     }
@@ -423,7 +427,7 @@ struct LeadEditor: View {
         do throws(Problem) {
             _ = try await form.mac.openLead(of: id, with: leader)
             form.leader = nil
-            place.panelSteps = []
+            close()
         } catch { problem = error }
     }
 }

@@ -39,6 +39,10 @@ private struct UserMessage: View {
                 switch line.tone {
                 case .user: Text(line.text.visible)
                 case .error: Label(line.text.visible, systemImage: "exclamationmark.triangle.fill").labelStyle(.close)
+                case .machine where line.isFolded, .tag where line.isFolded:
+                    DisclosureGroup { Text(line.text.visible).font(.footnote).foregroundStyle(.white.opacity(0.85)).frame(maxWidth: .infinity, alignment: .leading) } label: {
+                        Label(line.title, systemImage: "text.alignleft").labelStyle(.close).font(.footnote.weight(.semibold))
+                    }
                 case .machine, .tag:
                     (Text(line.label.visible + " ").foregroundStyle(.white.opacity(0.75)) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
@@ -53,8 +57,25 @@ private struct UserMessage: View {
         .shadow(color: Color(hex: 0x1449B8).opacity(0.22), radius: 9, y: 4)
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 44)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(lines.map(\.text).joined(separator: " "))")
+        .accessibilityElement(children: lines.contains(where: \.isFolded) ? .contain : .combine)
+        .accessibilityLabel("You: \(lines.filter { !$0.isFolded }.map(\.text).joined(separator: " "))")
+    }
+}
+
+extension Transcript.Line {
+    /// What Agetor puts in front of the user's words can be pages long.
+    fileprivate var isFolded: Bool {
+        #if DEBUG
+            if Seam.isOldChat { return false }
+        #endif
+        return [.machine, .tag].contains(tone) && text.utf8.count > 400
+    }
+    fileprivate var title: String {
+        switch label {
+        case "brief›": "Project brief"
+        case "agent›": "Agent instructions"
+        default: label.replacing("›", with: "").visible
+        }
     }
 }
 

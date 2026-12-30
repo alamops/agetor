@@ -2990,6 +2990,8 @@ export interface PhoneTaskFacts {
   harness: string;
   mode: string | null;
   model: string;
+  /** Null when the model has none, or decides it. Left out by a core from before the app showed it. */
+  effort?: string | null;
   /** What is written to it needs the unlock window (`remote/autonomy.ts`). */
   runsWithoutAsking: boolean;
   /** A line that starts with `!` or `/` is a command (`remote/route-classes.ts`). */

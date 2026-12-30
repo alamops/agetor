@@ -12,11 +12,11 @@ const harness = (over: Partial<Harness>): Harness => ({ id: "claude-2", kind: "c
 describe("the facts of a task for a phone", () => {
   test("they are in words, by the harness of the task and not by its id", async () => {
     const { phoneTaskFacts } = await import("./phone-task.ts");
-    expect(phoneTaskFacts(task({ agent: "claude-2", mode: "plan", model: "opus-5.5" }), harness({}))).toEqual({
-      kind: "claude-code", harness: "Claude, work", mode: "Plan only", model: "Opus 5.5", runsWithoutAsking: false, runsCommandLines: true, planApproval: null,
+    expect(phoneTaskFacts(task({ agent: "claude-2", mode: "plan", model: "opus-5.5", effort: "xhigh" }), harness({}))).toEqual({
+      kind: "claude-code", harness: "Claude, work", mode: "Plan only", model: "Opus 5.5", effort: "Extra high", runsWithoutAsking: false, runsCommandLines: true, planApproval: null,
     });
-    expect(phoneTaskFacts(task({ agent: "codex", mode: "some-new-mode", model: "some-new-model" }), harness({ id: "codex", kind: "codex", label: "Codex" }))).toMatchObject({
-      mode: "some-new-mode", model: "some-new-model", runsWithoutAsking: true, runsCommandLines: false,
+    expect(phoneTaskFacts(task({ agent: "codex", mode: "some-new-mode", model: "some-new-model", effort: "very-high" }), harness({ id: "codex", kind: "codex", label: "Codex" }))).toMatchObject({
+      mode: "some-new-mode", model: "some-new-model", effort: "Very High", runsWithoutAsking: true, runsCommandLines: false,
     });
   });
 

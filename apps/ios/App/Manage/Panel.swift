@@ -5,6 +5,10 @@ import SwiftUI
 /// What is open over the lists to manage something. It holds what the user typed, which outlives the lock.
 enum Panel: Hashable, Identifiable {
     case task(TaskForm)
+    /// Only who does a task.
+    case worker(TaskForm)
+    /// Only who leads a project.
+    case lead(ProjectForm)
     case project(ProjectForm)
     case pipelines
     case agents
@@ -20,7 +24,8 @@ enum Panel: Hashable, Identifiable {
     /// The user would lose something by closing it.
     @MainActor var isUnsaved: Bool {
         switch self {
-        case .task(let form): form.isChanged
+        case .task(let form), .worker(let form): form.isChanged
+        case .lead(let form): form.leader != nil
         case .project(let form): form.isUnsaved
         case .plan(let edit): edit.isChanged
         case .skip(let skip): skip.isChanged
@@ -97,6 +102,8 @@ struct PanelView: View {
     @ViewBuilder private var root: some View {
         switch panel {
         case .task(let form): TaskEditor(form: form, place: place)
+        case .worker(let form): WorkerEditor(form: form, place: place)
+        case .lead(let form): LeadEditor(form: form) { place.panel = nil }
         case .project(let form): ProjectEditor(form: form, place: place)
         case .pipelines: PipelineList(place: place)
         case .agents: AgentList(place: place)
@@ -116,7 +123,7 @@ struct PanelView: View {
         case .folders(let form): FolderList(form: form, place: place)
         case .browse(let form, let path): FolderBrowser(form: form, path: path, place: place)
         case .note(let form, let id): NoteEditor(form: form, id: id, place: place)
-        case .lead(let form): LeadEditor(form: form, place: place)
+        case .lead(let form): LeadEditor(form: form) { place.panelSteps = [] }
         }
     }
 }
@@ -210,7 +217,7 @@ struct LaunchFields: View {
     private var mode: LaunchMode? { account?.modes.first { $0.id == launch.mode } }
 
     var body: some View {
-        Picker("Account", selection: Binding { launch.harness } set: { id in if let account = options.harness(id) { launch.choose(account) } }) {
+        Picker("Account", selection: Binding { launch.harness } set: { id in if let new = options.harness(id) { launch.choose(new, insteadOf: account) } }) {
             ForEach(options.harnesses.filter { $0.enabled || $0.id == launch.harness }) { Text($0.label.oneLine).tag($0.id) }
             if account == nil { Text(launch.harness.oneLine).tag(launch.harness) }
         }
