@@ -566,6 +566,27 @@ withChrome("a tab is doubled, brought back where it was, and kept while the othe
   s.panel.close();
 }, 60_000);
 
+withChrome("a reload before the first page has come still brings that page", async () => {
+  const held = Promise.withResolvers<void>();
+  let asked = 0;
+  using server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: async (req) => {
+      if (new URL(req.url).pathname !== "/") return new Response(null, { status: 404 });
+      if (++asked === 1) await held.promise;
+      return new Response("<title>Here</title>", { headers: { "content-type": "text/html" } });
+    },
+  });
+  const s = await Screen.open();
+  s.say({ t: "open", url: server.url.href });
+  await s.until("the browser to ask", () => asked === 1);
+  s.say({ t: "history", tab: s.shown!, to: "reload" });
+  await Bun.sleep(200);
+  held.resolve();
+  await s.until("the page", () => s.tab?.title === "Here" && !s.tab.loading);
+  s.panel.close();
+}, 40_000);
+
 withChrome("a page only its opener can open is neither doubled nor brought back", async () => {
   const s = await Screen.open();
   await s.visit(at("/popup"), "Popup");

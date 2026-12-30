@@ -516,7 +516,11 @@ export class LivePage {
     if (to === "stop") return void (await this.send("Page.stopLoading"));
     if (to === "reload") {
       // The page that says what is wrong would only load itself again.
-      return this.state.problem ? this.go(this.state.url) : void (await this.send("Page.reload"));
+      if (this.state.problem) return this.go(this.state.url);
+      // Before its first page has come Chrome would load the empty one again, in place of the one on its way.
+      const { url } = this.state;
+      const { entries, currentIndex } = await this.send<PageHistory>("Page.getNavigationHistory");
+      return url && isEmpty(entries[currentIndex]?.url ?? "") ? this.go(url) : void (await this.send("Page.reload"));
     }
     const visit = this.#visits;
     let history = await this.send<PageHistory>("Page.getNavigationHistory");
