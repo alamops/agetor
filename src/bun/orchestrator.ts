@@ -9899,7 +9899,20 @@ async function stopRunWithoutHandle(runId: string, taskId: string): Promise<bool
     await cancelStartingHostsOfTask(taskId);
     return true;
   }
+  // A move to another account, or a retry on the stack, went on with this run's work in a run of its own just before the
+  // Stop arrived: the sender had not seen the new run yet, and what it means to stop is the work.
+  if (currentRunId && currentRunId !== runId && await wentOnInRun(taskId, runId, currentRunId)) {
+    return (await cancelRun(currentRunId)) || endedLinger;
+  }
   return endedLinger;
+}
+
+/** Whether `later` only goes on with the work of `earlier`: harness stacks alone started it and every run between the two. */
+async function wentOnInRun(taskId: string, earlier: string, later: string): Promise<boolean> {
+  const newestFirst = await runs.listForTask(taskId);
+  const from = newestFirst.findIndex((r) => r.id === later);
+  const to = newestFirst.findIndex((r) => r.id === earlier);
+  return from >= 0 && to > from && newestFirst.slice(from, to).every((r) => r.origin === "harness-swap");
 }
 
 /**
