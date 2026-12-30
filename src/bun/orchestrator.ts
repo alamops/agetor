@@ -1382,12 +1382,14 @@ export async function announceFollow(taskId: string, text: string): Promise<void
   await emitGlobal({ kind: "follow", taskId, text, ts: Date.now() });
 }
 
-/** Move the card of a task that rests, because its pull requests were merged or one was closed. */
-export async function moveRestingTask(taskId: string, column: "done" | "review"): Promise<void> {
-  if (!(await updateColumn(taskId, null, column))) return;
+/** Move the card of a task that rests: its pull requests were merged or one was closed, or the orchestrator of its project
+ *  reviewed it. False when `guard` no longer holds. */
+export async function moveRestingTask(taskId: string, column: "done" | "review", guard?: ColumnMoveGuard): Promise<boolean> {
+  if (!(await updateColumn(taskId, null, column, undefined, guard))) return false;
   await cancelHarnessRetryForTask(taskId);
   // As when the user moves it: a card in Done keeps no idle session.
   if (column === "done") noteSdkTaskColumnChanged(taskId);
+  return true;
 }
 
 /**
@@ -9897,7 +9899,21 @@ async function stopRunWithoutHandle(runId: string, taskId: string): Promise<bool
     await cancelStartingHostsOfTask(taskId);
     return true;
   }
+  // A move to another account, or a retry on the stack, went on with this run's work in a run of its own just before the
+  // Stop arrived: the sender had not seen the new run yet, and what it means to stop is the work.
+  if (currentRunId && currentRunId !== runId && await wentOnInRun(taskId, runId, currentRunId)) {
+    return (await cancelRun(currentRunId)) || endedLinger;
+  }
   return endedLinger;
+}
+
+/** Whether `later` only goes on with the work of `earlier`: it and every run between the two is a move or a retry of the
+ *  harness stack, by itself or with Run now. None is a turn the user began. */
+async function wentOnInRun(taskId: string, earlier: string, later: string): Promise<boolean> {
+  const newestFirst = await runs.listForTask(taskId);
+  const from = newestFirst.findIndex((r) => r.id === later);
+  const to = newestFirst.findIndex((r) => r.id === earlier);
+  return from >= 0 && to > from && newestFirst.slice(from, to).every((r) => r.origin === "harness-swap");
 }
 
 /**
