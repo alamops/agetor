@@ -77,7 +77,6 @@ for (const theme of ["light", "dark"] as const) {
     await expect(card).toBeHidden({ timeout: 20_000 });
     const host = await untilAgentRunning(backend);
     await expect.poll(() => column(request, backend, id), { timeout: 60_000 }).toBe("review");
-    await expect(panel.getByText(/turn complete/i).first()).toBeVisible({ timeout: 20_000 });
     expect(trustedFolders(backend)).toEqual(expect.arrayContaining([repoA, repoB, trusted]));
     expect((await runs(request, backend, id)).map((r) => r.status)).toEqual(["succeeded"]); // the same run went on
 

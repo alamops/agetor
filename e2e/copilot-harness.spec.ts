@@ -29,8 +29,7 @@ import { openNewTask, effortField, modeField, modelField, newTaskPanel, openMore
  * 4. The plan marker in Plan mode: plan card → dialog → edit → approve → the
  *    task flips to Auto with the status line.
  * 5. The auth marker: the login status line and a failed run.
- * 6. A follow-up sent mid-turn runs as the next turn with the "resuming
- *    GitHub Copilot session" status.
+ * 6. A follow-up sent mid-turn runs as the next turn in the same session.
  */
 
 /** Literal copies of the `FAKE_COPILOT_*_PROMPT_MARKER`s (src/bun/copilot-fake.ts)
@@ -402,7 +401,7 @@ test.describe("GitHub Copilot harness", () => {
     expect(events.filter((e) => e.stream === "status" && e.data.includes("isn't logged in"))).toHaveLength(1);
   });
 
-  test("a follow-up sent mid-turn runs as the next turn with a 'resuming GitHub Copilot session' status", async ({
+  test("a follow-up sent mid-turn runs as the next turn in the same session", async ({
     page,
     request,
     freshBackend,
@@ -428,9 +427,8 @@ test.describe("GitHub Copilot harness", () => {
     await composer.press("Enter");
 
     // It queues behind the running turn, then runs as a NEW run on the same
-    // session: the resume status line, the user bubble and the reply.
-    await expect(panel.getByText(/^resuming GitHub Copilot session \S{8}…$/)).toBeVisible({ timeout: 90_000 });
-    await expect(panel.getByText("Hello from fake GitHub Copilot.", { exact: true })).toBeVisible({ timeout: 30_000 });
+    // session: the user bubble and the reply.
+    await expect(panel.getByText("Hello from fake GitHub Copilot.", { exact: true })).toBeVisible({ timeout: 90_000 });
     // (Like every one-shot harness, the bubble is echoed when queued and again
     // when the queued turn starts — only its presence matters here.)
     await expect(panel.getByText(followUp, { exact: true }).first()).toBeVisible();

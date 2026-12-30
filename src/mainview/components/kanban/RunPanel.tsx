@@ -221,7 +221,7 @@ import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation
 import { useDictationSelector } from "@/lib/dictation/store";
 import { trackSubmit, useSubmitScope } from "@/lib/dictation/submit-scope";
 import { createEventDeduper } from "@/lib/event-dedup";
-import { collapseRepeatedStatusChips, dropRunBookkeeping } from "@/lib/status-collapse";
+import { collapseRepeatedStatusChips, dropTurnBookkeeping, withRebuilt } from "@/lib/status-collapse";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
@@ -3097,12 +3097,9 @@ function RunPanelBody({
   const nextDisplayedEvents = useMemo(() => {
     if (activeStream !== "main")
       return collapseRepeatedStatusChips(dropHiddenToolEvents(subagentEventsById.get(activeStream) ?? []));
-    const main = inChat ? dropRunBookkeeping(mainEvents) : mainEvents;
-    if (!rebuilt || !rebuiltRunIds) return collapseRepeatedStatusChips(dropHiddenToolEvents(main));
-    const others = main.filter((e) => !rebuiltRunIds.has(e.runId) || e.stream === "status");
-    return collapseRepeatedStatusChips(
-      dropHiddenToolEvents([...others, ...rebuilt.events].sort((a, b) => a.ts - b.ts)),
-    );
+    const main = rebuilt && rebuiltRunIds ? withRebuilt(mainEvents, rebuilt.events, rebuiltRunIds) : mainEvents;
+    // After the rebuilt events are in: a rebuilt turn has a "turn complete" of its own.
+    return collapseRepeatedStatusChips(dropHiddenToolEvents(dropTurnBookkeeping(main, inChat)));
   }, [activeStream, subagentEventsById, mainEvents, rebuilt, rebuiltRunIds, inChat]);
   // A batch that only touched another stream (a busy subagent, while Main is
   // shown) keeps the previous array, so the transcript is not rebuilt for it.

@@ -179,13 +179,10 @@ test("an OpenCode session imports into Review with its history, refuses Run, and
   await expect(textarea).toBeEnabled({ timeout: CONVERGE_TIMEOUT });
   await textarea.fill("what did you find?");
   await panel.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(panel.getByText(`resuming OpenCode session ${SESSION_ID.slice(0, 8)}…`, { exact: true })).toBeVisible({
-    timeout: CONVERGE_TIMEOUT,
-  });
-  await expect(panel.getByText(/^opencode 2\.x · server=shared · /)).toHaveCount(1);
   await expect(panel.getByText("fake response to: what did you find?", { exact: true })).toBeVisible({
     timeout: CONVERGE_TIMEOUT,
   });
+  await expect(panel.getByText(/^opencode 2\.x · server=shared · /)).toHaveCount(1);
   await expect
     .poll(
       async () => {

@@ -310,9 +310,6 @@ test.describe("OpenCode harness (fake driver + stub CLI)", () => {
 
     // A follow-up is a new turn in the SAME OpenCode session.
     await sendFollowUp(panel, `second turn ${suffix}`);
-    await expect(panel.getByText("resuming OpenCode session ses_fake…", { exact: true })).toBeVisible({
-      timeout: CONVERGE_TIMEOUT,
-    });
     await expect(panel.getByText(`fake response to: second turn ${suffix}`, { exact: true })).toBeVisible({
       timeout: CONVERGE_TIMEOUT,
     });
