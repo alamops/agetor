@@ -382,6 +382,14 @@ test.skipIf(findBrowser() === null || (process.platform === "linux" && !process.
     // Nobody closes the window before they saw the page. A Chrome that is ended while it still starts can lose the cookie.
     await s.until("the page in the window", () => seen > 0);
     expect(s.tab?.problem).toEqual({ kind: "window" });
+    if (process.platform === "darwin") {
+      // One that has its network part in a process of its own can lose the newest cookies as it ends.
+      const all = Bun.spawnSync(["ps", "-axww", "-o", "pid=,ppid=,command="]).stdout.toString().split("\n").map((l) => l.trim());
+      const { dataDir } = await import("../db-path.ts");
+      const window = all.find((l) => l.includes(dataDir) && l.includes("--new-window"));
+      expect(window).toBeDefined();
+      expect(all.filter((l) => l.split(/\s+/)[1] === window!.split(/\s+/)[0] && l.includes("network.mojom.NetworkService"))).toEqual([]);
+    }
     s.say({ t: "window", tab: s.shown!, open: false });
     await s.until("the page here", () => s.tab?.title === "Welcome" && !s.tab.problem && !s.tab.checksHuman, 40_000);
     expect(new Set(asked.map((a) => a.name)).size).toBe(1);

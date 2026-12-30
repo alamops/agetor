@@ -250,7 +250,8 @@ describe("host log reader (the core's side)", () => {
     const r = readHostLog(p);
     expect(r.records).toHaveLength(2);
     expect((r.records[0] as { line: string }).line.length).toBe(32 * 1024 * 1024);
-  });
+    // What counts is what comes back: a busy Windows runner took over 7 seconds for it.
+  }, 30_000);
 });
 
 describe("reading the tail of a big log (core side, 20 ms slices)", () => {

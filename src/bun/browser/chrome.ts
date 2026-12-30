@@ -67,6 +67,14 @@ const PROFILE_FLAGS = [
   "--password-store=basic",
 ];
 
+/**
+ * Chrome gives its network part a process of its own, which writes new cookies down every 30 seconds. On a busy Mac that process can
+ * be gone before it wrote the newest ones as Chrome ends: the human check that was just passed is lost, and asked for again. Inside
+ * Chrome's own process they were kept every time it was tried. It costs the sandbox a Mac puts around that process, so only this
+ * window has it. Never on Linux: nothing is lost there without it, and some is with it.
+ */
+const WINDOW_FLAGS = [...PROFILE_FLAGS, "--disable-background-mode", ...(process.platform === "darwin" ? ["--enable-features=NetworkServiceInProcess2"] : [])];
+
 const FLAGS = [
   ...PROFILE_FLAGS,
   "--headless=new",
@@ -198,7 +206,7 @@ export interface ChromeWindow {
 export function openChromeWindow(profileDir: string, url: string): ChromeWindow {
   const { bin } = foundBrowser();
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
-  const proc = coreSpawn([bin, ...PROFILE_FLAGS, "--disable-background-mode", ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], {
+  const proc = coreSpawn([bin, ...WINDOW_FLAGS, ...rootFlags(), `--user-data-dir=${profileDir}`, "--new-window", url], {
     stdio: ["ignore", "ignore", "ignore"],
     cwd: profileDir,
     // Windows ends what a program started together with it: a window that is asked to close as Agetor quits has to finish that.
