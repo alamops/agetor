@@ -121,7 +121,7 @@ export function ProjectMain({ crew, harnesses, agentStatuses, homeDir, board, ch
         <TabPanel tabsId={tabsId} value={tab} className="min-h-0 flex-1 overflow-y-auto px-5 py-4 [contain:size]">
           <div className="mx-auto max-w-2xl space-y-4">
             {error && <Notice tone="danger" data-testid="project-save-error">Not saved: {error}</Notice>}
-            <ProjectFields idPrefix="project" fixedName={crew.id === EARLIER_TASKS_ID} value={value} onChange={change} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
+            <ProjectFields idPrefix="project" fixedName={crew.id === EARLIER_TASKS_ID} value={value} onChange={change} saveError={error} harnesses={harnesses} agentStatuses={agentStatuses} homeDir={homeDir} />
             <ProjectNotes crew={crew} />
           </div>
         </TabPanel>

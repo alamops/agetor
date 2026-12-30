@@ -6485,6 +6485,11 @@ export function startApiServer(
             // Its orchestrator going to rest closes what it asked.
             result.crew = (await crews.get(req.params.id)) ?? result.crew;
           }
+          // What waited only because of a service the user trusts now goes on.
+          if (result.ok && patch.value.connections) {
+            const settled = await op("connection.settled", [req.params.id]);
+            if (settled.length > 0 && (await trustOutside(req.params.id, settled))) result.crew = (await crews.get(req.params.id)) ?? result.crew;
+          }
           // A higher limit, or none, starts what now fits.
           if (result.ok && patch.value.maxParallel !== undefined) lookAtQueueSoon(req.params.id);
           if (result.ok && (setsCrewLimit(patch.value) || letsRun || moreCustom || opens || (before !== null && leadRests(before) && !leadRests(result.crew)))) await limitsChanged(req.params.id);

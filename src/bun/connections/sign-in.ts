@@ -25,6 +25,8 @@ class Attempt implements OAuthClientProvider {
   /** Where the user goes. */
   target: URL | null = null;
   tokensGot: StoredOAuthTokens | undefined;
+  /** The user changed the connection or signed out meanwhile: what comes back is nobody's. */
+  over = false;
   private verifier = "";
   private found: OAuthDiscoveryState | undefined;
   private client: StoredOAuthClientInformation | undefined;
@@ -91,6 +93,8 @@ interface Open {
 
 /** By their `state`. */
 const open = new Map<string, Open>();
+/** Those whose user is back, while the service gives out the token. */
+const finishing = new Set<Attempt>();
 let listener: ReturnType<typeof Bun.serve> | null = null;
 
 const escaped = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -117,15 +121,19 @@ async function answer(req: Request): Promise<Response> {
     at.done(refused ? "The sign-in was refused in the browser." : "The service ended the sign-in without letting Agetor in.");
     return page(`Not signed in to ${name}`, "You can close this page and try again in Agetor.");
   }
+  finishing.add(at.attempt);
   try {
     await auth(at.attempt, { serverUrl: at.attempt.connection.url!, authorizationCode: code, iss: url.searchParams.get("iss") ?? undefined, scope: at.scope });
     const { signIn } = at.attempt;
     if (!signIn) throw new Error("no sign-in came back");
-    keep(at.attempt.connection.id, { signIn });
+    if (at.attempt.over) return page("Nothing to sign in to", "This connection was changed in Agetor meanwhile. Start again there.", 400);
+    keep(at.attempt.connection, { signIn });
   } catch (e) {
     console.warn(`[connections] signing in to ${name} failed:`, e);
-    at.done(e instanceof OAuthError ? `The service refused the sign-in: ${e.message.slice(0, 200)}` : "The sign-in could not be completed.");
+    if (!at.attempt.over) at.done(e instanceof OAuthError ? `The service refused the sign-in: ${e.message.slice(0, 200)}` : "The sign-in could not be completed.");
     return page(`Not signed in to ${name}`, "You can close this page and try again in Agetor.");
+  } finally {
+    finishing.delete(at.attempt);
   }
   at.done(null);
   return page(`Signed in to ${name}`, "You can close this page and go back to Agetor.");
@@ -181,7 +189,7 @@ export async function beginSignIn(connection: SavedConnection, done: (error: str
   const challenge = await challengeOf(connection.url!);
   const scope = connection.scopes ?? challenge.scope;
   const port = listen(connection.clientId !== null);
-  const attempt = new Attempt(connection, `http://localhost:${port}/callback`, keptOf(connection.id).clientSecret);
+  const attempt = new Attempt(connection, `http://localhost:${port}/callback`, keptOf(connection).clientSecret);
   open.set(attempt.key, { attempt, scope, done, timer: setTimeout(() => end(attempt.key), OPEN_MS) });
   try {
     await auth(attempt, { serverUrl: connection.url!, scope, resourceMetadataUrl: challenge.resourceMetadataUrl });
@@ -200,6 +208,7 @@ export async function beginSignIn(connection: SavedConnection, done: (error: str
 
 export function endSignIn(connectionId: string): void {
   for (const [key, at] of open) if (at.attempt.connection.id === connectionId) end(key);
+  for (const attempt of finishing) if (attempt.connection.id === connectionId) attempt.over = true;
 }
 
 /** The service no longer lets us in, and only the user can change that. */
@@ -208,9 +217,10 @@ export class SignedOut extends Error {}
 const renewing = new Map<string, Promise<void>>();
 
 /** Get a new token after `used` was refused. One at a time: a service can take a token back that renews twice. */
-export function renew(id: string, used: string | undefined): Promise<void> {
+export function renew(c: SavedConnection, used: string | undefined): Promise<void> {
+  const { id } = c;
   const mine = (renewing.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    const { signIn } = keptOf(id);
+    const { signIn } = keptOf(c);
     if (signIn && signIn.tokens.access_token !== used) return;
     if (!signIn?.tokens.refresh_token) throw new SignedOut();
     let tokens: StoredOAuthTokens;
@@ -222,7 +232,7 @@ export function renew(id: string, used: string | undefined): Promise<void> {
       throw e;
     }
     // The user may have signed in anew meanwhile.
-    if (keptOf(id).signIn?.tokens.access_token === used) keep(id, { signIn: { ...signIn, tokens: { ...signIn.tokens, ...tokens } } });
+    if (keptOf(c).signIn?.tokens.access_token === used) keep(c, { signIn: { ...signIn, tokens: { ...signIn.tokens, ...tokens } } });
   });
   renewing.set(id, mine);
   void mine.catch(() => {}).finally(() => renewing.get(id) === mine && renewing.delete(id));

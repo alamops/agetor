@@ -10,9 +10,9 @@ import { worksOnOutside } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
 import { toolText, type ToolAnswer } from "../agent-mcp.ts";
 import { ANSWER_MS, fenced, isRecord, Refusal, refuse, text } from "../browser/agent-common.ts";
-import { digestOf, noteOutside, OUTSIDE_WAITS } from "../crew/autonomy.ts";
+import { noteOutside, OUTSIDE_WAITS } from "../crew/autonomy.ts";
 import { connections, crews, op, runs } from "../db-async.ts";
-import type { SavedConnection, SavedConnectionTool } from "../db-core/connections.ts";
+import { saysOf, type SavedConnection, type SavedConnectionTool } from "../db-core/connections.ts";
 import { registerFxPermission } from "../interactions.ts";
 import { announceCrew } from "../orchestrator.ts";
 import { callConnection, CallFailed, checkConnection } from "./client.ts";
@@ -75,8 +75,13 @@ async function upToDate(l: Linked): Promise<Linked> {
     if (Date.now() - (l.c.checkedAt ?? 0) > STALE_MS) void checkConnection(l.c.id);
     return l;
   }
-  // The user may have turned it on since. One that hangs holds nobody up.
-  const now = await Promise.race([checkConnection(l.c.id), Bun.sleep(ANSWER_MS).then(() => null)]);
+  // The user may have turned it on since.
+  return lookAgain(l);
+}
+
+/** One that hangs holds nobody up. */
+async function lookAgain(l: Linked): Promise<Linked> {
+  const now = await Promise.race([checkConnection(l.c.id), Bun.sleep(waitMs).then(() => null)]);
   return now ? { ...l, c: now } : l;
 }
 
@@ -91,7 +96,9 @@ const firstLine = (s: string): string => {
   return line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS)}…` : line;
 };
 const usable = ({ at, c }: Linked): SavedConnectionTool[] => c.tools.filter((t) => connectionLevelOf(at, t) !== "off");
-const notReady = ({ c }: Linked): string => (c.state === "sign-in" ? "the user has to sign in first, in the project's Setup" : `it can't be used now: ${c.problem ?? "it did not answer yet"}`);
+/** Why it can't be used, without the words of its server, which the user sees in the app. */
+export const notReady = (c: SavedConnection): string =>
+  c.state === "sign-in" ? "the user has to sign in first, in the project's Setup" : c.state === "failed" ? "it can't be reached; the project's Setup says why" : "it has not answered yet";
 
 export async function findServiceTools(args: Record<string, unknown>, crew: Crew): Promise<ToolAnswer> {
   let list = await linked(crew);
@@ -113,7 +120,7 @@ export async function findServiceTools(args: Record<string, unknown>, crew: Crew
   for (const l of list) {
     const tools = usable(l).filter(matches);
     if (detailed && tools.length === 0 && list.length > 1) continue;
-    parts.push(`Service: ${l.c.name}. ${levelsText(l.at)}${l.c.state === "ready" ? "" : `. ${notReady(l)}`}`);
+    parts.push(`Service: ${l.c.name}. ${levelsText(l.at)}${l.c.state === "ready" ? "" : `. ${notReady(l.c)}`}`);
     const full: string[] = [];
     const rest: string[] = [];
     for (const t of tools) {
@@ -147,6 +154,12 @@ const open = new Map<string, Open>();
 const KEEP_MS = 15 * 60_000;
 let waitMs = ANSWER_MS;
 export const __testing = { setWait: (ms = ANSWER_MS) => void (waitMs = ms) };
+
+/** The question went with the turn it was asked in. Whoever asks again gets a new one. */
+function gone(key: string): ToolAnswer {
+  open.delete(key);
+  return toolText("Not done: your turn ended before the user answered. Ask again if it is still needed.", true);
+}
 
 /** The same whatever order an agent writes its arguments in. */
 const stable = (v: unknown): string =>
@@ -225,19 +238,20 @@ async function perform(l: Linked, tool: SavedConnectionTool, args: Record<string
   }
   const c = await connections.get(l.c.id);
   if (!c) return toolText("Not done: the user removed this service.", true);
-  const got = await callConnection(c, tool.name, args);
+  const got = await callConnection(c, tool.name, args).catch((e: unknown) => {
+    if (e instanceof CallFailed && e.words !== null) return { content: [{ type: "text", text: e.words }], isError: true };
+    throw e;
+  });
   return answerOf(c.name, got, await outsideNote(c, crew.id, who));
 }
 
 /** Told to a task with such a text: it goes on, and what it changes waits. */
 const OUTSIDE_FOR_TASK = "Others may have written this, so it counts as text from outside. From now on the user looks at what you do in Git and what you change in a service before it is done.";
 
-/** Notes that somebody gets what a service says, before they do, and what they have to know about it. One service is one text from outside, whatever it says today: the user is asked about it once. */
+/** Notes that somebody gets what a service says, before they do, and what they have to know about it. */
 async function outsideNote(c: SavedConnection, crewId: string, who: Task): Promise<string | null> {
   if ((await crews.get(crewId))?.connections.find((x) => x.connectionId === c.id)?.trusted) return null;
-  const text = `connection:${c.id}`;
-  if (who.crewLeadOf) return (await noteOutside(crewId, [{ label: `What ${c.name} says`, url: null, taskId: null, text }])) ? OUTSIDE_WAITS : null;
-  if (await op("crew.trustedText", [crewId, digestOf(text)])) return null;
+  if (who.crewLeadOf) return (await noteOutside(crewId, [{ label: `What ${c.name} says`, url: null, taskId: null, text: saysOf(c.id) }])) ? OUTSIDE_WAITS : null;
   await op("crew.workedOnOutside", [who.id, "itself"]);
   return OUTSIDE_FOR_TASK;
 }
@@ -252,10 +266,9 @@ export async function useServiceTool(args: Record<string, unknown>, crew: Crew, 
     if (list.length === 0) return toolText(NONE, true);
     let l = named(list, service) ?? refuse(`no service "${service}" is connected; there is: ${list.map((x) => x.c.name).join(", ")}`);
     if (l.c.state !== "ready" || !l.c.tools.some((t) => t.name === name)) {
-      const now = await checkConnection(l.c.id);
-      if (now) l = { ...l, c: now };
+      l = await lookAgain(l);
     }
-    if (l.c.state !== "ready") return refuse(notReady(l));
+    if (l.c.state !== "ready") return refuse(notReady(l.c));
     const tool = l.c.tools.find((t) => t.name === name) ?? refuse(`${l.c.name} has no tool "${name}"; \`${SERVICE_TOOLS.find.name}\` shows them`);
     const key = createHash("sha256").update([user.speaker.id, l.c.id, name, stable(given)].join("\0")).digest("hex").slice(0, 32);
     let mine = open.get(key);
@@ -264,15 +277,17 @@ export async function useServiceTool(args: Record<string, unknown>, crew: Crew, 
       if ("why" in now) return refuse(now.why);
       const state = { asking: false };
       const answer = perform(l, tool, given, crew, user, key, now.level, state).then(
-        (a) => a ?? toolText("Not done: your turn ended before the user answered. Ask again if it is still needed.", true),
+        (a) => a ?? gone(key),
         (e) => {
-          if (e instanceof CallFailed) return toolText(`Not done: ${e.message}.`, true);
+          if (e instanceof CallFailed) return toolText(`${e.message}.`, true);
           throw e;
         },
       );
       const made: Open = { answer, forget: null, get asking() { return state.asking; } };
       open.set(key, made);
-      const over = () => (made.forget = setTimeout(() => open.get(key) === made && open.delete(key), KEEP_MS));
+      const over = () => {
+        if (open.get(key) === made) made.forget = setTimeout(() => open.get(key) === made && open.delete(key), KEEP_MS);
+      };
       answer.then(over, () => open.delete(key));
       mine = made;
     }

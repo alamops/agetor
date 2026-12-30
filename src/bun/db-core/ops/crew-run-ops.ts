@@ -9,6 +9,7 @@ import { worksOnOutside } from "../../../shared/crew-lead.ts";
 import type { CrewHold } from "../../../shared/types.ts";
 import { ACTION_COLUMNS, type ActionRow, toAction } from "../crews.ts";
 import { type OutsideReason, OUTSIDE } from "../task-parsers.ts";
+import { digestOf, saysOf } from "../connections.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 /** What becomes of a task the orchestrator made. `user`: the project is set so that the user starts its tasks. `paused`: Stop all, or the
@@ -210,13 +211,16 @@ export const crewRunOps = {
       let trusted = 0;
       for (const id of ids) {
         const row = conn
-          .query<{ task_id: string | null }, [number, string, string]>(
-            `UPDATE crew_outside SET trusted_at = ? WHERE id = ? AND crew_id = ? AND trusted_at IS NULL RETURNING task_id`,
+          .query<{ task_id: string | null; digest: string }, [number, string, string]>(
+            `UPDATE crew_outside SET trusted_at = ? WHERE id = ? AND crew_id = ? AND trusted_at IS NULL RETURNING task_id, digest`,
           )
           .get(Date.now(), id, crewId);
         if (!row) continue;
         trusted += 1;
         if (row.task_id) conn.run(`UPDATE tasks SET crew_outside = 0 WHERE id = ? AND crew_id = ?`, [row.task_id, crewId]);
+        // The same thing as the switch in the project's settings for that service.
+        const service = ctx.modules.crews.get(crewId)?.connections.find((c) => digestOf(saysOf(c.connectionId)) === row.digest);
+        if (service) conn.run(`UPDATE crew_connections SET trusted = 1 WHERE crew_id = ? AND connection_id = ?`, [crewId, service.connectionId]);
       }
       const open = hasOpen(ctx, crewId);
       if (trusted > 0 && !open) conn.run(`UPDATE tasks SET crew_outside = 0 WHERE crew_id = ? AND crew_outside = ?`, [crewId, OUTSIDE.lead]);

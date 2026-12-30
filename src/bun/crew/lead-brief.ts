@@ -8,7 +8,7 @@ import type { Crew } from "../../shared/crew.ts";
 import { GIT_GRANT_TEXT, GIT_GRANTS, type GitLevel } from "../../shared/crew-git.ts";
 import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, TOOL_BLOCK_TAG } from "../../shared/crew-lead.ts";
 import type { Task } from "../../shared/types.ts";
-import { levelsText } from "../connections/agent-tools.ts";
+import { levelsText, notReady } from "../connections/agent-tools.ts";
 import { agentProfiles, connections, pipelines } from "../db-async.ts";
 import { agentsMayBrowse, agentsMayUseDevices } from "../browser/agent-access.ts";
 import { composeHandover } from "./handover.ts";
@@ -54,7 +54,7 @@ export async function describeSetup(crew: Crew): Promise<string> {
     `What you and the tasks may do in Git:\n${GIT_GRANTS.map((g) => `- ${GIT_GRANT_TEXT[g].label}: ${GIT_SAYS[crew.git[g]]}`).join("\n")}`,
     section(
       `Services the user connected, for you and the tasks (\`${LEAD_TOOLS.findServiceTools.name}\` shows their tools)`,
-      services.flatMap(({ at, c }) => (c ? [`- ${c.name}: ${levelsText(at)}${c.state === "ready" ? "" : ` (not ready: ${c.problem ?? "nobody has used it yet"})`}`] : [])),
+      services.flatMap(({ at, c }) => (c ? [`- ${c.name}: ${levelsText(at)}${c.state === "ready" ? "" : ` (${notReady(c)})`}`] : [])),
       "(none)",
     ),
     section("Folders", crew.folders.map((f) => `- ${f.path}${f.base ? ` (new tasks start from ${f.base})` : ""}`), "(none yet)"),

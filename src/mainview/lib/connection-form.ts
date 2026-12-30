@@ -1,6 +1,9 @@
 /** What the user fills in to connect an MCP server, and what comes of it (docs/architecture/connections.md). Pure. */
 import { shellWords } from "../../shared/claude-ext-parse.ts";
-import { type Connection, CONNECTION_LEVEL_LABEL, type ConnectionAuth, type ConnectionInput, connectionProblem, type CrewConnection, keyHeader, type Service } from "../../shared/connections.ts";
+import {
+  type Connection, CONNECTION_LEVEL_LABEL, CONNECTION_LEVELS, type ConnectionAuth, type ConnectionInput, type ConnectionLevel, connectionProblem, type ConnectionTool, connectionUrlProblem,
+  type CrewConnection, keyHeader, serverOf, type Service,
+} from "../../shared/connections.ts";
 
 export interface ConnectionForm {
   name: string;
@@ -53,6 +56,26 @@ function pairs(text: string, between: ":" | "="): { ok: true; pairs: Record<stri
   return { ok: true, pairs: Object.fromEntries(out) };
 }
 
+export interface Stays {
+  /** The form is still about the server that is connected. */
+  server: boolean;
+  /** Its key or variables stay when nothing is typed. */
+  secrets: boolean;
+  /** So does the secret of the user's own app. */
+  clientSecret: boolean;
+}
+
+/** What is left of what is secret about `from`, with the form as it is now. The core decides the same (`updateConnection`). */
+export function stays(form: ConnectionForm, from?: Connection): Stays {
+  if (!from) return { server: true, secrets: false, clientSecret: false };
+  const url = form.url.trim();
+  const line = form.kind === "program" ? shellWords(form.command) : null;
+  const now = line ? (line.ok ? serverOf({ url: null, command: line.words }) : null) : connectionUrlProblem(url) ? null : serverOf({ url, command: null });
+  const server = now === serverOf(from);
+  const same = server && (form.kind === "program" ? "none" : form.auth) === from.auth;
+  return { server, secrets: same && from.secrets.length > 0, clientSecret: same && from.clientSecret && form.clientId.trim() === (from.clientId ?? "") };
+}
+
 /** What is sent for the form, or what is missing in it. `from` is the connection being changed: what is secret about it stays unless it is typed again. */
 export function connectionInput(form: ConnectionForm, service: Service | null, from?: Connection): { value: ConnectionInput } | { error: string } {
   const name = form.name.trim();
@@ -76,14 +99,13 @@ export function connectionInput(form: ConnectionForm, service: Service | null, f
       if (form.key.trim()) {
         if (service.key.scheme === "basic" && !form.account.trim()) return { error: `${service.key.account} is missing.` };
         value.secrets = keyHeader(service.key.scheme, form.key, form.account);
-      }
+      } else if (form.account.trim()) return { error: `Type the ${service.key.label} too: the two are saved as one.` };
     } else if (form.headers.trim()) {
       const headers = pairs(form.headers, ":");
       if (!headers.ok) return { error: headers.error };
       value.secrets = headers.pairs;
     }
-    const kept = from?.auth === "key" && from.secrets.length > 0;
-    if (!value.secrets && !kept) return { error: service?.key ? `${service.key.label} is missing.` : "Give at least one header." };
+    if (!value.secrets && !stays(form, from).secrets) return { error: service?.key ? `${service.key.label} is missing.` : "Give at least one header." };
   }
   if (form.auth === "oauth") {
     const clientId = form.clientId.trim();
@@ -94,6 +116,15 @@ export function connectionInput(form: ConnectionForm, service: Service | null, f
   }
   const problem = connectionProblem(value.auth === "key" && !value.secrets ? { ...value, auth: "none" } : value);
   return problem ? { error: problem } : { value };
+}
+
+/** Set what a group of tools may do. When it is lowered, no tool of its own stays above it. */
+export function withLevel(at: CrewConnection, group: "read" | "change", level: ConnectionLevel, tools: readonly ConnectionTool[]): CrewConnection {
+  const rank = (l: ConnectionLevel) => CONNECTION_LEVELS.indexOf(l);
+  const next = { ...at, [group]: level };
+  if (rank(level) >= rank(at[group])) return next;
+  const other = new Set(tools.filter((t) => t.reads !== (group === "read")).map((t) => t.name));
+  return { ...next, tools: Object.fromEntries(Object.entries(at.tools).filter(([name, own]) => other.has(name) || rank(own) <= rank(level))) };
 }
 
 export interface ConnectionSays {

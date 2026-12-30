@@ -34,6 +34,8 @@ export interface Connection {
   scopes: string | null;
   /** The names of the headers or variables that are kept for it. */
   secrets: string[];
+  /** Whether the secret of the user's own app is kept. */
+  clientSecret: boolean;
   state: ConnectionState;
   /** Why it is not ready, in words for the user. */
   problem: string | null;
@@ -42,6 +44,9 @@ export interface Connection {
   checkedAt: number | null;
   createdAt: number;
 }
+
+/** What is kept or allowed for one server is never for another: an address counts by its host, a program by its whole command. */
+export const serverOf = (c: Pick<Connection, "url" | "command">): string => (c.url ? new URL(c.url).origin : JSON.stringify(c.command));
 
 /** From the strictest on. */
 export const CONNECTION_LEVELS = ["off", "ask", "allowed"] as const;

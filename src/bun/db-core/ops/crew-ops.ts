@@ -9,6 +9,7 @@ import type { DefaultDevices, DefaultDevicesPatch } from "../../../shared/device
 import { BOT_ROUNDS } from "../../../shared/crew-follow.ts";
 import { worksOnOutside } from "../../../shared/crew-lead.ts";
 import type { ColumnId } from "../../../shared/types.ts";
+import { digestOf, saysOf } from "../connections.ts";
 import { foldersOf, moveToEarlierTasks, openEarlierTasks, selectFolders } from "../earlier-tasks.ts";
 import { folderHolds } from "../folder-holds.ts";
 import { OUTSIDE } from "../task-parsers.ts";
@@ -58,7 +59,7 @@ function refusal({ conn }: OpCtx, patch: ParsedCrewPatch, current: Crew | null):
 const devicesWith = (current: DefaultDevices, patch: DefaultDevicesPatch = {}): string => JSON.stringify(Object.fromEntries(Object.entries({ ...current, ...patch }).filter(([, id]) => id)));
 
 /** Replace every list the patch carries. */
-function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
+function writeLists({ conn, modules }: OpCtx, id: string, patch: ParsedCrewPatch): void {
   if (patch.folders) {
     conn.run(`DELETE FROM crew_folders WHERE crew_id = ?`, [id]);
     patch.folders.forEach((f, pos) => conn.run(`INSERT INTO crew_folders (crew_id, path, base, pos) VALUES (?, ?, ?, ?)`, [id, f.path, f.base, pos]));
@@ -80,6 +81,11 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
     conn.run(`DELETE FROM crew_connections WHERE crew_id = ?`, [id]);
     patch.connections.forEach((c, pos) =>
       conn.run(`INSERT INTO crew_connections (crew_id, connection_id, read_level, change_level, tools, trusted, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`, [id, c.connectionId, c.read, c.change, JSON.stringify(c.tools), c.trusted ? 1 : 0, pos]));
+    // What the user trusted there before is asked about again.
+    const trusted = new Set(patch.connections.flatMap((c) => (c.trusted ? [c.connectionId] : [])));
+    for (const c of modules.connections.list()) {
+      if (!trusted.has(c.id)) conn.run(`DELETE FROM crew_outside WHERE crew_id = ? AND digest = ? AND trusted_at IS NOT NULL`, [id, digestOf(saysOf(c.id))]);
+    }
   }
 }
 

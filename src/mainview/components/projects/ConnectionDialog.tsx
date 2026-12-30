@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronLeft, ExternalLink, Plug, Plus, RefreshCw, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
@@ -11,7 +11,7 @@ import { SearchInput } from "@/components/ui/search-input";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { type ConnectionForm, connectionForm, connectionInput, connectionSays } from "@/lib/connection-form";
+import { type ConnectionForm, connectionForm, connectionInput, connectionSays, stays, withLevel } from "@/lib/connection-form";
 import { addConnection, checkConnection, removeConnection, signInConnection, signOutConnection, updateConnection, useConnections } from "@/lib/connections";
 import { useCrews } from "@/lib/crews";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
@@ -28,35 +28,47 @@ const LEVEL_ITEMS = CONNECTION_LEVELS.map((value) => ({ value, label: CONNECTION
 /** More than this are searched, not read. */
 const MANY_TOOLS = 12;
 
-type View = { at: "choose" } | { at: "form"; service: Service | null; id: string | null } | { at: "one"; id: string };
+type View = { at: "choose" } | { at: "form"; service: Service | null; id: string | null } | { at: "one"; id: string; problem?: string };
 
 interface Props {
   /** The connections of the project. */
   value: CrewConnection[];
   /** The one to open; null to connect another. */
   id: string | null;
-  onChange: (next: CrewConnection[]) => void;
+  /** Changes the list as it is by then. */
+  onChange: (edit: (now: CrewConnection[]) => CrewConnection[]) => void;
+  /** Why the last change could not be saved. */
+  saveError: string | null;
   onClose: () => void;
 }
+
+const put = (now: CrewConnection[], entry: CrewConnection): CrewConnection[] =>
+  now.some((v) => v.connectionId === entry.connectionId) ? now.map((v) => (v.connectionId === entry.connectionId ? entry : v)) : [...now, entry];
 
 const why = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /** Connect an MCP server to a project, and say what its agents may do there (docs/architecture/connections.md). Every change is saved as it is made. */
-export function ConnectionDialog({ value, id, onChange, onClose }: Props) {
+export function ConnectionDialog({ value, id, onChange, saveError, onClose }: Props) {
   const uid = useId();
-  const { connections, loaded } = useConnections();
+  const { connections, loaded, error } = useConnections();
   const [view, setView] = useState<View>(id ? { at: "one", id } : { at: "choose" });
   const shown = view.at === "choose" ? undefined : connections.find((c) => c.id === view.id);
-  const use = (connectionId: string) => {
-    if (!value.some((v) => v.connectionId === connectionId)) onChange([...value, { connectionId, ...NEW_CREW_CONNECTION }]);
-    setView({ at: "one", id: connectionId });
+  const use = (connectionId: string, problem?: string) => {
+    onChange((now) => (now.some((v) => v.connectionId === connectionId) ? now : [...now, { connectionId, ...NEW_CREW_CONNECTION }]));
+    setView({ at: "one", id: connectionId, problem });
   };
+  // What had the focus went with the view before.
+  const title = useRef<HTMLHeadingElement>(null);
+  const first = useRef(view);
+  useEffect(() => {
+    if (view !== first.current) title.current?.focus();
+  }, [view]);
   const service = view.at === "form" ? view.service : null;
   return (
     <Dialog open onClose={onClose} labelledBy={`${uid}-title`} closeOnBackdrop={false} className="flex max-h-[calc(100vh-2rem)] w-[38rem] max-w-[92vw] flex-col p-0">
       <DialogHeader>
         <div className="min-w-0">
-          <DialogTitle id={`${uid}-title`} className="flex items-center gap-2">
+          <DialogTitle ref={title} tabIndex={-1} id={`${uid}-title`} className="flex items-center gap-2 outline-none">
             <Plug className="size-4 shrink-0" aria-hidden />
             <span className="min-w-0 truncate">{view.at === "choose" ? "Connect an MCP server" : (shown?.name ?? service?.name ?? (view.at === "form" ? "Another server" : "MCP server"))}</span>
           </DialogTitle>
@@ -86,17 +98,22 @@ export function ConnectionDialog({ value, id, onChange, onClose }: Props) {
       ) : shown ? (
         <One
           connection={shown}
+          problem={view.at === "one" ? view.problem : undefined}
+          saveError={saveError}
           value={value.find((v) => v.connectionId === shown.id) ?? { connectionId: shown.id, ...NEW_CREW_CONNECTION, read: "off", change: "off" }}
-          onChange={(next) => onChange(value.map((v) => (v.connectionId === next.connectionId ? next : v)))}
+          onChange={(next) => onChange((now) => put(now, next))}
           onEdit={() => setView({ at: "form", service: serviceOf(shown.service), id: shown.id })}
           onGone={() => {
-            onChange(value.filter((v) => v.connectionId !== shown.id));
+            onChange((now) => now.filter((v) => v.connectionId !== shown.id));
             onClose();
           }}
           onClose={onClose}
         />
       ) : (
-        <DialogBody><p className="text-sm text-muted-foreground">{loaded ? "It was removed." : "Loading…"}</p></DialogBody>
+        <>
+          <DialogBody>{error && !loaded ? <Notice tone="danger">It can't be read: {error}</Notice> : <p className="text-sm text-muted-foreground">{loaded ? "It was removed." : "Loading…"}</p>}</DialogBody>
+          <DialogFooter><Button onClick={onClose}>Close</Button></DialogFooter>
+        </>
       )}
     </Dialog>
   );
@@ -148,7 +165,7 @@ function Choose({ connected, onUse, onNew, onClose }: { connected: Connection[];
 /** Says a secret is there without showing it. */
 const KEEPS = "Saved. Leave it empty to keep it.";
 
-function Connect({ service, from, taken, onBack, onDone }: { service: Service | null; from?: Connection; taken: string[]; onBack: () => void; onDone: (id: string) => void }) {
+function Connect({ service, from, taken, onBack, onDone }: { service: Service | null; from?: Connection; taken: string[]; onBack: () => void; onDone: (id: string, problem?: string) => void }) {
   const uid = useId();
   const [form, setForm] = useState<ConnectionForm>(() => connectionForm(service, taken, from));
   const [more, setMore] = useState(false);
@@ -159,16 +176,25 @@ function Connect({ service, from, taken, onBack, onDone }: { service: Service | 
     setError(null);
   };
   const auths = service?.auths ?? CONNECTION_AUTHS;
-  const kept = from !== undefined && from.secrets.length > 0;
+  const kept = stays(form, from);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => void (gone.current = true);
+  }, []);
   const save = async () => {
     const input = connectionInput(form, service, from);
     if ("error" in input) return setError(input.error);
     setSaving(true);
     try {
-      const saved = from ? await updateConnection(from.id, input.value) : await addConnection(input.value);
-      // Signing in is the next thing to do anyway. When it can't open, the next screen says so.
-      if (saved.auth === "oauth" && saved.state !== "ready") await signInConnection(saved.id).catch(() => {});
-      onDone(saved.id);
+      let saved = from ? await updateConnection(from.id, input.value) : await addConnection(input.value);
+      // One that was signed in may still be.
+      if (from && saved.auth === "oauth" && saved.state !== "ready") saved = await checkConnection(saved.id);
+      if (gone.current) return;
+      // Signing in is the next thing to do anyway.
+      const waits = saved.auth === "oauth" && saved.state !== "ready" && (!from || saved.state === "sign-in");
+      const problem = waits ? await signInConnection(saved.id).then(() => undefined, why) : undefined;
+      if (!gone.current) onDone(saved.id, problem);
     } catch (e) {
       setError(why(e));
       setSaving(false);
@@ -187,7 +213,7 @@ function Connect({ service, from, taken, onBack, onDone }: { service: Service | 
     <Field controlId={`${uid}-${key}`}>
       <FieldLabel>{label}</FieldLabel>
       <Textarea id={`${uid}-${key}`} data-testid={`connection-${key}`} value={form[key]} rows={3} placeholder={placeholder} className="font-mono text-xs" onChange={(e) => set({ [key]: e.target.value })} aria-describedby={fieldDescriptionId(`${uid}-${key}`)} {...IDENTIFIER_INPUT_PROPS} />
-      <FieldDescription>{kept ? `Saved: ${from.secrets.join(", ")}. Leave it empty to keep that. What you type replaces all of it.` : "One on each line. Kept in a file only you can read, and never shown to an agent."}</FieldDescription>
+      <FieldDescription>{kept.secrets ? `Saved: ${from!.secrets.join(", ")}. Leave it empty to keep that. What you type replaces all of it.` : "One on each line. Kept in a file only you can read, and never shown to an agent."}</FieldDescription>
     </Field>
   );
   const name = line("name", "Name", "Agents see this name.", { maxLength: CONNECTION_LIMITS.name, placeholder: "Our wiki" });
@@ -195,13 +221,14 @@ function Connect({ service, from, taken, onBack, onDone }: { service: Service | 
   const ownApp = (
     <>
       {line("clientId", "Client ID")}
-      {!service?.ownApp && line("clientSecret", "Client secret", from ? KEEPS : "Only if the service gave you one.", secret)}
+      {!service?.ownApp && line("clientSecret", "Client secret", kept.clientSecret ? KEEPS : "Only if the service gave you one.", secret)}
     </>
   );
   return (
     <>
       <DialogBody className="space-y-4">
         {service?.note && <Notice tone="info">{service.note}</Notice>}
+        {!kept.server && <Notice tone="warning" role="status">This is another server. Agetor forgets what was saved for the old one, and changes there wait for your OK again.</Notice>}
         {!service && (
           <>
             {name}
@@ -236,8 +263,8 @@ function Connect({ service, from, taken, onBack, onDone }: { service: Service | 
             )}
             {form.auth === "key" && (service?.key ? (
               <>
-                {service.key.account && line("account", service.key.account)}
-                {line("key", service.key.label, kept ? KEEPS : <>Make one in {service.key.where}. <button type="button" className="font-medium text-primary underline-offset-4 hover:underline" onClick={() => openLink(service.key!.url)}>Open the page</button></>, secret)}
+                {service.key.account && line("account", service.key.account, kept.secrets && "Saved with the key.")}
+                {line("key", service.key.label, kept.secrets ? KEEPS : <>Make one in {service.key.where}. <button type="button" className="font-medium text-primary underline-offset-4 hover:underline" onClick={() => openLink(service.key!.url)}>Open the page</button></>, secret)}
               </>
             ) : lines("headers", "Headers", "Authorization: Bearer …"))}
             {(service || form.auth === "oauth") && (
@@ -265,8 +292,11 @@ function Connect({ service, from, taken, onBack, onDone }: { service: Service | 
   );
 }
 
-function One({ connection: c, value, onChange, onEdit, onGone, onClose }: {
+function One({ connection: c, problem, saveError, value, onChange, onEdit, onGone, onClose }: {
   connection: Connection;
+  /** Why the sign-in could not begin. */
+  problem?: string;
+  saveError: string | null;
   value: CrewConnection;
   onChange: (next: CrewConnection) => void;
   onEdit: () => void;
@@ -277,7 +307,7 @@ function One({ connection: c, value, onChange, onEdit, onGone, onClose }: {
   const confirm = useConfirm();
   const { crews } = useCrews();
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(problem ?? null);
   const run = (what: () => Promise<unknown>) => {
     setBusy(true);
     setFailed(null);
@@ -301,7 +331,8 @@ function One({ connection: c, value, onChange, onEdit, onGone, onClose }: {
         ) : c.state === "sign-in" ? (
           <Notice tone="warning" role="status" data-testid="connection-state" action={<Button size="sm" variant="outline" onClick={() => run(() => signInConnection(c.id))} blocked={busy} data-testid="connection-sign-in">Sign in</Button>}>
             <p className="font-medium">It waits for you to sign in</p>
-            <p>{c.problem ?? "The page of the service opens in your browser. This window follows when you are done there."}</p>
+            {c.problem && <p className="[overflow-wrap:anywhere]">{c.problem}</p>}
+            <p>The page of the service opens in your browser. This window follows when you are done there.</p>
           </Notice>
         ) : c.state === "failed" ? (
           <Notice tone="danger" data-testid="connection-state" action={<Button size="sm" variant="outline" onClick={() => run(() => checkConnection(c.id))} blocked={busy}>Try again</Button>}>
@@ -309,14 +340,15 @@ function One({ connection: c, value, onChange, onEdit, onGone, onClose }: {
             <p className="[overflow-wrap:anywhere]">{c.problem}</p>
           </Notice>
         ) : <p className="text-sm text-muted-foreground" role="status" data-testid="connection-state">Connecting…</p>}
-        {failed && <Notice tone="danger">{failed}</Notice>}
+        {failed && c.state !== "ready" && <Notice tone="danger">{failed}</Notice>}
+        {saveError && <Notice tone="danger">Not saved: {saveError}</Notice>}
 
         <SettingsCard>
           <SettingRow label="Read" labelId={`${uid}-read`} what="Tools that only look something up.">
-            <Levels labelId={`${uid}-read`} testId="connection-read" value={value.read} onChange={(read) => onChange({ ...value, read })} />
+            <Levels labelId={`${uid}-read`} testId="connection-read" value={value.read} onChange={(read) => onChange(withLevel(value, "read", read, c.tools))} />
           </SettingRow>
           <SettingRow label="Change" labelId={`${uid}-change`} what="All other tools, such as sending a message or closing an issue.">
-            <Levels labelId={`${uid}-change`} testId="connection-change" value={value.change} onChange={(change) => onChange({ ...value, change })} />
+            <Levels labelId={`${uid}-change`} testId="connection-change" value={value.change} onChange={(change) => onChange(withLevel(value, "change", change, c.tools))} />
           </SettingRow>
           <SettingRow
             label="Trust what it says"
@@ -328,7 +360,7 @@ function One({ connection: c, value, onChange, onEdit, onGone, onClose }: {
             <Switch id={`${uid}-trust`} checked={value.trusted} onCheckedChange={(trusted) => onChange({ ...value, trusted })} aria-describedby={fieldDescriptionId(`${uid}-trust`)} data-testid="connection-trust" />
           </SettingRow>
         </SettingsCard>
-        {c.tools.length > 0 && <Tools tools={c.tools} value={value} onChange={onChange} />}
+        {(c.tools.length > 0 || Object.keys(value.tools).length > 0) && <Tools tools={c.tools} value={value} onChange={onChange} />}
 
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => run(() => checkConnection(c.id))} blocked={busy}><RefreshCw className="size-3.5" aria-hidden /> Read its tools again</Button>
@@ -363,7 +395,9 @@ function Tools({ tools, value, onChange }: { tools: ConnectionTool[]; value: Cre
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const words = query.trim().toLowerCase();
-  const own = tools.filter((t) => Object.hasOwn(value.tools, t.name)).length;
+  const own = Object.keys(value.tools).length;
+  /** Set apart once, and no longer among its tools. It could come back. */
+  const gone = Object.keys(value.tools).filter((name) => !tools.some((t) => t.name === name));
   const set = (tool: ConnectionTool, level: ConnectionLevel) => {
     const { [tool.name]: _, ...rest } = value.tools;
     onChange({ ...value, tools: level === (tool.reads ? value.read : value.change) ? rest : { ...rest, [tool.name]: level } });
@@ -372,7 +406,7 @@ function Tools({ tools, value, onChange }: { tools: ConnectionTool[]; value: Cre
     <Disclosure open={open} onOpenChange={setOpen} label={`Its tools (${tools.length})`} note={own > 0 ? `${own} set apart` : "All as above"} testId="connection-tools">
       <div className="space-y-2">
         <p className="text-2xs text-muted-foreground">Which tools only read is what the server says about them.</p>
-        {tools.length > MANY_TOOLS && <SearchInput value={query} onValueChange={setQuery} placeholder="Search tools" aria-label="Search tools" />}
+        {tools.length > MANY_TOOLS && <SearchInput dictate="search" value={query} onValueChange={setQuery} placeholder="Search tools" aria-label="Search tools" />}
         <ul className="divide-y divide-border rounded-md border border-border">
           {tools.filter((t) => `${t.name} ${t.description}`.toLowerCase().includes(words)).map((tool) => {
             const id = `${uid}-${tool.name}`;
@@ -386,6 +420,15 @@ function Tools({ tools, value, onChange }: { tools: ConnectionTool[]; value: Cre
               </li>
             );
           })}
+          {gone.filter((name) => name.toLowerCase().includes(words)).map((name) => (
+            <li key={name} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3 py-2">
+              <div className="min-w-0 flex-1 basis-48">
+                <p className="truncate font-mono text-xs" title={name}>{name}</p>
+                <p className="text-2xs text-muted-foreground">Not there any more. If it comes back: {CONNECTION_LEVEL_LABEL[value.tools[name]!].toLowerCase()}.</p>
+              </div>
+              <Button size="sm" variant="ghost" onClick={() => onChange({ ...value, tools: Object.fromEntries(Object.entries(value.tools).filter(([t]) => t !== name)) })} aria-label={`Forget ${name}`}>Forget</Button>
+            </li>
+          ))}
         </ul>
       </div>
     </Disclosure>

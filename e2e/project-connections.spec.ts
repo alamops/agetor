@@ -52,8 +52,10 @@ test.describe("The MCP servers of a project", () => {
   test("a server is connected with a sign-in in the browser, and its tools get their levels", async ({ page, freshBackend }) => {
     const crew = await project(freshBackend);
     // There is no app window here that could open the user's browser, so the test is the user: they say yes on the page.
+    let opens = false;
     await page.route("**/open-external", async (route) => {
       const { url } = route.request().postDataJSON() as { url: string };
+      if (!opens) return route.fulfill({ json: { opened: false, url } });
       await route.fulfill({ json: { opened: true, url } });
       expect(await (await fetch(url)).text()).toContain("Signed in to Our chat");
     });
@@ -77,6 +79,12 @@ test.describe("The MCP servers of a project", () => {
     await dialog.getByLabel("Name", { exact: true }).fill("Our chat");
     await dialog.getByLabel("Address", { exact: true }).fill(service.url);
     await dialog.getByTestId("connection-save").click();
+    // A sign-in that can't begin says so, and is one press away.
+    await expect(dialog).toContainText("Your browser could not be opened.");
+    await expect(dialog.getByTestId("connection-state")).toContainText("It waits for you to sign in");
+    await shot(page, "2b-sign-in");
+    opens = true;
+    await dialog.getByTestId("connection-sign-in").click();
     await expect(dialog.getByTestId("connection-state")).toHaveText("Connected, and signed in", { timeout: 20_000 });
     await dialog.getByTestId("connection-tools").click();
     await expect(dialog.getByTestId("connection-tool")).toHaveCount(3);
@@ -153,9 +161,23 @@ test.describe("The MCP servers of a project", () => {
     await one.getByTestId("connection-edit").click();
     await expect(one.getByTestId("connection-headers")).toHaveValue("");
     await expect(one).toContainText("Saved: Authorization.");
+    // Another server never gets what this one had.
+    await one.getByTestId("connection-url").fill("https://other.example/mcp");
+    await expect(one).toContainText("This is another server.");
+    await one.getByTestId("connection-save").click();
+    await expect(one).toContainText("Give at least one header.");
+    await one.getByTestId("connection-url").fill(service.keyUrl);
+    await expect(one).toContainText("Saved: Authorization.");
     await one.getByTestId("connection-headers").fill(`Authorization: Bearer ${service.key}`);
     await one.getByTestId("connection-save").click();
     await expect(one.getByTestId("connection-state")).toHaveText("Connected", { timeout: 20_000 });
+    // A group takes its tools along when it is lowered.
+    await one.getByTestId("connection-tools").click();
+    await one.getByTestId("connection-tool-send_message-allowed").click();
+    await one.getByTestId("connection-tools").click();
+    await expect(one).toContainText("1 set apart");
+    await one.getByTestId("connection-change-off").click();
+    await expect(one).toContainText("All as above");
     await one.getByTestId("connection-change-allowed").click();
     await one.press("Escape");
     await expect(one).toHaveCount(0);

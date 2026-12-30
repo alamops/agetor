@@ -34,6 +34,7 @@ import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { initKeepAwake, stopKeepAwake } from "./keep-awake.ts";
 import { KEEP_AWAKE_PREF, parseKeepAwakePreference } from "../shared/keep-awake.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { closeConnections } from "./connections/client.ts";
 import { endLeftDevices, stopDevices } from "./devices/devices.ts";
 import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
@@ -309,7 +310,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // above, inside the same bound, before the process exits.
   const closingDictation = closeDictation().catch(() => undefined);
   stopAllTests();
-  const closingBrowser = Promise.all([stopBrowser(), stopDevices()]);
+  const closingBrowser = Promise.all([stopBrowser(), stopDevices(), closeConnections()]);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {

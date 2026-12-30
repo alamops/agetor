@@ -5,7 +5,9 @@
 import { renameSync } from "node:fs";
 import path from "node:path";
 import type { AuthorizationServerMetadata, StoredOAuthClientInformation, StoredOAuthTokens } from "@modelcontextprotocol/client";
+import { type Connection, serverOf } from "../../shared/connections.ts";
 import { registerLogSecret } from "../core-log.ts";
+import type { SavedConnection } from "../db-core/connections.ts";
 import { dataDir } from "../db-path.ts";
 import { readTextNoFollow } from "../no-follow.ts";
 import { writePrivateFile } from "../pipeline-mcp-registration.ts";
@@ -20,6 +22,8 @@ export interface SignIn {
 }
 
 export interface Kept {
+  /** Whose it is (`serverOf`). It is never read for another one. */
+  server?: string;
   /** Headers, or the variables of a program. */
   secrets?: Record<string, string>;
   clientSecret?: string;
@@ -58,23 +62,26 @@ function register(kept: Kept): void {
   for (const value of [kept.clientSecret, kept.signIn?.tokens.access_token, kept.signIn?.tokens.refresh_token, kept.signIn?.client.client_secret]) registerLogSecret(value);
 }
 
-export function keptOf(id: string): Kept {
+/** What is kept for this server. Nothing, when the connection pointed somewhere else as it was given. */
+export function keptOf(c: Pick<SavedConnection, "id" | "url" | "command">): Kept {
   const all = readAll();
-  const kept = Object.hasOwn(all, id) ? all[id]! : {};
+  const kept = Object.hasOwn(all, c.id) ? all[c.id]! : {};
   register(kept);
-  return kept;
+  return kept.server === serverOf(c) ? kept : {};
 }
 
-/** The names of what is kept for each of them. */
-export function secretNames(): Map<string, string[]> {
-  return new Map(Object.entries(readAll()).map(([id, k]) => [id, Object.keys(k.secrets ?? {})]));
+/** What may be said of what is kept for each of them: that it is there. */
+export function whatIsKept(): Map<string, Pick<Connection, "secrets" | "clientSecret">> {
+  return new Map(Object.entries(readAll()).map(([id, k]) => [id, { secrets: Object.keys(k.secrets ?? {}), clientSecret: k.clientSecret !== undefined }]));
 }
 
-/** A key that is undefined is taken away. Reading and writing is one step, so two of them never lose one. */
-export function keep(id: string, change: Kept): void {
+/** A key that is undefined is taken away, and all that was another server's. Reading and writing is one step, so two of them never lose one. */
+export function keep(c: Pick<SavedConnection, "id" | "url" | "command">, change: Omit<Kept, "server">): void {
   register(change);
   const all = readAll();
-  all[id] = { ...(Object.hasOwn(all, id) ? all[id] : {}), ...change };
+  const server = serverOf(c);
+  const before = Object.hasOwn(all, c.id) && all[c.id]!.server === server ? all[c.id] : {};
+  all[c.id] = { ...before, ...change, server };
   writePrivateFile(FILE, JSON.stringify(all));
 }
 

@@ -3,8 +3,8 @@ import { homedir } from "node:os";
 import { type JSONRPCMessage, ReadBuffer, serializeMessage, type Transport } from "@modelcontextprotocol/client";
 import { childEnv, coreSpawn } from "../core-spawn.ts";
 
-/** How long a program has to end by itself once nobody talks to it, and then after it was told to. */
-const LEAVE_MS = 2_000;
+/** How long a program has to end by itself once nobody talks to it, and then after it was told to. Both fit into a quit (`quit-budget.ts`). */
+const LEAVE_MS = 800;
 const STDERR_CHARS = 2_000;
 
 async function* chunks(from: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
@@ -70,7 +70,7 @@ export class ProgramTransport implements Transport {
   async send(message: JSONRPCMessage): Promise<void> {
     const stdin = this.child?.stdin;
     if (!stdin || typeof stdin === "number") throw new Error("the program has ended");
-    stdin.write(serializeMessage(message));
+    void stdin.write(serializeMessage(message));
     await stdin.flush();
   }
 

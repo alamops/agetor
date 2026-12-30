@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Folder, GitBranch, Pencil, Plug, Plus, TriangleAlert, Workflow, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel, fieldDescriptionId } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Notice } from "@/components/ui/notice";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { AgentIcon } from "@/components/kanban/AgentIcon";
@@ -39,6 +40,8 @@ interface Props {
   harnesses: Harness[];
   agentStatuses: AgentStatus[];
   homeDir: string;
+  /** Why the last change could not be saved, for a dialog that covers where it is said. */
+  saveError?: string | null;
 }
 
 // Whether a folder is a Git repository. A yes is asked for once per window; a no can also mean that Git could not answer, so
@@ -73,14 +76,17 @@ function useGitFolders(paths: readonly string[]): ReadonlyMap<string, boolean> {
  * this form (docs/architecture/crews.md#the-screen). It keeps nothing itself,
  * every change goes out through `onChange`.
  */
-export function ProjectFields({ idPrefix, value, fixedName = false, onChange, harnesses, agentStatuses, homeDir }: Props) {
+export function ProjectFields({ idPrefix, value, fixedName = false, onChange, harnesses, agentStatuses, homeDir, saveError = null }: Props) {
   const { pipelines, loaded: pipelinesLoaded } = usePipelines();
   const { profiles, loaded: profilesLoaded } = useAgentProfiles();
-  const { connections, loaded: connectionsLoaded } = useConnections();
+  const { connections, loaded: connectionsLoaded, error: connectionsError } = useConnections();
   const [pickingFolders, setPickingFolders] = useState(false);
   const [attaching, setAttaching] = useState<{ kind: Attachable; id: string | null } | null>(null);
   /** The MCP server that is open, or null for a new one. */
   const [connecting, setConnecting] = useState<{ id: string | null } | null>(null);
+  // Connecting one takes a while, so its change is made to the list as it is then.
+  const latest = useRef(value.connections);
+  latest.current = value.connections;
   const paths = useMemo(() => value.folders.map((f) => f.path), [value.folders]);
   const labels = useMemo(() => projectRowLabels(paths), [paths]);
   const isGit = useGitFolders(paths);
@@ -191,6 +197,7 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
           );
         })}
       </Section>
+      {!connectionsLoaded && connectionsError && <Notice tone="danger">Your MCP servers can't be read: {connectionsError}</Notice>}
 
       <Section title="Pipelines" action="Attach" testId="project-pipelines" onAction={() => setAttaching({ kind: "pipeline", id: null })} empty="No pipelines attached.">
         {value.pipelines.map((entry) => {
@@ -237,7 +244,18 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
         value={value.folders.map((f) => ({ path: f.path, root: null, ...(f.base ? { baseRef: f.base } : {}) }))}
         onSave={(next) => onChange({ folders: next.map((r) => ({ path: r.path, base: r.baseRef?.trim() || null })) })}
       />
-      {connecting && <ConnectionDialog id={connecting.id} value={value.connections} onChange={(connections) => onChange({ connections })} onClose={() => setConnecting(null)} />}
+      {connecting && (
+        <ConnectionDialog
+          id={connecting.id}
+          value={value.connections}
+          saveError={saveError}
+          onChange={(edit) => {
+            latest.current = edit(latest.current);
+            onChange({ connections: latest.current });
+          }}
+          onClose={() => setConnecting(null)}
+        />
+      )}
       {attaching && (
         <AttachDialog
           kind={attaching.kind}

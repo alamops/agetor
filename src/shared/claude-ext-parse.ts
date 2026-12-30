@@ -200,7 +200,7 @@ export function shellWords(line: string): { ok: true; words: string[] } | Failur
       if (word !== null) words.push(word);
       word = null;
     } else if (";|&<>()".includes(c)) {
-      return fail(`"${c}" needs a shell. Paste only the "claude mcp add" command, or put the text in quotes.`);
+      return fail(`"${c}" needs a shell. Paste only the command itself, or put the text in quotes.`);
     } else {
       const dash = word === null ? TYPOGRAPHIC_DASHES[c] : undefined;
       if (dash !== undefined) return fail(`A part of the line starts with “${c}”, which is ${dash} and not the “-” of an option. Type “-” or “--” there, or put the text in quotes to keep it as it is.`);

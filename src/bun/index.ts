@@ -30,6 +30,7 @@ import { repairShortcutIcons } from "./windows-shortcuts.ts";
 import { warmWindowsCodexBin } from "./windows-codex.ts";
 import { revealPath } from "./reveal-path.ts";
 import { stopBrowser } from "./browser/browsers.ts";
+import { closeConnections } from "./connections/client.ts";
 import { endLeftDevices, stopDevices } from "./devices/devices.ts";
 import { stopAllTests } from "./browser/test-run.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
@@ -875,7 +876,7 @@ const quitSequencer = createQuitSequencer({
         // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
         // Beside it Agetor's own browser, which writes down what its pages kept; it ends with this process in any case.
         stopAllTests();
-        await Promise.race([Promise.allSettled([closeDictation(), stopBrowser(), stopDevices()]), Bun.sleep(QUIT_DICTATION_MS)]);
+        await Promise.race([Promise.allSettled([closeDictation(), stopBrowser(), stopDevices(), closeConnections()]), Bun.sleep(QUIT_DICTATION_MS)]);
         await extSettled;
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request

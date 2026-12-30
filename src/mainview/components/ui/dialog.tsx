@@ -519,7 +519,7 @@ export function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLD
 }
 
 /** The dialog title. Pass the same `id` as `Dialog`'s `labelledBy`. */
-export function DialogTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
+export function DialogTitle({ className, ...props }: React.ComponentProps<"h2">) {
   return <h2 className={cn("text-base font-semibold leading-tight", className)} {...props} />;
 }
 

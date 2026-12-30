@@ -4,13 +4,13 @@
  * now, the texts from outside it read, and Stop all. What it does with a task
  * that exists is in `actions.ts`.
  */
-import { createHash } from "node:crypto";
 import type { Crew } from "../../shared/crew.ts";
 import { quotaWithinReserve } from "../../shared/harness-limits.ts";
 import { hasOwnSteps } from "../../shared/pipeline.ts";
 import { agentSteps } from "../../shared/crew-steps.ts";
 import type { PipelineGraph, Task } from "../../shared/types.ts";
 import { agentProfiles, crews, harnessUsage, op, pipelines, tasks } from "../db-async.ts";
+import { digestOf } from "../db-core/connections.ts";
 import type { OutsideText, StartVerdict } from "../db-core/ops/crew-run-ops.ts";
 import { announceCrew, cancelLiveRunOfTask, stopTaskAndQueue } from "../orchestrator.ts";
 import { cancelPipelineRun } from "../pipeline-runner.ts";
@@ -56,7 +56,7 @@ export const OUTSIDE_WAITS =
 /** What a task writes, as a text from outside. The user is asked about it once, not for every answer. */
 export const reportOf = (task: Task) => ({ label: `What the task "${task.title}" writes`, url: null, taskId: task.id, text: `task:${task.id}` });
 
-export const digestOf = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 32);
+export { digestOf };
 
 /** Note a text before the orchestrator gets it. True when the user has not trusted it. */
 export async function noteOutside(crewId: string, texts: (Omit<OutsideText, "digest"> & { text: string })[]): Promise<boolean> {

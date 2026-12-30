@@ -1,8 +1,8 @@
 /** Adding, changing and removing the MCP servers the user connected (docs/architecture/connections.md). Only the app does it. */
-import { type Connection, type ConnectionInput, connectionProblem } from "../../shared/connections.ts";
+import { type Connection, type ConnectionInput, connectionProblem, serverOf } from "../../shared/connections.ts";
 import { connections, op } from "../db-async.ts";
 import type { ConnectionFields } from "../db-core/ops/connection-ops.ts";
-import { announceConnections } from "../orchestrator.ts";
+import { announceConnections, announceCrew } from "../orchestrator.ts";
 import { checkConnection, closeConnection, listConnections } from "./client.ts";
 import { forget, keep, keptOf } from "./secrets.ts";
 import { beginSignIn, endSignIn, SignInProblem } from "./sign-in.ts";
@@ -29,44 +29,45 @@ export async function addConnection(input: Partial<ConnectionInput>): Promise<Co
   const made = await op("connection.add", [fieldsOf(whole)]);
   if (!made.ok) return { error: made.error, status: STATUS[made.code] };
   const { id } = made.connection;
-  if (whole.secrets || whole.clientSecret) keep(id, { secrets: whole.secrets, clientSecret: whole.clientSecret ?? undefined });
+  if (whole.secrets || whole.clientSecret) keep(made.connection, { secrets: whole.secrets, clientSecret: whole.clientSecret ?? undefined });
   void announceConnections();
   void checkConnection(id);
   return asShown(id);
 }
 
-const originOf = (url: string | null | undefined): string | null => (url ? new URL(url).origin : null);
-
 export async function updateConnection(id: string, patch: Partial<ConnectionInput>): Promise<ConnectionAnswer> {
   const before = await connections.get(id);
   if (!before) return { error: "not found", status: 404 };
-  const kept = keptOf(id);
+  const kept = keptOf(before);
   // One or the other: naming one takes the place of what was there.
   const { url, command } = patch.url ? { url: patch.url, command: null } : patch.command ? { url: null, command: patch.command } : before;
   const whole: ConnectionInput = { ...before, ...patch, url, command, secrets: patch.secrets ?? kept.secrets };
   let problem = connectionProblem(whole);
   if (problem) return { error: problem, status: 400 };
   // What was given for one server is never sent to another.
-  const elsewhere = originOf(url) !== originOf(before.url) || JSON.stringify(command) !== JSON.stringify(before.command) || whole.auth !== before.auth;
+  const other = serverOf({ url: url ?? null, command: command ?? null }) !== serverOf(before);
+  const elsewhere = other || whole.auth !== before.auth;
   if (elsewhere) {
     whole.secrets = patch.secrets;
     problem = connectionProblem(whole);
     if (problem) return { error: problem, status: 400 };
   }
-  const otherApp = whole.auth === "oauth" && ((whole.clientId ?? null) !== before.clientId || patch.clientSecret !== undefined);
+  const otherId = whole.auth === "oauth" && (whole.clientId ?? null) !== before.clientId;
+  const otherApp = otherId || (whole.auth === "oauth" && patch.clientSecret !== undefined);
   const touched = elsewhere || otherApp || url !== before.url || patch.secrets !== undefined || (whole.scopes ?? null) !== before.scopes;
-  const saved = await op("connection.update", [id, fieldsOf(whole), touched]);
+  const saved = await op("connection.update", [id, fieldsOf(whole), touched, other]);
   if (!saved.ok) return { error: saved.error, status: STATUS[saved.code] };
   if (touched) {
     endSignIn(id);
-    keep(id, {
+    keep(saved.connection, {
       secrets: whole.secrets,
-      clientSecret: patch.clientSecret === undefined ? (elsewhere ? undefined : kept.clientSecret) : (patch.clientSecret ?? undefined),
+      clientSecret: patch.clientSecret === undefined ? (elsewhere || otherId ? undefined : kept.clientSecret) : (patch.clientSecret ?? undefined),
       ...(elsewhere || otherApp ? { signIn: undefined } : {}),
     });
     closeConnection(id);
     void checkConnection(id);
   }
+  if (other) for (const crewId of await connections.crewsOf(id)) void announceCrew(crewId);
   void announceConnections();
   return asShown(id);
 }
@@ -95,11 +96,16 @@ export async function signInTo(id: string): Promise<{ url: string } | { error: s
   }
 }
 
+async function signedInTo(id: string): Promise<boolean> {
+  const c = await connections.get(id);
+  return c !== null && keptOf(c).signIn !== undefined;
+}
+
 async function signedIn(id: string, failed: string | null): Promise<void> {
   if (failed === null) {
     closeConnection(id);
     await checkConnection(id);
-  } else if (!keptOf(id).signIn) await op("connection.saw", [id, "sign-in", failed]);
+  } else if (!(await signedInTo(id))) await op("connection.saw", [id, "sign-in", failed]);
   void announceConnections();
 }
 
@@ -108,7 +114,7 @@ export async function signOutOf(id: string): Promise<ConnectionAnswer> {
   const c = await connections.get(id);
   if (!c) return { error: "not found", status: 404 };
   endSignIn(id);
-  keep(id, { signIn: undefined });
+  keep(c, { signIn: undefined });
   closeConnection(id);
   await checkConnection(id);
   return asShown(id);

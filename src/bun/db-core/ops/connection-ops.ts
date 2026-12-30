@@ -2,7 +2,7 @@
 
 import { randomUUID } from "node:crypto";
 import { CONNECTION_LIMITS, type ConnectionInput, type ConnectionLevel, type ConnectionState } from "../../../shared/connections.ts";
-import type { SavedConnection, SavedConnectionTool } from "../connections.ts";
+import { digestOf, saysOf, type SavedConnection, type SavedConnectionTool } from "../connections.ts";
 import { defineOp, type OpCtx } from "./define.ts";
 
 export type ConnectionResult = { ok: true; connection: SavedConnection } | { ok: false; code: "not-found" | "name-taken" | "full"; error: string };
@@ -28,15 +28,20 @@ export const connectionOps = {
     },
   }),
 
-  /** `fresh`: it is another server or signs in in another way, so what was known of it no longer holds. */
+  /** `fresh`: it has to be reached again. `other`: it is another server, so what the projects allowed for the old one no longer holds. */
   "connection.update": defineOp({
     tx: true,
-    run: (ctx, id: string, fields: ConnectionFields, fresh: boolean): ConnectionResult => {
+    run: (ctx, id: string, fields: ConnectionFields, fresh: boolean, other: boolean): ConnectionResult => {
       if (!ctx.modules.connections.get(id)) return { ok: false, code: "not-found", error: "not found" };
       const refused = taken(ctx, fields.name, id);
       if (refused) return refused;
       ctx.conn.run(`UPDATE connections SET name = ?, name_key = ?, service = ?, url = ?, command = ?, auth = ?, client_id = ?, scopes = ? WHERE id = ?`, [...columns(fields), id]);
       if (fresh) ctx.conn.run(`UPDATE connections SET state = 'new', problem = NULL WHERE id = ?`, [id]);
+      if (other) {
+        ctx.conn.run(`UPDATE connections SET tools = '[]', checked_at = NULL WHERE id = ?`, [id]);
+        ctx.conn.run(`UPDATE crew_connections SET trusted = 0, tools = '{}', change_level = CASE change_level WHEN 'allowed' THEN 'ask' ELSE change_level END WHERE connection_id = ?`, [id]);
+        ctx.conn.run(`DELETE FROM crew_outside WHERE digest = ? AND trusted_at IS NOT NULL`, [digestOf(saysOf(id))]);
+      }
       return { ok: true, connection: ctx.modules.connections.get(id)! };
     },
   }),
@@ -60,6 +65,14 @@ export const connectionOps = {
       const used = modules.connections.crewsOf(id);
       return conn.run(`DELETE FROM connections WHERE id = ?`, [id]).changes > 0 ? used : null;
     },
+  }),
+
+  /** The texts of services a project trusts that still wait for the user there: they turned that on after it was read. */
+  "connection.settled": defineOp({
+    tx: false,
+    run: ({ conn, modules }, crewId: string): string[] =>
+      (modules.crews.get(crewId)?.connections ?? []).filter((c) => c.trusted).flatMap((c) =>
+        conn.query<{ id: string }, [string, string]>(`SELECT id FROM crew_outside WHERE crew_id = ? AND digest = ? AND trusted_at IS NULL`).all(crewId, digestOf(saysOf(c.connectionId))).map((r) => r.id)),
   }),
 
   /** The level of one tool in one project. False when the project no longer uses the connection. */

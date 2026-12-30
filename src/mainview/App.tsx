@@ -1962,6 +1962,7 @@ function AppInner() {
       if (connected) {
         void refresh();
         void refreshCrews();
+        connectionsMayHaveChanged();
       }
     });
     return () => {

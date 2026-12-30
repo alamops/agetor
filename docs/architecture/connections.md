@@ -64,6 +64,8 @@ A service in `SERVICES` is only a filled-in form. Every other server goes in und
 - `tools` has the levels of single tools. The screen drops one that says the same as its group.
 - `trusted` is about [text from outside](#text-from-outside).
 - **Only the app opens anything.** The command line may take a connection away or lower a level (`opensConnections`), a phone can't send the field, and the routes that add, change, sign in or remove are `callers: "app"`. `GET /connections` gives the command line only id, name and state, for `agetor projects show`.
+- **Another server starts anew.** When a connection gets another origin or command (`serverOf`), every project that uses it loses its trust and its single tools, and *Change* goes back to `ask` where it was `allowed`.
+- Lowering a group takes along its tools that were set higher (`withLevel`).
 - An [export](bundle.md#projects) leaves connections out. A copy of a project keeps them.
 
 ## What agents get
@@ -77,9 +79,9 @@ The orchestrator has the two tools always, a task and a pipeline's step or helpe
 
 Two tools and not one for each: a service with a hundred tools costs a session nothing until somebody looks, no harness has to take a schema of somebody else, and a connection needs no new session. What is off is not shown, and refused when it is called anyway. An unknown tool makes Agetor read the list again once.
 
-**Asking.** A tool on `ask` puts the permission card of the browser's tools into the chat of whoever asks (`registerFxPermission`, `service:<key>`), with the arguments as they are. *Always allow in this project* sets `allowed` for that tool. After a yes the project is read again, because the user may have changed it meanwhile. Stop all refuses the orchestrator's calls.
+**Asking.** A tool on `ask` puts the permission card of the browser's tools into the chat of whoever asks (`registerFxPermission`, `service:<key>`), with the arguments as they are. *Always allow in this project* sets `allowed` for that tool; from a phone the card can be answered once, without *Always*. After a yes the project is read again, because the user may have changed it meanwhile. Stop all refuses the orchestrator's calls.
 
-**A call is done once.** An agent whose harness stops waiting is told that the user has not answered yet, or that the service is still at work, and asks again with the same arguments. That joins the call under way, or fetches the answer that is waiting for it. When the connection breaks in a call, the agent is told that nobody knows whether it was done; Agetor doesn't try again by itself.
+**A call is done once.** An agent whose harness stops waiting is told that the user has not answered yet, or that the service is still at work, and asks again with the same arguments. That joins the call under way, or fetches the answer that is waiting for it. When the connection breaks in a call, or the stream ends without its answer (`AddressTransport`), the agent is told that nobody knows whether it was done; Agetor doesn't try again by itself.
 
 ### Text from outside
 
@@ -87,7 +89,8 @@ A chat message, a ticket or a row in a database can be written by anybody, so wh
 
 - **The orchestrator** gets the notice above its chat, once for each service and project. Until the user trusts it, everything there waits as usual, and so does every call that changes something in a service, `allowed` or not, without an *Always* on its card.
 - **A task** that read some counts as one that works on such text: what it does in Git and what it changes in a service waits, and so does what it reports.
-- **Trust what it says**, in the project's settings for that connection, or *Trust it* in the notice, ends that for this service in this project.
+- **Trust what it says**, in the project's settings for that connection, or *Trust it* in the notice, ends that for this service in this project. The two are one setting (`crew_connections.trusted`): turned off again, the service is asked about again.
+- What a tool is called and says about itself is between markers as well, but is not text from outside. The words of an error are.
 
 Reading goes on meanwhile. An agent that was talked into it could still put something it knows into a search, so a server nobody trusts is better left out of a project.
 
