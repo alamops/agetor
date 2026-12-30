@@ -34,6 +34,7 @@ import { DictationSection } from "@/components/settings/DictationSection";
 import { useFontSize } from "@/components/font-size-provider";
 import { useTheme } from "@/components/theme-provider";
 import { agentBrowser } from "@/lib/browser";
+import { leadToolCalls } from "@/lib/lead-tool-calls";
 import { linksOpenIn, type LinksOpenIn } from "@/lib/open-link";
 import { isMacPlatform } from "@/lib/platform";
 import {
@@ -1404,6 +1405,7 @@ function GeneralSection({
   const enabledHarnesses = payload.harnesses.filter((h) => h.enabled);
   const { preference: themePreference, setPreference: setThemePreference } = useTheme();
   const linksIn = linksOpenIn.use();
+  const toolCalls = leadToolCalls.use();
   const agentsBrowse = agentBrowser.use();
   const { percent: fontSizePercent, increase: increaseFontSize, decrease: decreaseFontSize, reset: resetFontSize } = useFontSize();
   const canDecreaseFontSize = fontSizePercent > FONT_SIZE_MIN;
@@ -1500,6 +1502,18 @@ function GeneralSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             Keep your latest sent message visible while its response scrolls. Turn this off for a standard chat list.
+          </p>
+        </section>
+
+        <section className="space-y-1">
+          <div className="flex items-center justify-between gap-4">
+            <label htmlFor="lead-tool-calls" className="text-xs text-muted-foreground">
+              Tool calls in the orchestrator's chat
+            </label>
+            <Switch id="lead-tool-calls" checked={toolCalls === "shown"} onCheckedChange={(on) => leadToolCalls.choose(on ? "shown" : "hidden")} />
+          </div>
+          <p className="text-2xs text-muted-foreground">
+            Show each tool the orchestrator uses, such as read_task. Its replies, questions and task cards always show, and so does an error that ends its turn. A task always shows its tool calls.
           </p>
         </section>
       </SettingsGroup>

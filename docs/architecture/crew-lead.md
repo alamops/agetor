@@ -35,6 +35,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/agent-mcp.ts` | the JSON-RPC half, shared with a pipeline step's tools |
 | `src/bun/pipeline-mcp.ts`, `pipeline-mcp-registration.ts` | its token, and how a launch registers its server |
 | `src/mainview/components/projects/ProjectConversation.tsx` | the Conversation tab; the chat itself is `ProjectChat` in `RunPanel.tsx` |
+| `src/mainview/lib/lead-tool-calls.ts` | which of its tool calls the chat shows |
 | `src/mainview/components/projects/ChatTaskCard.tsx` | the card of a prepared task in the chat |
 | `src/mainview/components/projects/OwnSteps.tsx` | the steps of such a task under its card, and Save as pipeline |
 | `src/mainview/components/projects/ProjectNotes.tsx` | the notes in the Setup tab |
@@ -82,6 +83,7 @@ The Conversation tab of a project is the lead's transcript and send box. `Projec
 - **In a harness stack** the harness has its position (`1/2`) in the list and on the button, and **Switch to next account** stands beside it, as in the task panel ([harness-stacks.md](harness-stacks.md#switch-to-next-account)). Under the header (`lead-stack`) is a switch that waits for the end of the turn, with Cancel, and what is said while every account is out of quota: the countdown, why each account can't run, **Run now** and **Open Harnesses**. A move that is over is only a line in the conversation.
 - **Run now** is `POST /crews/:id/lead/retry` (`retryLead` → `retryOnStackNow`), only for the app. `POST /tasks/:id/start` refuses a lead, and would start the chat over with its first prompt. This makes the retry that waits at once, also on an account at its limit, and the attempts count anew. It also ends the rest after [Stop all](#stop-all), as a message does. It answers 409, with the reason, when nothing waits any more or no account can run, and the countdown goes on.
 - **The brief** in front of the first message is folded away in the chat, as an Agent's instructions are, is a `brief›` line in `agetor logs`, and is left out of the message history.
+- **Its tool calls are left out** (`dropLeadToolCalls` in `lib/lead-tool-calls.ts`), with their results and the calls it [asks for in a reply](#without-the-tools): it makes one after another, and what comes of them has a line or a card of its own. Settings → General → **Tool calls in the orchestrator's chat** shows them (the preference `orchestratorToolCalls`, `hidden` or `shown`). Questions, plans and files it sends always show, and so do errors of the run. The calls are left out where the panel builds `displayedEvents`, so the search doesn't find them either, and they stay saved. The to-do list is read before that, and **Load earlier messages** goes on to an older page, up to five, while one holds nothing but calls (`fetchPageThatShows`). A task's own conversation, a phone, the command line and the terminal app show the calls as before.
 - **Reading it is seeing it.** While the tab is open, the lead counts as the open task (`shownLead` in `App.tsx`): no toast and no notification for a reply, and its unread mark is cleared when the chat opens and when it closes.
 - **While it isn't**, a new reply puts a dot on the project's row and on the tab, and a question a dot in the warning color, which wins. The notification reads "New reply" or "No reply: the run failed", with the project's name. Opening it leads to the project's chat, never to a task panel.
 - **Cmd/Ctrl+F** searches the chat or the tasks, whichever side has the focus.
@@ -186,7 +188,7 @@ A harness can start and never load the tools: a policy of the user's company for
 - **Once for each reply.** The answers are saved as the event `tool-answers:<run>`, and a reply that has one is not read again. A block written just before the app closed is read at the next start.
 - **A block that can't be read** is answered with the description again, three times in a row at most.
 - **It takes more turns,** and each of them counts as a reply, with its notification.
-- In the chat the block is one line, "Asked for list_tasks", with what it wrote behind a fold (`ToolRequestBlock`).
+- In the chat the block, and the news that answers it (`isToolAnswers`), are left out like any [tool call](#the-chat). A block that is empty or can't be read stays, because it may be all that says why no answer comes. While tool calls are shown, the block is one line, "Asked for list_tasks", with what it wrote behind a fold (`ToolRequestBlock`).
 
 ## Starting tasks
 
