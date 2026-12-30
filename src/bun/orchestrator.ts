@@ -17434,6 +17434,8 @@ async function bootSdkRun(
   // A run a finished task or a wake-up opened (`origin: "continuation"`) is ended by a `turn` with no ids of ours (§3.4 rule 6): it is
   // re-attached as the continuation it was. Which of its messages started a run is told by the host's log (M19).
   const continuation = (await runs.get(row.id))?.origin === "continuation";
+  // Opened by a line Claude wrote (its opening status line says so): a run that waits for no turn to start.
+  const openedInTurn = continuation && (await runs.firstMainStatusData(row.id)) === CONTINUATION_STATUS_TEXT.assistant;
   // Every message of the run, in any state, oldest first: one of them began the run (the first `cmd` says which, M19),
   // whatever has been delivered since. `sent` above is only what a start over would take.
   const msgIds = (await queuedInputs.list(row.task_id, { includeDelivered: true }))
@@ -17455,6 +17457,7 @@ async function bootSdkRun(
       openedAt: row.started_at,
       onOrphan: () => orphan(row),
       continuation,
+      openedInTurn,
     });
     // A log that cannot be read is no proof the host never took the message (N55): it is asked again, as a host not verified is.
     if (attached.kind === "unreadable") return "wait";
