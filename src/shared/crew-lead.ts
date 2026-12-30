@@ -3,6 +3,7 @@
  * in code: the agent the user talks to in the project's chat. What the core,
  * the webview and the CLI share about it. Pure.
  */
+import { SERVICE_TOOLS } from "./connections.ts";
 import type { CrewAction, CrewActionHold, CrewFolder } from "./crew.ts";
 import { gitWants } from "./crew-git.ts";
 import { uniqueRepoSlugs } from "./multi-repo.ts";
@@ -92,6 +93,8 @@ export const LEAD_TOOLS = {
     name: "close_question",
     description: "Take back a card of `ask_question` that needs no answer any more, for example because the user answered it in the chat.",
   },
+  findServiceTools: SERVICE_TOOLS.find,
+  useServiceTool: SERVICE_TOOLS.use,
   readGit: GIT_TOOLS.read,
   actGit: {
     name: GIT_TOOLS.act.name,

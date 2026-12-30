@@ -124,8 +124,8 @@ function Outside({ crew: { id, outside }, onChat }: { crew: Crew; onChat?: ChatA
       }
     >
       <p>
-        The orchestrator read text by people who can't write to the repository, and such text can hide instructions. Until you trust it, new
-        tasks, what it sends to a task and what it does in Git wait for your OK, and the project's notes stay as they are.
+        The orchestrator read text that others wrote, and such text can hide instructions. Until you trust it, new tasks, what it sends to a
+        task and what it does in Git or in a connected service wait for your OK, and the project's notes stay as they are.
       </p>
       <ul className="list-disc space-y-0.5 pl-4">
         {outside.slice(0, LISTED).map((o) => (

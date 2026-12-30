@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { EARLIER_TASKS_ID, type Crew, type CrewAction, type CrewActionInput, type CrewAgent, type CrewFolder, type CrewNote, type CrewOutside, type CrewPipeline } from "../../shared/crew.ts";
+import { readCrewConnection } from "../../shared/connections.ts";
 import { type GitAuthor, readGitPermissions } from "../../shared/crew-git.ts";
 import type { HeardEvent } from "./ops/crew-follow-ops.ts";
 import type { AskQuestion } from "../interactions.ts";
@@ -93,6 +94,12 @@ export function makeCrews(conn: Database) {
       .all(r.id)
       .map((p) => ({ ...p, leadReviews: p.leadReviews === 1 })),
     agents: conn.query<CrewAgent, [string]>(`SELECT profile_id AS profileId, purpose FROM crew_agents WHERE crew_id = ? ORDER BY pos`).all(r.id),
+    connections: conn
+      .query<{ connectionId: string; read: string; change: string; tools: string; trusted: number }, [string]>(
+        `SELECT connection_id AS connectionId, read_level AS read, change_level AS "change", tools, trusted FROM crew_connections WHERE crew_id = ? ORDER BY pos`,
+      )
+      .all(r.id)
+      .map(readCrewConnection),
     notes: conn
       .query<Omit<CrewNote, "byLead"> & { byLead: number }, [string]>(
         `SELECT id, text, by_lead AS byLead, updated_at AS updatedAt FROM crew_notes WHERE crew_id = ? ORDER BY created_at, rowid`,

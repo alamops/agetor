@@ -273,7 +273,7 @@ describe("managing from a phone", () => {
     expect(await at("/agent-profiles/:id", { name: "Dev", harness: "codex", mode: "ask" })).toMatchObject(always);
     expect(await at("/pipelines/:id", { name: "Ship", graph: {}, maxSteps: 5 })).toMatchObject(always);
     for (const [route, body] of [
-      ["/crews/:id", { browserProfile: "work" }], ["/crews/:id", { devices: {} }], ["/crews/:id", { name: "Shop", trustedAuthors: [] }],
+      ["/crews/:id", { browserProfile: "work" }], ["/crews/:id", { devices: {} }], ["/crews/:id", { connections: [] }], ["/crews/:id", { name: "Shop", trustedAuthors: [] }],
       ["/agent-profiles/:id", { maxMode: true }], ["/pipelines/:id", { name: "Ship", other: 1 }],
     ] as const) expect(await at(route, body), JSON.stringify(body)).toMatchObject({ class: "never" });
   });

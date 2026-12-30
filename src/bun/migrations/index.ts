@@ -163,6 +163,7 @@ import m123 from "./123_browser_agents.sql" with { type: "text" };
 import m124 from "./124_agent_browser_off.sql" with { type: "text" };
 import m125 from "./125_page_comments.sql" with { type: "text" };
 import m126 from "./126_devices.sql" with { type: "text" };
+import m127 from "./127_connections.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -310,4 +311,5 @@ export const migrations: Migration[] = [
   { id: "124_agent_browser_off", sql: m124 },
   { id: "125_page_comments", sql: m125 },
   { id: "126_devices", sql: m126 },
+  { id: "127_connections", sql: m127 },
 ];

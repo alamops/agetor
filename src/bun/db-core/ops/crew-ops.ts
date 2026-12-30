@@ -43,6 +43,10 @@ function refusal({ conn }: OpCtx, patch: ParsedCrewPatch, current: Crew | null):
   for (const a of patch.agents ?? []) {
     if (!agent.get(a.profileId)) return refuse("unknown-item", `unknown Agent: ${a.profileId}`);
   }
+  const connection = conn.query(`SELECT 1 FROM connections WHERE id = ?`);
+  for (const c of patch.connections ?? []) {
+    if (!connection.get(c.connectionId)) return refuse("unknown-item", `unknown MCP server: ${c.connectionId}`);
+  }
   const { browserProfile } = patch;
   if (browserProfile && browserProfile !== INCOGNITO && !conn.query(`SELECT 1 FROM browser_profiles WHERE id = ?`).get(browserProfile)) {
     return refuse("unknown-item", `unknown browser profile: ${browserProfile}`);
@@ -71,6 +75,11 @@ function writeLists({ conn }: OpCtx, id: string, patch: ParsedCrewPatch): void {
   if (patch.agents) {
     conn.run(`DELETE FROM crew_agents WHERE crew_id = ?`, [id]);
     patch.agents.forEach((a, pos) => conn.run(`INSERT INTO crew_agents (crew_id, profile_id, purpose, pos) VALUES (?, ?, ?, ?)`, [id, a.profileId, a.purpose, pos]));
+  }
+  if (patch.connections) {
+    conn.run(`DELETE FROM crew_connections WHERE crew_id = ?`, [id]);
+    patch.connections.forEach((c, pos) =>
+      conn.run(`INSERT INTO crew_connections (crew_id, connection_id, read_level, change_level, tools, trusted, pos) VALUES (?, ?, ?, ?, ?, ?, ?)`, [id, c.connectionId, c.read, c.change, JSON.stringify(c.tools), c.trusted ? 1 : 0, pos]));
   }
 }
 

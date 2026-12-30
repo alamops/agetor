@@ -65,7 +65,7 @@ export const commentsQuote = ({ title, comments = [] }: Pick<CrewAction, "title"
 /** The texts from outside that nobody trusted yet. */
 export const outsideQuote = (outside: Crew["outside"]): string =>
   joined([
-    "The orchestrator read text by people who can't write to the repository:",
+    "The orchestrator read text that others wrote:",
     ...outside.map((o) => `- ${o.label}${o.authors.length > 0 ? `, by ${o.authors.map((a) => a.name).join(", ")}` : ""}`),
   ]);
 

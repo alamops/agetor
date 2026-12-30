@@ -249,6 +249,8 @@ history should clean up after itself). Model:
 
 `120_crew_follow.sql` adds what tasks follow on their Git hosts ([crew-lead.md](crew-lead.md#following)): `crews.follow`, `crews.max_rounds`, `tasks.crew_follow_off` and `tasks.crew_bot_rounds` (both server-managed, written only by the ops in `crew-follow-ops.ts`), and the tables `crew_follows` (one row for each pull request or issue of a task, with how it stood at the last look), `crew_heard` (what happened there, once for each key) and `crew_posted` (digests of what the agents posted). The rows go with their task or project. Additive.
 
+`127_connections.sql` adds the MCP servers of projects ([connections.md](connections.md)): `connections`, without anything secret, and `crew_connections`, what each project allows. The second goes with its project or connection. Additive.
+
 ### The copy of 1.x
 
 Before the first migration of 2.0 (`108_crews`) runs on a database with work in it, `copy1xDatabase` (`db-core/upgrade-copy.ts`) keeps a copy beside it, `agetor-1.x.sqlite`. Both openers call it, the worker's and `db.ts`. It is written with `VACUUM INTO`, so it is whole whatever the `-wal` file holds, under another name until it is finished, and with mode 0600. An earlier copy is never overwritten: the next one is `agetor-1.x-2.sqlite`. A database without a task, an Agent or a pipeline gets none.

@@ -48,6 +48,7 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import type { ACCEPT_REPLACE_PARAM, ClaudeExtRoute, ClaudeExtRoutes, ExtScope } from "../shared/claude-ext.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import type { DiscoveredModel } from "../shared/model-options.ts";
+import type { Connection } from "../shared/connections.ts";
 import type { Crew, CrewInput, CrewNote, CrewPatch, QueuedStart } from "../shared/crew.ts";
 import type { BundleExportResponse } from "../shared/bundle.ts";
 import type { BundleImportOptions, BundleImportPlan, BundleImportResponse } from "../shared/bundle-import.ts";
@@ -981,6 +982,11 @@ export class AgetorClient {
   }
   defaults(): Promise<{ home: string; cwd: string; dataDir: string }> {
     return this.req("GET", "/defaults");
+  }
+
+  /** `GET /connections`: the names of the MCP servers and how they are doing. Only the app sees and changes more. */
+  listConnections(): Promise<Pick<Connection, "id" | "name" | "state">[]> {
+    return this.req("GET", "/connections");
   }
 
   // ── agent profiles ──────────────────────────────────────────────────────

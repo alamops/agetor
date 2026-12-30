@@ -15,6 +15,7 @@ import { queuedInputOps } from "./queued-inputs.ts";
 import { trustOps } from "./trust.ts";
 import { claudeExtOps } from "./claude-ext.ts";
 import { browserOps } from "./browser-ops.ts";
+import { connectionOps } from "./connection-ops.ts";
 import { crewFollowOps } from "./crew-follow-ops.ts";
 import { crewLeadOps } from "./crew-lead-ops.ts";
 import { crewOps } from "./crew-ops.ts";
@@ -58,6 +59,7 @@ export const ops = {
   ...crewLeadOps,
   ...crewFollowOps,
   ...browserOps,
+  ...connectionOps,
 };
 
 export type OpRegistry = typeof ops;

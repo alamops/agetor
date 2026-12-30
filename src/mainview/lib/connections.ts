@@ -1,0 +1,67 @@
+/** The MCP servers the user connected (docs/architecture/connections.md): one list for every surface that shows them. */
+import { useEffect, useState } from "react";
+import type { Connection, ConnectionInput } from "../../shared/connections.ts";
+import { api } from "./api";
+
+interface State {
+  connections: Connection[];
+  loaded: boolean;
+}
+
+let state: State = { connections: [], loaded: false };
+const subscribers = new Set<() => void>();
+/** Only the newest read may publish, and none that began before a write. */
+let readSeq = 0;
+
+function publish(connections: Connection[]): void {
+  state = { connections, loaded: true };
+  for (const fn of subscribers) fn();
+}
+
+export async function refreshConnections(): Promise<void> {
+  const seq = ++readSeq;
+  const connections = await api.listConnections().catch(() => null);
+  if (connections && seq === readSeq) publish(connections);
+}
+
+/** On the event of the server: nobody shows them, so nobody reads them. */
+export const connectionsMayHaveChanged = (): void => {
+  if (subscribers.size > 0) void refreshConnections();
+};
+
+export const connectionNow = (id: string): Connection | undefined => state.connections.find((c) => c.id === id);
+
+function put(connection: Connection): Connection {
+  readSeq += 1;
+  const at = state.connections.some((c) => c.id === connection.id);
+  publish(at ? state.connections.map((c) => (c.id === connection.id ? connection : c)) : [...state.connections, connection].sort((a, b) => a.name.localeCompare(b.name)));
+  return connection;
+}
+
+export const addConnection = async (input: ConnectionInput): Promise<Connection> => put(await api.addConnection(input));
+export const updateConnection = async (id: string, patch: Partial<ConnectionInput>): Promise<Connection> => put(await api.updateConnection(id, patch));
+export const checkConnection = async (id: string): Promise<Connection> => put(await api.checkConnection(id));
+export const signOutConnection = async (id: string): Promise<Connection> => put(await api.signOutConnection(id));
+
+export async function removeConnection(id: string): Promise<void> {
+  await api.removeConnection(id);
+  readSeq += 1;
+  publish(state.connections.filter((c) => c.id !== id));
+}
+
+/** Opens the page of the service in the user's browser. How it went comes with the list. */
+export async function signInConnection(id: string): Promise<void> {
+  const { url } = await api.beginConnectionSignIn(id);
+  await api.openExternal(url);
+}
+
+export function useConnections(): State {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const listener = () => bump((n) => n + 1);
+    subscribers.add(listener);
+    void refreshConnections();
+    return () => void subscribers.delete(listener);
+  }, []);
+  return state;
+}

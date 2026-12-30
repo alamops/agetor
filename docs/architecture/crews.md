@@ -39,6 +39,7 @@ A v2 project is a saved selection of folders, skills, pipelines and Agents, with
 | `maxRounds` | How often in a row a task may work on what only bots wrote. 5 at the start, null is no limit. Only the app may set it |
 | `browserProfile` | The browser profile its new tabs start with: a profile's id, `incognito`, or null for Main ([browser.md](browser.md#profiles)) |
 | `devices` | The phone or tablet it uses of each system, `{ios, android}`, each a device's id. A patch changes only the systems it names; null takes one away ([devices.md](devices.md#a-projects-own)) |
+| `connections` | The MCP servers its agents use, and what they may do there, `{connectionId, read, change, tools, trusted}` ([connections.md](connections.md#what-a-project-allows)). The command line can only take away or make stricter |
 | `trustedAuthors` | People whose words never count as text from outside in this project ([crew-lead.md](crew-lead.md#whose-words-count)). A `PATCH` can only take some away |
 | `leadStarts`, `pausedAt`, `outside`, `actions` | Read only: how many it has started, since when it rests after Stop all, the texts from outside that wait for the user's trust, and [what it wants to do](crew-lead.md#managing-tasks) that waits for their OK |
 | `leadOff` | The project works without its orchestrator, on a [board](#the-board). Left out for a new project: what Settings says (the preference `newProjectOrchestrator`, `off` or anything else for on) |
@@ -202,7 +203,7 @@ A paired phone may call them too, except `/crews/:id/terminals` and `POST /tasks
 | Answer | When |
 |---|---|
 | 400 | A body of the wrong shape, or `unknown-item`: a folder that isn't saved, a pipeline or an Agent that doesn't exist |
-| 403 `desktop-only` | The command line sent a limit, changed `propose` to `run`, or started a [held task](crew-lead.md#what-holds-a-task) |
+| 403 `desktop-only` | The command line sent a limit, let agents do more with an MCP server, changed `propose` to `run`, or started a [held task](crew-lead.md#what-holds-a-task) |
 | 404 `not-found` | No such project, or no such task to move |
 | 409 `name-taken` | Another project has the name, or it is Earlier tasks, which keeps its own |
 | 409 `busy` | Archiving a project with a running, starting or waiting task, or deleting Earlier tasks |

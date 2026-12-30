@@ -7120,6 +7120,11 @@ export type GlobalEvent =
       ts: number;
     }
   | {
+      /** An MCP server the user connected was added, changed, reached or lost: read them again. */
+      kind: "connections";
+      ts: number;
+    }
+  | {
       /** Something happened on a task's pull request or issue, and only the user hears of it. Live-only. */
       kind: "follow";
       taskId: string;

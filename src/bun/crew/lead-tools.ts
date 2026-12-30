@@ -12,6 +12,7 @@ import { LEAD_MCP_SERVER_NAME, LEAD_TOOLS, worksOnOutside } from "../../shared/c
 import { fenceUntrusted, randomHandoffNonce } from "../../shared/pipeline.ts";
 import { COLUMNS, type ColumnId, type Task } from "../../shared/types.ts";
 import { handleMcp, type McpTool, toolText, type ToolAnswer } from "../agent-mcp.ts";
+import { FIND_ARGS, findServiceTools, USE_ARGS, useServiceTool } from "../connections/agent-tools.ts";
 import { crews, tasks } from "../db-async.ts";
 import { listPendingForTask } from "../interactions.ts";
 import { DECIDE_REVIEW_ARGS, decideReview, MESSAGE_TASK_ARGS, messageTask, ONE_TASK_ARGS, retryTask, stopTask } from "./actions.ts";
@@ -111,6 +112,8 @@ export async function leadTools(lead: Task): Promise<McpTool[]> {
     { ...LEAD_TOOLS.decideReview, inputSchema: DECIDE_REVIEW_ARGS, call: inProject(decideReview) },
     { ...LEAD_TOOLS.askUser, inputSchema: ASK_USER_ARGS, call: inProject((args, crew) => askUser(args, crew, lead)) },
     { ...LEAD_TOOLS.closeQuestion, inputSchema: CLOSE_QUESTION_ARGS, call: inProject(closeQuestion) },
+    { ...LEAD_TOOLS.findServiceTools, inputSchema: FIND_ARGS, call: inProject(findServiceTools) },
+    { ...LEAD_TOOLS.useServiceTool, inputSchema: USE_ARGS, call: inProject((args, crew) => useServiceTool(args, crew, { who: lead, speaker: lead })) },
     { ...LEAD_TOOLS.readGit, inputSchema: READ_GIT_ARGS, call: inProject((args, crew) => readGit(args, crew)) },
     { ...LEAD_TOOLS.actGit, inputSchema: GIT_ACT_ARGS, call: inProject((args, crew) => gitAct(args, crew, { who: lead, speaker: lead })) },
     { ...LEAD_TOOLS.writeNote, inputSchema: WRITE_NOTE_ARGS, call: inProject((args, crew) => writeNote(args, crew, lead)) },

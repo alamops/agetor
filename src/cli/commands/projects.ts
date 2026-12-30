@@ -15,6 +15,7 @@ import { resolveRefs, splitRefFlags, warnMissingRefs } from "../refs.ts";
 import { asProfileError, matchAgentProfileRef, normalizeSkillName } from "../../shared/agent-profile.ts";
 import { CREW_AUTONOMY, EARLIER_TASKS_NAME, matchCrewRef, type Crew, type CrewAutonomy, type CrewLeadPick, type CrewNote, type CrewPatch } from "../../shared/crew.ts";
 import { actionText, askerText } from "../../shared/crew-lead.ts";
+import { CONNECTION_LEVEL_LABEL } from "../../shared/connections.ts";
 import { GIT_GRANT_TEXT, GIT_GRANTS, GIT_LEVEL_LABEL } from "../../shared/crew-git.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import type { Task } from "../../shared/types.ts";
@@ -348,7 +349,7 @@ const FOLLOW_LINE: Record<Crew["follow"], string> = {
 };
 
 async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
-  const [pipelines, profiles] = await Promise.all([client.listPipelines(), client.listAgentProfiles()]);
+  const [pipelines, profiles, connections] = await Promise.all([client.listPipelines(), client.listAgentProfiles(), crew.connections.length > 0 ? client.listConnections() : []]);
   const attached = (name: string | undefined, id: string, own: string | undefined, here: string | null): string => {
     const purpose = (here ?? own ?? "").trim().split(/[\r\n]/)[0]!;
     return safe(name ?? id) + (purpose ? c.dim(`: ${safe(purpose)}`) : "");
@@ -360,6 +361,11 @@ async function showLines(client: AgetorClient, crew: Crew): Promise<string[]> {
     ...labeledLines("instructions", crew.instructions),
     ...list("folders", crew.folders.map((f) => safe(f.path) + (f.base ? c.dim(` from ${safe(f.base)}`) : ""))),
     ...list("skills", crew.skills.map(safe)),
+    ...(crew.connections.length === 0 ? [] : list("MCP servers", crew.connections.map((entry) => {
+      const connection = connections.find((x) => x.id === entry.connectionId);
+      return safe(connection?.name ?? entry.connectionId) + c.dim(` (reading ${CONNECTION_LEVEL_LABEL[entry.read].toLowerCase()}, changing ${CONNECTION_LEVEL_LABEL[entry.change].toLowerCase()})`)
+        + (!connection || connection.state === "ready" ? "" : c.yellow(connection.state === "sign-in" ? " not signed in" : connection.state === "failed" ? " can't be reached" : ""));
+    }))),
     ...list("pipelines", crew.pipelines.map((entry) => {
       const pipeline = pipelines.find((p) => p.id === entry.pipelineId);
       return attached(pipeline?.name, entry.pipelineId, pipeline?.purpose, entry.purpose) + (entry.leadReviews ? c.dim(" (its orchestrator decides the reviews)") : "");

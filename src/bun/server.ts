@@ -341,6 +341,9 @@ import { type BrowserSocketData, browserOwner, closeBrowserSocket, onBrowserMess
 import { isBrowserVideo } from "./browser/agent-access.ts";
 import { findBrowser } from "./browser/find.ts";
 import { addProfile, removeProfile, updateProfile } from "./browser/profiles.ts";
+import { checkConnection, listConnections } from "./connections/client.ts";
+import { addConnection, type ConnectionAnswer, removeConnection, signInTo, signOutOf, updateConnection } from "./connections/manage.ts";
+import { parseConnectionInput } from "../shared/connections.ts";
 import { closeBrowserOf, profilesChanged, signOutProfile } from "./browser/tabs.ts";
 import { startTests, stopTests, TestsError, testsOf } from "./browser/test-run.ts";
 import { parseWebTestAsk } from "../shared/web-tests.ts";
@@ -375,7 +378,7 @@ import { previewTwinPath, writePreviewTwinsForRefs } from "./preview-twins.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName } from "../shared/agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, validatePipelineGraph } from "../shared/pipeline.ts";
 import { followsMore } from "../shared/crew-follow.ts";
-import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensGit, leadRests, phoneProject } from "../shared/crew.ts";
+import { EARLIER_TASKS_ID, EARLIER_TASKS_NAME, NEW_PROJECT_LEAD_PREF, parseCrewInput, parseCrewNote, parseCrewPatch, setsCrewLimit, handsOverReviews, allowsMoreCustom, opensConnections, opensGit, leadRests, phoneProject } from "../shared/crew.ts";
 import { phoneProjectSetup, type FolderListing } from "../shared/phone.ts";
 import { AGENT_BROWSER_PREF } from "../shared/browser-tools.ts";
 import { DEFAULT_GIT_PERMISSIONS } from "../shared/crew-git.ts";
@@ -1504,6 +1507,12 @@ function crewWriteResponse(req: Request, result: CrewWriteResult, okStatus: numb
 function terminalResponse(req: Request, result: Awaited<ReturnType<typeof createTerminal>>): Response {
   if ("error" in result) return json({ error: result.error }, { status: result.notFound ? 404 : 400, headers: corsHeaders(req) });
   return json(result, { status: 201, headers: corsHeaders(req) });
+}
+
+function connectionResponse(req: Request, result: ConnectionAnswer, okStatus = 200): Response {
+  return "error" in result
+    ? json({ error: result.error }, { status: result.status, headers: corsHeaders(req) })
+    : json(result.connection, { status: okStatus, headers: corsHeaders(req) });
 }
 
 function profileResponse(req: Request, result: BrowserProfileResult, okStatus: number): Response {
@@ -6445,7 +6454,7 @@ export function startApiServer(
           const input = parseCrewInput(await req.json().catch(() => null));
           if ("error" in input) return json({ error: input.error }, { status: 400, headers: corsHeaders(req) });
           // Only the app sets a limit: an agent could otherwise lift it for itself.
-          if ((setsCrewLimit(input.value) || handsOverReviews(input.value, null) || opensGit(input.value, { git: DEFAULT_GIT_PERMISSIONS })) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(input.value) || handsOverReviews(input.value, null) || opensConnections(input.value, null) || opensGit(input.value, { git: DEFAULT_GIT_PERMISSIONS })) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const leadOff = input.value.leadOff ?? (await preferences.get(NEW_PROJECT_LEAD_PREF)) === "off";
           const result = await op("crew.create", [{ ...input.value, leadOff }]);
           if (result.ok) void announceCrew(result.crew.id);
@@ -6468,7 +6477,7 @@ export function startApiServer(
           const follows = before !== null && followsMore(patch.value.follow, before.follow);
           const letsRun = patch.value.autonomy === "run" && before?.autonomy === "propose";
           const moreCustom = before !== null && allowsMoreCustom(patch.value, before);
-          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+          if ((setsCrewLimit(patch.value) || letsRun || moreCustom || opens || follows || handsOverReviews(patch.value, before) || opensConnections(patch.value, before)) && callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
           const result = await op("crew.update", [req.params.id, patch.value, startingTasks()]);
           if (result.ok && result.crew.archivedAt !== null) closeTerminalsOfCrew(req.params.id);
           if (before && result.ok) {
@@ -10976,6 +10985,46 @@ export function startApiServer(
           return json(mintWsTicket({ browser: owner, panel: null }), { status: 201, headers: corsHeaders(req) });
         }),
       },
+      // ── the MCP servers of projects (docs/architecture/connections.md) ──
+      "/connections": {
+        GET: authed(async (req) => {
+          const all = await listConnections();
+          return json(callerOf(req) === "app" ? all : all.map(({ id, name, state }) => ({ id, name, state })), { headers: corsHeaders(req) });
+        }),
+        POST: authed(async (req) => {
+          const input = parseConnectionInput(await req.json().catch(() => null));
+          return "error" in input ? json({ error: input.error }, { status: 400, headers: corsHeaders(req) }) : connectionResponse(req, await addConnection(input.value), 201);
+        }),
+      },
+      "/connections/:id": {
+        PATCH: authed(async (req) => {
+          const patch = parseConnectionInput(await req.json().catch(() => null));
+          return "error" in patch ? json({ error: patch.error }, { status: 400, headers: corsHeaders(req) }) : connectionResponse(req, await updateConnection(req.params.id, patch.value));
+        }),
+        DELETE: authed(async (req) => {
+          const used = await removeConnection(req.params.id);
+          for (const id of used ?? []) void announceCrew(id);
+          return used ? json({ ok: true }, { headers: corsHeaders(req) }) : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+      // Ask it for its tools again. It answers when that is done.
+      "/connections/:id/check": {
+        POST: authed(async (req) => {
+          server.timeout(req, 0);
+          const checked = await checkConnection(req.params.id);
+          const connection = checked && (await listConnections()).find((c) => c.id === checked.id);
+          return connection ? json(connection, { headers: corsHeaders(req) }) : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+      "/connections/:id/sign-in": {
+        POST: authed(async (req) => {
+          server.timeout(req, 0);
+          const begun = await signInTo(req.params.id);
+          return "error" in begun ? json({ error: begun.error }, { status: begun.status, headers: corsHeaders(req) }) : json(begun, { headers: corsHeaders(req) });
+        }),
+        DELETE: authed(async (req) => connectionResponse(req, await signOutOf(req.params.id))),
+      },
+
       "/browser/profiles": {
         GET: authed(async (req) => json(await savedBrowser.profiles(), { headers: corsHeaders(req) })),
         POST: authed(async (req) => {
