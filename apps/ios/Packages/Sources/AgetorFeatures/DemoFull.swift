@@ -24,7 +24,7 @@
                 "speed", "Make the start page faster", "review", harness: "Cursor", kind: "cursor", model: "Auto", mode: "Plan", minutes: 8,
                 [
                     "phone": [
-                        "kind": "cursor", "harness": "Cursor", "mode": "Plan", "model": "Auto", "runsWithoutAsking": false, "runsCommandLines": false, "planApproval": "respond",
+                        "kind": "cursor", "harness": "Cursor", "mode": "Plan only", "model": "Auto", "runsWithoutAsking": false, "runsCommandLines": false, "planApproval": "respond",
                     ],
                     "plans": [["id": "plan-speed", "name": "A faster start page", "content": .string(speedPlan), "status": "pending", "runId": "speed", "createdAt": JSONValue(now - 8 * minute)]],
                 ], says: [("user", "The start page takes three seconds. Plan how to make it faster."), ("assistant", "Most of the time goes into the pictures. My plan is below.")])

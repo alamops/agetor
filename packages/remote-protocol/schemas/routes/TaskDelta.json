@@ -2356,6 +2356,12 @@
         "model": {
           "type": "string"
         },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "runsWithoutAsking": {
           "type": "boolean"
         },

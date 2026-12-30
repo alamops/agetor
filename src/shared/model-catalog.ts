@@ -146,6 +146,13 @@ function rowFor(rows: readonly ModelOption[], model: string | null | undefined):
   return model ? rows.find((r) => r.id === model) : undefined;
 }
 
+const EFFORT_LABELS: ReadonlyMap<string, string> = new Map(EFFORT_OPTIONS.map((o) => [o.id, o.label] as const));
+
+/** The label of an effort. An id with no `EFFORT_OPTIONS` row is title-cased. */
+export function effortLabelFor(id: string): string {
+  return EFFORT_LABELS.get(id) ?? (id.split(/[-_]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || id);
+}
+
 /** The effort rows a model offers, from its merged picker row. */
 export function effortOptionsFor(kind: AgentKind, model: string | null, rows: readonly ModelOption[]): AgentOption[] {
   const row = rowFor(rows, model);

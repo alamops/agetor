@@ -235,6 +235,53 @@ final class DemoTests: AppTestCase {
         app.buttons["Create"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch.waitForExistence(timeout: 30))
         keep("25 first chat")
+
+        // Its first answer arrives in parts, and is longer than the screen.
+        type("What can you do?", into: field(app, "Write to the orchestrator"))
+        app.buttons["Send"].tap()
+        let last = app.staticTexts["What should come first?"]
+        XCTAssertTrue(last.waitForExistence(timeout: 20))
+        keep("96 first answer")
+        XCTAssertTrue(last.isHittable, "the chat didn't go along with the answer")
+        XCTAssertLessThan(last.frame.maxY, app.buttons["Send"].frame.minY)
+        XCTAssertFalse(app.buttons["Jump to the latest"].exists)
+    }
+
+    @MainActor func testTheWayToTheEndLeavesSendFree() {
+        let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
+        let row = app.staticTexts["Sign in with passkeys"]
+        row.tap()
+        XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
+        let jump = app.buttons["Jump to the latest"]
+        for _ in 0..<3 where !jump.exists { app.swipeDown() }
+        XCTAssertTrue(jump.waitForExistence(timeout: 10))
+        keep("97 jump to the latest")
+        XCTAssertLessThanOrEqual(jump.frame.maxY, app.buttons["Send"].frame.minY)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Approve…"].isHittable)
+    }
+
+    @MainActor func testWhoDoesATaskIsChosen() {
+        let app = launch()
+        app.segmentedControls.buttons["Board"].tap()
+        let row = app.staticTexts["Fix the typo on the start page"]
+        XCTAssertTrue(scroll(app, to: row))
+        row.tap()
+        let who = app.buttons["Who does it"]
+        XCTAssertTrue(who.waitForExistence(timeout: 20))
+        who.tap()
+        let account = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Account'")).firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 20))
+        account.tap()
+        app.buttons["Claude Code"].firstMatch.tap()
+        let effort = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Effort'")).firstMatch
+        XCTAssertTrue(effort.waitForExistence(timeout: 20))
+        keep("98 who does it")
+        app.buttons["Save"].tap()
+        let new = NSPredicate(format: "value BEGINSWITH 'Claude Code · Opus 5.6 · High'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: new, object: who)], timeout: 20), .completed, String(describing: who.value))
+        keep("99 chosen")
     }
 
     @MainActor func testPipelinesAgentsAndAccounts() {

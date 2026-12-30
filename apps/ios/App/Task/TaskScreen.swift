@@ -93,8 +93,6 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model) }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
         .overlay(alignment: .bottomTrailing) {
             if !isAtEnd {
                 Button("Jump to the latest", systemImage: "arrow.down") { withAnimation { position = Self.end } }
@@ -104,6 +102,8 @@ private struct ChatScreen: View {
                     .padding()
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
+        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
         .onAppear { position = place.positions[model.id] ?? Self.end }
         .onChange(of: position) { place.positions[model.id] = position }
         // Whoever reads further up stays there.
@@ -130,10 +130,11 @@ private struct ChatScreen: View {
 private struct Header: View {
     let task: BoardTask
     let model: TaskModel
+    let place: Place
 
     private var agent: String {
         let harness = task.phone?.harness ?? task.agent
-        return [harness, task.phone?.model ?? task.model, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
+        return [harness, task.phone?.model ?? task.model, task.phone?.effort ?? task.effort, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
     }
 
     /// The chat of an orchestrator is no work to start or to review.
@@ -151,7 +152,21 @@ private struct Header: View {
                 Spacer()
                 UnlockChip(mac: model.mac)
             }
-            Text(agent.visible).font(.caption).foregroundStyle(.secondary)
+            if model.canChooseWorker {
+                Button { place.chooseWorker(of: task) } label: {
+                    HStack(spacing: 4) {
+                        Text(agent.visible).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.tint)
+                    }
+                    .font(.caption)
+                    .contentShape(Rectangle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Who does it")
+                .accessibilityValue(agent.visible)
+            } else {
+                Text(agent.visible).font(.caption).foregroundStyle(.secondary)
+            }
             if task.phone?.runsWithoutAsking == true {
                 Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
             }

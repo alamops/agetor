@@ -389,7 +389,7 @@ struct NoteEditor: View {
 /// Whose session the orchestrator is.
 struct LeadEditor: View {
     @Bindable var form: ProjectForm
-    let place: Place
+    let close: @MainActor () -> Void
     @State private var problem: Problem?
 
     private var current: Launch? { form.id.flatMap { form.mac.lead(of: $0) }.map { Launch(of: $0) } }
@@ -413,7 +413,7 @@ struct LeadEditor: View {
                 title: "Who leads", isChanged: isChanged, canSave: isChanged && form.mac.isConnected, problem: problem, save: save,
                 close: {
                     form.leader = nil
-                    place.panelSteps = []
+                    close()
                 })
         )
     }
@@ -423,7 +423,7 @@ struct LeadEditor: View {
         do throws(Problem) {
             _ = try await form.mac.openLead(of: id, with: leader)
             form.leader = nil
-            place.panelSteps = []
+            close()
         } catch { problem = error }
     }
 }

@@ -130,6 +130,22 @@ struct DemoSetup {
         }
     }
 
+    /// Names who does a task as the Mac would. A row that only has the names gets their ids.
+    func choose(in row: inout JSONObject) {
+        guard (row["pipelineId"] ?? .null).isNull, var facts = row["phone"]?.objectValue, let harness = harnesses.first(where: { $0["id"] == row["agent"] }) else { return }
+        func entry(_ list: JSONValue?, _ key: String, _ value: JSONValue?) -> JSONValue? { list?.arrayValue?.first { $0[key] == value } }
+        let isNew = facts["kind"] != harness["kind"]
+        if isNew { for field in ["model", "effort", "mode"] where entry(harness[field + "s"], "id", row[field]) == nil { row[field] = nil } }
+        let model = entry(harness["models"], "id", row["model"]) ?? (isNew ? nil : entry(harness["models"], "label", facts["model"])) ?? harness["models"]?.arrayValue?.first
+        let mode = entry(harness["modes"], "id", row["mode"]) ?? (isNew ? nil : entry(harness["modes"], "label", facts["mode"])) ?? harness["modes"]?.arrayValue?.first
+        let effort = entry(model?["efforts"], "id", row["effort"]) ?? entry(model?["efforts"], "id", model?["defaultEffort"])
+        (row["model"], row["mode"], row["effort"]) = (model?["id"] ?? .null, mode?["id"] ?? .null, effort?["id"] ?? .null)
+        (facts["kind"], facts["harness"]) = (harness["kind"] ?? .null, harness["label"] ?? .null)
+        (facts["model"], facts["mode"], facts["effort"]) = (model?["label"] ?? .null, mode?["label"] ?? .null, effort?["label"] ?? .null)
+        facts["runsWithoutAsking"] = mode?["runsWithoutAsking"] ?? false
+        row["phone"] = .object(facts)
+    }
+
     // MARK: What is there at the start
 
     init() {
@@ -154,7 +170,7 @@ struct DemoSetup {
             ]
         }
         harnesses = [
-            harness("claude-code", "Claude Code", account: "demo@example.com", [model("opus", "Opus 5.6", fast: true), model("sonnet", "Sonnet 5.6"), model("haiku", "Haiku 5.5", efforts: [])]),
+            harness("claude-code", "Claude Code", account: "demo@example.com", [model("opus", "Opus 5.6", fast: true), model("fable", "Fable 5.2"), model("sonnet", "Sonnet 5.6"), model("haiku", "Haiku 5.5", efforts: [])]),
             harness("codex", "Codex", account: nil, [model("gpt-6", "GPT-6", fast: true)]), harness("cursor", "Cursor", account: nil, [model("auto", "Auto", efforts: [])]),
             harness("gemini", "Gemini", account: nil, installed: false, enabled: false, [model("gemini", "Gemini")]),
         ]
