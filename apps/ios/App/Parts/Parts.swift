@@ -27,12 +27,16 @@ struct AgentBox<Content: View>: View {
 /// A button for something that takes a moment. It takes no second press meanwhile.
 struct AsyncButton<Label: View>: View {
     var role: ButtonRole?
+    /// It sends what stands in a text field, so what is being said into one is written down first.
+    var sendsText: Bool
     let action: @MainActor () async -> Void
     @ViewBuilder let label: Label
     @State private var isBusy = false
+    @Environment(Dictation.self) private var dictation: Dictation?
 
-    init(role: ButtonRole? = nil, action: @escaping @MainActor () async -> Void, @ViewBuilder label: () -> Label) {
+    init(role: ButtonRole? = nil, sendsText: Bool = false, action: @escaping @MainActor () async -> Void, @ViewBuilder label: () -> Label) {
         self.role = role
+        self.sendsText = sendsText
         self.action = action
         self.label = label()
     }
@@ -41,7 +45,9 @@ struct AsyncButton<Label: View>: View {
         Button(role: role) {
             isBusy = true
             Task {
-                await action()
+                var isWritten = true
+                if sendsText, let dictation { isWritten = await dictation.finish() }
+                if isWritten { await action() }
                 isBusy = false
             }
         } label: {

@@ -29,21 +29,22 @@ struct MainView: View {
         } detail: {
             detail
         }
-        .sheet(item: $place.sheet) { DecisionSheet(item: $0).id($0.id) }
+        .sheet(item: $place.sheet) { DecisionSheet(item: $0).id($0.id).endsDictation() }
         .sheet(item: $place.panel) { panel in
             // A panel that opens while another one closes would take over its rows, and what these show is not in its form.
-            PanelView(place: place, panel: panel).id(panel)
+            PanelView(place: place, panel: panel).id(panel).endsDictation()
         }
-        .fullScreenCover(item: $place.live) { LiveScreen(model: $0) }
-        .fullScreenCover(item: $place.terminal) { TerminalScreenView(model: $0) }
+        .fullScreenCover(item: $place.live) { LiveScreen(model: $0).endsDictation() }
+        .fullScreenCover(item: $place.terminal) { TerminalScreenView(model: $0).endsDictation() }
         .sheet(isPresented: $showsSettings) {
             NavigationStack {
                 SettingsView(app: app).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showsSettings = false } } }
             }
             .darkened()
             .showsNotice(of: app)
+            .endsDictation()
         }
-        .sheet(isPresented: $isPairing) { PairingView(app: app) }
+        .sheet(isPresented: $isPairing) { PairingView(app: app).endsDictation() }
         .onChange(of: app.destination, initial: true) { arrive() }
     }
 

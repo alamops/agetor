@@ -59,7 +59,7 @@ struct ProjectEditor: View {
     private var words: some View {
         Section {
             TextField("Name", text: $form.setup.name)
-            TextField("What every agent should know (optional)", text: $form.setup.instructions, axis: .vertical).lineLimit(3...12)
+            TextField("What every agent should know (optional)", text: $form.setup.instructions, axis: .vertical).lineLimit(3...12).dictates(into: $form.setup.instructions)
         }
     }
 
@@ -365,7 +365,8 @@ struct NoteEditor: View {
     var body: some View {
         Form {
             Section {
-                TextField("What they should know", text: Binding { text } set: { form.notes[key] = $0 }, axis: .vertical).lineLimit(5...20)
+                let words = Binding { text } set: { form.notes[key] = $0 }
+                TextField("What they should know", text: words, axis: .vertical).lineLimit(5...20).dictates(into: words)
             } footer: {
                 Text("The orchestrator and the tasks that it prepares get it.")
             }
