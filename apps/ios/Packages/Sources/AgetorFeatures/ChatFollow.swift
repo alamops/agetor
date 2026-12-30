@@ -5,7 +5,7 @@ public struct ChatFollow: Sendable, Equatable {
     /// What a scroll view says of itself.
     public struct Extent: Sendable, Equatable {
         public let content: CGFloat
-        /// The part of the screen that shows it: without what the bars and the keyboard cover.
+        /// Its width, and the height down to the field, which stands on the keyboard.
         public let room: CGSize
         public let isAtEnd: Bool
 
@@ -31,9 +31,11 @@ public struct ChatFollow: Sendable, Equatable {
     /// When something was last added. The rows take a moment to get their size, and a picture to load.
     private var grewAt: ContinuousClock.Instant?
 
-    public init(isAtEnd: Bool = true) {
+    public init(isAtEnd: Bool = true, now: ContinuousClock.Instant = .now) {
         self.isAtEnd = isAtEnd
         follows = isAtEnd
+        // The first rows get their size now.
+        if isAtEnd { grewAt = now }
     }
 
     /// The way back to the end is offered.
@@ -59,7 +61,8 @@ public struct ChatFollow: Sendable, Equatable {
 
     public mutating func changed(from old: Extent, to new: Extent, now: ContinuousClock.Instant = .now) -> Bool {
         isAtEnd = new.isAtEnd
-        if motion == .scrolled { follows = new.isAtEnd }
+        // Back at the end, however it got there.
+        if new.isAtEnd { follows = true } else if motion == .scrolled { follows = false }
         guard follows, !new.isAtEnd, motion != .touched else { return false }
         if new.content != old.content {
             // The phone was turned, or something came. Else the user opened something, and reads it.

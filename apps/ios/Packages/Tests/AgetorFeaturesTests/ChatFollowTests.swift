@@ -43,6 +43,19 @@ import Testing
         #expect(!scrolls && chat.isAway)
     }
 
+    @Test func startsAtItsEnd() {
+        var chat = ChatFollow(now: start)
+        // The rows are laid out before the field has said where it is.
+        _ = chat.changed(from: extent(0, at: 0, height: 0), to: extent(500, at: 0, height: 0), now: start + .milliseconds(20))
+        let isTall = chat.changed(from: extent(500, at: 0, height: 0), to: extent(2000, at: 0), now: start + .milliseconds(100))
+        #expect(isTall && !chat.isAway)
+        // What was opened is closed again.
+        _ = chat.changed(from: extent(2000, at: 1400), to: extent(2900, at: 1400), now: start + .seconds(30))
+        #expect(chat.isAway)
+        _ = chat.changed(from: extent(2900, at: 1400), to: extent(2000, at: 1400), now: start + .seconds(31))
+        #expect(chat.follows)
+    }
+
     @Test func aRestingFingerAndTheKeyboardAreNoReasonToLeave() {
         var chat = ChatFollow()
         _ = chat.moved(.touched)

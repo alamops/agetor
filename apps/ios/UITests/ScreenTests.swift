@@ -129,6 +129,8 @@ final class ScreenTests: AppTestCase {
         open(app, "Show when an order arrives")
         let call = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'bun test order'")).firstMatch
         XCTAssertTrue(call.waitForExistence(timeout: 20))
+        // The chat is at its end, where the call can be under the bar on top.
+        for _ in 0..<4 where !call.isHittable { app.swipeDown() }
         call.tap()
         try await shoot(app, "43 what the agent ran", with: "12 pass")
         press(app, "Task actions")

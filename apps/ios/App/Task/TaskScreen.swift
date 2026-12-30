@@ -61,6 +61,8 @@ private struct ChatScreen: View {
     let task: BoardTask
     @State private var position: Transcript.Row.ID?
     @State private var follow = ChatFollow()
+    /// Where the field begins, with the keyboard under it. The insets of the scroll view were no measure of it: with the keyboard up the chat never counted as at its end.
+    @State private var floor: CGFloat = 0
 
     /// What makes the chat longer without the user.
     private struct Growth: Equatable {
@@ -77,6 +79,7 @@ private struct ChatScreen: View {
     }
 
     private static let end = Transcript.Row.ID(event: .max, part: 0)
+    private static let space = "chat"
 
     var body: some View { ScrollViewReader { proxy in chat(proxy) } }
 
@@ -96,18 +99,17 @@ private struct ChatScreen: View {
             .frame(maxWidth: 760)
             .padding()
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: ChatFollow.Extent.self) { [floor] view in
+                let frame = view.frame(in: .named(Self.space))
+                return ChatFollow.Extent(content: frame.height, room: CGSize(width: frame.width, height: floor), offset: -frame.minY)
+            } action: { old, new in
+                if follow.changed(from: old, to: new) { toEnd(proxy) }
+            }
         }
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
-        .onScrollGeometryChange(for: ChatFollow.Extent.self) { view in
-            ChatFollow.Extent(
-                content: view.contentSize.height,
-                room: CGSize(width: view.containerSize.width, height: view.containerSize.height - view.contentInsets.bottom), offset: view.contentOffset.y)
-        } action: { old, new in
-            if follow.changed(from: old, to: new) { toEnd(proxy) }
-        }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -122,7 +124,10 @@ private struct ChatScreen: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { floor = $0 }
+        }
+        .coordinateSpace(.named(Self.space))
         .onAppear {
             let last = place.positions[model.id] ?? Self.end
             position = last
@@ -132,7 +137,7 @@ private struct ChatScreen: View {
             if follow.grew() { toEnd(proxy) }
         }
         // Whoever writes wants to see the answer.
-        .onChange(of: model.isSending) { if model.isSending { follow.go() } }
+        .onChange(of: model.sendings) { follow.go() }
         // Whoever reads further up finds the same row when the chat is opened again.
         .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
     }
