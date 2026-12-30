@@ -90,6 +90,8 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **Colors** (`Palette.swift`). Everything stands on `canvas`, in a `card`, with an `inset` for what is set into one. Five tones each say one thing: `asks` (waits for the user), `works`, `shows` (ready for a look), `good`, `bad`. Each is readable (4.5:1) also on a tint of its `Tone`, which has a brighter light for what is under and around the words. `steel`, the logo's blue, is for what the user does or wrote; `amber` is for what waits.
 - **The wide letters** (`Font.place`, `Font.part`) are for names of places in the app, never for what somebody wrote.
 - **`Orbit`** is the ring of the logo as an instrument: a dot for each task that works, and it glows while something waits.
+  `Emblem` has the logo in it, for the welcome, the lock and the pairing, and `Waiting` says under it what is being read or opened.
+- **Forms** are a `CardForm`, lists of settings and choices a `CardRows`, and lists whose rows are cards of their own take `.cardList()` and `.bareRow()`. A field on a card is `.dictates(into:)` first and then `.field()`, so that the microphone is inside of it.
 - **Motion** (`Motion.swift`) says that something happened: a row comes in, a message arrives, a button gives way. What moves without an end (`Beam`, `Spinner`, `Orbit`) does so only while an agent works and `isLively` is true. That is off for Reduce Motion, in Low Power Mode, and while the window is not in front.
 - **`Dock`** changes between the inbox, the board and the projects. It is glass from iOS 26 on and a material before that.
 - **In a chat** the lines about what an agent did are joined to one that opens; what it wrote and what waits for an answer never are.
