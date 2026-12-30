@@ -212,7 +212,8 @@ withChrome("a page says that a program works on it when an agent does, and not w
     // Neither does one that crashed.
     const crash = async () => {
       const it = await page();
-      void it.send("Page.crash").catch(() => {});
+      // Not Page.crash: with the Google Chrome on CI's Linux the page was still there after 15 s.
+      void it.send("Page.navigate", { url: "chrome://kill" }).catch(() => {});
       await until("the crash", () => it.state.problem?.kind === "crashed");
     };
     await crash();
