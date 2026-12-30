@@ -219,7 +219,8 @@ final class DemoMac: MacClient {
     /// The first message makes the orchestrator's session. What it says takes a moment, as it does on a real computer.
     private func tell(lead: String, _ text: String) {
         guard state.withLock({ $0.events[lead] }) == nil else { return write(task: lead, text) }
-        say(lead, "user", "\(Self.briefTag)\n\(Self.brief)\n</project_brief>\n\n\(text)")
+        let brief = ProcessInfo.processInfo.arguments.contains("-long-brief") ? Array(repeating: Self.brief, count: 8).joined(separator: "\n\n") : Self.brief
+        say(lead, "user", "\(Self.briefTag)\n\(brief)\n</project_brief>\n\n\(text)")
         change(task: lead) { ($0["column"], $0["runId"], $0["hasOpenableRun"]) = ("running", .string(lead), true) }
         Task {
             for (stream, text) in [("thinking", "The user writes for the first time."), ("assistant", Self.greeting), ("assistant", "What should come first?")] {

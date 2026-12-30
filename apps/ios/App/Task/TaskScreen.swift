@@ -63,6 +63,7 @@ private struct ChatScreen: View {
     @State private var follow = ChatFollow()
     /// Where the field begins, with the keyboard under it. The insets of the scroll view were no measure of it: with the keyboard up the chat never counted as at its end.
     @State private var floor: CGFloat = 0
+    @State private var oldAtEnd = true
 
     /// What makes the chat longer without the user.
     private struct Growth: Equatable {
@@ -94,6 +95,9 @@ private struct ChatScreen: View {
                 ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .id(Self.end)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        proxy.frame(in: .scrollView).minY < (proxy.bounds(of: .scrollView)?.height ?? 0) + 60
+                    } action: { oldAtEnd = $0 }
             }
             .scrollTargetLayout()
             .frame(maxWidth: 760)
@@ -112,7 +116,7 @@ private struct ChatScreen: View {
         .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
-            if follow.isAway {
+            if isAway {
                 Button("Jump to the latest", systemImage: "arrow.down") {
                     follow.go()
                     withAnimation { toEnd(proxy) }
@@ -134,6 +138,12 @@ private struct ChatScreen: View {
             follow = ChatFollow(isAtEnd: last == Self.end)
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
+            #if DEBUG
+                if Seam.isOldChat {
+                    if oldAtEnd { position = Self.end }
+                    return
+                }
+            #endif
             if follow.grew() { toEnd(proxy) }
         }
         // Whoever writes wants to see the answer.
@@ -142,8 +152,22 @@ private struct ChatScreen: View {
         .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
     }
 
+    private var isAway: Bool {
+        #if DEBUG
+            if Seam.isOldChat { return !oldAtEnd }
+        #endif
+        return follow.isAway
+    }
+
     /// Its position is the end already while it follows, so setting that again would do nothing.
-    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        #if DEBUG
+            if Seam.isOldChat {
+                return
+            }
+        #endif
+        proxy.scrollTo(Self.end, anchor: .bottom)
+    }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
