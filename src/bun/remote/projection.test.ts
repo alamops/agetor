@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { browserShotsStatus, type BrowserShots } from "../../shared/browser-tools.ts";
 import { gitNoticeStatus } from "../../shared/crew-git.ts";
-import { crewTaskStatus, projectNews } from "../../shared/crew-lead.ts";
+import { crewTaskStatus, projectNews, TOOL_ANSWERS_HEADLINE } from "../../shared/crew-lead.ts";
 import { wrapHarnessStackContinuation } from "../../shared/harness-stack.ts";
 import { HARNESS_SWAP_STATUS_PREFIX, type RunEvent } from "../../shared/types.ts";
 import { projectEvent } from "./projection.ts";
@@ -57,6 +57,12 @@ describe("what the panel shows once, in words, or not at all", () => {
     expect(projectEvent(ev("user", projectNews("n1", ["Fix the login is done"], "a long report"))).parsed).toEqual({ kind: "news", headlines: ["Fix the login is done"] });
   });
 
+  test("news that only answers the tools an orchestrator asked for in a reply says so", () => {
+    const answer = `${TOOL_ANSWERS_HEADLINE}read_task`;
+    expect(projectEvent(ev("user", projectNews("n1", [answer], "…"))).parsed).toEqual({ kind: "news", headlines: [answer], answers: true });
+    expect(projectEvent(ev("user", projectNews("n1", [answer, "Fix the login is done"], "…"))).parsed).not.toHaveProperty("answers");
+  });
+
   test("a status line that stands for something is a sentence, one for the app alone is hidden, another stays as it is", () => {
     expect(projectEvent(ev("status", crewTaskStatus({ taskId: "t9", title: "Write the tests" }))).parsed).toEqual({ kind: "status", text: "Write the tests", taskId: "t9" });
     expect(projectEvent(ev("status", gitNoticeStatus({ did: "opened pull request 4 of acme/shop", url: null, by: null }))).parsed).toEqual({ kind: "status", text: "Opened pull request 4 of acme/shop" });
@@ -90,6 +96,19 @@ describe("assistant text", () => {
   });
 });
 
+describe("a reply that asks for tools", () => {
+  const block = '<project_tools>[{"tool":"read_task","arguments":{}}]</project_tools>';
+
+  test("comes with what it says besides", () => {
+    expect(projectEvent(ev("assistant", `I'll look.\n${block}`)).parsed).toEqual({ kind: "tool-block", text: "I'll look." });
+    expect(projectEvent(ev("assistant", JSON.stringify({ text: block }))).parsed).toEqual({ kind: "tool-block", text: "" });
+  });
+
+  test("a block that can't be read stays, for no answer to it comes", () => {
+    expect(projectEvent(ev("assistant", "I'll look.\n<project_tools>[{</project_tools>")).parsed).toBeNull();
+  });
+});
+
 describe("tool use", () => {
   test("SendUserFile is a sent-files request", () => {
     const p = projectEvent(ev("tool_use", JSON.stringify({ id: "tu1", name: "SendUserFile", input: { files: ["/tmp/a.png"], caption: "chart" } })));
@@ -103,10 +122,15 @@ describe("tool use", () => {
     expect((p.parsed as { progress: { todos: unknown[]; completed: number; total: number } }).progress).toMatchObject({ completed: 1, total: 2 });
   });
 
-  test("any other tool, a malformed row and a bad request have none", () => {
+  test("a call that is for the user says so", () => {
+    for (const [name, input] of [["AskUserQuestion", {}], ["Run ask_question", {}], ["ExitPlanMode", {}], ["SendUserFile", { files: [] }]] as const) {
+      expect(projectEvent(ev("tool_use", JSON.stringify({ id: "tu3", name, input }))).parsed, name).toEqual({ kind: "for-the-user" });
+    }
+  });
+
+  test("any other tool and a malformed row have none", () => {
     expect(projectEvent(ev("tool_use", JSON.stringify({ id: "tu3", name: "Bash", input: { command: "ls" } }))).parsed).toBeNull();
     expect(projectEvent(ev("tool_use", "not json")).parsed).toBeNull();
-    expect(projectEvent(ev("tool_use", JSON.stringify({ name: "SendUserFile", input: { files: [] } }))).parsed).toBeNull();
   });
 });
 

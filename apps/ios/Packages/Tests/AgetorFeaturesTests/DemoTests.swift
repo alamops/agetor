@@ -205,6 +205,27 @@ import Testing
         #expect(!app.isLocked)
     }
 
+    @Test func theToolCallsOfAnOrchestratorAreASetting() async throws {
+        let app = try await app()
+        await app.load()
+        #expect(!app.showsToolCalls)
+        await app.setShowsToolCalls(true)
+        await app.showDemo()
+        #expect(app.mac?.showsToolCalls == true)
+        let lead = TaskModel(id: "lead-demo", on: try #require(app.mac))
+        await lead.open()
+        try await eventually("the call") { lead.rows.contains { if case .tool = $0.content { true } else { false } } }
+        await app.setShowsToolCalls(false)
+        #expect(!lead.rows.isEmpty)
+        #expect(!lead.rows.contains { if case .tool = $0.content { true } else { false } })
+        await app.setShowsToolCalls(true)
+
+        // The next start knows it.
+        let next = AppModel(services: app.services)
+        await next.load()
+        #expect(next.showsToolCalls)
+    }
+
     @Test func aNameFitsWhatTheMacTakes() async throws {
         let pairing = PairingModel(services: try await app().services, name: " " + String(repeating: "👩‍👩‍👧‍👦", count: 10))
         #expect(pairing.trimmedName == String(repeating: "👩‍👩‍👧‍👦", count: 3))

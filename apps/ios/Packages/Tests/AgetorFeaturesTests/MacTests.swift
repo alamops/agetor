@@ -349,6 +349,34 @@ import Testing
         #expect(task.hasOlder)
     }
 
+    @Test func anOrchestratorsChatLeavesOutItsToolCalls() async throws {
+        let (desk, task) = try await open(["crewLeadOf": "p1"])
+        desk.stub.send(.meta(ReplayMeta(earliestId: 5, hasMore: true)))
+        desk.stub.send(5, "assistant", "five")
+        desk.stub.send(6, "tool_use", #"{"id":"a","name":"read_task","input":{}}"#)
+        try await eventually("the events") { task.transcript.rows.count == 2 }
+        #expect(task.rows.map(\.content) == [.agent("five")])
+
+        // A page of nothing but calls is not enough: the next one is asked for at once.
+        let page = "GET /tasks/t1/events/page"
+        func rows(_ id: Int64, _ stream: String, _ data: String) -> JSONValue {
+            [
+                "events": [["id": JSONValue(id), "runId": "r1", "taskId": "t1", "stream": .string(stream), "data": .string(data), "ts": 1]], "earliestId": JSONValue(id),
+                "hasMore": true,
+            ]
+        }
+        desk.stub.answer(page, rows(4, "tool_use", #"{"id":"b","name":"read_task","input":{}}"#), times: 1)
+        await task.readOlder()
+        #expect(desk.stub.calls(of: page).count == 2)
+        #expect(task.rows.map(\.content) == [.agent("five")])
+        desk.stub.answer(page, rows(3, "assistant", "three"))
+        await task.readOlder()
+        #expect(task.rows.map(\.content) == [.agent("three"), .agent("five")])
+
+        desk.mac.showsToolCalls = true
+        #expect(task.rows.map(\.id.event) == [3, 4, 5, 6])
+    }
+
     @Test func staysOpenUntilItsLastScreenIsGone() async throws {
         let (desk, task) = try await open()
         await task.open()

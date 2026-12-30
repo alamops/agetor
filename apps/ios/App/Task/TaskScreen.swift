@@ -88,15 +88,16 @@ private struct ChatScreen: View {
     var body: some View { ScrollViewReader { proxy in chat(proxy) } }
 
     private func chat(_ proxy: ScrollViewProxy) -> some View {
-        ScrollView {
+        let rows = model.rows
+        let joined = Set(zip(rows, rows.dropFirst()).lazy.filter { $0.isActivity && $1.isActivity }.map(\.1.id))
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model.hasOlder {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .task(id: Older(first: model.transcript.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
+                        .task(id: Older(first: rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
-                let joined = joined
-                ForEach(model.transcript.rows) { row in
+                ForEach(rows) { row in
                     TranscriptRow(row: row, model: model, isJoined: joined.contains(row.id))
                         .arrives(known.map { row.id.event > $0 } ?? false, from: row.isUsers ? .bottomTrailing : .bottomLeading)
                 }
@@ -188,11 +189,6 @@ private struct ChatScreen: View {
             }
         #endif
         proxy.scrollTo(Self.end, anchor: .bottom)
-    }
-
-    private var joined: Set<Transcript.Row.ID> {
-        let rows = model.transcript.rows
-        return Set(zip(rows, rows.dropFirst()).lazy.filter { $0.isActivity && $1.isActivity }.map(\.1.id))
     }
 
     @ViewBuilder private var waiting: some View {
