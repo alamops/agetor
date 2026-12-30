@@ -254,9 +254,9 @@ for (const variant of [...VARIANTS, ...VARIANTS]) {
     if (variant === "switch") { s.shown = first; s.show(first); }
     else if (variant === "close") s.say({ t: "close", tab: s.shown! });
     else s.say({ t: "closeOthers", tab: first, others });
-    const came = () => (frames.get(session) ?? 0) > before;
-    for (const end = Date.now() + 2500; !came() && Date.now() < end; ) await Bun.sleep(20);
-    say("RESULT", variant, came() ? "came" : "LOST", "panel frames", s.frames.filter((f) => f.tab === first).length);
+    const had = s.frames.filter((f) => f.tab === first).length; const came = () => s.frames.filter((f) => f.tab === first).length > had;
+    for (const end = Date.now() + 6000; !came() && Date.now() < end; ) await Bun.sleep(20);
+    say("RESULT", variant, came() ? "came" : "LOST", "after", Date.now() - T0 - Number(log.findLast((l) => l.includes("-- now"))!.split(" ")[0]), "ms", s.frames.at(-1)?.width, s.frames.at(-1)?.height);
     if (!came()) {
       const target = targetOf.get(session)!;
       const ask = async (method: string, params: Record<string, unknown> = {}, root = false) => {

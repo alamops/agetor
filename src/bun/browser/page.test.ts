@@ -8,7 +8,7 @@ const URL = "https://127.0.0.1:4430/new";
 /** What Chrome answers to a method instead, once for each time it is asked. */
 type Instead = Record<string, (() => unknown)[]>;
 
-function refusedPage(instead: Instead = {}): { page: LivePage; refuse: (why: boolean, url?: string) => void; asked: () => number; sent: string[]; addresses: unknown[] } {
+function refusedPage(instead: Instead = {}, onPicture: (width: number) => void = () => {}): { page: LivePage; refuse: (why: boolean, url?: string) => void; asked: () => number; sent: string[]; addresses: unknown[] } {
   const sent: string[] = [];
   const addresses: unknown[] = [];
   const answers: Record<string, unknown> = {
@@ -23,7 +23,7 @@ function refusedPage(instead: Instead = {}): { page: LivePage; refuse: (why: boo
     return method === "Page.navigate" ? new Promise<T>(() => {}) : Promise.resolve((answers[method] ?? {}) as T);
   };
   const nothing = () => {};
-  const page = new LivePage({ send, version: "" } as never, { targetId: "t", sessionId: "s", ours: false, openerId: "o" }, { onState: nothing, onFrame: nothing, onCursor: nothing, onAsk: nothing });
+  const page = new LivePage({ send, version: "" } as never, { targetId: "t", sessionId: "s", ours: false, openerId: "o" }, { onState: nothing, onFrame: (_, width) => onPicture(width), onCursor: nothing, onAsk: nothing });
   return {
     page,
     sent,
@@ -284,5 +284,27 @@ test("one that asks something is shown without its new size, which it gets once 
   void page.show(null);
   await page.show({ width: 500, height: 400, scale: 1 });
   expect(sent).toEqual(["Emulation.setDeviceMetricsOverride", "Page.startScreencast"]);
+  await page.show(null);
+});
+
+test("one that lost its size gets it back, and is not shown until then", async () => {
+  const pictures: number[] = [];
+  const { page, sent } = refusedPage({}, (width) => pictures.push(width));
+  const picture = (deviceWidth: number, deviceHeight: number) => page.handle({ method: "Page.screencastFrame", params: { data: "", metadata: { deviceWidth, deviceHeight }, sessionId: 1 }, sessionId: "s" });
+  const sizes = () => sent.filter((m) => m === "Emulation.setDeviceMetricsOverride").length;
+  await page.show({ width: 559, height: 603, scale: 1 });
+  picture(500, 169);
+  picture(500, 169);
+  expect(sizes()).toBe(2);
+  await Bun.sleep(0);
+  picture(559, 603);
+  expect(pictures).toEqual([559]);
+  expect(sizes()).toBe(2);
+  // Not for ever, when it does not help.
+  for (let i = 0; i < 10; i++) {
+    picture(500, 169);
+    await Bun.sleep(0);
+  }
+  expect(sizes()).toBe(7);
   await page.show(null);
 });

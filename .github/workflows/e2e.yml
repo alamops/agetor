@@ -54,8 +54,7 @@ jobs:
         shell: bash
         run: |
           bun test src/bun/browser/diag.test.ts 2>&1 | grep -v migrations || true
-          echo "######## CHROMIUM OF PLAYWRIGHT"
-          AGETOR_BROWSER_BIN=$(node -e 'console.log(require("playwright").chromium.executablePath())') bun test src/bun/browser/diag.test.ts 2>&1 | grep -v migrations || true
+          bun x --bun playwright test --project=chromium --trace off --workers 2 --repeat-each 3 e2e/browser.spec -g "right-click on a tab|clicks, keys" || true
           false
 
       - name: What was on the screen when a test failed
