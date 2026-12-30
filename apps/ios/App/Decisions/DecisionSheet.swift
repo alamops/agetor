@@ -121,26 +121,26 @@ struct DecisionSheet: View {
             switch model.subject {
             case .approval(let approval):
                 AsyncButton { await model.approve() } label: { Label(approval.verb.visible, systemImage: "faceid").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.main)
                     .disabled(!model.mayApprove)
             case .gate:
-                TextField("A comment. To return it, say what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).textFieldStyle(.roundedBorder)
+                TextField("A comment. To return it, say what to change", text: Binding { model.comment } set: { model.comment = $0 }, axis: .vertical).lineLimit(1...5).field()
                 HStack {
                     AsyncButton { await model.review(accept: false) } label: { Text("Return it").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.other)
                         .disabled(!model.mayReturn)
                     AsyncButton { await model.review(accept: true) } label: {
                         Label("Accept", systemImage: "faceid").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.main)
                     .disabled(!model.mayApprove)
                 }
             }
         }
-        .controlSize(.large)
         .padding()
         .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { Rectangle().fill(Color.hairline).frame(height: 1) }
+        .sensoryFeedback(.success, trigger: model.phase == .done)
     }
 }
 
@@ -270,7 +270,7 @@ private struct StartView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let name = item.element.name { Text(name).font(.subheadline.weight(.semibold)) }
                     Facts(facts: item.element.facts)
-                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
+                    if item.element.runsWithoutAsking { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(Color.asks) }
                     if !item.element.instructions.isEmpty {
                         Text("Its instructions").font(.caption).foregroundStyle(.secondary)
                         CodeText(item.element.instructions)

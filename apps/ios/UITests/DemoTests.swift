@@ -5,7 +5,7 @@ final class DemoTests: AppTestCase {
     @MainActor private func launch(_ more: String...) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"] + more
+        app.launchArguments = ["-still", "-demo"] + more
         app.launch()
         XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
         return app
@@ -72,12 +72,12 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(app.buttons["Accept"].isEnabled)
         keep("9 review, what comes next")
         app.buttons["Close"].tap()
-        if !app.segmentedControls.firstMatch.isHittable { back(app) }
-        app.segmentedControls.buttons["Board"].tap()
+        if !dock(app, "Inbox").isHittable { back(app) }
+        dock(app, "Board").tap()
         XCTAssertTrue(app.staticTexts["Let people review products"].waitForExistence(timeout: 20))
         keep("10 board")
         XCTAssertTrue(scroll(app, to: app.staticTexts["Keep the cart for a week"]))
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(app.buttons["Stop everything in it"].waitForExistence(timeout: 20))
         keep("11 projects")
         app.buttons["Settings"].tap()
@@ -148,7 +148,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testTheTerminalOfAProject() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         let open = app.buttons["Terminal"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 20))
         open.tap()
@@ -186,7 +186,7 @@ final class DemoTests: AppTestCase {
         keep("37 text of a terminal")
         app.buttons["Done"].tap()
         app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(dock(app, "Inbox").waitForExistence(timeout: 20))
     }
 
     @MainActor func testAPreparedTaskIsReadBeforeItRuns() {
@@ -207,7 +207,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testAProjectIsSetUp() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(app.buttons["Settings of the project"].waitForExistence(timeout: 20))
         app.buttons["Settings of the project"].tap()
         XCTAssertTrue(app.staticTexts["Folders"].waitForExistence(timeout: 20))
@@ -239,7 +239,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testPipelinesAgentsAndAccounts() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(scroll(app, to: app.buttons["Pipelines"]))
         app.buttons["Pipelines"].tap()
         let pipeline = app.staticTexts["Build, test, release"]

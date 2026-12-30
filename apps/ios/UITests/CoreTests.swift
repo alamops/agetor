@@ -39,7 +39,7 @@ final class CoreTests: AppTestCase {
         XCTAssertFalse(info.relay.isEmpty)
         let app = XCUIApplication()
         // The code names the relay that this pairing uses, and the app takes no other.
-        app.launchArguments = ["-relay", try Self.relay(in: qr), "-pairing-code", qr]
+        app.launchArguments = ["-still", "-relay", try Self.relay(in: qr), "-pairing-code", qr]
         app.launch()
         app.buttons["Pair a computer"].tap()
         let pair = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pair with '")).firstMatch
@@ -53,7 +53,7 @@ final class CoreTests: AppTestCase {
         XCTAssertTrue(app.staticTexts["Paired"].waitForExistence(timeout: 30))
         keep("22 done")
         app.buttons["Go to the inbox"].tap()
-        XCTAssertTrue(app.segmentedControls.buttons["Board"].waitForExistence(timeout: 30))
+        XCTAssertTrue(dock(app, "Board").waitForExistence(timeout: 30))
         keep("22 first connection")
     }
 
@@ -82,7 +82,7 @@ final class CoreTests: AppTestCase {
             "corePub": info.corePub,
         ]
         let app = XCUIApplication()
-        app.launchArguments = ["-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
+        app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         let row = app.staticTexts["Pick a color"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
@@ -119,7 +119,7 @@ final class CoreTests: AppTestCase {
             "corePub": info.corePub,
         ]
         let app = XCUIApplication()
-        app.launchArguments = ["-relay", info.relay, "-ask-notifications", "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
+        app.launchArguments = ["-still", "-relay", info.relay, "-ask-notifications", "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         XCTAssertTrue(app.buttons["Turn on notifications"].waitForExistence(timeout: 60))
         keep("70 offer of notifications")
@@ -134,7 +134,7 @@ final class CoreTests: AppTestCase {
 
         // No computer waits behind another secret.
         paired["linkSecret"] = String(repeating: "0", count: device.linkSecret.count)
-        app.launchArguments = ["-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
+        app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'leave it awake'")).firstMatch.waitForExistence(timeout: 60))
         keep("73 the computer is away")

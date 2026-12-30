@@ -7,14 +7,16 @@ import UIKit
 struct TranscriptRow: View {
     let row: Transcript.Row
     let model: TaskModel
+    /// The row above is something that the agent did too, and a line goes from there to here.
+    var isJoined = false
 
     var body: some View {
         switch row.content {
         case .user(let lines): UserMessage(lines: lines)
         case .agent(let text): AgentMessage(text: text).equatable()
         case .handoff(let handoff): Boxed(title: "Handoff", icon: "arrow.right.circle") { HandoffView(handoff: handoff) }
-        case .thinking(let text): Folded(title: "Thinking", icon: "brain") { Text(text.visible).font(.callout).foregroundStyle(.secondary) }
-        case .tool(let tool): ToolRow(tool: tool, model: model)
+        case .thinking(let text): Folded(title: "Thinking", icon: "sparkles", isJoined: isJoined) { Text(text.visible).font(.callout).foregroundStyle(.secondary) }
+        case .tool(let tool): ToolRow(tool: tool, model: model, isJoined: isJoined)
         case .news(let headlines):
             Folded(title: "Told of ^[\(headlines.count) change](inflect: true)", icon: "newspaper") {
                 Text(headlines.map { "• \($0)" }.joined(separator: "\n").visible).font(.callout)
@@ -36,18 +38,21 @@ private struct UserMessage: View {
                 let line = item.element
                 switch line.tone {
                 case .user: Text(line.text.visible)
-                case .error: Text(line.text.visible).foregroundStyle(.red)
+                case .error: Label(line.text.visible, systemImage: "exclamationmark.triangle.fill").labelStyle(.close)
                 case .machine, .tag:
-                    (Text(line.label.visible + " ").foregroundStyle(.secondary) + Text(line.text.visible)).font(.footnote.monospaced())
+                    (Text(line.label.visible + " ").foregroundStyle(.white.opacity(0.75)) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
             }
         }
         .textSelection(.enabled)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
+        .foregroundStyle(.white)
+        .tint(.white)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(.steel, in: UnevenRoundedRectangle(topLeadingRadius: 21, bottomLeadingRadius: 21, bottomTrailingRadius: 6, topTrailingRadius: 21, style: .continuous))
+        .shadow(color: Color(hex: 0x1449B8).opacity(0.22), radius: 9, y: 4)
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
+        .padding(.leading, 44)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("You: \(lines.map(\.text).joined(separator: " "))")
     }
@@ -73,8 +78,8 @@ private struct Boxed<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        .padding(16)
+        .card(radius: 18)
     }
 }
 
@@ -82,22 +87,27 @@ private struct Boxed<Content: View>: View {
 private struct Folded<Content: View>: View {
     let title: LocalizedStringKey
     let icon: String
+    var isJoined = false
     @ViewBuilder let content: Content
     @State private var isOpen = false
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
-            content.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            content.frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Label(title, systemImage: icon).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+            HStack(spacing: 10) {
+                ActivityMark(icon: icon, isJoined: isJoined).accessibilityHidden(true)
+                Text(title).font(.footnote.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
-        .tint(.secondary)
+        .disclosureGroupStyle(.activity)
     }
 }
 
 private struct ToolRow: View {
     let tool: Transcript.Tool
     let model: TaskModel
+    var isJoined = false
     @State private var isOpen = false
 
     var body: some View {
@@ -107,22 +117,29 @@ private struct ToolRow: View {
                     CodeText(tool.input.readable)
                     if let result = tool.result { ToolResult(result: result, model: model) }
                 }
-                .padding(.top, 6)
             } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: icon).accessibilityLabel(state)
-                    Text(tool.name.visible).fontWeight(.medium)
-                    Text(tool.summary.visible).lineLimit(1).truncationMode(.middle)
+                HStack(spacing: 10) {
+                    ActivityMark(icon: icon, isJoined: isJoined, isRunning: tool.result == nil && model.isWorking, hasFailed: tool.result?.isError == true).accessibilityLabel(state)
+                    Text(tool.name.visible).font(.footnote.weight(.semibold))
+                    Text(tool.summary.visible).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
-                .font(.footnote.monospaced())
-                .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(Color.bad) : AnyShapeStyle(.primary))
             }
-            .tint(.secondary)
+            .disclosureGroupStyle(.activity)
             ForEach(tool.files ?? [], id: \.self) { FileView(path: $0, model: model) }
         }
     }
 
-    private var icon: String { tool.result == nil ? "ellipsis.circle" : tool.result?.isError == true ? "xmark.circle" : "checkmark.circle" }
+    /// What kind of thing it did, by the names that coding agents give their tools.
+    private var icon: String {
+        if tool.result?.isError == true { return "xmark" }
+        let name = tool.name.lowercased()
+        let kinds = [
+            ("terminal", ["bash", "shell", "exec", "command", "terminal"]), ("pencil", ["edit", "write", "patch"]), ("magnifyingglass", ["grep", "glob", "search", "find"]),
+            ("doc.text", ["read", "view", "cat"]), ("globe", ["web", "fetch", "browser"]), ("person.2", ["task", "agent"]),
+        ]
+        return kinds.first { $0.1.contains(where: name.contains) }?.0 ?? "wrench.adjustable"
+    }
     private var state: String { tool.result == nil ? "Running" : tool.result?.isError == true ? "Failed" : "Done" }
 }
 

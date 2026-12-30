@@ -1,0 +1,166 @@
+import SwiftUI
+
+extension View {
+    /// Something that stands on the canvas by itself. A tone colors its corner and its edge.
+    func card(_ tone: Color? = nil, isChosen: Bool = false, radius: CGFloat = 22) -> some View { modifier(Card(tone: tone, isChosen: isChosen, radius: radius)) }
+
+    /// A row of a list that draws itself.
+    func bareRow(above: CGFloat = 5, below: CGFloat = 5) -> some View {
+        listRowInsets(EdgeInsets(top: above, leading: 16, bottom: below, trailing: 16)).listRowSeparator(.hidden).listRowBackground(Color.clear)
+    }
+
+    /// A list of cards.
+    func cardList() -> some View { listStyle(.plain).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 1) }
+
+    /// Floats over what scrolls.
+    @ViewBuilder func glass(in shape: some InsettableShape) -> some View {
+        if #available(iOS 26, *) {
+            glassEffect(.regular, in: shape)
+        } else {
+            background(.regularMaterial, in: shape).overlay { shape.strokeBorder(Color.hairline) }.shadow(color: .black.opacity(0.12), radius: 14, y: 6)
+        }
+    }
+
+    /// A field to write in, on a card.
+    func field() -> some View {
+        textFieldStyle(.plain).padding(.horizontal, 14).padding(.vertical, 11).background(Color.inset, in: .rect(cornerRadius: 14, style: .continuous))
+            .overlay { RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.hairline) }
+    }
+}
+
+private struct Card: ViewModifier {
+    let tone: Color?
+    let isChosen: Bool
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background {
+                shape.fill(Color.card)
+                    .overlay { if let tone { shape.fill(LinearGradient(colors: [tone.opacity(0.16), tone.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing)) } }
+                    .shadow(color: Color(hex: 0x10203F).opacity(0.07), radius: 12, y: 5)
+            }
+            .overlay {
+                if isChosen {
+                    shape.strokeBorder(Color.accentColor, lineWidth: 2)
+                } else if let tone {
+                    shape.strokeBorder(LinearGradient(colors: [tone.opacity(0.65), tone.opacity(0.12)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                } else {
+                    shape.strokeBorder(Color.hairline)
+                }
+            }
+            .contentShape(shape)
+    }
+}
+
+/// Behind the lists: the canvas with a light at its top, warmer while something waits for the user.
+struct Sky: View {
+    var asks = false
+
+    var body: some View {
+        ZStack {
+            Color.canvas
+            GeometryReader { proxy in
+                let width = proxy.size.width
+                light(.accentColor.opacity(0.24), width * 0.95).position(x: width * 0.1, y: 10)
+                light(.works.opacity(0.13), width * 0.8).position(x: width * 0.75, y: 190)
+                light(.asks.opacity(asks ? 0.24 : 0), width * 0.75).position(x: width * 1.0, y: 60)
+            }
+        }
+        .animation(.easeInOut(duration: 1.2), value: asks)
+        .ignoresSafeArea()
+        .accessibilityHidden(true)
+    }
+
+    private func light(_ color: Color, _ radius: CGFloat) -> some View {
+        RadialGradient(colors: [color, color.opacity(0)], center: .center, startRadius: 0, endRadius: radius).frame(width: radius * 2, height: radius * 2)
+    }
+}
+
+/// The sign of a thing, on a tile.
+struct Tile: View {
+    enum Look { case quiet, amber, steel }
+
+    let icon: String
+    var color = Color.accentColor
+    var look = Look.quiet
+    var base: CGFloat = 40
+    @ScaledMetric private var scale = 1.0
+
+    var body: some View {
+        // The largest text would make it as wide as the screen.
+        let size = base * min(scale, 1.5)
+        let shape = RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
+        Image(systemName: icon)
+            .font(.system(size: size * 0.44, weight: .semibold))
+            .foregroundStyle(look == .quiet ? color : look == .amber ? .onAmber : .white)
+            .frame(width: size, height: size)
+            .background {
+                switch look {
+                case .quiet: shape.fill(color.opacity(0.14))
+                case .amber: shape.fill(.amber).shadow(color: Color(hex: 0xF59A1B).opacity(0.35), radius: 7, y: 3)
+                case .steel: shape.fill(.steel).shadow(color: Color(hex: 0x1449B8).opacity(0.3), radius: 7, y: 3)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The name of a part of a screen, and how many there are.
+struct PartTitle: View {
+    let text: String
+    var count: Int?
+    var color = Color.secondary
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(text).font(.part)
+            if let count {
+                Text("\(count)")
+                    .font(.caption.weight(.bold).monospacedDigit())
+                    .foregroundStyle(color)
+                    .contentTransition(.numericText())
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(color.opacity(0.15), in: .capsule)
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The one thing to do, or one of the others beside it.
+struct ActionStyle: ButtonStyle {
+    let isMain: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        configuration.label
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .foregroundStyle(isMain && isEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(isEnabled ? (configuration.role == .destructive ? Color.bad : Color.accentColor) : Color.secondary))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .background {
+                if isMain, isEnabled {
+                    shape.fill(.steel).shadow(color: Color(hex: 0x1449B8).opacity(0.32), radius: 9, y: 4)
+                } else {
+                    shape.fill(isEnabled && configuration.role == .destructive ? Color.bad.opacity(0.12) : isEnabled ? Color.accentColor.opacity(0.12) : Color.inset)
+                }
+            }
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed ? 0.965 : 1)
+            .brightness(configuration.isPressed ? -0.04 : 0)
+            .animation(.spring(duration: 0.28, bounce: 0.4), value: configuration.isPressed)
+            .animation(.snappy, value: isEnabled)
+    }
+}
+
+extension ButtonStyle where Self == ActionStyle {
+    static var main: ActionStyle { ActionStyle(isMain: true) }
+    static var other: ActionStyle { ActionStyle(isMain: false) }
+}

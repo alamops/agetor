@@ -12,16 +12,12 @@ struct MainView: View {
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $place.column) {
-            VStack(spacing: 0) {
-                if app.isDemo { DemoBanner(app: app) }
-                Picker("List", selection: $place.tab) {
-                    ForEach(Place.Tab.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
-                list
-            }
+            ZStack { list }
+                .safeAreaInset(edge: .top, spacing: 0) { if app.isDemo { DemoBanner(app: app) } }
+                .safeAreaInset(edge: .bottom, spacing: 0) { Dock(tab: $place.tab, asks: place.mac.inbox.needsYou.count) }
+                .background { Sky(asks: !place.mac.inbox.needsYou.isEmpty) }
+                // A keyboard comes over it.
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             .navigationTitle(place.mac.record.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbar }
@@ -66,9 +62,9 @@ struct MainView: View {
 
     @ViewBuilder private var list: some View {
         switch place.tab {
-        case .inbox: InboxView(app: app, place: place)
-        case .board: BoardView(place: place)
-        case .projects: ProjectsView(place: place)
+        case .inbox: InboxView(app: app, place: place).transition(.opacity)
+        case .board: BoardView(place: place).transition(.opacity)
+        case .projects: ProjectsView(place: place).transition(.opacity)
         }
     }
 
@@ -141,15 +137,17 @@ private struct DemoBanner: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.yellow.opacity(0.2))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .glass(in: .rect(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder private var words: some View {
-        Label("Demo", systemImage: "theatermasks").font(.subheadline.weight(.semibold))
+        Label("Demo", systemImage: "theatermasks.fill").font(.subheadline.weight(.semibold)).foregroundStyle(Color.asks)
         Text("Nothing here is real.").font(.subheadline).foregroundStyle(.secondary)
     }
 
-    private var leave: some View { AsyncButton { await app.leaveDemo() } label: { Text("Leave") }.font(.subheadline) }
+    private var leave: some View { AsyncButton { await app.leaveDemo() } label: { Text("Leave") }.font(.subheadline.weight(.semibold)) }
 }

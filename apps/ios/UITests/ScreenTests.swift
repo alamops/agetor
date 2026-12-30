@@ -7,7 +7,7 @@ final class ScreenTests: AppTestCase {
         // One screen that isn't found must not cost the pictures of the others.
         continueAfterFailure = true
         let app = XCUIApplication()
-        app.launchArguments = ["-demo-full"] + more
+        app.launchArguments = ["-still", "-demo-full"] + more
         app.launch()
         XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
         return app
@@ -43,14 +43,14 @@ final class ScreenTests: AppTestCase {
         button.tap()
     }
 
-    @MainActor private func show(_ app: XCUIApplication, list: String) { app.segmentedControls.buttons[list].tap() }
+    @MainActor private func show(_ app: XCUIApplication, list: String) { dock(app, list).tap() }
 
     /// Asks iOS for the camera, and answers it.
     @MainActor private func camera(_ answers: [String]) async throws -> XCUIApplication {
         continueAfterFailure = true
         let app = XCUIApplication()
         app.resetAuthorizationStatus(for: .camera)
-        app.launchArguments = ["-clean"]
+        app.launchArguments = ["-still", "-clean"]
         app.launch()
         XCTAssertTrue(app.buttons["Pair a computer"].waitForExistence(timeout: 60))
         try await Task.sleep(for: .seconds(1))
@@ -268,7 +268,7 @@ final class ScreenTests: AppTestCase {
         try await shoot(app, "67 coding agents", with: "New work")
         app.terminate()
 
-        app.launchArguments = ["-clean", "-locked"]
+        app.launchArguments = ["-still", "-clean", "-locked"]
         app.launch()
         try await shoot(app, "68 locked", with: "Agetor is locked")
     }

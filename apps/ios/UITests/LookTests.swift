@@ -1,0 +1,85 @@
+import XCTest
+
+/// The main screens for a person to judge the look, and a tour of them to record.
+final class LookTests: AppTestCase {
+    @MainActor private func launch(_ more: String...) -> XCUIApplication {
+        continueAfterFailure = true
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo-full"] + more
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
+        return app
+    }
+
+    @MainActor private func open(_ app: XCUIApplication, _ text: String) {
+        let element = app.staticTexts[text].firstMatch
+        XCTAssertTrue(scroll(app, to: element), "no “\(text)”")
+        if element.frame.maxY > app.frame.maxY - 140 { app.swipeUp() }
+        element.tap()
+    }
+
+    @MainActor private func shoot(_ name: String) async throws {
+        try await Task.sleep(for: .seconds(1.5))
+        keep(name)
+    }
+
+    @MainActor func testPictures() async throws {
+        var app = launch("-still")
+        try await shoot("1 inbox")
+        app.swipeUp()
+        try await shoot("2 inbox, further down")
+        dock(app, "Projects").tap()
+        try await shoot("3 projects")
+        let chat = app.buttons.matching(identifier: "Chat with the orchestrator")
+        XCTAssertTrue(chat.firstMatch.waitForExistence(timeout: 20))
+        chat.element(boundBy: chat.count - 1).tap()
+        try await shoot("4 chat with the orchestrator")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "Show when an order arrives")
+        try await shoot("5 task that asks")
+        let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
+        if option.waitForExistence(timeout: 10) { option.tap() }
+        try await shoot("6 answer picked")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "Find products by color")
+        try await shoot("7 task that runs")
+        app.terminate()
+
+        app = launch("-still")
+        open(app, "Sign in with passkeys")
+        try await shoot("8 task with a plan")
+        app.terminate()
+
+        app = launch("-still")
+        dock(app, "Board").tap()
+        try await shoot("9 board")
+    }
+
+    @MainActor func testTour() async throws {
+        let app = launch()
+        try await Task.sleep(for: .seconds(4))
+        dock(app, "Board").tap()
+        try await Task.sleep(for: .seconds(1.5))
+        dock(app, "Projects").tap()
+        try await Task.sleep(for: .seconds(2))
+        dock(app, "Inbox").tap()
+        try await Task.sleep(for: .seconds(1))
+        open(app, "Show when an order arrives")
+        let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 20))
+        option.tap()
+        try await Task.sleep(for: .seconds(1))
+        app.buttons["Send the answer"].tap()
+        try await Task.sleep(for: .seconds(4))
+        let field = app.textFields["Write to the agent"].exists ? app.textFields["Write to the agent"] : app.textViews["Write to the agent"]
+        field.tap()
+        field.typeText("Use the short month")
+        try await Task.sleep(for: .seconds(0.6))
+        app.buttons["Send"].tap()
+        try await Task.sleep(for: .seconds(4))
+    }
+}

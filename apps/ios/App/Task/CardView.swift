@@ -23,13 +23,17 @@ struct CardFrame<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(title, systemImage: icon).font(.headline)
+            HStack(spacing: 11) {
+                Tile(icon: icon, look: .amber, base: 34)
+                Text(title).font(.headline.width(.expanded))
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(14)
-        .background(.orange.opacity(0.08), in: .rect(cornerRadius: 14))
-        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.orange.opacity(0.6)) }
+        .padding(16)
+        .card(.asks, radius: 24)
     }
 }
 
@@ -51,7 +55,7 @@ private struct CardButton: View {
         } label: {
             Text(title).frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.other)
     }
 }
 
@@ -66,7 +70,7 @@ private struct QuestionView: View {
     }
 
     var body: some View {
-        CardFrame(title: "Asks you", icon: "questionmark.bubble") {
+        CardFrame(title: "Asks you", icon: "questionmark.bubble.fill") {
             AgentBox {
                 if let title = card.title { Text(title.visible).font(.subheadline).foregroundStyle(.secondary) }
                 ForEach(form.card.questions.indices, id: \.self) { index in
@@ -76,7 +80,7 @@ private struct QuestionView: View {
             }
             ProblemText(problem: problem)
             AsyncButton { await answer() } label: { Text("Send the answer").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
                 .disabled(!form.isComplete || !canAct)
             if form.canSkip {
                 CardButton(title: "Skip", problem: $problem) { () async throws(Problem) in try await place.mac.skip(form.card) }.disabled(!canAct)
@@ -114,7 +118,7 @@ private struct QuestionView: View {
             if form.takesWords(index) {
                 TextField(question.options.isEmpty ? "Your answer" : "Something else, or a note", text: Binding { form.answers[index].words } set: { form.answers[index].words = $0 }, axis: .vertical)
                     .lineLimit(1...6)
-                    .textFieldStyle(.roundedBorder)
+                    .field()
             }
         }
     }
@@ -141,20 +145,20 @@ private struct PromptView: View {
         let approvals = card.choices.filter { $0.phoneAnswer != .planAuto }.compactMap(approval)
         let withoutAsking = card.choices.filter { $0.phoneAnswer == .planAuto }.compactMap(approval)
         let forTheMac = card.choices.filter { $0.phoneAnswer == nil }
-        CardFrame(title: card.isPlan ? "Has a plan for you" : "Asks for permission", icon: card.isPlan ? "list.bullet.clipboard" : "hand.raised") {
+        CardFrame(title: card.isPlan ? "Has a plan for you" : "Asks for permission", icon: card.isPlan ? "list.bullet.clipboard.fill" : "hand.raised.fill") {
             if !card.isPlan {
                 AgentBox { CodeText(card.paneText.visible) }
             }
             ProblemText(problem: problem)
             ForEach(approvals) { approval in
                 Button { place.decide(.approval(approval)) } label: { Text("\(approval.verb)…").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.main)
                     .disabled(!canAct)
             }
             // The one that gives the agent more stands behind.
             ForEach(withoutAsking) { approval in
                 Button { place.decide(.approval(approval)) } label: { Text("\(approval.verb)…").frame(maxWidth: .infinity) }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.other)
                     .disabled(!canAct)
             }
             ForEach(card.choices.filter { $0.phoneAnswer == .planRevise }, id: \.key) { choice in
@@ -180,7 +184,7 @@ private struct PermissionView: View {
         let mac = place.mac
         let reason = Binding { place.reasons[card.id] ?? "" } set: { place.reasons[card.id] = $0 }
         let canAct = mac.isConnected && mac.may(.respond)
-        CardFrame(title: "Asks for permission", icon: "hand.raised") {
+        CardFrame(title: "Asks for permission", icon: "hand.raised.fill") {
             AgentBox {
                 if let title = card.toolCall.title { Text(title.visible).font(.body.weight(.medium)) }
                 if let input = card.toolCall.rawInput { CodeText(input.readable) }
@@ -190,12 +194,12 @@ private struct PermissionView: View {
                 Button { place.decide(.approval(Approval(.permission(card: card.id, option: option), of: card.taskId))) } label: {
                     Text("Allow once…").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
                 .disabled(!canAct)
             }
             if card.rejection != nil {
                 if card.allowReason == true {
-                    TextField("What should it do instead?", text: reason, axis: .vertical).lineLimit(1...4).textFieldStyle(.roundedBorder)
+                    TextField("What should it do instead?", text: reason, axis: .vertical).lineLimit(1...4).field()
                 }
                 CardButton(title: "Reject", role: .destructive, problem: $problem) { () async throws(Problem) in try await mac.reject(card, reason: reason.wrappedValue) }
                     .disabled(!canAct)
@@ -212,15 +216,14 @@ struct PlanCard: View {
     let place: Place
 
     var body: some View {
-        CardFrame(title: "Has a plan for you", icon: "list.bullet.clipboard") {
+        CardFrame(title: "Has a plan for you", icon: "list.bullet.clipboard.fill") {
             if let name = plan.name { AgentBox { Text(name.oneLine).font(.subheadline) } }
             Button { place.decide(.approval(Approval(.plan(plan), of: task.id))) } label: { Text("Read and approve…").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))
             if place.mac.offers("PATCH /tasks/:id/plans/:planId") {
-                Button("Edit it…") { place.panel = .plan(PlanEdit(plan, of: task.id)) }
-                    .frame(maxWidth: .infinity)
-                    .buttonStyle(.bordered)
+                Button { place.panel = .plan(PlanEdit(plan, of: task.id)) } label: { Text("Edit it…").frame(maxWidth: .infinity) }
+                    .buttonStyle(.other)
                     .disabled(!place.mac.isConnected || !place.mac.may(.respond))
             }
             Text("For a new plan, write to the agent.").font(.footnote).foregroundStyle(.secondary)
@@ -234,10 +237,10 @@ struct PausedCard: View {
     let place: Place
 
     var body: some View {
-        CardFrame(title: "Paused after a failure", icon: "pause.circle") {
+        CardFrame(title: "Paused after a failure", icon: "pause.fill") {
             if let message = paused.message ?? paused.cause { AgentBox { Text(message.visible).font(.callout) } }
             Button { place.decide(.approval(Approval(.resume, of: task.id))) } label: { Text("Go on…").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))
         }
     }
@@ -249,9 +252,9 @@ struct GateCard: View {
     let place: Place
 
     var body: some View {
-        CardFrame(title: "Waits for your review", icon: "person.crop.circle.badge.checkmark") {
+        CardFrame(title: "Waits for your review", icon: "checkmark.seal.fill") {
             Button { place.decide(.gate(gate)) } label: { Text("Review the work…").frame(maxWidth: .infinity) }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.main)
                 .disabled(!place.mac.isConnected || !place.mac.may(.respond))
         }
     }

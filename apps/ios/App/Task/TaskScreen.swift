@@ -50,7 +50,7 @@ private struct StopButton: View {
 
     var body: some View {
         AsyncButton { await model.stop() } label: { Label("Stop", systemImage: "stop.fill") }
-            .tint(.red)
+            .tint(Color.bad)
     }
 }
 
@@ -70,6 +70,9 @@ private struct ChatScreen: View {
 
     private static let end = Transcript.Row.ID(event: .max, part: 0)
 
+    /// The last event that was there when the chat came on screen. What comes after it moves in.
+    @State private var known: Int64?
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
@@ -78,8 +81,13 @@ private struct ChatScreen: View {
                         .frame(maxWidth: .infinity)
                         .task(id: Older(first: model.transcript.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
-                ForEach(model.transcript.rows) { TranscriptRow(row: $0, model: model) }
+                let joined = joined
+                ForEach(model.transcript.rows) { row in
+                    TranscriptRow(row: row, model: model, isJoined: joined.contains(row.id))
+                        .arrives(known.map { row.id.event > $0 } ?? false, from: row.isUsers ? .bottomTrailing : .bottomLeading)
+                }
                 VStack(alignment: .leading, spacing: 14) { waiting }
+                    .animation(.spring(duration: 0.45, bounce: 0.2), value: model.cards.map(\.id))
                     .id(Self.end)
                     .onGeometryChange(for: Bool.self) { proxy in
                         proxy.frame(in: .scrollView).minY < (proxy.bounds(of: .scrollView)?.height ?? 0) + 60
@@ -94,21 +102,40 @@ private struct ChatScreen: View {
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model) }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        // Under the field to write in, or it would lie on the button that sends.
         .overlay(alignment: .bottomTrailing) {
             if !isAtEnd {
-                Button("Jump to the latest", systemImage: "arrow.down") { withAnimation { position = Self.end } }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.circle)
-                    .padding()
+                Button { withAnimation(.snappy) { position = Self.end } } label: {
+                    Image(systemName: "arrow.down").font(.body.weight(.bold)).foregroundStyle(.tint).frame(width: 44, height: 44).glass(in: Circle()).contentShape(.circle)
+                }
+                .buttonStyle(.press)
+                .accessibilityLabel("Jump to the latest")
+                .padding(.trailing, 16)
+                .padding(.bottom, 8)
+                .transition(.scale(scale: 0.5).combined(with: .opacity))
             }
         }
-        .onAppear { position = place.positions[model.id] ?? Self.end }
+        .animation(.spring(duration: 0.3, bounce: 0.3), value: isAtEnd)
+        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .background { Color.canvas.ignoresSafeArea() }
+        .onAppear {
+            position = place.positions[model.id] ?? Self.end
+            known = known ?? model.transcript.lastId
+        }
+        // The history is read a moment after the screen comes.
+        .task {
+            try? await Task.sleep(for: .seconds(1.5))
+            known = known ?? model.transcript.lastId ?? 0
+        }
         .onChange(of: position) { place.positions[model.id] = position }
         // Whoever reads further up stays there.
         .onChange(of: model.transcript.lastId) { if isAtEnd { position = Self.end } }
         .onChange(of: model.cards.map(\.id)) { if isAtEnd { position = Self.end } }
+    }
+
+    private var joined: Set<Transcript.Row.ID> {
+        let rows = model.transcript.rows
+        return Set(zip(rows, rows.dropFirst()).lazy.filter { $0.isActivity && $1.isActivity }.map(\.1.id))
     }
 
     @ViewBuilder private var waiting: some View {
@@ -117,12 +144,13 @@ private struct ChatScreen: View {
             Text("Tell the orchestrator what you want to get done. It plans the work, makes tasks for it, and asks you when it needs you.").foregroundStyle(.secondary)
         }
         StartCard(model: model, place: place)
-        ForEach(model.cards, id: \.id) { CardView(card: $0, place: place) }
+        ForEach(model.cards, id: \.id) { CardView(card: $0, place: place).transition(.scale(scale: 0.92, anchor: .bottom).combined(with: .opacity)) }
         if let plan = task.planToApprove { PlanCard(plan: plan, task: task, place: place) }
         if let paused = task.fxRecovery, task.column != .running { PausedCard(paused: paused, task: task, place: place) }
         ForEach(task.queuedInputs?.filter { !$0.hidden } ?? []) { input in
             Label(input.text.visible, systemImage: "hourglass").font(.callout).foregroundStyle(.secondary).accessibilityHint("Waits for the agent")
         }
+        if model.isWorking { Working().transition(.opacity) }
     }
 }
 
@@ -145,22 +173,29 @@ private struct Header: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                if let status { StatusLabel(status: status) }
-                Spacer()
-                UnlockChip(mac: model.mac)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                if let status {
+                    StatusLabel(status: status).padding(.horizontal, 10).padding(.vertical, 5).background(status.color.opacity(0.14), in: .capsule)
+                }
+                Text(agent.visible).font(.caption.weight(.medium)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text(agent.visible).font(.caption).foregroundStyle(.secondary)
             if task.phone?.runsWithoutAsking == true {
-                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
+                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption.weight(.semibold)).foregroundStyle(Color.asks)
+            }
+            UnlockChip(mac: model.mac)
+        }
+        .padding(.horizontal)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .background(.bar)
+        .overlay(alignment: .bottom) {
+            ZStack {
+                Rectangle().fill(Color.hairline).frame(height: 1)
+                if model.isWorking { Beam().transition(.opacity) }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .animation(.snappy, value: status)
     }
 }
 
@@ -169,6 +204,16 @@ private struct TodoView: View {
     @State private var isOpen = false
 
     var body: some View {
+        let done = todo.items.count { $0.status == .completed }
+        VStack(alignment: .leading, spacing: 12) {
+            list(done)
+            ProgressLine(part: Double(done) / Double(max(todo.items.count, 1)))
+        }
+        .padding(14)
+        .card(.works, radius: 18)
+    }
+
+    private func list(_ done: Int) -> some View {
         DisclosureGroup(isExpanded: $isOpen) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(todo.items.enumerated()), id: \.offset) { item in
@@ -176,27 +221,30 @@ private struct TodoView: View {
                         Text(item.element.text.visible).strikethrough(item.element.status == .completed)
                     } icon: {
                         switch item.element.status {
-                        case .completed: Image(systemName: "checkmark.circle").accessibilityLabel("Done")
-                        case .inProgress: Image(systemName: "circle.lefthalf.filled").accessibilityLabel("In progress")
-                        case .pending: Image(systemName: "circle").accessibilityLabel("Open")
+                        case .completed: Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.good).accessibilityLabel("Done")
+                        case .inProgress: Color.clear.frame(width: 16, height: 16).overlay { Spinner() }.accessibilityElement(children: .ignore).accessibilityLabel("In progress")
+                        case .pending: Image(systemName: "circle").foregroundStyle(.tertiary).accessibilityLabel("Open")
                         }
                     }
                 }
             }
             .font(.callout)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 6)
         } label: {
-            Label("\(todo.items.count { $0.status == .completed }) of \(todo.items.count) steps done", systemImage: "checklist").font(.callout)
+            HStack(spacing: 10) {
+                ActivityMark(icon: "checklist")
+                Text("\(done) of \(todo.items.count) steps done").font(.callout.weight(.semibold)).contentTransition(.numericText())
+            }
         }
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
+        .disclosureGroupStyle(.activity)
     }
 }
 
 private struct Composer: View {
     @Bindable var model: TaskModel
     @FocusState private var isWriting: Bool
+    /// Counts what was sent.
+    @State private var sent = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -206,32 +254,45 @@ private struct Composer: View {
                 TextField((model.task?.crewLeadOf == nil ? "Write to the agent" : "Write to the orchestrator") as LocalizedStringKey, text: $model.text, axis: .vertical)
                     .lineLimit(1...8)
                     .focused($isWriting)
-                    .padding(.horizontal, 12)
+                    .padding(.leading, 10)
                     .padding(.vertical, 8)
-                    .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 18))
                 Menu {
                     AsyncButton { await model.saveDraft() } label: { Label("Save as a draft", systemImage: "tray.and.arrow.down") }
                         .disabled(!model.canSaveDraft)
                 } label: {
-                    Image(systemName: "ellipsis.circle").font(.title2)
+                    Image(systemName: "ellipsis").font(.body.weight(.semibold)).foregroundStyle(.secondary).frame(width: 32, height: 38).contentShape(.rect)
                 }
                 .accessibilityLabel("Message options")
-                .padding(.bottom, 4)
-                AsyncButton { await model.send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title) }
-                    .accessibilityLabel("Send")
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!model.canSend)
-                    .padding(.bottom, 1)
+                AsyncButton {
+                    sent += 1
+                    await model.send()
+                } label: {
+                    let isReady = model.canSend
+                    Image(systemName: "arrow.up").font(.body.weight(.bold)).foregroundStyle(isReady ? AnyShapeStyle(.white) : AnyShapeStyle(.tertiary))
+                        .symbolEffect(.bounce.up, options: .nonRepeating, value: sent)
+                        .frame(width: 38, height: 38)
+                        .background { Circle().fill(Color.inset).overlay { Circle().fill(.steel).scaleEffect(isReady ? 1 : 0.2).opacity(isReady ? 1 : 0) } }
+                        .animation(.spring(duration: 0.35, bounce: 0.4), value: isReady)
+                }
+                .buttonStyle(.press)
+                .accessibilityLabel("Send")
+                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(!model.canSend)
+                .sensoryFeedback(.impact(weight: .medium), trigger: sent)
             }
-            if let obstacle = model.obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary) }
-            else if !model.mac.isConnected { Text("You can write now, and send when your computer is back.").font(.footnote).foregroundStyle(.secondary) }
+            if let obstacle = model.obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 10) }
+            else if !model.mac.isConnected { Text("You can write now, and send when your computer is back.").font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 10) }
         }
+        .padding(7)
+        .glass(in: .rect(cornerRadius: 26, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(Color.accentColor.opacity(isWriting ? 0.7 : 0), lineWidth: 1.5) }
+        .animation(.snappy, value: isWriting)
         .frame(maxWidth: 760)
-        .padding(.horizontal)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
         .frame(maxWidth: .infinity)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .background { LinearGradient(colors: [.canvas.opacity(0), .canvas.opacity(0.92)], startPoint: .top, endPoint: .center).ignoresSafeArea() }
         .onKeyPress(.escape) {
             isWriting = false
             return .handled

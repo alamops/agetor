@@ -12,6 +12,9 @@ class AppTestCase: XCTestCase {
         add(picture)
     }
 
+    /// The button of a list, at the bottom of the lists.
+    @MainActor func dock(_ app: XCUIApplication, _ list: String) -> XCUIElement { app.buttons["dock.\(list)"] }
+
     /// Waits for an element, and scrolls to it: a list makes only the rows that are near the screen.
     @MainActor func scroll(_ app: XCUIApplication, to element: XCUIElement) -> Bool {
         if element.waitForExistence(timeout: 5) { return true }

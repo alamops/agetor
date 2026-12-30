@@ -1,0 +1,66 @@
+# For the redesign of the iPhone app, while it is made: the main screens in pictures and a recording. It goes before the merge.
+name: Look
+
+on:
+  push:
+    branches: [claude/project-thread-7a5pe3]
+    paths: ["apps/ios/**", ".github/workflows/look.yml"]
+
+concurrency:
+  group: look
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          xcodebuild build-for-testing -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/derived" ARCHS=arm64 -quiet
+      - name: Start the simulator
+        run: |
+          id=$(xcrun simctl list devices available | grep -F "    iPhone 18 Pro (" | tail -1 | grep -oE '[0-9A-F-]{36}')
+          echo "SIMULATOR=$id" >> "$GITHUB_ENV"
+          xcrun simctl boot "$id"
+          xcrun simctl bootstatus "$id"
+          xcrun simctl status_bar "$id" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install ffmpeg > /dev/null 2>&1 || echo "no ffmpeg"
+      - name: Watch the app
+        run: nohup apps/ios/scripts/watch.sh > "$RUNNER_TEMP/watch.log" 2>&1 &
+      - run: apps/ios/scripts/settle.sh
+      - name: Pictures, light and dark
+        run: |
+          for look in light dark; do
+            xcrun simctl ui "$SIMULATOR" appearance $look
+            xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+              -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/$look.xcresult" \
+              -only-testing:UITests/LookTests/testPictures || true
+          done
+      - name: Recording
+        run: |
+          xcrun simctl io "$SIMULATOR" recordVideo --codec h264 --force "$RUNNER_TEMP/tour.mov" &
+          recording=$!
+          xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
+            -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/tour.xcresult" \
+            -only-testing:UITests/LookTests/testTour || true
+          kill -INT $recording; wait $recording || true
+      - run: cat "$RUNNER_TEMP/watch.log"
+        if: always()
+      - name: Pictures in the log
+        if: always()
+        run: apps/ios/scripts/pictures.sh "$RUNNER_TEMP" 1700 70
+      - name: Recording in the log
+        if: always()
+        run: |
+          ls -la "$RUNNER_TEMP"/tour.mov
+          ffmpeg -v error -i "$RUNNER_TEMP/tour.mov" -vf scale=-2:1200 -r 30 -c:v libx264 -crf 26 -preset slow -an "$RUNNER_TEMP/tour.mp4"
+          ls -la "$RUNNER_TEMP"/tour.mp4
+          echo VIDEO; base64 -b 4000 -i "$RUNNER_TEMP/tour.mp4"; echo END
+      - run: apps/ios/scripts/crashes.sh "$RUNNER_TEMP"
+        if: always()

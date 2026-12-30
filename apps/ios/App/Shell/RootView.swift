@@ -32,6 +32,7 @@ struct RootView: View {
             if place == nil { showsSettings = false }
         }
         .environment(backdrop)
+        .livens()
     }
 
     @ViewBuilder private func unlocked(_ app: AppModel) -> some View {
