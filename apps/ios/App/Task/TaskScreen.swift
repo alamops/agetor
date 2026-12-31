@@ -157,22 +157,24 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            (layout.wanted, layout.lowest) = (last, last)
+            layout.wanted = last
             trace("starts at \(String(describing: last))")
             follow = ChatFollow(isAtEnd: last == nil)
-            layout.opens = { [$follow, $position, weak layout] in
-                $follow.wrappedValue.opened()
+            layout.opens = {
+                trace("opened")
+                follow.opened()
                 // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
-                if let layout { $position.wrappedValue.scrollTo(y: layout.last.offset) }
+                position.scrollTo(y: layout.last.offset)
             }
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
         }
+        // It holds this screen, which holds it.
         .onDisappear {
-            // Whoever reads further up finds the same row when the chat is opened again.
-            trace("disappears")
-            guard layout.wanted == nil else { return }
+            layout.opens = nil
+            layout.wanted = nil
             place.offsets[model.id] = layout.last.offset
+            // Whoever reads further up finds the same row when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.lowest : nil
             trace("leaves at \(String(describing: layout.lowest)) away \(follow.isAway) id \(String(describing: position.viewID(type: Transcript.Row.ID.self)))")
         }
@@ -219,7 +221,7 @@ private struct ChatScreen: View {
         layout.isSettling = true
         var before = CGFloat.nan
         for n in 1...8 where layout.wanted == row {
-            if Self.variant == "t", n == 1, let y = place.offsets[model.id] { position.scrollTo(y: y) } else { position.scrollTo(id: row, anchor: .bottom) }
+            if Self.variant == "t", n == 1, let y = place.offsets[model.id] { position.scrollTo(y: y) } else if Self.variant != "r" { position.scrollTo(id: row, anchor: .bottom) }
             try? await Task.sleep(for: .milliseconds(60))
             let now = layout.top - layout.history.minY
             trace("settle \(n) offset \(now) content \(layout.history.height) lowest \(layout.lowest?.event ?? -1) id \(position.viewID(type: Transcript.Row.ID.self)?.event ?? -1)")
