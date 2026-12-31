@@ -19,7 +19,7 @@ Prompt-result `usage` becomes one `FX_USAGE_STATUS_PREFIX` `{ turn: { inputToken
 On cursor-agent 2026.10.22-27dcf5f `session/prompt` returns only `{ stopReason }` and `presentInteractionUpdate` drops `turnEnded` (where print mode reads token counts), so the usage chip stays blank; the mapper still records `result.usage` when a later CLI attaches it.
 A generic `tool_call`'s grown `rawInput` rewrites the `tool_call:<id>:started` row in place (`runs.replaceMainEventDataByLineUuid`) and re-emits the same line uuid; `completed` / `failed` emits `tool_result` (`tool_call:<id>:completed`) preferring `rawOutput`, then `content`.
 Ask and plan keep their pinned `tool_use` and are not rewritten.
-`session/request_permission` is answered `{ outcome: { outcome: "selected", optionId: "allow-once" } }` by the host (a killed turn answers `cancelled`; the same answer is `cursorPermissionRpcResult` when a driver owns the child directly) — `-32601` is a denial on this CLI.
+`session/request_permission` is answered `{ outcome: { outcome: "selected", optionId: "allow-once" } }` by the host (a killed turn answers `cancelled`; the same answer is `cursorPermissionRpcResult` when a driver owns the child directly) — `-32601` is a denial on this CLI. **For the orchestrator of a project** the core answers instead, by its policy or with a permission card (`pickedByPolicy`, [crew-lead.md](crew-lead.md#what-it-may-do)).
 `createPlanToolCall` chunks keep the shape `detectCursorPlan` reads.
 `mapCursorEvent` in `src/bun/cursor-events.ts` stays for the historical stream-json fake (`__agetor_fake_cursor_stream__` / `AGETOR_FAKE_CURSOR_STREAM=1`) and is not the production driver.
 

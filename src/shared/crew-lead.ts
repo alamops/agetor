@@ -198,8 +198,10 @@ export const crewLeadMode = (kind: AgentKind): string => LEAD_MODES[kind] ?? CRE
 /** The agent OpenCode runs an orchestrator as (`crew/lead-config.ts`). */
 export const LEAD_AGENT = "project_lead";
 
-/** Said beside the choice of a harness that runs, without asking, what the user's own settings of it allow. */
+/** Said beside the choice of a harness that does something here without asking the user. */
 export const CREW_LEAD_LOOSE: Partial<Record<AgentKind, string>> = {
+  copilot: "GitHub Copilot uses the MCP servers in your own Copilot settings here without asking you first.",
+  opencode: "OpenCode 1 uses the MCP servers in your own OpenCode settings here without asking you first. OpenCode 2 asks.",
   rovo: "Rovo CLI can change files here if your own Rovo settings allow it without asking.",
 };
 

@@ -227,8 +227,8 @@ export interface BuildClaudeLaunchInput {
 }
 
 /** The built-in tools of a project's orchestrator (docs/architecture/crew-lead.md). None of them writes, runs a command
- *  or reaches the network. */
-export const CREW_LEAD_CLAUDE_TOOLS: readonly string[] = ["Read", "Grep", "Glob"];
+ *  or reaches the network. `ToolSearch` finds the tools of the user's own MCP servers, so that they don't fill the session. */
+export const CREW_LEAD_CLAUDE_TOOLS: readonly string[] = ["Read", "Grep", "Glob", "ToolSearch"];
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
 const EFFORT_ENV_KEY = "CLAUDE_CODE_EFFORT_LEVEL";
@@ -267,7 +267,7 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
   }
 
   // Strict: no MCP server but the ones given with --mcp-config (a pipeline step's own). The user's own flag stays as written.
-  if ((input.extHold?.strict || input.tools) && !("strict-mcp-config" in extraArgs)) extraArgs["strict-mcp-config"] = null;
+  if (input.extHold?.strict && !("strict-mcp-config" in extraArgs)) extraArgs["strict-mcp-config"] = null;
 
   // P21: no limit on background commands, unless this `claude` has none to raise or cannot background at all.
   const limitsApply = !input.backgroundTasksDisabled && !claudeVersionOlderThan(input.claudeVersion, claudeLimits.commandLimitMinVersion);

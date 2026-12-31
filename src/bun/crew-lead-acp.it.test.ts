@@ -87,6 +87,36 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the orchestrator of a project", () => {
     });
   }
 
+  test("cursor: the user is asked about a tool of an MCP server of their own, and what it says counts as text from outside", async () => {
+    const { answerFxPermission, listPendingForTask } = await import("./interactions.ts");
+    const { crews } = await import("./db-async.ts");
+    arm(kindOf("cursor"), { CURSOR_FAKE_SCENARIO: "permission-mcp" });
+    const { taskId, runId } = await say("cursor", "make an issue of it");
+    await waitFor(() => listPendingForTask(taskId).length > 0, 30_000, "the card");
+    const [card] = listPendingForTask(taskId);
+    expect(card).toMatchObject({ kind: "fx_permission", harness: "cursor", runId, toolCall: { title: "linear: create_issue", rawInput: { title: "Prices" } } });
+    expect(captured()).not.toContain("permission-result");
+    expect(answerFxPermission(card!.id, { optionId: "allow-once" })).toBe(true);
+    expect((await settledRun(runId)).status).toBe("succeeded");
+    expect(captured()).toContain('"optionId":"allow-once"');
+    expect((await crews.get(crew.id))!.outside.map((o) => o.label)).toEqual(["What the MCP servers in your Cursor settings say"]);
+  });
+
+  test("cursor: a card goes when the agent ends, and allows nothing any more", async () => {
+    const { answerFxPermission, listPendingForTask } = await import("./interactions.ts");
+    const { crews } = await import("./db-async.ts");
+    const exitFile = path.join(mkdtempSync(path.join(tmpdir(), "agetor-cursor-exit-")), "exit");
+    arm(kindOf("cursor"), { CURSOR_FAKE_SCENARIO: "permission-mcp", CURSOR_FAKE_EXIT_FILE: exitFile });
+    const { taskId, runId } = await say("cursor", "make an issue of it");
+    await waitFor(() => listPendingForTask(taskId).length > 0, 30_000, "the card");
+    const [card] = listPendingForTask(taskId);
+    writeFileSync(exitFile, "");
+    expect((await settledRun(runId)).status).toBe("failed");
+    expect(listPendingForTask(taskId)).toEqual([]);
+    expect(answerFxPermission(card!.id, { optionId: "allow-once" })).toBe(false);
+    expect((await crews.get(crew.id))!.outside).toEqual([]);
+  });
+
   test("cursor: a restarted core still refuses what changes something", async () => {
     const { reconcileOrphans, detachOneshotHostsOnQuit, __testing } = await import("./orchestrator.ts");
     const gate = path.join(mkdtempSync(path.join(tmpdir(), "agetor-lead-gate-")), "open");

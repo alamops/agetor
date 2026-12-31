@@ -138,10 +138,13 @@ withChrome("a page says that a program works on it when an agent does, and not w
     },
     sendFrame: () => panel.receive({ t: "drawn" }),
   });
+  // The first page also waits for Chrome to start, which has taken half a minute on Windows in CI.
+  let patience = 60_000;
   const until = async (what: string, is: () => boolean) => {
-    for (const end = Date.now() + 15_000; !is(); await Bun.sleep(20)) {
+    for (const end = Date.now() + patience; !is(); await Bun.sleep(20)) {
       if (Date.now() > end) throw new Error(`waited for ${what}: ${JSON.stringify({ on: tabs.find((t) => t.id === shown), heard: Object.fromEntries(heard) })}`);
     }
+    patience = 15_000;
   };
   /** What the page on the screen and all its frames say from now on, or as they load. */
   const says = async (title: string, when: "at first" | "later", is: boolean) => {

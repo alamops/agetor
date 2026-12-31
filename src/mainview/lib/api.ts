@@ -400,7 +400,7 @@ export interface PendingFxPermission {
    *  surface as a card — `yolo` auto-allows and never reaches here. */
   mode: "auto" | "ask" | "plan" | (string & {});
   /** Which harness raised the card. Absent means fx. */
-  harness?: "fx" | "opencode" | "antigravity" | "rovo" | "browser";
+  harness?: "fx" | "opencode" | "antigravity" | "cursor" | "rovo" | "browser";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }

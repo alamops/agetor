@@ -77,6 +77,8 @@ The orchestrator has the two tools always, a task and a pipeline's step or helpe
 | `find_service_tools` | every service with its tools by name; with `service`, `search` or `tools`, those tools with their arguments |
 | `use_service_tool` | what the service answered: its text between markers with a random token, up to 60,000 characters, and up to five pictures |
 
+An agent keeps the MCP servers the user set up in its harness, next to these ([crew-lead.md](crew-lead.md#the-harnesss-own-mcp-servers)). What a project allows holds for its own connections only.
+
 Two tools and not one for each: a service with a hundred tools costs a session nothing until somebody looks, no harness has to take a schema of somebody else, and a connection needs no new session. What is off is not shown, and refused when it is called anyway. An unknown tool makes Agetor read the list again once.
 
 **Asking.** A tool on `ask` puts the permission card of the browser's tools into the chat of whoever asks (`registerFxPermission`, `service:<key>`), with the arguments as they are. *Always allow in this project* sets `allowed` for that tool; from a phone the card can be answered once, without *Always*. After a yes the project is read again, because the user may have changed it meanwhile. Stop all refuses the orchestrator's calls.
