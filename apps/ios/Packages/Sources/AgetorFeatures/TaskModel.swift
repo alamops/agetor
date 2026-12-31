@@ -14,6 +14,8 @@ import Observation
     private var full: BoardTask?
     public private(set) var runs: [TaskRun] = []
     public private(set) var transcript = Transcript()
+    /// The transcript as the screen shows it: an orchestrator makes one tool call after another, and what comes of them has a row of its own.
+    public var rows: [Transcript.Row] { task?.crewLeadOf != nil && !mac.showsToolCalls ? transcript.talk : transcript.rows }
     public private(set) var hasOlder = false
     public private(set) var isReadingOlder = false
     public private(set) var git: GitStatus?
@@ -187,13 +189,13 @@ import Observation
     }
 
     /// Reads what came before, when the user scrolls up to it: page by page until there is something new to see. A page can hold only what
-    /// is not shown, such as the work of subagents.
+    /// is not shown, such as the work of subagents or an orchestrator's tool calls.
     public func readOlder() async {
         guard hasOlder, !isReadingOlder, mac.isConnected else { return }
         isReadingOlder = true
         defer { isReadingOlder = false }
-        let first = transcript.rows.first?.id
-        while hasOlder, transcript.rows.first?.id == first, await readPage() {}
+        let first = rows.first?.id
+        while hasOlder, rows.first?.id == first, await readPage() {}
     }
 
     private func readPage() async -> Bool {

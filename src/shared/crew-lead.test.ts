@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { parseToolBlock } from "./crew-lead.ts";
+import { parseToolBlock, TOOLS_FOR_THE_USER } from "./crew-lead.ts";
 
 const block = (body: string) => `<project_tools>${body}</project_tools>`;
 const LIST = '[{"tool": "list_tasks", "arguments": {"limit": 3}}, {"tool": "list_setup"}]';
@@ -27,4 +27,10 @@ test("calls that can't be read are null", () => {
   for (const body of ["list_tasks", "[1]", "[null]", '[{"arguments": {}}]', '[{"tool": "list_tasks", "arguments": []}]', JSON.stringify(Array(17).fill({ tool: "list_setup" }))]) {
     expect(parseToolBlock(block(body)), body).toEqual({ before: "", calls: null });
   }
+});
+
+test("the iPhone app keeps the same calls in an orchestrator's chat", async () => {
+  const swift = await Bun.file(new URL("../../apps/ios/Packages/Sources/AgetorFeatures/Transcript.swift", import.meta.url)).text();
+  const list = /toolsForTheUser: Set = \[([^\]]*)\]/.exec(swift)?.[1] ?? "";
+  expect([...list.matchAll(/"([^"]+)"/g)].map((m) => m[1]!)).toEqual([...TOOLS_FOR_THE_USER]);
 });

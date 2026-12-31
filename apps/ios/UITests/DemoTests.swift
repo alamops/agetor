@@ -93,6 +93,7 @@ final class DemoTests: AppTestCase {
         release.tap()
         XCTAssertTrue(app.buttons["Accept"].isEnabled)
         keep("9 review, what comes next")
+        XCTAssertTrue(scrollBack(app, to: app.buttons["Close"]))
         app.buttons["Close"].tap()
         if !app.segmentedControls.firstMatch.isHittable { back(app) }
         app.segmentedControls.buttons["Board"].tap()
@@ -258,6 +259,36 @@ final class DemoTests: AppTestCase {
         app.buttons["Create"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch.waitForExistence(timeout: 30))
         keep("25 first chat")
+    }
+
+    @MainActor func testTheOrchestratorsToolCallsShowWhenAskedFor() {
+        let app = launch()
+        let call = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'read_task'")).firstMatch
+        func show(_ calls: Bool) {
+            if !app.segmentedControls.firstMatch.isHittable { back(app) }
+            app.buttons["Settings"].tap()
+            let setting = app.switches["Show the orchestrator's tool calls"]
+            XCTAssertTrue(scroll(app, to: setting))
+            if calls { keep("95 setting for the tool calls") }
+            // A tap on its label does nothing.
+            let knob = setting.switches.firstMatch
+            (knob.exists ? knob : setting).tap()
+            let isSet = NSPredicate(format: "value == %@", calls ? "1" : "0")
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: isSet, object: setting)], timeout: 10), .completed)
+            app.buttons["Done"].tap()
+            app.buttons["Chat with the orchestrator"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'For the sizes'")).firstMatch.waitForExistence(timeout: 20))
+        }
+        app.segmentedControls.buttons["Projects"].tap()
+        app.buttons["Chat with the orchestrator"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'For the sizes'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(call.exists)
+        keep("94 orchestrator without its tool calls")
+        show(true)
+        XCTAssertTrue(call.waitForExistence(timeout: 10))
+        keep("96 orchestrator with its tool calls")
+        show(false)
+        XCTAssertFalse(call.exists)
     }
 
     @MainActor func testPipelinesAgentsAndAccounts() {
