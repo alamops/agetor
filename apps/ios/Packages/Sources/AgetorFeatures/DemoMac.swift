@@ -34,6 +34,7 @@ final class DemoMac: MacClient {
         #if DEBUG
             if isFull { Self.fill(&start, now: Int64(now.timeIntervalSince1970 * 1000)) }
         #endif
+        if UserDefaults.standard.string(forKey: "chatVariant") != nil { (start.tasks["lead-demo"], start.events["lead-demo"]) = (nil, nil) }
         for id in start.tasks.keys { start.setup.choose(in: &start.tasks[id]!) }
         state = Mutex(start)
     }

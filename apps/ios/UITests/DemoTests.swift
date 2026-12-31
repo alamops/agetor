@@ -280,32 +280,25 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
-    @MainActor func testTraceA() { trace("a") }
-    @MainActor func testTraceB() { trace("b") }
     @MainActor func testTraceC() { trace("c") }
+    @MainActor func testTraceD() { trace("d") }
+    @MainActor func testTraceE() { trace("e") }
+    @MainActor func testTraceF() { trace("f") }
+    @MainActor func testTraceG() { trace("g") }
+    @MainActor func testTraceH() { trace("h") }
+    @MainActor func testTraceI() { trace("i") }
     @MainActor private func trace(_ variant: String) {
         let app = launch("-chatVariant", variant)
         dock(app, "Projects").tap()
-        app.buttons["New"].tap()
-        app.buttons["New project"].tap()
-        type("Newsletter", into: field(app, "Name"))
-        app.buttons["Add a folder"].tap()
-        XCTAssertTrue(app.buttons["Look through the computer"].waitForExistence(timeout: 20))
-        app.buttons["Look through the computer"].tap()
-        XCTAssertTrue(app.buttons["newsletter"].waitForExistence(timeout: 20))
-        app.buttons["newsletter"].tap()
-        let add = app.buttons["Add this repository"]
-        XCTAssertTrue(add.waitForExistence(timeout: 20))
-        add.tap()
-        XCTAssertTrue(app.buttons["Create"].waitForExistence(timeout: 20))
-        app.buttons["Create"].tap()
+        app.buttons["Chat with the orchestrator"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch.waitForExistence(timeout: 30))
         type("What can you do?", into: field(app, "Write to the orchestrator"))
         app.buttons["Send"].tap()
         let last = app.staticTexts["What should come first?"]
         XCTAssertTrue(last.waitForExistence(timeout: 20))
-        XCTAssertTrue(last.isHittable, "the chat didn't go along with the answer")
-        XCTAssertLessThan(last.frame.maxY, app.buttons["Send"].frame.minY)
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        let (line, send) = (last.frame.maxY, app.buttons["Send"].frame.minY)
+        XCTAssertTrue(line < send && line > send - 60, "variant \(variant): the last line ends at \(line), Send begins at \(send)")
     }
 
     @MainActor func testTheWayToTheEndLeavesSendFree() {

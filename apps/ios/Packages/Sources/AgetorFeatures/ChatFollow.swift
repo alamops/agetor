@@ -24,6 +24,8 @@ public struct ChatFollow: Sendable, Equatable {
         var fits: Bool { content <= room.height + 1 }
         /// Near enough to go along with what comes.
         public var isAtEnd: Bool { fits || rest < 60 }
+        /// The last line stands near the field. iOS goes past the end at times when much comes at once, and comes back by itself.
+        var rests: Bool { !fits && abs(rest) < 60 }
         /// The last line can be read whole: what is under the field is the space below it.
         var showsAll: Bool { rest <= 20 }
         /// It has room, and isn't there.
@@ -84,7 +86,7 @@ public struct ChatFollow: Sendable, Equatable {
         } else if motion == .scrolled {
             // What comes while a finger is on its way to the end doesn't leave it.
             if isUp || new.content == old.content && up > 0 { follows = false }
-        } else if motion != .touched, old.isAtEnd, new.room == old.room, isUp || motion == .animated && up > 1 {
+        } else if motion != .touched, old.rests, new.room == old.room, isUp || motion == .animated && up > 1 {
             // Not by a finger: a tap on the clock, or VoiceOver.
             follows = false
         }
