@@ -66,8 +66,8 @@ public struct ChatFollow: Sendable, Equatable {
             follows = true
         }
         guard follows, !isAtEnd, motion != .touched else { return false }
-        // Not by a finger: a tap on the clock, or VoiceOver.
-        if old.isAtEnd, new.room == old.room, new.offset < old.offset { follows = false }
+        // Not by a finger: a tap on the clock, or VoiceOver. What is added can push the history a little too, so alone it is no reason.
+        if old.isAtEnd, new.room == old.room, new.offset < old.offset - 1, motion == .animated || new.content == old.content { follows = false }
         return follows && motion == .still
     }
 }

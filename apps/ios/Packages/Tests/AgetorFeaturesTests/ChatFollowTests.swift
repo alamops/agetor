@@ -17,6 +17,16 @@ import Testing
         #expect(!isDone && chat.isAtEnd)
     }
 
+    @Test func whatComesDoesNotLeaveByItself() {
+        var chat = ChatFollow()
+        // The hint for an empty chat goes and a long answer comes, in one step, so the history is a little lower than before.
+        let scrolls = chat.changed(from: extent(500, at: -100), to: extent(900, at: -140))
+        #expect(scrolls && chat.follows)
+        // VoiceOver goes a page up.
+        _ = chat.changed(from: extent(900, at: 300), to: extent(900, at: -100))
+        #expect(chat.isAway)
+    }
+
     @Test func leavesAReaderAlone() {
         var chat = ChatFollow()
         _ = chat.moved(.scrolled)
