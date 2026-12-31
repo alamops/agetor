@@ -59,6 +59,7 @@ private struct QuestionView: View {
     let card: QuestionCard
     let place: Place
     @State private var problem: Problem?
+    @Environment(\.chatLayout) private var layout
 
     private var form: QuestionForm {
         get { place.forms[card.id] ?? QuestionForm(card) }
@@ -104,12 +105,16 @@ private struct QuestionView: View {
             if question.multiSelect == true { Text("Pick as many as you like").font(.caption).foregroundStyle(.secondary) }
             ForEach(question.options.indices, id: \.self) { option in
                 let isPicked = form.answers[index].picks.contains(option)
-                Button { form.pick(option, of: index) } label: {
+                let preview = question.options[option].preview ?? ""
+                Button {
+                    form.pick(option, of: index)
+                    if !preview.isEmpty, form.answers[index].picks.contains(option) { layout?.hasOpened = true }
+                } label: {
                     PickLabel(text: question.options[option].label.visible, more: question.options[option].description?.visible, isPicked: isPicked, several: question.multiSelect == true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isPicked ? .isSelected : [])
-                if let preview = question.options[option].preview, !preview.isEmpty, isPicked { CodeText(preview.visible) }
+                if !preview.isEmpty, isPicked { CodeText(preview.visible) }
             }
             if form.takesWords(index) {
                 let words = Binding { form.answers[index].words } set: { form.answers[index].words = $0 }

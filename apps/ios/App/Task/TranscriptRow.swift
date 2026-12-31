@@ -149,13 +149,19 @@ private struct ToolResult: View {
     let model: TaskModel
     @State private var full: String?
     @State private var problem: Problem?
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         if !result.text.isEmpty || result.truncated != nil {
             CodeText(full ?? result.text)
             if let truncated = result.truncated, full == nil {
                 AsyncButton {
-                    do throws(Problem) { full = try await model.fullOutput(of: truncated) } catch { problem = error }
+                    do throws(Problem) {
+                        full = try await model.fullOutput(of: truncated)
+                        layout?.hasOpened = true
+                    } catch {
+                        problem = error
+                    }
                 } label: {
                     Text("Show full output (\(truncated.fullBytes.formatted(.byteCount(style: .file))))").font(.footnote)
                 }

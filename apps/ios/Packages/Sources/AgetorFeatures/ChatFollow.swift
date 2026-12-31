@@ -59,15 +59,19 @@ public struct ChatFollow: Sendable, Equatable {
 
     public mutating func changed(from old: Extent, to new: Extent) -> Bool {
         isAtEnd = new.isAtEnd
-        if motion == .scrolled {
-            follows = isAtEnd
-        } else if isAtEnd, new.content <= old.content {
+        // How far up the screen went, beyond what comes, or turns out taller or shorter than it was taken for, can push it.
+        let up = old.offset - new.offset
+        let isUp = up > max(1, abs(new.content - old.content))
+        if isAtEnd {
             // What was opened is closed again, or the way back is done.
-            follows = true
+            if motion == .scrolled || new.content <= old.content { follows = true }
+        } else if motion == .scrolled {
+            // What comes while a finger is on its way to the end doesn't leave it.
+            if isUp || new.content == old.content && up > 0 { follows = false }
+        } else if motion != .touched, old.isAtEnd, new.room == old.room, isUp || motion == .animated && up > 1 {
+            // Not by a finger: a tap on the clock, or VoiceOver.
+            follows = false
         }
-        guard follows, !isAtEnd, motion != .touched else { return false }
-        // Not by a finger: a tap on the clock, or VoiceOver. What is added can push the history a little too, so alone it is no reason.
-        if old.isAtEnd, new.room == old.room, new.offset < old.offset - 1, motion == .animated || new.content == old.content { follows = false }
-        return follows && motion == .still
+        return follows && !isAtEnd && motion == .still
     }
 }
