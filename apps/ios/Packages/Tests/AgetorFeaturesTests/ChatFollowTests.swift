@@ -36,20 +36,25 @@ import Testing
         #expect(!pulled)
     }
 
-    @Test func aShortChatIsNotScrolled() {
+    @Test func aShortChatStandsAtTheTop() {
         var chat = ChatFollow()
-        // The numbers of an iPhone: its header grows by a line, and the history stands above the field.
-        let scrolls = [chat.changed(from: extent(143, at: -294, height: 437), to: extent(143, at: -293, height: 424)), chat.grew(), chat.moved(.still)]
-        #expect(!scrolls.contains(true) && chat.follows && !chat.isAway)
-        // Where a scroll to the end put it once.
-        let isBack = chat.changed(from: extent(143, at: -281, height: 424), to: extent(143, at: -562, height: 424))
-        #expect(isBack && !chat.isAway)
-        // At the top of the screen it is no less there.
-        let isLost = chat.changed(from: extent(143, at: -281, height: 424), to: extent(143, at: 0, height: 424))
-        #expect(!isLost)
+        // The numbers of an iPhone: its header grows by a line.
+        let scrolls = [chat.changed(from: extent(143, at: 0, height: 437), to: extent(143, at: 0, height: 424)), chat.grew(), chat.moved(.still)]
+        #expect(!scrolls.contains(true) && chat.follows && chat.fits && !chat.isAway)
+        // Where iOS puts it at times: too far down, and out of sight above the header.
+        let isBack = [chat.changed(from: extent(143, at: 0, height: 424), to: extent(143, at: -281, height: 424)), chat.changed(from: extent(143, at: 0, height: 424), to: extent(143, at: 300, height: 424))]
+        #expect(isBack == [true, true] && !chat.isAway)
         // The answer makes it longer than the screen.
-        let goes = chat.changed(from: extent(143, at: -281, height: 424), to: extent(900, at: 0, height: 424))
-        #expect(goes)
+        let goes = chat.changed(from: extent(143, at: 0, height: 424), to: extent(900, at: 0, height: 424))
+        #expect(goes && !chat.fits)
+    }
+
+    @Test func iOSGoesPastTheEndAndComesBack() {
+        var chat = ChatFollow()
+        // The numbers of an iPhone again: a long answer comes, and then turns out shorter than it was taken for.
+        _ = chat.changed(from: extent(198, at: 42, height: 288), to: extent(805, at: 765, height: 288))
+        let scrolls = chat.changed(from: extent(805, at: 765, height: 288), to: extent(691, at: 230, height: 288))
+        #expect(scrolls && chat.follows)
     }
 
     @Test func whatComesDoesNotLeaveByItself() {
@@ -117,10 +122,12 @@ import Testing
         // Also while the agent writes.
         _ = chat.grew()
         chat.opened()
+        #expect(chat.reads)
         let scrolls = [chat.changed(from: extent(2000, at: 1400), to: extent(2900, at: 1400)), chat.grew(), chat.changed(from: extent(2900, at: 1400), to: extent(3000, at: 1400))]
         #expect(!scrolls.contains(true) && chat.isAway)
+        #expect(chat.reads)
         _ = chat.changed(from: extent(3000, at: 1400), to: extent(2000, at: 1400))
-        #expect(chat.follows)
+        #expect(chat.follows && !chat.reads)
         // Something short doesn't take the end away.
         chat.opened()
         _ = chat.changed(from: extent(2000, at: 1400), to: extent(2040, at: 1400))

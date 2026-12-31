@@ -270,7 +270,9 @@ final class DemoTests: AppTestCase {
         keep("25 first chat")
 
         // Its first answer arrives in parts, and is longer than the screen.
+        let hint = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch
         type("What can you do?", into: field(app, "Write to the orchestrator"))
+        XCTAssertTrue(hint.isHittable, "the short chat left the screen when the keyboard came")
         app.buttons["Send"].tap()
         let last = app.staticTexts["What should come first?"]
         XCTAssertTrue(last.waitForExistence(timeout: 20))
@@ -278,27 +280,6 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(last.isHittable, "the chat didn't go along with the answer")
         XCTAssertLessThan(last.frame.maxY, app.buttons["Send"].frame.minY)
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
-    }
-
-    @MainActor func testTraceC() { trace("c") }
-    @MainActor func testTraceD() { trace("d") }
-    @MainActor func testTraceE() { trace("e") }
-    @MainActor func testTraceF() { trace("f") }
-    @MainActor func testTraceG() { trace("g") }
-    @MainActor func testTraceH() { trace("h") }
-    @MainActor func testTraceI() { trace("i") }
-    @MainActor private func trace(_ variant: String) {
-        let app = launch("-chatVariant", variant)
-        dock(app, "Projects").tap()
-        app.buttons["Chat with the orchestrator"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch.waitForExistence(timeout: 30))
-        type("What can you do?", into: field(app, "Write to the orchestrator"))
-        app.buttons["Send"].tap()
-        let last = app.staticTexts["What should come first?"]
-        XCTAssertTrue(last.waitForExistence(timeout: 20))
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let (line, send) = (last.frame.maxY, app.buttons["Send"].frame.minY)
-        XCTAssertTrue(line < send && line > send - 60, "variant \(variant): the last line ends at \(line), Send begins at \(send)")
     }
 
     @MainActor func testTheWayToTheEndLeavesSendFree() {
