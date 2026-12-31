@@ -7,7 +7,7 @@ import UIKit
 /// The home screen: what needs the user, what runs, and what is ready for a look.
 struct InboxView: View {
     let app: AppModel
-    @Bindable var place: Place
+    let place: Place
 
     /// When the list came on screen, for the way its cards come in.
     @State private var start = Date.now
@@ -19,7 +19,7 @@ struct InboxView: View {
         let says = app.isDemo ? nil : app.notifications
         // Over the list there is no room for both.
         let hasNotice = says?.shouldExplain == true || says?.areOff == true || mac.historyChanged || inbox.unreadable > 0
-        List(selection: $place.chosen) {
+        TaskList(place: place) {
             if !isEmpty { Overview(inbox: inbox).bareRow(above: 10, below: 8).selectionDisabled().enters(0, since: start) }
             if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications).bareRow().selectionDisabled() }
             if mac.historyChanged {
@@ -130,6 +130,18 @@ private struct Overview: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// A list whose rows are tasks. Beside the task that is open it shows which one that is, and the arrow keys go through it. On a phone it knows of no
+/// choice: it would let go of it when the row moves, as after an answer, and take the task that is open off the screen with it.
+struct TaskList<Rows: View>: View {
+    @Bindable var place: Place
+    @ViewBuilder let rows: Rows
+    @Environment(\.isWide) private var isWide
+
+    var body: some View {
+        if isWide { List(selection: $place.chosen) { rows } } else { List { rows } }
     }
 }
 

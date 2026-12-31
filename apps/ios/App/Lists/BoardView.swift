@@ -12,7 +12,7 @@ struct BoardView: View {
     var body: some View {
         let project = place.shownProject
         let columns = Board(place.mac.tasks.values, of: project?.id, filter: filter).columns.filter { !$0.tasks.isEmpty }
-        List(selection: $place.chosen) {
+        TaskList(place: place) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)

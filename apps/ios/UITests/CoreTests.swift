@@ -69,8 +69,9 @@ final class CoreTests: AppTestCase {
     @MainActor func testAQuestionFromARealTask() async throws {
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
+        let title = "Pick a color \(Int.random(in: 1000...9999))"
         let task = [
-            "title": "Pick a color", "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
+            "title": title, "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
         ]
         let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
         try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
@@ -84,7 +85,7 @@ final class CoreTests: AppTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
-        let row = app.staticTexts["Pick a color"].firstMatch
+        let row = app.staticTexts[title].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
         keep("23 inbox of a real computer")
         row.tap()
