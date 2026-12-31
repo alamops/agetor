@@ -146,7 +146,7 @@ struct TaskLink<Row: View>: View {
         let isOpen = isWide && place.task == id
         Button { place.task = id } label: {
             // The list turns the text of a chosen row white, for a dark row that these are not.
-            row(isOpen).foregroundStyle(Color(.label), Color(.secondaryLabel), Color(.tertiaryLabel)).background { WithoutHalo() }
+            row(isOpen).foregroundStyle(Color(.label), Color(.secondaryLabel), Color(.tertiaryLabel)).background { WithoutHalo().allowsHitTesting(false).accessibilityHidden(true) }
         }
             .buttonStyle(.press)
             .accessibilityAddTraits(isOpen ? .isSelected : [])
@@ -155,7 +155,12 @@ struct TaskLink<Row: View>: View {
 
 /// With a keyboard, iPadOS draws a square ring around the cell of the chosen row, which has a round one of its own. `focusEffectDisabled` doesn't reach the cell.
 private struct WithoutHalo: UIViewRepresentable {
-    func makeUIView(context: Context) -> Finder { Finder() }
+    func makeUIView(context: Context) -> Finder {
+        let view = Finder()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
     func updateUIView(_ view: Finder, context: Context) { view.find() }
 
     final class Finder: UIView {
