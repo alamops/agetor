@@ -21,7 +21,7 @@ public struct ChatFollow: Sendable, Equatable {
         /// How much of the history is under the field.
         private var rest: CGFloat { content - seen }
         /// All of it can be seen at once.
-        var fits: Bool { content <= room.height + 1 }
+        public var fits: Bool { content <= room.height + 1 }
         /// The last line stands near the field. When much comes at once, iOS goes far past the end and comes back by itself.
         var rests: Bool { !fits && abs(rest) < 60 }
         /// Near enough to go along with what comes.

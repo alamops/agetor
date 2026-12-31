@@ -289,18 +289,40 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testAChatOpensWhereItWasLeft() {
         let app = launch("-demo-chat", "messages")
+        reopen(app, last: "Message 100", scrolls: 2)
+        // It hears of what is new, too.
+        type("Is it done?", into: field(app, "Write to the agent"))
+        app.buttons["Send"].tap()
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent reads it'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+
+    /// No row begins or ends on the screen.
+    @MainActor func testALongMessageOpensWhereItWasLeft() {
+        reopen(launch("-demo-chat", "long"), last: "All of it is written.", scrolls: 2)
+    }
+
+    @MainActor func testOlderMessagesComeAboveWhatIsRead() {
+        // The first 15 are there at once, and 20 more come with each page.
+        let app = launch("-demo-chat", "older")
+        reopen(app, last: "Message 100", scrolls: 4)
+        XCTAssertFalse(app.staticTexts["Message 1"].exists)
+    }
+
+    /// Scrolls up in the long chat of the demo, leaves it, and comes back twice.
+    @MainActor private func reopen(_ app: XCUIApplication, last: String, scrolls: Int) {
         dock(app, "Board").tap()
         visit("Fix the typo on the start page", in: app)
-        XCTAssertTrue(app.staticTexts["Message 100"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Message 100"].isHittable)
-        app.swipeDown()
-        app.swipeDown()
+        XCTAssertTrue(app.staticTexts[last].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts[last].isHittable)
+        for _ in 0..<scrolls { app.swipeDown() }
         _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
         let floor = app.buttons["Send"].frame.minY - 8
-        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message '")).allElementsBoundByIndex
-        guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("no message is on the screen") }
+        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message ' OR label BEGINSWITH 'Part '")).allElementsBoundByIndex
+        guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("nothing to find again is on the screen") }
         let (name, start) = (seen.label, seen.frame.minY)
-        XCTAssertNotEqual(name, "Message 100")
+        XCTAssertNotEqual(name, last)
         for _ in 1...2 {
             back(app)
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
@@ -308,8 +330,7 @@ final class DemoTests: AppTestCase {
             XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
             let now = app.staticTexts[name].frame.minY
-            // It is the row at the bottom that is found again, and up to half of it was under the field.
-            XCTAssertLessThan(abs(now - start), 110, "\(name) is at \(now), and was at \(start)")
+            XCTAssertLessThan(abs(now - start), 12, "\(name) is at \(now), and was at \(start)")
         }
         XCTAssertTrue(app.buttons["Jump to the latest"].exists)
     }
@@ -322,9 +343,10 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(command.waitForExistence(timeout: 20))
         _ = app.buttons["Nothing"].waitForExistence(timeout: 1)
         let start = command.frame.minY
-        for state in ["opened", "closed"] {
+        for state in ["Open", "Closed"] {
             command.tap()
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            XCTAssertEqual(command.value as? String, state)
             XCTAssertLessThan(abs(command.frame.minY - start), 12, "the \(state) row is at \(command.frame.minY), and was at \(start)")
         }
     }

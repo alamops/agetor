@@ -41,8 +41,8 @@ import SwiftUI
     }
     var panelSteps: [Panel.Step] = []
     var panelDecision: DecisionSheet.Item?
-    /// The row that each open task is scrolled to.
-    @ObservationIgnored var positions: [String: Transcript.Row.ID] = [:]
+    /// Where in its chat the user left each task, when that wasn't the end.
+    @ObservationIgnored var positions: [String: Spot] = [:]
     /// What the user filled in on a card and did not send yet, by the card's id.
     var forms: [String: QuestionForm] = [:]
     var reasons: [String: String] = [:]
@@ -97,4 +97,10 @@ import SwiftUI
     /// Whoever has a terminal can do anything on that computer.
     var canUseTerminals: Bool { mac.may(.configure) }
     var canSetUp: Bool { mac.offers("PATCH /pipelines/:id") }
+}
+
+/// A place in a chat: the last row on the screen, and how far it goes on below the field, or ends above it.
+struct Spot: Equatable {
+    let row: Transcript.Row.ID
+    let below: CGFloat
 }

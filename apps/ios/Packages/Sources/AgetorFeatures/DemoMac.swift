@@ -13,6 +13,8 @@ final class DemoMac: MacClient {
         var gates: [JSONValue]
         var tasks: [String: JSONObject]
         var events: [String: [RunEvent]]
+        /// What a phone gets only when it asks for older events.
+        var older: [String: [RunEvent]] = [:]
         var streams: [String: AsyncStream<TaskUpdate>.Continuation] = [:]
         var lastEvent: Int64 = 1000
         var drafts = 0
@@ -121,7 +123,11 @@ final class DemoMac: MacClient {
                 let isRunning = task["column"] == "running"
                 return [["id": .string(parts[1]), "status": isRunning ? "running" : "succeeded", "startedAt": task["updatedAt"] ?? 1, "endedAt": nil]]
             case "git-status": return ["hasChanges": true, "ahead": 2, "hasUpstream": false, "branch": task["branch"] ?? .null]
-            case "events": return ["events": [], "hasMore": false]
+            case "events":
+                let before = request.query.flatMap { URLComponents(string: "?\($0)")?.queryItems?.first { $0.name == "beforeId" }?.value }.flatMap(Int64.init) ?? 0
+                let older = (state.older[parts[1]] ?? []).filter { ($0.id ?? 0) < before }
+                let page = older.suffix(40)
+                return ["events": .array(page.map(\.json)), "hasMore": .bool(older.count > page.count)]
             case "pipeline":
                 return ["task": .object(task), "steps": .array(state.tasks.values.filter { $0["pipelineParentId"] == .string(parts[1]) }.map { .object($0) })]
             case "subagents": return task["subagents"] ?? []
@@ -132,11 +138,11 @@ final class DemoMac: MacClient {
 
     func follow(task: String, after event: Int64?, maxBytes: Int64) -> AsyncStream<TaskUpdate> {
         let (stream, output) = AsyncStream.makeStream(of: TaskUpdate.self)
-        let events = state.withLock { state in
+        let (events, hasMore) = state.withLock { state in
             state.streams[task] = output
-            return (state.events[task] ?? []).filter { ($0.id ?? 0) > event ?? 0 }
+            return ((state.events[task] ?? []).filter { ($0.id ?? 0) > event ?? 0 }, state.older[task] != nil)
         }
-        output.yield(.meta(ReplayMeta(earliestId: events.first?.id, hasMore: false, resumedAfter: event)))
+        output.yield(.meta(ReplayMeta(earliestId: events.first?.id, hasMore: hasMore, resumedAfter: event)))
         for event in events { output.yield(Self.update(event)) }
         return stream
     }

@@ -118,7 +118,7 @@ private struct Folded<Content: View>: View {
             }
         }
         .disclosureGroupStyle(.activity)
-        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
+        .onChange(of: isOpen) { layout?.notes(isOpen ? .opens : .closes) }
     }
 }
 
@@ -145,7 +145,7 @@ private struct ToolRow: View {
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(Color.bad) : AnyShapeStyle(.primary))
             }
             .disclosureGroupStyle(.activity)
-            .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
+            .onChange(of: isOpen) { layout?.notes(isOpen ? .opens : .closes) }
             ForEach(tool.files ?? [], id: \.self) { FileView(path: $0, model: model) }
         }
     }
@@ -178,9 +178,10 @@ private struct ToolResult: View {
             CodeText(full ?? result.text)
             if let truncated = result.truncated, full == nil {
                 AsyncButton {
+                    layout?.notes(.opens)
                     do throws(Problem) {
                         full = try await model.fullOutput(of: truncated)
-                        layout?.hasOpened = true
+                        layout?.notes(.grows)
                     } catch {
                         problem = error
                     }

@@ -34,14 +34,40 @@ struct TaskScreen: View {
             }
         }
         .sheet(isPresented: $showsDetails) { TaskDetails(model: model).endsDictation() }
-        .onAppear { Task { await model.open() } }
-        .onDisappear { model.close() }
+        .background { OnScreen { isOn in Task { if isOn { await model.open() } else { model.close() } } }.accessibilityHidden(true) }
     }
 
     private var title: String {
         guard let task = model.task else { return "Task" }
         if let lead = task.crewLeadOf, let project = place.mac.projects.first(where: { $0.id == lead }) { return project.name.visible }
         return task.title.visible
+    }
+}
+
+/// Tells when a screen comes and goes. When a task is opened again, SwiftUI says `onDisappear` once right after `onAppear` and nothing after that, so
+/// the chat on the screen would hear of nothing new.
+private struct OnScreen: UIViewRepresentable {
+    let changes: @MainActor (Bool) -> Void
+
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isUserInteractionEnabled = false
+        view.changes = changes
+        return view
+    }
+
+    func updateUIView(_ view: Probe, context: Context) { view.changes = changes }
+
+    final class Probe: UIView {
+        var changes: (@MainActor (Bool) -> Void)?
+        private var isOn = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            guard isOn != (window != nil) else { return }
+            isOn.toggle()
+            changes?(isOn)
+        }
     }
 }
 
@@ -83,11 +109,11 @@ private struct ChatScreen: View {
     }
 
     /// Where the user left the chat, or nowhere in particular, which is the end.
-    private static func start(_ row: Transcript.Row.ID?) -> ScrollPosition {
-        row.map { ScrollPosition(id: $0, anchor: .bottom) } ?? ScrollPosition(idType: Transcript.Row.ID.self)
+    private static func start(_ spot: Spot?) -> ScrollPosition {
+        spot.map { ScrollPosition(id: $0.row, anchor: .bottom) } ?? ScrollPosition(idType: Transcript.Row.ID.self)
     }
 
-    nonisolated private static let space = "chat"
+    nonisolated fileprivate static let space = "chat"
 
     /// The last event that the user has had before them for a moment. What comes after it moves in.
     @State private var known: Int64?
@@ -107,7 +133,7 @@ private struct ChatScreen: View {
                         .frame(maxWidth: .infinity)
                         .task(id: Older(first: model.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
                 }
-                Rows(model: model, known: known)
+                Rows(model: model, known: known, layout: layout)
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .animation(.spring(duration: 0.45, bounce: 0.2), value: model.cards.map(\.id))
             }
@@ -118,7 +144,6 @@ private struct ChatScreen: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { layout.history = $0; measure() }
         }
         .scrollPosition($position, anchor: .bottom)
-        .onScrollTargetVisibilityChange(idType: Transcript.Row.ID.self) { rows in layout.lowest = rows.max { ($0.event, $0.part) < ($1.event, $1.part) } }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(place.positions[model.id] == nil ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(follow.reads ? .top : .bottom, for: .sizeChanges)
@@ -158,13 +183,21 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            (layout.wanted, layout.lowest) = (last, last)
+            (layout.wanted, layout.spot) = (last, last)
             follow = ChatFollow(isAtEnd: last == nil)
-            layout.opens = { [$follow, $position, weak layout] in
-                $follow.wrappedValue.opened()
+            layout.changes = { [$follow, $position, weak layout] change in
                 guard let layout else { return }
+                switch change {
+                case .opens: break
+                // Else it goes with the end.
+                case .closes: if $follow.wrappedValue.follows { return }
+                // The user may have gone on since they asked for it.
+                case .grows: if !$follow.wrappedValue.reads || $follow.wrappedValue.motion != .still { return }
+                }
+                $follow.wrappedValue.opened()
                 // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
-                (layout.kept, layout.isNudged) = (layout.last.offset, false)
+                layout.kept = (offset: layout.last.offset, until: ContinuousClock.now + .seconds(1))
+                layout.isNudged = false
                 $position.wrappedValue.scrollTo(y: layout.last.offset)
             }
             measure()
@@ -174,8 +207,8 @@ private struct ChatScreen: View {
         .onDisappear {
             // iOS says this once also right after the chat has opened again, when it isn't back at its place yet.
             guard layout.wanted == nil else { return }
-            // Whoever reads further up finds the same row when the chat is opened again.
-            place.positions[model.id] = follow.isAway ? layout.lowest : nil
+            // Whoever reads further up finds the same words when the chat is opened again.
+            place.positions[model.id] = follow.isAway ? layout.spot : nil
         }
         .task(id: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected)) {
             // After a break everything comes at once.
@@ -201,21 +234,30 @@ private struct ChatScreen: View {
             layout.isDue = false
             let history = layout.history
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
-            if let row = layout.wanted {
+            let spot = layout.lowest
+            // Older rows came above, and iOS doesn't always keep what the user reads in its place then.
+            let first = model.rows.first?.id
+            let isLonger = layout.first != first && new.content != layout.last.content
+            if isLonger, layout.first != nil, layout.wanted == nil, !follow.follows, follow.motion == .still, let before = layout.spot, layout.isAway(from: before) { layout.wanted = before }
+            if isLonger { layout.first = first }
+            if let wanted = layout.wanted {
                 layout.last = new
-                if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: row) }
+                layout.kept = nil
+                if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: wanted) }
                 return
             }
+            layout.spot = spot ?? layout.spot
             var next = follow
-            if layout.hasOpened { next.opened() }
-            layout.hasOpened = false
             let scrolls = next.changed(from: layout.last, to: new)
-            // iOS doesn't always leave what was opened in its place. A keyboard may move it.
-            if !next.reads || new.room != layout.last.room { layout.kept = nil }
-            if let kept = layout.kept, next.motion == .still, abs(new.offset - kept) > 2 {
-                // Never the same number twice in a row: that would change nothing.
-                layout.isNudged.toggle()
-                position.scrollTo(y: layout.isNudged ? kept + 0.1 : kept)
+            // iOS doesn't always leave what was opened in its place. A keyboard may move it, and so may VoiceOver later on.
+            if let kept = layout.kept, !next.reads || new.room != layout.last.room || ContinuousClock.now > kept.until { layout.kept = nil }
+            if let kept = layout.kept, next.motion == .still {
+                let place = min(kept.offset, max(0, new.content - new.room.height))
+                if abs(new.offset - place) > 2 {
+                    // Never the same number twice in a row: that would change nothing.
+                    layout.isNudged.toggle()
+                    position.scrollTo(y: layout.isNudged ? place + 0.1 : place)
+                }
             }
             layout.last = new
             if next != follow { follow = next }
@@ -224,25 +266,31 @@ private struct ChatScreen: View {
     }
 
     /// iOS opens the chat near the row, and moves on from there by itself, so the row is asked for again.
-    private func comeBack(to row: Transcript.Row.ID) async {
+    private func comeBack(to spot: Spot) async {
         layout.isReturning = true
         defer { layout.isReturning = false }
-        func isThere() -> Bool { model.rows.contains { $0.id == row } }
+        func isThere() -> Bool { model.rows.contains { $0.id == spot.row } }
         // The history may still be on its way.
-        for _ in 0..<20 where layout.wanted == row && !isThere() { try? await Task.sleep(for: .milliseconds(50)) }
-        for _ in 0..<3 where layout.wanted == row && isThere() {
-            position.scrollTo(id: row, anchor: .bottom)
+        for _ in 0..<20 where layout.wanted == spot && !isThere() { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<3 where layout.wanted == spot && isThere() {
+            position.scrollTo(id: spot.row, anchor: .bottom)
             try? await Task.sleep(for: .milliseconds(60))
         }
         // The user scrolls already.
-        guard layout.wanted == row else { return }
+        guard layout.wanted == spot else { return }
         layout.wanted = nil
-        if isThere() { position.scrollTo(y: layout.top - layout.history.minY) } else { follow.go() }
+        if isThere() {
+            // Its end stands at the field now, more or less.
+            let end = layout.rows[spot.row]?.maxY ?? layout.floor
+            position.scrollTo(y: max(0, layout.top - layout.history.minY + end - layout.floor - spot.below))
+        } else {
+            follow.go()
+        }
         measure()
     }
 
     /// To an edge, and not to the last row: that is a guess in a lazy stack, and with it iOS moved away from the end again by itself.
-    private func toEnd() { position.scrollTo(edge: follow.fits ? .top : .bottom) }
+    private func toEnd() { position.scrollTo(edge: layout.last.fits ? .top : .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
@@ -264,6 +312,7 @@ private struct ChatScreen: View {
 private struct Rows: View {
     let model: TaskModel
     let known: Int64?
+    let layout: ChatLayout
 
     var body: some View {
         let rows = model.rows
@@ -271,6 +320,8 @@ private struct Rows: View {
         ForEach(rows) { row in
             TranscriptRow(row: row, model: model, isJoined: joined.contains(row.id))
                 .arrives(known.map { row.id.event > $0 } ?? false, from: row.isUsers ? .bottomTrailing : .bottomLeading)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatScreen.space)) } action: { layout.rows[row.id] = $0 }
+                .onDisappear { layout.rows[row.id] = nil }
         }
     }
 }
@@ -285,17 +336,35 @@ private struct Rows: View {
     fileprivate var floor: CGFloat = 0
     fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)
     fileprivate var isDue = false
-    /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
-    var hasOpened = false { didSet { if hasOpened { opens?() } } }
-    fileprivate var opens: (() -> Void)?
-    /// Where the history was when the user opened something in it.
-    fileprivate var kept: CGFloat?
+    /// What the user does to something in the chat.
+    enum Change {
+        /// They read it then, so the chat doesn't go to its end.
+        case opens
+        case closes
+        /// What they opened has more to show, which came later.
+        case grows
+    }
+    fileprivate var changes: ((Change) -> Void)?
+    /// Where the history was when the user opened something in it. It is held there until that has its size.
+    fileprivate var kept: (offset: CGFloat, until: ContinuousClock.Instant)?
     fileprivate var isNudged = false
-    /// The row where the user left the chat, until it is back there.
-    fileprivate var wanted: Transcript.Row.ID?
+    /// Where the rows are that iOS has made: those on the screen, and some around it.
+    fileprivate var rows: [Transcript.Row.ID: CGRect] = [:]
+    /// The first row of the history, which changes when older ones come.
+    fileprivate var first: Transcript.Row.ID?
+    /// What the user has before them.
+    fileprivate var spot: Spot?
+    /// Where the chat has to go, until it is there.
+    fileprivate var wanted: Spot?
     fileprivate var isReturning = false
-    /// The last row on the screen.
-    fileprivate var lowest: Transcript.Row.ID?
+
+    func notes(_ change: Change) { changes?(change) }
+
+    /// The last row on the screen, however little of it shows.
+    fileprivate var lowest: Spot? {
+        rows.filter { $0.value.minY < floor }.max { ($0.key.event, $0.key.part) < ($1.key.event, $1.key.part) }.map { Spot(row: $0.key, below: $0.value.maxY - floor) }
+    }
+    fileprivate func isAway(from spot: Spot) -> Bool { rows[spot.row].map { abs($0.maxY - floor - spot.below) > 2 } ?? true }
 }
 
 extension EnvironmentValues {
@@ -430,7 +499,7 @@ private struct TodoView: View {
             }
         }
         .disclosureGroupStyle(.activity)
-        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
+        .onChange(of: isOpen) { layout?.notes(isOpen ? .opens : .closes) }
     }
 }
 

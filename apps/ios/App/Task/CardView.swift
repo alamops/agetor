@@ -112,7 +112,7 @@ private struct QuestionView: View {
                 let preview = question.options[option].preview ?? ""
                 Button {
                     form.pick(option, of: index)
-                    if !preview.isEmpty, form.answers[index].picks.contains(option) { layout?.hasOpened = true }
+                    if !preview.isEmpty, form.answers[index].picks.contains(option) { layout?.notes(.opens) }
                 } label: {
                     PickLabel(text: question.options[option].label.visible, more: question.options[option].description?.visible, isPicked: isPicked, several: question.multiSelect == true)
                 }
