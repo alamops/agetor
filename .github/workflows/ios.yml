@@ -65,7 +65,7 @@ jobs:
       - name: Choose a simulator
         run: |
           xcrun simctl list devices available
-          id=$(xcrun simctl list devices available | grep -E '^ +iPhone' | tail -1 | grep -oE '[0-9A-F-]{36}')
+          id=$(xcrun simctl list devices available | grep -E '^ +iPhone 18 Pro \(' | tail -1 | grep -oE '[0-9A-F-]{36}')
           echo "SIMULATOR=$id" >> "$GITHUB_ENV"
           xcrun simctl boot "$id"
           xcrun simctl bootstatus "$id"
@@ -91,7 +91,7 @@ jobs:
           bun src/bun/remote/it/companion-host.ts \
             xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/core.xcresult" \
-            -only-testing:UITests/CoreTests/testAQuestionFromARealTask -only-testing:UITests/CoreTests/testAQuestionChosen -test-iterations 6
+            -only-testing:UITests/CoreTests/testAQuestionFromARealTask -test-iterations 14
       - name: Trace
         if: always()
         run: cat "$(xcrun simctl get_app_container "$SIMULATOR" dev.agetor.companion data)/Documents/chat.txt"

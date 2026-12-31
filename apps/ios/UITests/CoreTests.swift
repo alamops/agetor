@@ -108,7 +108,6 @@ final class CoreTests: AppTestCase {
             XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 20))
             try await Task.sleep(for: .seconds(4))
         }
-        print("ACTIONS", app.buttons.matching(identifier: "Task actions").allElementsBoundByIndex.map(\.frame))
         app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Terminal"].waitForExistence(timeout: 20))
         app.buttons["Terminal"].tap()

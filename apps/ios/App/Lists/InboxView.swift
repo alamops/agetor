@@ -141,7 +141,7 @@ struct TaskList<Rows: View>: View {
     @Environment(\.isWide) private var isWide
 
     var body: some View {
-        if isWide || ProcessInfo.processInfo.arguments.contains("-chosen-list") { List(selection: $place.task) { rows } } else { List { rows } }
+        if isWide || true { List(selection: $place.task) { rows } } else { List { rows } }
     }
 }
 
