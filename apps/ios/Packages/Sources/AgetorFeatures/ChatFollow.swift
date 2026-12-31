@@ -26,6 +26,10 @@ public struct ChatFollow: Sendable, Equatable {
         var rests: Bool { !fits && abs(rest) < 60 }
         /// Near enough to go along with what comes.
         public var isAtEnd: Bool { fits || rest < 60 }
+        /// It stands further down than it can be scrolled: the space around it was counted twice.
+        public var isPastEnd: Bool { !fits && rest < -20 }
+        /// The furthest that it can be scrolled.
+        public var end: CGFloat { max(0, content - room.height) }
         /// The last line can be read whole: what is under the field is the space below it.
         var showsAll: Bool { rest <= 20 }
         /// It has room, and doesn't begin below the header.

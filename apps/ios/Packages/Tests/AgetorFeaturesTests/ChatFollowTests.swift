@@ -151,6 +151,12 @@ import Testing
         #expect(covered && turned && chat.follows)
     }
 
+    @Test func whatStandsPastItsEndIsSeen() {
+        // As a trace on a simulator had it: 104 points of space, counted twice.
+        #expect(extent(808, at: 319, height: 593).isPastEnd && extent(808, at: 319, height: 593).end == 215)
+        #expect(!extent(808, at: 215, height: 593).isPastEnd && !extent(808, at: 100, height: 593).isPastEnd && !extent(300, at: 0, height: 593).isPastEnd)
+    }
+
     @Test func aTapOnTheClockLeaves() {
         var chat = ChatFollow()
         _ = chat.moved(.animated)

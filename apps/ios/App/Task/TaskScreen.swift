@@ -151,14 +151,14 @@ private struct ChatScreen: View {
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
         .onScrollPhaseChange { _, phase in
-            if phase.motion == .touched || phase.motion == .scrolled { layout.wanted = nil }
+            if phase.motion == .touched || phase.motion == .scrolled { layout.letGo() }
             if follow.moved(phase.motion) { toEnd() }
         }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
                 Button {
-                    layout.wanted = nil
+                    layout.letGo()
                     follow.go()
                     withAnimation(.snappy) { toEnd() }
                 } label: {
@@ -194,11 +194,12 @@ private struct ChatScreen: View {
                 // The user may have gone on since they asked for it.
                 case .grows: if !$follow.wrappedValue.reads || $follow.wrappedValue.motion != .still { return }
                 }
+                layout.letGo()
                 $follow.wrappedValue.opened()
                 // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
                 layout.kept = (offset: layout.last.offset, until: ContinuousClock.now + .seconds(1))
-                layout.isNudged = false
                 $position.wrappedValue.scrollTo(y: layout.last.offset)
+                layout.isNudged = false
             }
             measure()
             // What was written meanwhile is not new to the eye: it is there when the screen is.
@@ -210,18 +211,22 @@ private struct ChatScreen: View {
             // Whoever reads further up finds the same words when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.spot : nil
         }
-        .task(id: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected)) {
+        // Not a `task(id:)`, which SwiftUI ends as soon as a chat is opened again (`OnScreen`).
+        .onChange(of: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected), initial: true) {
+            layout.resting?.cancel()
             // After a break everything comes at once.
             guard model.mac.isConnected else { return known = nil }
-            try? await Task.sleep(for: .seconds(0.8))
-            if !Task.isCancelled { known = model.transcript.lastId }
+            layout.resting = Task {
+                try? await Task.sleep(for: .seconds(0.8))
+                if !Task.isCancelled { known = model.transcript.lastId }
+            }
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
             if follow.grew() { toEnd() }
         }
         // Whoever writes wants to see the answer.
         .onChange(of: model.sendings) {
-            layout.wanted = nil
+            layout.letGo()
             follow.go()
         }
     }
@@ -246,23 +251,37 @@ private struct ChatScreen: View {
                 if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: wanted) }
                 return
             }
+            if let held = layout.held, follow.motion == .still {
+                if ContinuousClock.now > held.until {
+                    layout.held = nil
+                } else if let end = layout.rows[held.spot.row]?.maxY, abs(end - layout.floor - held.spot.below) > 2 {
+                    layout.last = new
+                    return scroll(to: new.offset + end - layout.floor - held.spot.below)
+                }
+            }
             layout.spot = spot ?? layout.spot
             var next = follow
             let scrolls = next.changed(from: layout.last, to: new)
             // iOS doesn't always leave what was opened in its place. A keyboard may move it, and so may VoiceOver later on.
             if let kept = layout.kept, !next.reads || new.room != layout.last.room || ContinuousClock.now > kept.until { layout.kept = nil }
             if let kept = layout.kept, next.motion == .still {
-                let place = min(kept.offset, max(0, new.content - new.room.height))
-                if abs(new.offset - place) > 2 {
-                    // Never the same number twice in a row: that would change nothing.
-                    layout.isNudged.toggle()
-                    position.scrollTo(y: layout.isNudged ? place + 0.1 : place)
-                }
+                let place = min(kept.offset, new.end)
+                if abs(new.offset - place) > 2 { scroll(to: place) }
             }
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd() }
+            guard new.isPastEnd else { return }
+            // Mostly it comes back by itself.
+            try? await Task.sleep(for: .milliseconds(250))
+            if layout.last == new, follow.motion == .still, layout.wanted == nil { scroll(to: new.end) }
         }
+    }
+
+    private func scroll(to offset: CGFloat) {
+        // Never the same number twice in a row: that would change nothing.
+        layout.isNudged.toggle()
+        position.scrollTo(y: max(0, layout.isNudged ? offset + 0.1 : offset))
     }
 
     /// iOS opens the chat near the row, and moves on from there by itself, so the row is asked for again.
@@ -282,7 +301,9 @@ private struct ChatScreen: View {
         if isThere() {
             // Its end stands at the field now, more or less.
             let end = layout.rows[spot.row]?.maxY ?? layout.floor
-            position.scrollTo(y: max(0, layout.top - layout.history.minY + end - layout.floor - spot.below))
+            scroll(to: layout.top - layout.history.minY + end - layout.floor - spot.below)
+            // What iOS finds out about the rows above it still moves it.
+            layout.held = (spot: spot, until: ContinuousClock.now + .seconds(1))
         } else {
             follow.go()
         }
@@ -357,6 +378,12 @@ private struct Rows: View {
     /// Where the chat has to go, until it is there.
     fileprivate var wanted: Spot?
     fileprivate var isReturning = false
+    /// Where it was put, and stays for a moment.
+    fileprivate var held: (spot: Spot, until: ContinuousClock.Instant)?
+    fileprivate var resting: Task<Void, Never>?
+
+    /// The user goes on from here.
+    fileprivate func letGo() { (wanted, held) = (nil, nil) }
 
     func notes(_ change: Change) { changes?(change) }
 
