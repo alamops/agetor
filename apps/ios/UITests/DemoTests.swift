@@ -282,6 +282,39 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
+    @MainActor func testTraceN() {
+        let app = launch("-chatVariant", "n")
+        dock(app, "Projects").tap()
+        app.buttons["Chat with the orchestrator"].firstMatch.tap()
+        let hint = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch
+        XCTAssertTrue(hint.waitForExistence(timeout: 30))
+        let start = hint.frame.minY
+        type("What can you do?", into: field(app, "Write to the orchestrator"))
+        XCTAssertTrue(hint.isHittable, "the hint is at \(hint.frame), and was at \(start)")
+        app.buttons["Send"].tap()
+        let last = app.staticTexts["What should come first?"]
+        XCTAssertTrue(last.waitForExistence(timeout: 20))
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        let (line, send) = (last.frame.maxY, app.buttons["Send"].frame.minY)
+        XCTAssertTrue(line < send && line > send - 60, "the last line ends at \(line), Send begins at \(send)")
+    }
+
+    @MainActor func testTraceO() {
+        let app = launch("-chatVariant", "o")
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
+        let tool = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bash'")).firstMatch
+        XCTAssertTrue(tool.waitForExistence(timeout: 20))
+        let start = tool.frame.minY
+        tool.tap()
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        keep("88 opened")
+        XCTAssertLessThan(abs(tool.frame.minY - start), 12, "the opened row is at \(tool.frame.minY), and was at \(start)")
+        tool.tap()
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        XCTAssertLessThan(abs(tool.frame.minY - start), 12, "the closed row is at \(tool.frame.minY), and was at \(start)")
+    }
+
     @MainActor func testTheWayToTheEndLeavesSendFree() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         visit("Sign in with passkeys", in: app)
