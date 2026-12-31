@@ -33,6 +33,7 @@ final class DemoMac: MacClient {
         var start = Self.start(now: Int64(now.timeIntervalSince1970 * 1000))
         #if DEBUG
             if isFull { Self.fill(&start, now: Int64(now.timeIntervalSince1970 * 1000)) }
+            if let chat = UserDefaults.standard.string(forKey: "demo-chat") { Self.lengthen(&start, by: chat, now: Int64(now.timeIntervalSince1970 * 1000)) }
         #endif
         for id in start.tasks.keys { start.setup.choose(in: &start.tasks[id]!) }
         state = Mutex(start)
@@ -356,7 +357,7 @@ final class DemoMac: MacClient {
         - You are told when a task has finished, is blocked or waits.
         - Answer briefly and in plain words. Name a task by its title.
         """
-    private static let greeting = """
+    static let greeting = """
         This is a demo, so no agent reads it. On your own computer the orchestrator would answer you here.
 
         ## What it does

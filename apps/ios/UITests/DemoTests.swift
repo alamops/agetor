@@ -282,6 +282,47 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
+    @MainActor func testAChatOpensWhereItWasLeft() {
+        let app = launch("-demo-chat", "messages")
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
+        XCTAssertTrue(app.staticTexts["Message 100"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Message 100"].isHittable)
+        app.swipeDown()
+        app.swipeDown()
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        let floor = app.buttons["Send"].frame.minY - 8
+        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message '")).allElementsBoundByIndex
+        guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("no message is on the screen") }
+        let (name, start) = (seen.label, seen.frame.minY)
+        XCTAssertNotEqual(name, "Message 100")
+        for time in 1...2 {
+            back(app)
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            visit("Fix the typo on the start page", in: app)
+            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            let now = app.staticTexts[name].frame.minY
+            XCTAssertLessThan(abs(now - start), 60 * CGFloat(time), "\(name) is at \(now), and was at \(start)")
+        }
+        XCTAssertTrue(app.buttons["Jump to the latest"].exists)
+    }
+
+    @MainActor func testWhatIsOpenedStaysInPlace() {
+        let app = launch("-demo-chat", "command")
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
+        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bash'")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 20))
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 1)
+        let start = command.frame.minY
+        for state in ["opened", "closed"] {
+            command.tap()
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            XCTAssertLessThan(abs(command.frame.minY - start), 12, "the \(state) row is at \(command.frame.minY), and was at \(start)")
+        }
+    }
+
     @MainActor func testTheWayToTheEndLeavesSendFree() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         visit("Sign in with passkeys", in: app)

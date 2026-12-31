@@ -120,15 +120,20 @@ private struct ChatScreen: View {
         .scrollPosition($position, anchor: .bottom)
         .onScrollTargetVisibilityChange(idType: Transcript.Row.ID.self) { rows in layout.lowest = rows.max { ($0.event, $0.part) < ($1.event, $1.part) } }
         .defaultScrollAnchor(.bottom)
+        .defaultScrollAnchor(place.positions[model.id] == nil ? .bottom : .top, for: .initialOffset)
         .defaultScrollAnchor(follow.reads ? .top : .bottom, for: .sizeChanges)
         // A short chat begins at the top.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd() } }
+        .onScrollPhaseChange { _, phase in
+            if phase.motion == .touched || phase.motion == .scrolled { layout.wanted = nil }
+            if follow.moved(phase.motion) { toEnd() }
+        }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
                 Button {
+                    layout.wanted = nil
                     follow.go()
                     withAnimation(.snappy) { toEnd() }
                 } label: {
@@ -153,19 +158,22 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            position = Self.start(last)
+            (layout.wanted, layout.lowest) = (last, last)
             follow = ChatFollow(isAtEnd: last == nil)
-            layout.opens = {
-                follow.opened()
+            layout.opens = { [$follow, $position, weak layout] in
+                $follow.wrappedValue.opened()
+                guard let layout else { return }
                 // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
-                position.scrollTo(y: layout.last.offset)
+                layout.kept = layout.last.offset
+                $position.wrappedValue.scrollTo(y: layout.last.offset)
             }
+            measure()
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
         }
-        // It holds this screen, which holds it.
         .onDisappear {
-            layout.opens = nil
+            // iOS says this once also right after the chat has opened again, when it isn't back at its place yet.
+            guard layout.wanted == nil else { return }
             // Whoever reads further up finds the same row when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.lowest : nil
         }
@@ -179,7 +187,10 @@ private struct ChatScreen: View {
             if follow.grew() { toEnd() }
         }
         // Whoever writes wants to see the answer.
-        .onChange(of: model.sendings) { follow.go() }
+        .onChange(of: model.sendings) {
+            layout.wanted = nil
+            follow.go()
+        }
     }
 
     /// The history, the header and the field tell of one change one after the other, so this waits for all.
@@ -190,14 +201,43 @@ private struct ChatScreen: View {
             layout.isDue = false
             let history = layout.history
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
+            if let row = layout.wanted {
+                layout.last = new
+                if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: row) }
+                return
+            }
             var next = follow
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
             let scrolls = next.changed(from: layout.last, to: new)
+            // iOS doesn't always leave what was opened in its place. A keyboard may move it.
+            if !next.reads || new.room != layout.last.room { layout.kept = nil }
+            if let kept = layout.kept, next.motion == .still, abs(new.offset - kept) > 2 {
+                // The same number again does nothing.
+                position.scrollTo(y: position.y == kept ? kept + 0.1 : kept)
+            }
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd() }
         }
+    }
+
+    /// iOS opens the chat near the row, and moves on from there by itself, so the row is asked for again.
+    private func comeBack(to row: Transcript.Row.ID) async {
+        layout.isReturning = true
+        defer { layout.isReturning = false }
+        func isThere() -> Bool { model.rows.contains { $0.id == row } }
+        // The history may still be on its way.
+        for _ in 0..<20 where layout.wanted == row && !isThere() { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<3 where layout.wanted == row && isThere() {
+            position.scrollTo(id: row, anchor: .bottom)
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+        // The user scrolls already.
+        guard layout.wanted == row else { return }
+        layout.wanted = nil
+        if isThere() { position.scrollTo(y: layout.top - layout.history.minY) } else { follow.go() }
+        measure()
     }
 
     /// To an edge, and not to the last row: that is a guess in a lazy stack, and with it iOS moved away from the end again by itself.
@@ -247,6 +287,11 @@ private struct Rows: View {
     /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
     var hasOpened = false { didSet { if hasOpened { opens?() } } }
     fileprivate var opens: (() -> Void)?
+    /// Where the history was when the user opened something in it.
+    fileprivate var kept: CGFloat?
+    /// The row where the user left the chat, until it is back there.
+    fileprivate var wanted: Transcript.Row.ID?
+    fileprivate var isReturning = false
     /// The last row on the screen.
     fileprivate var lowest: Transcript.Row.ID?
 }
