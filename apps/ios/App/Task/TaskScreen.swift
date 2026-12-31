@@ -287,7 +287,7 @@ private struct Header: View {
                 Rectangle().fill(.ultraThinMaterial)
                 Color.canvas.opacity(0.7)
             }
-            .ignoresSafeArea(edges: .top)
+            .ignoresSafeArea(edges: [.top, .trailing])
         }
         .overlay(alignment: .bottom) {
             ZStack {
