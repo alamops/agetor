@@ -168,11 +168,13 @@ private struct ChatScreen: View {
                 $position.wrappedValue.scrollTo(y: layout.last.offset)
             }
             measure()
+            trace("starts at \(last?.event ?? -1)")
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
         }
         .onDisappear {
             // iOS says this once also right after the chat has opened again, when it isn't back at its place yet.
+            trace("disappears \(layout.lowest?.event ?? -1)")
             guard layout.wanted == nil else { return }
             // Whoever reads further up finds the same row when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.lowest : nil
@@ -203,6 +205,7 @@ private struct ChatScreen: View {
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
             if let row = layout.wanted {
                 layout.last = new
+                trace("wanted \(row.event) content \(new.content) offset \(new.offset)")
                 if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: row) }
                 return
             }
@@ -216,6 +219,7 @@ private struct ChatScreen: View {
                 // The same number again does nothing.
                 position.scrollTo(y: position.y == kept ? kept + 0.1 : kept)
             }
+            trace("measure \(follow.motion) content \(layout.last.content)>\(new.content) room \(new.room.height) offset \(layout.last.offset)>\(new.offset) follows \(follow.follows)>\(next.follows) end \(next.isAtEnd) reads \(next.reads) scrolls \(scrolls) kept \(layout.kept ?? -1) y \(position.y ?? -1) lowest \(layout.lowest?.event ?? -1)")
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd() }
@@ -241,6 +245,17 @@ private struct ChatScreen: View {
     }
 
     /// To an edge, and not to the last row: that is a guess in a lazy stack, and with it iOS moved away from the end again by itself.
+    private func trace(_ line: String) {
+        let file = URL.documentsDirectory.appending(path: "chat.txt")
+        let text = "\(Date.now.timeIntervalSince1970) [\(UserDefaults.standard.string(forKey: "demo-chat") ?? "-")] \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: file) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: file)
+        }
+    }
     private func toEnd() { position.scrollTo(edge: follow.fits ? .top : .bottom) }
 
     @ViewBuilder private var waiting: some View {
