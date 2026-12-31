@@ -60,6 +60,8 @@ final class ScreenTests: AppTestCase {
         let answer = system.buttons.matching(NSPredicate(format: "label IN %@", answers)).firstMatch
         XCTAssertTrue(answer.waitForExistence(timeout: 20))
         answer.tap()
+        // A tap can come before iOS takes one, and an alert that stays keeps every app after this one from starting.
+        for _ in 0..<3 where !answer.waitForNonExistence(timeout: 3) { answer.tap() }
         return app
     }
 
