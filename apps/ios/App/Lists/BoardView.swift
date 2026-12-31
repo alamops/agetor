@@ -61,6 +61,7 @@ struct BoardView: View {
             }
         }
         .cardList()
+        .focusEffectDisabled()
         .overlay {
             if columns.isEmpty {
                 if filter.isEmpty, project != nil {

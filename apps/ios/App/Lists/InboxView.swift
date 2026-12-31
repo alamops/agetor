@@ -52,6 +52,7 @@ struct InboxView: View {
             }
         }
         .cardList()
+        .focusEffectDisabled()
         .animation(.spring(duration: 0.45, bounce: 0.15), value: inbox.needsYou.map(\.id) + inbox.running.map(\.id) + inbox.review.map(\.id))
         .overlay { if isEmpty, !hasNotice { nothing } }
         .refreshable { await mac.refresh() }
@@ -144,7 +145,10 @@ struct TaskLink<Row: View>: View {
     var body: some View {
         // On a phone the list keeps no task open: it was left.
         let isOpen = isWide && place.task == id
-        Button { place.task = id } label: { row(isOpen) }
+        Button { place.task = id } label: {
+            // The list turns the text of a chosen row white, for a dark row that these are not.
+            row(isOpen).foregroundStyle(Color(.label), Color(.secondaryLabel), Color(.tertiaryLabel))
+        }
             .buttonStyle(.press)
             .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
