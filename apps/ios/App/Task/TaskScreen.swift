@@ -59,7 +59,7 @@ private struct ChatScreen: View {
     let place: Place
     let model: TaskModel
     let task: BoardTask
-    @State private var position = ChatScreen.free
+    @State private var position: ScrollPosition
     @State private var follow = ChatFollow()
     @State private var layout = ChatLayout()
 
@@ -77,8 +77,16 @@ private struct ChatScreen: View {
         let isConnected: Bool
     }
 
-    /// Nowhere in particular, and it can tell which row is at the bottom of the screen.
-    private static var free: ScrollPosition { ScrollPosition(idType: Transcript.Row.ID.self) }
+    init(place: Place, model: TaskModel, task: BoardTask) {
+        (self.place, self.model, self.task) = (place, model, task)
+        _position = State(initialValue: Self.start(place.positions[model.id]))
+    }
+
+    /// Where the user left the chat, or nowhere in particular, which is the end.
+    private static func start(_ row: Transcript.Row.ID?) -> ScrollPosition {
+        row.map { ScrollPosition(id: $0, anchor: .bottom) } ?? ScrollPosition(idType: Transcript.Row.ID.self)
+    }
+
     nonisolated private static let space = "chat"
 
     /// The last event that the user has had before them for a moment. What comes after it moves in.
@@ -110,6 +118,7 @@ private struct ChatScreen: View {
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { layout.history = $0; measure() }
         }
         .scrollPosition($position, anchor: .bottom)
+        .onScrollTargetVisibilityChange(idType: Transcript.Row.ID.self) { rows in layout.lowest = rows.max { ($0.event, $0.part) < ($1.event, $1.part) } }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(follow.reads ? .top : .bottom, for: .sizeChanges)
         // A short chat begins at the top.
@@ -144,19 +153,22 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            position = Self.free
-            if let last { position.scrollTo(id: last, anchor: .bottom) }
+            position = Self.start(last)
             follow = ChatFollow(isAtEnd: last == nil)
             layout.opens = {
                 follow.opened()
-                // A place that knows its rows holds on to the one at the bottom, and what is opened above it would push the rest up.
-                position = ScrollPosition()
+                // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
+                position.scrollTo(y: layout.last.offset)
             }
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
         }
         // It holds this screen, which holds it.
-        .onDisappear { layout.opens = nil }
+        .onDisappear {
+            layout.opens = nil
+            // Whoever reads further up finds the same row when the chat is opened again.
+            place.positions[model.id] = follow.isAway ? layout.lowest : nil
+        }
         .task(id: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected)) {
             // After a break everything comes at once.
             guard model.mac.isConnected else { return known = nil }
@@ -168,14 +180,6 @@ private struct ChatScreen: View {
         }
         // Whoever writes wants to see the answer.
         .onChange(of: model.sendings) { follow.go() }
-        .onChange(of: follow.reads) {
-            guard !follow.reads else { return }
-            let edge = position.edge
-            position = Self.free
-            if let edge { position.scrollTo(edge: edge) }
-        }
-        // Whoever reads further up finds the same row when the chat is opened again.
-        .onChange(of: follow.isAway ? position.viewID(type: Transcript.Row.ID.self) : nil) { _, new in place.positions[model.id] = new }
     }
 
     /// The history, the header and the field tell of one change one after the other, so this waits for all.
@@ -243,6 +247,8 @@ private struct Rows: View {
     /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
     var hasOpened = false { didSet { if hasOpened { opens?() } } }
     fileprivate var opens: (() -> Void)?
+    /// The last row on the screen.
+    fileprivate var lowest: Transcript.Row.ID?
 }
 
 extension EnvironmentValues {
