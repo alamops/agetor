@@ -56,11 +56,6 @@ struct SettingsView: View {
                 Text("What it looks up and does, call by call, in the chat of a project. Its questions, plans and files always show.")
             }
             if let dictation = app.dictation, dictation.isAvailable { DictationSettings(dictation: dictation) }
-            Section {
-                Toggle("Show the orchestrator's tool calls", isOn: Binding(get: { app.showsToolCalls }, set: { on in Task { await app.setShowsToolCalls(on) } }))
-            } footer: {
-                Text("What it looks up and does, call by call, in the chat of a project. Its questions, plans and files always show.")
-            }
             if let notifications = app.notifications, notifications.permission != nil {
                 Section {
                     if notifications.permission == .allowed {
