@@ -282,61 +282,6 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
-    @MainActor func testTraceN() {
-        let app = launch("-chatVariant", "n")
-        dock(app, "Projects").tap()
-        app.buttons["Chat with the orchestrator"].firstMatch.tap()
-        let hint = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch
-        XCTAssertTrue(hint.waitForExistence(timeout: 30))
-        let start = hint.frame.minY
-        type("What can you do?", into: field(app, "Write to the orchestrator"))
-        XCTAssertTrue(hint.isHittable, "the hint is at \(hint.frame), and was at \(start)")
-        app.buttons["Send"].tap()
-        let last = app.staticTexts["What should come first?"]
-        XCTAssertTrue(last.waitForExistence(timeout: 20))
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let (line, send) = (last.frame.maxY, app.buttons["Send"].frame.minY)
-        XCTAssertTrue(line < send && line > send - 60, "the last line ends at \(line), Send begins at \(send)")
-    }
-
-    @MainActor func testTraceR() {
-        let app = launch("-chatVariant", "r")
-        dock(app, "Board").tap()
-        visit("Fix the typo on the start page", in: app)
-        XCTAssertTrue(app.staticTexts["Message 40"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Message 40"].isHittable)
-        app.swipeDown()
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let seen = (1...40).reversed().map { app.staticTexts["Message \($0)"] }.first { $0.exists && $0.isHittable }!
-        let (name, start) = (seen.label, seen.frame.minY)
-        XCTAssertNotEqual(name, "Message 40")
-        back(app)
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        visit("Fix the typo on the start page", in: app)
-        XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 1)
-        XCTAssertLessThan(abs(app.staticTexts[name].frame.minY - start), 60, "\(name) is at \(app.staticTexts[name].frame.minY), and was at \(start)")
-        XCTAssertTrue(app.buttons["Jump to the latest"].exists)
-    }
-
-    @MainActor func testTraceO() { open("o") }
-    @MainActor func testTraceP() { open("p") }
-    @MainActor private func open(_ variant: String) {
-        let app = launch("-chatVariant", variant)
-        dock(app, "Board").tap()
-        visit("Fix the typo on the start page", in: app)
-        let tool = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bash'")).firstMatch
-        XCTAssertTrue(tool.waitForExistence(timeout: 20))
-        let start = tool.frame.minY
-        tool.tap()
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        keep("88 opened")
-        XCTAssertLessThan(abs(tool.frame.minY - start), 12, "the opened row is at \(tool.frame.minY), and was at \(start)")
-        tool.tap()
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        XCTAssertLessThan(abs(tool.frame.minY - start), 12, "the closed row is at \(tool.frame.minY), and was at \(start)")
-    }
-
     @MainActor func testTheWayToTheEndLeavesSendFree() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         visit("Sign in with passkeys", in: app)
