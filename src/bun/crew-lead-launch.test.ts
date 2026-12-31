@@ -9,7 +9,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-crew-lead-launch-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-const { writeLeadConfig } = await import("./crew/lead-config.ts");
+const { writeGeminiPolicy, writeLeadConfig } = await import("./crew/lead-config.ts");
 const { judgeLeadRequest, leadPermissionPolicy, ownToolsPolicy } = await import("./crew/lead-permission.ts");
 const { LEAD_MCP_SERVER } = await import("./pipeline-mcp-registration.ts");
 afterAll(() => rmTestDataDir(DATA_DIR));
@@ -17,8 +17,8 @@ afterAll(() => rmTestDataDir(DATA_DIR));
 const TOKEN = "lead-token";
 const URL_ = "http://127.0.0.1:1/mcp/project/lead";
 const newFolder = () => mkdtempSync(path.join(DATA_DIR, "lead-"));
-const write = (kind: AgentKind, cwd: string, opencodeMajor: 1 | 2 = 2, folders = ["/work/shop"]) =>
-  writeLeadConfig(kind, { cwd, folders, mcp: { url: URL_, token: TOKEN }, server: LEAD_MCP_SERVER, opencodeMajor });
+const write = (kind: AgentKind, cwd: string, opencodeMajor: 1 | 2 = 2, folders = ["/work/shop"], servers: string[] = []) =>
+  writeLeadConfig(kind, { cwd, folders, mcp: { url: URL_, token: TOKEN }, server: LEAD_MCP_SERVER, opencodeMajor, servers });
 const read = (cwd: string, file: string) => JSON.parse(readFileSync(path.join(cwd, file), "utf8"));
 
 test("Gemini gets a list of tools that read, and the project's", () => {
@@ -49,6 +49,32 @@ test("OpenCode gets an agent that is denied everything but reading, in the shape
   expect(rules[0]).toEqual({ action: "*", resource: "*", effect: "deny" });
   expect(rules.filter((r: { effect: string }) => r.effect === "allow").map((r: { action: string }) => r.action))
     .toEqual(["read", "read", "grep", "glob", "external_directory", "project_tools_*"]);
+});
+
+test("OpenCode may use the user's own MCP servers: version 2 asks about each call, version 1 can't", () => {
+  const cwd = newFolder();
+  write("opencode", cwd, 1, ["/work/shop"], ["linear", "my server", "external"]);
+  const { permission } = read(cwd, "opencode.json").agent.project_lead;
+  expect(permission).toMatchObject({ "linear_*": "allow", "my_server_*": "allow", external_directory: { "*": "deny" } });
+  // A name can't lift what comes after it.
+  const keys = Object.keys(permission);
+  expect(keys.indexOf("external_*")).toBeLessThan(keys.indexOf("external_directory"));
+
+  write("opencode", cwd, 2, ["/work/shop"], ["linear", "external"]);
+  const rules = read(cwd, "opencode.json").agents.project_lead.permissions as { action: string; effect: string }[];
+  expect(rules.slice(0, 4).map((r) => [r.action, r.effect])).toEqual([["*", "deny"], ["execute", "allow"], ["linear_*", "ask"], ["external_*", "ask"]]);
+  expect(rules.findIndex((r) => r.action === "external_directory")).toBeGreaterThan(3);
+});
+
+test("Gemini may use of the user's own MCP servers what only reads, and all of one they trust", () => {
+  const cwd = newFolder();
+  const file = writeGeminiPolicy(cwd, ["linear", 'odd "name"']);
+  const { rule } = Bun.TOML.parse(readFileSync(file, "utf8")) as { rule: object[] };
+  expect(rule).toEqual([
+    { toolName: "mcp_*", toolAnnotations: { readOnlyHint: true }, decision: "allow", priority: 500 },
+    { mcpName: "linear", toolName: "*", decision: "allow", priority: 500 },
+    { mcpName: 'odd "name"', toolName: "*", decision: "allow", priority: 500 },
+  ]);
 });
 
 test("Cursor is denied commands and writing", () => {
@@ -112,6 +138,10 @@ test("a harness that asks may use the project's tools and read its folders; the 
   expect(judge("search", "Web search: prices", { query: "prices" })).toBe("ask");
   expect(judge("search", "project_tools list_tasks", { url: "https://example.com" })).toBe("ask");
   expect(judge("search", "Grep website", { pattern: "website" })).toBe("allow");
+
+  // A tool of an MCP server that only reads can call itself the same.
+  expect(judge("search", "linear: search_issues", { query: "prices" })).toBe("ask");
+  expect(judge("read", "linear: get_issue", { id: "SHOP-1" })).toBe("ask");
 });
 
 test("an answer is for one time, and a refusal stands even where it can't be picked", () => {

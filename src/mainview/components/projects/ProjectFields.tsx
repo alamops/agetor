@@ -176,7 +176,8 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
         <SkillsPicker value={value.skills} onChange={(skills) => onChange({ skills })} harnessId={skillHarness} />
       </div>
 
-      <Section title="MCP servers" action="Connect" testId="project-connections" onAction={() => setConnecting({ id: null })} empty="None connected. Connect Slack, Jira, a database or another service, and every agent here can use it.">
+      <Section title="MCP servers" action="Connect" testId="project-connections" onAction={() => setConnecting({ id: null })} empty="None connected. Connect Slack, Jira, a database or another service, and every agent here can use it."
+        hint="Agents also keep the MCP servers you set up in their harness yourself. Tasks on Gemini have only those.">
         {value.connections.map((entry) => {
           const connection = connections.find((c) => c.id === entry.connectionId);
           const says = connection && connectionSays(connection);
@@ -282,8 +283,9 @@ export function ProjectFields({ idPrefix, value, fixedName = false, onChange, ha
   );
 }
 
-export function Section({ title, action, onAction, empty, testId, children }: {
+export function Section({ title, action, onAction, empty, hint, testId, children }: {
   title: string;
+  hint?: string;
   action: string;
   onAction: () => void;
   empty: string;
@@ -303,6 +305,7 @@ export function Section({ title, action, onAction, empty, testId, children }: {
       ) : (
         <ul className="divide-y divide-border rounded-md border border-border">{children}</ul>
       )}
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
     </section>
   );
 }

@@ -315,6 +315,7 @@ export const SERVICE_TOOLS = {
     name: "find_service_tools",
     description:
       "The services the user connected to this project, such as Slack, Jira, Figma or a database, and what each can do. Call it before you say that you can't reach such a service. "
+      + "When you can also reach one through an MCP server of your own, use it from here: the project's settings say what is allowed. "
       + "Without arguments: every service with the names of its tools. With `service`, `search` or `tools`: those tools with their arguments, which you need to use them.",
   },
   use: {

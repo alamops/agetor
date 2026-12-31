@@ -3716,12 +3716,21 @@ test("the orchestrator of a project is launched with what only reads, on every k
     buildCommand(builtin(kind), "p", { ...opts, mode: crewLeadMode(kind), lead: true, pipelineMcp: { ...MCP, server: LEAD_MCP_SERVER, configPath: "/d/mcp.json" } });
   const copilot = lead("copilot", { model: "gpt-5", runId: "run-1", sessionId: "sess-1" }).cmd;
   const at = copilot.indexOf("--available-tools") + 1;
-  const end = copilot.findIndex((a, i) => i > at && a.startsWith("-"));
-  expect(copilot.slice(at, end < 0 ? undefined : end).sort()).toEqual([...LEAD_MCP_SERVER.tools.map((t) => `project_tools-${t}`), "view", "grep", "glob"].sort());
+  const valuesFrom = (argv: string[], at: number) => {
+    const end = argv.findIndex((a, i) => i > at && a.startsWith("-"));
+    return argv.slice(at, end < 0 ? undefined : end);
+  };
+  expect(valuesFrom(copilot, at).sort()).toEqual([...LEAD_MCP_SERVER.tools.map((t) => `project_tools-${t}`), "view", "grep", "glob"].sort());
+  expect(valuesFrom(copilot, copilot.indexOf("--deny-tool") + 1)).toEqual(["shell", "write"]);
+  // The user's own MCP servers have to be named, and allowed: it can't ask.
+  const own = lead("copilot", { model: "gpt-5", runId: "run-1", sessionId: "sess-1", leadServers: ["linear", "slack"] }).cmd;
+  expect(valuesFrom(own, own.indexOf("--available-tools") + 1).slice(-2)).toEqual(["linear", "slack"]);
+  expect(own.join(" ")).toContain("--allow-tool project_tools --allow-tool linear slack --deny-tool");
   for (const flag of ["--allow-all-tools", "--allow-all", "--yolo", "--allow-all-paths"]) expect(copilot).not.toContain(flag);
   expect(copilot.join(" ")).toContain("@/d/mcp.json");
 
-  const gemini = lead("gemini", geminiDefaults);
+  const gemini = lead("gemini", { ...geminiDefaults, leadPolicies: ["/u/policies", "/d/own.toml"] });
+  expect(gemini.cmd.join(" ")).toContain("--policy /u/policies --policy /d/own.toml");
   expect(gemini.cmd.some((a) => a === "--yolo" || a.startsWith("--approval-mode"))).toBe(false);
   expect(gemini.env?.GEMINI_CLI_TRUST_WORKSPACE).toBe("true");
 

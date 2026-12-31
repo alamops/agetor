@@ -37,6 +37,7 @@
 //   tool, tool-after-result, tool-failed   shell tool call updates
 //   replay               session/new|load replay history before the reply, then one live turn
 //   permission           session/request_permission (allow-once / reject-once); the result is captured
+//   permission-mcp       the same for a tool of an MCP server of the user's own
 //   ask-exit             an ask_question, then exit code 1 when CURSOR_FAKE_EXIT_FILE exists
 //   ask-after-kill       a tool call and an ask_question in one chunk; stays 500 ms after SIGTERM
 //   hold                 the prompt is not answered until `session/cancel` arrives, then it is
@@ -52,7 +53,7 @@ export interface CursorAcpStubOptions {
   scenario?: string;
   /** Where the stub appends every inbound message. */
   capture?: string;
-  /** `ask-exit`: the stub exits 1 once this file exists. */
+  /** `ask-exit`, `permission`: the stub exits 1 once this file exists. */
   exitFile?: string;
 }
 
@@ -303,17 +304,22 @@ function runCursorAcpStub(): void {
       endPrompt({ stopReason: "end_turn" });
       return;
     }
-    if (scenario === "permission") {
+    if (scenario === "permission" || scenario === "permission-mcp") {
       const gate = process.env.CURSOR_FAKE_GATE_FILE;
       while (gate && !fs.existsSync(gate)) await new Promise((r) => setTimeout(r, 20));
+      const exitFile = process.env.CURSOR_FAKE_EXIT_FILE;
+      const exit = exitFile ? setInterval(() => fs.existsSync(exitFile) && process.exit(1), 20) : undefined;
       const result = await request("session/request_permission", {
         sessionId: "sess-new",
-        toolCall: { toolCallId: "sh-1", title: "Run ls", kind: "execute" },
+        toolCall: scenario === "permission-mcp"
+          ? { toolCallId: "mcp-1", title: "linear: create_issue", kind: "other", rawInput: { title: "Prices" } }
+          : { toolCallId: "sh-1", title: "Run ls", kind: "execute" },
         options: [
           { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
           { optionId: "reject-once", name: "Reject", kind: "reject_once" },
         ],
       });
+      clearInterval(exit);
       capture("permission-result", result);
       endPrompt({ stopReason: "end_turn" });
       return;

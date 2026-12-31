@@ -348,7 +348,7 @@ The `--title` value rides as one `--title=<t>` argv item, because v2's parser re
 
 ## Shared by both drivers
 
-**The orchestrator of a project** runs as the agent `project_lead`, defined in an `opencode.json` in its own folder, which holds what it may do and Agetor's MCP server. On 2.x the driver waits until the server has read the file and has that agent, and fails the turn otherwise (`awaitLeadSetup`) ([crew-lead.md](crew-lead.md#what-it-may-do)).
+**The orchestrator of a project** runs as the agent `project_lead`, defined in an `opencode.json` in its own folder, which holds what it may do and Agetor's MCP server. On 2.x the driver waits until the server has read the file and has that agent, and fails the turn otherwise (`awaitLeadSetup`) ([crew-lead.md](crew-lead.md#what-it-may-do)). The user's own MCP servers are named there too ([crew-lead.md](crew-lead.md#the-harnesss-own-mcp-servers)).
 
 **The tools of a task** (its [browser](browser.md#agents), its project's [Git](crew-lead.md#acting-in-git)):
 

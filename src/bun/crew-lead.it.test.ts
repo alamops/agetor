@@ -107,13 +107,15 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Claude leads with tools that only read, in the
   await until("the first turn ends", () => runs.get(sent.runId)?.status === "succeeded");
 
   const [argv] = launches();
-  expect(valueOf(argv!, "--tools")).toBe("Read,Grep,Glob");
+  expect(valueOf(argv!, "--tools")).toBe("Read,Grep,Glob,ToolSearch");
   expect(valueOf(argv!, "--permission-mode")).toBe("default");
   expect(valueOf(argv!, "--add-dir")).toBe(shop);
-  expect(argv).toContain("--strict-mcp-config");
+  // The servers of the user's own Claude settings load too.
+  expect(argv).not.toContain("--strict-mcp-config");
   expect(argv).not.toContain("--chrome");
-  const config = JSON.parse(readFileSync(valueOf(argv!, "--mcp-config")!, "utf8")) as { mcpServers: Record<string, { url: string }> };
+  const config = JSON.parse(readFileSync(valueOf(argv!, "--mcp-config")!, "utf8")) as { mcpServers: Record<string, { url: string; alwaysLoad?: boolean }> };
   expect(Object.keys(config.mcpServers)).toEqual(["project_tools"]);
+  expect(config.mcpServers.project_tools!.alwaysLoad).toBe(true);
   expect(config.mcpServers.project_tools!.url).toEndWith(`/mcp/project/${sent.taskId}`);
   expect(valueOf(argv!, "--allowedTools")).toBe(LEAD_MCP_SERVER.tools.map((t) => `mcp__project_tools__${t}`).join(","));
   expect(valueOf(argv!, "--session-id")).toBe(runs.get(sent.runId)!.claudeSessionId!);
