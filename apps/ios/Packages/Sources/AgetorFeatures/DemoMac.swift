@@ -34,23 +34,6 @@ final class DemoMac: MacClient {
         #if DEBUG
             if isFull { Self.fill(&start, now: Int64(now.timeIntervalSince1970 * 1000)) }
         #endif
-        switch UserDefaults.standard.string(forKey: "chatVariant") {
-        case "n": (start.tasks["lead-demo"], start.events["lead-demo"]) = (nil, nil)
-        case "r":
-            start.events["typo", default: []] += (1...40).map {
-                RunEvent(id: 500 + Int64($0), runId: "typo", taskId: "typo", stream: "assistant", data: "Message \($0)", ts: Int64(now.timeIntervalSince1970 * 1000))
-            }
-        case "o", "p":
-            let lines = (1...60).map { "line \($0)" }.joined(separator: "\\n")
-            let more = [
-                ("user", "What can you do?"), ("assistant", Self.greeting), ("tool_use", #"{"id":"t9","name":"Bash","input":{"command":"bun test"}}"#),
-                ("tool_result", "{\"toolUseId\":\"t9\",\"content\":\"\(lines)\",\"isError\":false}"), ("assistant", "All of it passes."),
-            ]
-            start.events["typo", default: []] += more.enumerated().map {
-                RunEvent(id: 500 + Int64($0.offset), runId: "typo", taskId: "typo", stream: $0.element.0, data: $0.element.1, ts: Int64(now.timeIntervalSince1970 * 1000))
-            }
-        default: break
-        }
         for id in start.tasks.keys { start.setup.choose(in: &start.tasks[id]!) }
         state = Mutex(start)
     }
