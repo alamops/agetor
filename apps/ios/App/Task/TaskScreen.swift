@@ -114,9 +114,9 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         // A short chat begins at the top.
-        .defaultScrollAnchor(.top, for: .alignment)
+        .defaultScrollAnchor(variant == "b" ? .bottom : .top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
+        .onScrollPhaseChange { _, phase in trace("phase \(phase)"); if follow.moved(phase.motion) { toEnd(proxy) } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -134,6 +134,7 @@ private struct ChatScreen: View {
             }
         }
         .animation(.spring(duration: 0.3, bounce: 0.3), value: follow.isAway)
+        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, g in trace("geometry offset \(g.contentOffset.y) size \(g.contentSize.height) container \(g.containerSize.height) insets \(g.contentInsets.top) \(g.contentInsets.bottom)") }
         .safeAreaInset(edge: .top, spacing: 0) {
             Header(task: task, model: model, place: place).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { layout.top = $0; measure(proxy) }
         }
@@ -157,6 +158,7 @@ private struct ChatScreen: View {
             if !Task.isCancelled { known = model.transcript.lastId }
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
+            trace("grew \(follow)")
             if follow.grew() { toEnd(proxy) }
         }
         // Whoever writes wants to see the answer.
@@ -176,7 +178,9 @@ private struct ChatScreen: View {
             var next = follow
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
-            let scrolls = next.changed(from: layout.last, to: new)
+            var scrolls = next.changed(from: layout.last, to: new)
+            if variant == "a", follow.follows, !next.follows, next.motion == .still { trace("kept"); next.go(); scrolls = !new.isAtEnd }
+            trace("measure \(follow.motion) content \(layout.last.content)>\(new.content) room \(layout.last.room.height)>\(new.room.height) offset \(layout.last.offset)>\(new.offset) follows \(follow.follows)>\(next.follows) end \(next.isAtEnd) opened \(layout.hasOpened) scrolls \(scrolls)")
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd(proxy) }
@@ -184,7 +188,20 @@ private struct ChatScreen: View {
     }
 
     /// Its position is the end already while it follows, so setting that again would do nothing.
-    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
+    private func toEnd(_ proxy: ScrollViewProxy) { trace("toEnd"); proxy.scrollTo(Self.end, anchor: .bottom) }
+
+    private var variant: String { UserDefaults.standard.string(forKey: "chatVariant") ?? "" }
+    private func trace(_ line: String) {
+        let file = URL.documentsDirectory.appending(path: "chat.txt")
+        let text = "\(Date.now.timeIntervalSince1970) [\(variant)] \(line)\n"
+        if let handle = try? FileHandle(forWritingTo: file) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: Data(text.utf8))
+            try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: file)
+        }
+    }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
