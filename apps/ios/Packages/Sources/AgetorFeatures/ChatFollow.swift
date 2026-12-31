@@ -5,7 +5,7 @@ public struct ChatFollow: Sendable, Equatable {
     /// How the history lies on the screen, all of it from one moment.
     public struct Extent: Sendable, Equatable {
         public let content: CGFloat
-        /// The width of the history, and the height down to the field, which stands on the keyboard.
+        /// What the user sees of it: below the header, down to the field, which stands on the keyboard.
         public let room: CGSize
         /// How much of the history is above the screen.
         public let offset: CGFloat
@@ -16,7 +16,13 @@ public struct ChatFollow: Sendable, Equatable {
             self.offset = offset
         }
 
-        public var isAtEnd: Bool { offset + room.height > content - 60 }
+        /// How much of the history is under the field.
+        private var rest: CGFloat { content - offset - room.height }
+        /// All of it can be seen at once.
+        var fits: Bool { content <= room.height + 1 }
+        public var isAtEnd: Bool { fits || rest < 60 }
+        /// It has room, and isn't there.
+        var isLost: Bool { fits && rest > 20 }
     }
 
     public enum Motion: Sendable {
@@ -31,6 +37,8 @@ public struct ChatFollow: Sendable, Equatable {
     public private(set) var follows: Bool
     public private(set) var isAtEnd: Bool
     public private(set) var motion = Motion.still
+    /// Then nothing may scroll to the end: iOS adds the space around a short history twice, and that puts it out of sight.
+    private var fits = true
 
     public init(isAtEnd: Bool = true) {
         self.isAtEnd = isAtEnd
@@ -49,7 +57,7 @@ public struct ChatFollow: Sendable, Equatable {
     /// Something was added. These all say whether to scroll to the end now.
     public mutating func grew() -> Bool {
         if isAtEnd { follows = true }
-        return follows && motion == .still
+        return follows && !fits && motion == .still
     }
 
     public mutating func moved(_ motion: Motion) -> Bool {
@@ -59,6 +67,7 @@ public struct ChatFollow: Sendable, Equatable {
 
     public mutating func changed(from old: Extent, to new: Extent) -> Bool {
         isAtEnd = new.isAtEnd
+        fits = new.fits
         // How far up the screen went, beyond what comes, or turns out taller or shorter than it was taken for, can push it.
         let up = old.offset - new.offset
         let isUp = up > max(1, abs(new.content - old.content))
@@ -72,6 +81,7 @@ public struct ChatFollow: Sendable, Equatable {
             // Not by a finger: a tap on the clock, or VoiceOver.
             follows = false
         }
-        return follows && !isAtEnd && motion == .still
+        // Scrolling brings a short history back, too.
+        return motion == .still && (follows && !isAtEnd || new.isLost)
     }
 }

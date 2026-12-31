@@ -117,7 +117,9 @@ private struct ChatScreen: View {
                     .padding()
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Header(task: task, model: model, place: place).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { layout.top = $0; measure(proxy) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { layout.floor = $0; measure(proxy) }
         }
@@ -137,14 +139,14 @@ private struct ChatScreen: View {
         .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
     }
 
-    /// The history and the field tell of one change one after the other, so this waits for both.
+    /// The history, the header and the field tell of one change one after the other, so this waits for all.
     private func measure(_ proxy: ScrollViewProxy) {
         guard !layout.isDue else { return }
         layout.isDue = true
         Task {
             layout.isDue = false
             let history = layout.history
-            let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor), offset: -history.minY)
+            let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
             var next = follow
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
@@ -177,6 +179,8 @@ private struct ChatScreen: View {
 /// `ChatScreen` measures it because the insets of the scroll view said, with the keyboard up, that a chat at its end was not there.
 @MainActor final class ChatLayout {
     fileprivate var history = CGRect.zero
+    /// Where the header ends.
+    fileprivate var top: CGFloat = 0
     /// Where the field begins, with the keyboard under it.
     fileprivate var floor: CGFloat = 0
     fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)

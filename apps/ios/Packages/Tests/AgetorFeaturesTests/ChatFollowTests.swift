@@ -11,10 +11,26 @@ import Testing
     @Test func goesAlongWithWhatComes() {
         var chat = ChatFollow()
         // The rows get their size a moment later, and a picture long after.
-        let scrolls = [chat.grew(), chat.changed(from: extent(500, at: 0), to: extent(2000, at: 0)), chat.changed(from: extent(2000, at: 1400), to: extent(2600, at: 1400))]
+        let scrolls = [chat.changed(from: extent(500, at: -100), to: extent(2000, at: 0)), chat.grew(), chat.changed(from: extent(2000, at: 1400), to: extent(2600, at: 1400))]
         #expect(scrolls == [true, true, true] && !chat.isAway)
         let isDone = chat.changed(from: extent(2600, at: 1400), to: extent(2600, at: 2000))
         #expect(!isDone && chat.isAtEnd)
+    }
+
+    @Test func aShortChatIsNotScrolled() {
+        var chat = ChatFollow()
+        // The numbers of an iPhone: its header grows by a line, and the history stands above the field.
+        let scrolls = [chat.changed(from: extent(143, at: -294, height: 437), to: extent(143, at: -293, height: 424)), chat.grew(), chat.moved(.still)]
+        #expect(!scrolls.contains(true) && chat.follows && !chat.isAway)
+        // Where a scroll to the end put it once.
+        let isBack = chat.changed(from: extent(143, at: -281, height: 424), to: extent(143, at: -562, height: 424))
+        #expect(isBack && !chat.isAway)
+        // At the top of the screen it is no less there.
+        let isLost = chat.changed(from: extent(143, at: -281, height: 424), to: extent(143, at: 0, height: 424))
+        #expect(!isLost)
+        // The answer makes it longer than the screen.
+        let goes = chat.changed(from: extent(143, at: -281, height: 424), to: extent(900, at: 0, height: 424))
+        #expect(goes)
     }
 
     @Test func whatComesDoesNotLeaveByItself() {
