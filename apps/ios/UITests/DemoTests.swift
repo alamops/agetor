@@ -12,11 +12,16 @@ final class DemoTests: AppTestCase {
         return app
     }
 
-    /// Opens a task of the inbox. A row can lie under the dock, which would get the tap.
+    /// Opens a task of the inbox. A row can lie under the dock or under the line that says that this is a demo, which would get the tap.
     @MainActor private func visit(_ title: String, in app: XCUIApplication) {
         let row = app.staticTexts[title]
         XCTAssertTrue(scroll(app, to: row))
         for _ in 0..<3 where row.frame.maxY > dock(app, "Inbox").frame.minY { app.swipeUp() }
+        let leave = app.buttons["Leave"]
+        for _ in 0..<3 where leave.exists && row.frame.midY < leave.frame.maxY + 30 {
+            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
         row.tap()
     }
 
@@ -296,14 +301,15 @@ final class DemoTests: AppTestCase {
         guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("no message is on the screen") }
         let (name, start) = (seen.label, seen.frame.minY)
         XCTAssertNotEqual(name, "Message 100")
-        for time in 1...2 {
+        for _ in 1...2 {
             back(app)
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
             visit("Fix the typo on the start page", in: app)
             XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
             let now = app.staticTexts[name].frame.minY
-            XCTAssertLessThan(abs(now - start), 60 * CGFloat(time), "\(name) is at \(now), and was at \(start)")
+            // It is the row at the bottom that is found again, and up to half of it was under the field.
+            XCTAssertLessThan(abs(now - start), 110, "\(name) is at \(now), and was at \(start)")
         }
         XCTAssertTrue(app.buttons["Jump to the latest"].exists)
     }
