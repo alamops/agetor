@@ -52,7 +52,6 @@ struct InboxView: View {
             }
         }
         .cardList()
-        .focusEffectDisabled()
         .animation(.spring(duration: 0.45, bounce: 0.15), value: inbox.needsYou.map(\.id) + inbox.running.map(\.id) + inbox.review.map(\.id))
         .overlay { if isEmpty, !hasNotice { nothing } }
         .refreshable { await mac.refresh() }
@@ -147,10 +146,29 @@ struct TaskLink<Row: View>: View {
         let isOpen = isWide && place.task == id
         Button { place.task = id } label: {
             // The list turns the text of a chosen row white, for a dark row that these are not.
-            row(isOpen).foregroundStyle(Color(.label), Color(.secondaryLabel), Color(.tertiaryLabel))
+            row(isOpen).foregroundStyle(Color(.label), Color(.secondaryLabel), Color(.tertiaryLabel)).background { WithoutHalo() }
         }
             .buttonStyle(.press)
             .accessibilityAddTraits(isOpen ? .isSelected : [])
+    }
+}
+
+/// With a keyboard, iPadOS draws a square ring around the cell of the chosen row, which has a round one of its own. `focusEffectDisabled` doesn't reach the cell.
+private struct WithoutHalo: UIViewRepresentable {
+    func makeUIView(context: Context) -> Finder { Finder() }
+    func updateUIView(_ view: Finder, context: Context) { view.find() }
+
+    final class Finder: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            find()
+        }
+
+        func find() {
+            var view = superview
+            while let next = view, !(next is UICollectionViewCell) { view = next.superview }
+            view?.focusEffect = nil
+        }
     }
 }
 
