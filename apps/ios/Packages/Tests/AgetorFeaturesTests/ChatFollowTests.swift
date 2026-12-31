@@ -44,6 +44,10 @@ import Testing
         // VoiceOver goes a page up.
         _ = chat.changed(from: extent(900, at: 300), to: extent(900, at: -100))
         #expect(chat.isAway)
+        // Also when a row further up turns out taller.
+        chat = ChatFollow()
+        _ = chat.changed(from: extent(2000, at: 1400), to: extent(2050, at: 1000))
+        #expect(chat.isAway)
     }
 
     @Test func leavesAReaderAlone() {
@@ -65,6 +69,26 @@ import Testing
         _ = chat.moved(.scrolled)
         _ = chat.changed(from: extent(2000, at: 900), to: extent(2000, at: 1390))
         #expect(!chat.isAway && chat.follows)
+    }
+
+    @Test func anAnswerDuringAScrollToTheEnd() {
+        var chat = ChatFollow(isAtEnd: false)
+        _ = chat.moved(.scrolled)
+        _ = chat.changed(from: extent(2000, at: 1000), to: extent(2000, at: 1395))
+        // The chat still moves a little, or a finger at the end puts the keyboard away.
+        let scrolls = [chat.grew(), chat.changed(from: extent(2000, at: 1395), to: extent(2400, at: 1398)), chat.changed(from: extent(2400, at: 1398), to: extent(2400, at: 1400))]
+        let released = chat.moved(.still)
+        #expect(!scrolls.contains(true) && released)
+        // Whoever scrolls up while more comes leaves all the same.
+        _ = chat.moved(.scrolled)
+        _ = chat.changed(from: extent(2400, at: 1800), to: extent(2430, at: 1700))
+        let isPulled = chat.moved(.still)
+        #expect(chat.isAway && !isPulled)
+        chat = ChatFollow()
+        _ = chat.moved(.scrolled)
+        _ = chat.changed(from: extent(2400, at: 1800), to: extent(2500, at: 1795))
+        _ = chat.changed(from: extent(2500, at: 1795), to: extent(2500, at: 1790))
+        #expect(chat.isAway)
     }
 
     @Test func staysWhereSomethingWasOpened() {
