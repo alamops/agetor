@@ -16,8 +16,10 @@ public struct ChatFollow: Sendable, Equatable {
             self.offset = offset
         }
 
+        /// How far down the user sees.
+        var seen: CGFloat { offset + room.height }
         /// How much of the history is under the field.
-        private var rest: CGFloat { content - offset - room.height }
+        private var rest: CGFloat { content - seen }
         /// All of it can be seen at once.
         var fits: Bool { content <= room.height + 1 }
         public var isAtEnd: Bool { fits || rest < 60 }
@@ -68,8 +70,8 @@ public struct ChatFollow: Sendable, Equatable {
     public mutating func changed(from old: Extent, to new: Extent) -> Bool {
         isAtEnd = new.isAtEnd
         fits = new.fits
-        // How far up the screen went, beyond what comes, or turns out taller or shorter than it was taken for, can push it.
-        let up = old.offset - new.offset
+        // How far up the user went, not counting the room that a keyboard leaves, and beyond what comes, or turns out taller or shorter than it was taken for, can push it.
+        let up = old.seen - new.seen
         let isUp = up > max(1, abs(new.content - old.content))
         if isAtEnd {
             // What was opened is closed again, or the way back is done.
