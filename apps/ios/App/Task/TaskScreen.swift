@@ -115,7 +115,7 @@ private struct ChatScreen: View {
         // A short chat begins at the top.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in trace("phase \(phase)"); if follow.moved(phase.motion) { toEnd() } }
+        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd() } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -133,7 +133,6 @@ private struct ChatScreen: View {
             }
         }
         .animation(.spring(duration: 0.3, bounce: 0.3), value: follow.isAway)
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, g in trace("geometry offset \(g.contentOffset.y) size \(g.contentSize.height) container \(g.containerSize.height) insets \(g.contentInsets.top) \(g.contentInsets.bottom)") }
         .safeAreaInset(edge: .top, spacing: 0) {
             Header(task: task, model: model, place: place).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { layout.top = $0; measure() }
         }
@@ -149,7 +148,6 @@ private struct ChatScreen: View {
             if let last { position.scrollTo(id: last, anchor: .bottom) }
             follow = ChatFollow(isAtEnd: last == nil)
             layout.opens = {
-                trace("opened")
                 follow.opened()
                 // Whoever is at the end by the app's doing would be taken along to it.
                 if position.edge != nil { position = Self.free }
@@ -166,7 +164,6 @@ private struct ChatScreen: View {
             if !Task.isCancelled { known = model.transcript.lastId }
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
-            trace("grew \(follow)")
             if follow.grew() { toEnd() }
         }
         // Whoever writes wants to see the answer.
@@ -187,7 +184,6 @@ private struct ChatScreen: View {
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
             let scrolls = next.changed(from: layout.last, to: new)
-            trace("measure \(follow.motion) content \(layout.last.content)>\(new.content) room \(layout.last.room.height)>\(new.room.height) offset \(layout.last.offset)>\(new.offset) follows \(follow.follows)>\(next.follows) end \(next.isAtEnd) reads \(next.reads) scrolls \(scrolls)")
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd() }
@@ -195,18 +191,7 @@ private struct ChatScreen: View {
     }
 
     /// To an edge, and not to the last row: that is a guess in a lazy stack, and with it iOS moved away from the end again by itself.
-    private func trace(_ line: String) {
-        let file = URL.documentsDirectory.appending(path: "chat.txt")
-        let text = "\(Date.now.timeIntervalSince1970) [\(UserDefaults.standard.string(forKey: "chatVariant") ?? "-")] \(line)\n"
-        if let handle = try? FileHandle(forWritingTo: file) {
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(text.utf8))
-            try? handle.close()
-        } else {
-            try? Data(text.utf8).write(to: file)
-        }
-    }
-    private func toEnd() { trace("toEnd"); position.scrollTo(edge: follow.fits ? .top : .bottom) }
+    private func toEnd() { position.scrollTo(edge: follow.fits ? .top : .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
