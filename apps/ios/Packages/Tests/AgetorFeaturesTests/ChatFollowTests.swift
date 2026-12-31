@@ -95,6 +95,11 @@ import Testing
         let scrolls = [chat.grew(), chat.changed(from: extent(2000, at: 1395), to: extent(2400, at: 1398)), chat.changed(from: extent(2400, at: 1398), to: extent(2400, at: 1400))]
         let released = chat.moved(.still)
         #expect(!scrolls.contains(true) && released)
+        // A finger puts the keyboard away meanwhile.
+        _ = chat.moved(.scrolled)
+        _ = chat.changed(from: extent(2000, at: 1650, height: 330), to: extent(2400, at: 1640, height: 340))
+        _ = chat.changed(from: extent(2400, at: 1640, height: 340), to: extent(2400, at: 1620, height: 360))
+        #expect(chat.follows)
         // Whoever scrolls up while more comes leaves all the same.
         _ = chat.moved(.scrolled)
         _ = chat.changed(from: extent(2400, at: 1800), to: extent(2430, at: 1700))
