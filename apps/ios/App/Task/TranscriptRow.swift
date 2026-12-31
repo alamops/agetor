@@ -139,7 +139,7 @@ private struct ToolRow: View {
             } label: {
                 HStack(spacing: 10) {
                     ActivityMark(icon: icon, isJoined: isJoined, isRunning: tool.result == nil && model.isWorking, hasFailed: tool.result?.isError == true).accessibilityLabel(state)
-                    Text(tool.name.visible).font(.footnote.weight(.semibold))
+                    Text(tool.name.visible).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                     Text(tool.summary.visible).font(.footnote.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(Color.bad) : AnyShapeStyle(.primary))

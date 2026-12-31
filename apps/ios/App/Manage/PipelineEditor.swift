@@ -152,6 +152,7 @@ private struct StepFields: View {
                 place.panelSteps.removeLast()
                 form.remove(step.id)
             }
+            .listItemTint(.red)
         }
         .navigationTitle(step.name.isEmpty ? "Step" : step.name.oneLine)
         .navigationBarTitleDisplayMode(.inline)

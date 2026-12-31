@@ -246,6 +246,7 @@ struct ProjectEditor: View {
             }
             if !form.isEarlierTasks {
                 Button("Delete the project…", systemImage: "trash", role: .destructive) { asksToDelete = true }
+                    .listItemTint(.red)
                     .darkens(while: asksToDelete)
                     .confirmationDialog("Delete “\(form.setup.name.oneLine)”?", isPresented: $asksToDelete, titleVisibility: .visible) {
                         Button("Delete the project", role: .destructive) {
@@ -372,7 +373,7 @@ struct NoteEditor: View {
                 Text("The orchestrator and the tasks that it prepares get it.")
             }
             if let note = form.setup.notes.first(where: { $0.id == id }) {
-                AsyncButton(role: .destructive) { if await form.delete(note) { place.panelSteps = [] } } label: { Label("Delete the note", systemImage: "trash") }
+                AsyncButton(role: .destructive) { if await form.delete(note) { place.panelSteps = [] } } label: { Label("Delete the note", systemImage: "trash") }.listItemTint(.red)
             }
         }
         .modifier(
