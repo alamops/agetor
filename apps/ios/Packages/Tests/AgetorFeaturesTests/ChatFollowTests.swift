@@ -17,6 +17,25 @@ import Testing
         #expect(!isDone && chat.isAtEnd)
     }
 
+    @Test func showsTheLastLineWhole() {
+        var chat = ChatFollow()
+        // The keyboard gets its row of suggestions a moment after it came.
+        let covered = chat.changed(from: extent(2000, at: 1400), to: extent(2000, at: 1400, height: 556))
+        let isDone = chat.changed(from: extent(2000, at: 1400, height: 556), to: extent(2000, at: 1428, height: 556))
+        #expect(covered && !isDone)
+        // One more line comes while it moves.
+        _ = chat.moved(.animated)
+        let early = chat.changed(from: extent(2000, at: 1400), to: extent(2030, at: 1400))
+        let late = chat.moved(.still)
+        #expect(!early && late)
+        // A few points up by hand stay.
+        _ = chat.changed(from: extent(2030, at: 1400), to: extent(2030, at: 1430))
+        _ = chat.moved(.scrolled)
+        _ = chat.changed(from: extent(2030, at: 1430), to: extent(2030, at: 1390))
+        let pulled = chat.moved(.still)
+        #expect(!pulled)
+    }
+
     @Test func whatComesDoesNotLeaveByItself() {
         var chat = ChatFollow()
         // The hint for an empty chat goes and a long answer comes, in one step, so the history is a little lower than before.
