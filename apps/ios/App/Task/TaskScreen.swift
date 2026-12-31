@@ -34,26 +34,13 @@ struct TaskScreen: View {
             }
         }
         .sheet(isPresented: $showsDetails) { TaskDetails(model: model).endsDictation() }
-        .onAppear { trace("task appears") }.onDisappear { trace("task disappears") }
-        .background { OnScreen { isOn in trace("on screen \(isOn)"); Task { if isOn { await model.open() } else { model.close() } } }.accessibilityHidden(true) }
+        .background { OnScreen { isOn in Task { if isOn { await model.open() } else { model.close() } } }.accessibilityHidden(true) }
     }
 
     private var title: String {
         guard let task = model.task else { return "Task" }
         if let lead = task.crewLeadOf, let project = place.mac.projects.first(where: { $0.id == lead }) { return project.name.visible }
         return task.title.visible
-    }
-}
-
-@MainActor private func trace(_ line: String) {
-    let file = URL.documentsDirectory.appending(path: "chat.txt")
-    let text = "\(Date.now.timeIntervalSince1970) [\(UserDefaults.standard.string(forKey: "demo-chat") ?? "-")] \(line)\n"
-    if let handle = try? FileHandle(forWritingTo: file) {
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: Data(text.utf8))
-        try? handle.close()
-    } else {
-        try? Data(text.utf8).write(to: file)
     }
 }
 
@@ -214,13 +201,11 @@ private struct ChatScreen: View {
                 $position.wrappedValue.scrollTo(y: layout.last.offset)
             }
             measure()
-            trace("starts at \(last?.row.event ?? -1) \(last?.below ?? 0)")
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
         }
         .onDisappear {
             // iOS says this once also right after the chat has opened again, when it isn't back at its place yet.
-            trace("disappears \(layout.spot?.row.event ?? -1) \(layout.spot?.below ?? 0) away \(follow.isAway)")
             guard layout.wanted == nil else { return }
             // Whoever reads further up finds the same words when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.spot : nil
@@ -229,7 +214,6 @@ private struct ChatScreen: View {
             // After a break everything comes at once.
             guard model.mac.isConnected else { return known = nil }
             try? await Task.sleep(for: .seconds(0.8))
-            trace("rest \(Task.isCancelled)")
             if !Task.isCancelled { known = model.transcript.lastId }
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
@@ -257,7 +241,6 @@ private struct ChatScreen: View {
             if isLonger, layout.first != nil, layout.wanted == nil, !follow.follows, follow.motion == .still, let before = layout.spot, layout.isAway(from: before) { layout.wanted = before }
             if isLonger { layout.first = first }
             if let wanted = layout.wanted {
-                trace("wanted \(wanted.row.event) \(wanted.below) content \(new.content) offset \(new.offset) now \(layout.rows[wanted.row]?.maxY ?? -1) floor \(layout.floor)")
                 layout.last = new
                 layout.kept = nil
                 if new.content > 0, new.room.height > 0, !layout.isReturning { await comeBack(to: wanted) }
@@ -276,7 +259,6 @@ private struct ChatScreen: View {
                     position.scrollTo(y: layout.isNudged ? place + 0.1 : place)
                 }
             }
-            trace("measure \(follow.motion) content \(layout.last.content)>\(new.content) room \(new.room.height) offset \(layout.last.offset)>\(new.offset) follows \(follow.follows)>\(next.follows) end \(next.isAtEnd) reads \(next.reads) scrolls \(scrolls) kept \(layout.kept?.offset ?? -1) spot \(layout.spot?.row.event ?? -1) \(layout.spot?.below ?? 0) first \(first?.event ?? -1) made \(layout.rows.count)")
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd() }
