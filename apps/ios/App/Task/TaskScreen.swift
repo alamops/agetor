@@ -34,7 +34,8 @@ struct TaskScreen: View {
             }
         }
         .sheet(isPresented: $showsDetails) { TaskDetails(model: model).endsDictation() }
-        .background { OnScreen { isOn in Task { if isOn { await model.open() } else { model.close() } } }.accessibilityHidden(true) }
+        .onAppear { trace("task appears") }.onDisappear { trace("task disappears") }
+        .background { OnScreen { isOn in trace("on screen \(isOn) gone \(model.isGone) nil \(model.task == nil) connected \(place.mac.isConnected)"); Task { if isOn { await model.open() } else { model.close() } } }.accessibilityHidden(true) }
     }
 
     private var title: String {

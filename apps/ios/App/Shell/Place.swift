@@ -19,6 +19,7 @@ import SwiftUI
     /// The task that was chosen in the list, and the steps opened from it.
     var task: String? {
         didSet {
+            trace("task \(oldValue ?? "-") > \(task ?? "-")")
             if task != oldValue { steps = [] }
             if task != nil { column = .detail }
         }
@@ -27,12 +28,13 @@ import SwiftUI
     var chosen: String? {
         get { task }
         set {
+            trace("chosen \(newValue ?? "-") column \(column)")
             guard newValue != task, newValue != nil || column != .detail else { return }
             task = newValue
         }
     }
     /// What a window with room for one of them shows.
-    var column = NavigationSplitViewColumn.sidebar
+    var column = NavigationSplitViewColumn.sidebar { didSet { trace("column \(oldValue) > \(column)") } }
     var steps: [String] = []
     var sheet: DecisionSheet.Item?
     /// The browser and the devices of a task, over everything else.
@@ -111,4 +113,16 @@ import SwiftUI
 struct Spot: Equatable {
     let row: Transcript.Row.ID
     let below: CGFloat
+}
+
+@MainActor func trace(_ line: String) {
+    let file = URL.documentsDirectory.appending(path: "chat.txt")
+    let text = "\(Date.now.timeIntervalSince1970) [nav \(ProcessInfo.processInfo.arguments.contains("-chosen-list"))] \(line)\n"
+    if let handle = try? FileHandle(forWritingTo: file) {
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: Data(text.utf8))
+        try? handle.close()
+    } else {
+        try? Data(text.utf8).write(to: file)
+    }
 }

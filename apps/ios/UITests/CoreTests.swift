@@ -66,7 +66,9 @@ final class CoreTests: AppTestCase {
     }
 
     /// A question that a task on the Mac asks is answered on the phone, and the Mac goes on with it.
-    @MainActor func testAQuestionFromARealTask() async throws {
+    @MainActor func testAQuestionFromARealTask() async throws { try await question() }
+    @MainActor func testAQuestionChosen() async throws { try await question("-chosen-list") }
+    @MainActor private func question(_ more: String...) async throws {
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
         let title = "Pick a color \(Int.random(in: 1000...9999))"
@@ -84,6 +86,7 @@ final class CoreTests: AppTestCase {
         ]
         let app = XCUIApplication()
         app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
+        app.launchArguments += more
         app.launch()
         let row = app.staticTexts[title].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
