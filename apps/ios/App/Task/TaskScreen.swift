@@ -103,7 +103,7 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in trace("phase \(phase)"); if follow.moved(phase.motion) { toEnd(proxy) } }
+        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -117,10 +117,7 @@ private struct ChatScreen: View {
                     .padding()
             }
         }
-        .onScrollGeometryChange(for: ScrollGeometry.self) { $0 } action: { _, g in trace("geometry offset \(g.contentOffset.y) size \(g.contentSize.height) container \(g.containerSize.height) insets \(g.contentInsets.top) \(g.contentInsets.bottom)") }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Header(task: task, model: model, place: place).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { layout.top = $0; trace("top \($0)") }
-        }
+        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model, place: place) }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { layout.floor = $0; measure(proxy) }
         }
@@ -132,7 +129,6 @@ private struct ChatScreen: View {
             follow = ChatFollow(isAtEnd: last == Self.end)
         }
         .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
-            trace("grew")
             if follow.grew() { toEnd(proxy) }
         }
         // Whoever writes wants to see the answer.
@@ -149,15 +145,6 @@ private struct ChatScreen: View {
             layout.isDue = false
             let history = layout.history
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor), offset: -history.minY)
-            let fits = history.height <= layout.floor - layout.top + 1
-            trace("measure \(follow.motion) minY \(history.minY) content \(history.height) top \(layout.top) floor \(layout.floor) follows \(follow.follows) end \(new.isAtEnd) fits \(fits)")
-            if fits, !variant.isEmpty {
-                layout.hasOpened = false
-                layout.last = new
-                if follow != ChatFollow() { follow = ChatFollow() }
-                if variant == "b", !new.isAtEnd { toEnd(proxy) }
-                return
-            }
             var next = follow
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
@@ -169,25 +156,7 @@ private struct ChatScreen: View {
     }
 
     /// Its position is the end already while it follows, so setting that again would do nothing.
-    private func toEnd(_ proxy: ScrollViewProxy) {
-        let fits = layout.history.height <= layout.floor - layout.top + 1
-        trace("toEnd fits \(fits)")
-        if variant == "a", fits { return }
-        proxy.scrollTo(Self.end, anchor: .bottom)
-    }
-
-    private var variant: String { UserDefaults.standard.string(forKey: "chatVariant") ?? "" }
-    private func trace(_ line: String) {
-        let file = URL.documentsDirectory.appending(path: "chat.txt")
-        let text = "\(Date.now.timeIntervalSince1970) [\(variant)] \(line)\n"
-        if let handle = try? FileHandle(forWritingTo: file) {
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: Data(text.utf8))
-            try? handle.close()
-        } else {
-            try? Data(text.utf8).write(to: file)
-        }
-    }
+    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
@@ -208,7 +177,6 @@ private struct ChatScreen: View {
 /// `ChatScreen` measures it because the insets of the scroll view said, with the keyboard up, that a chat at its end was not there.
 @MainActor final class ChatLayout {
     fileprivate var history = CGRect.zero
-    fileprivate var top: CGFloat = 0
     /// Where the field begins, with the keyboard under it.
     fileprivate var floor: CGFloat = 0
     fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)
