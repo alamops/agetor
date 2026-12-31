@@ -64,12 +64,7 @@ private struct UserMessage: View {
 
 extension Transcript.Line {
     /// What Agetor puts in front of the user's words can be pages long.
-    fileprivate var isFolded: Bool {
-        #if DEBUG
-            if Seam.isOldChat { return false }
-        #endif
-        return [.machine, .tag].contains(tone) && text.utf8.count > 400
-    }
+    fileprivate var isFolded: Bool { [.machine, .tag].contains(tone) && text.utf8.count > 400 }
     fileprivate var title: String {
         switch label {
         case "brief›": "Project brief"
@@ -111,6 +106,7 @@ private struct Folded<Content: View>: View {
     var isJoined = false
     @ViewBuilder let content: Content
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
@@ -122,6 +118,7 @@ private struct Folded<Content: View>: View {
             }
         }
         .disclosureGroupStyle(.activity)
+        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
     }
 }
 
@@ -130,6 +127,7 @@ private struct ToolRow: View {
     let model: TaskModel
     var isJoined = false
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -147,6 +145,7 @@ private struct ToolRow: View {
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(Color.bad) : AnyShapeStyle(.primary))
             }
             .disclosureGroupStyle(.activity)
+            .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
             ForEach(tool.files ?? [], id: \.self) { FileView(path: $0, model: model) }
         }
     }
