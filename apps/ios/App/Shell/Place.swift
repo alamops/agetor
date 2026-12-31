@@ -43,6 +43,7 @@ import SwiftUI
     var panelDecision: DecisionSheet.Item?
     /// The row that each open task is scrolled to.
     @ObservationIgnored var positions: [String: Transcript.Row.ID] = [:]
+    @ObservationIgnored var offsets: [String: CGFloat] = [:]
     /// What the user filled in on a card and did not send yet, by the card's id.
     var forms: [String: QuestionForm] = [:]
     var reasons: [String: String] = [:]
