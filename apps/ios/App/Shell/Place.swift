@@ -1,6 +1,7 @@
 import AgetorFeatures
 import AgetorModels
 import SwiftUI
+import UIKit
 
 /// Where the user is in one window: which list, which task, and which sheet. The screens draw it in one column or two, so nothing here
 /// changes when the window does.
@@ -58,7 +59,10 @@ import SwiftUI
     var reasons: [String: String] = [:]
     @ObservationIgnored private var models: [String: TaskModel] = [:]
 
-    init(mac: MacModel) { self.mac = mac }
+    init(mac: MacModel) {
+        self.mac = mac
+        _ = UIWindow.traced
+    }
 
     /// The same one for as long as the window shows this Mac, with what was typed into it.
     func model(_ id: String) -> TaskModel {
@@ -113,6 +117,18 @@ import SwiftUI
 struct Spot: Equatable {
     let row: Transcript.Row.ID
     let below: CGFloat
+}
+
+extension UIWindow {
+    static let traced: Void = {
+        guard let old = class_getInstanceMethod(UIWindow.self, #selector(UIWindow.sendEvent(_:))), let new = class_getInstanceMethod(UIWindow.self, #selector(UIWindow.tracedSend(_:))) else { return }
+        method_exchangeImplementations(old, new)
+    }()
+
+    @objc func tracedSend(_ event: UIEvent) {
+        for touch in event.allTouches ?? [] where touch.phase == .began { trace("touch \(touch.location(in: nil))") }
+        tracedSend(event)
+    }
 }
 
 @MainActor func trace(_ line: String) {
