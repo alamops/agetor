@@ -81,7 +81,7 @@ The native app in `apps/ios/` that shows what the agents on a Mac need and answe
 - **The terminal** (`App/Terminal/`, `TerminalModel`) is a shell of the computer in the folder of a task or a project, for a phone that may do everything (`Place.canUseTerminals`): [phone-terminal.md](phone-terminal.md#on-the-phone).
 - **Dictation** writes what the user says into a text field: [below](#dictation).
 - **The demo** (`DemoMac`, with `DemoSetup` for its projects, pipelines, Agents and accounts) is a `MacClient` on the phone with a store of its own. The UI tests walk through it and keep a picture of every screen, which the iOS workflow uploads as `pictures`.
-- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>` `-device <json>` (a Mac that is paired already) and `-still` (nothing moves without an end). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
+- **Test seams** (`Seam`) are in debug builds only: `-demo`, `-clean` (nothing kept from the last start), `-relay <address>`, `-pairing-code <text>`, `-device <json>` (a Mac that is paired already) and `-still` (nothing moves without an end). Their keys are in memory. `App-Info-Debug.plist` lets a debug build alone reach a relay on this computer; a change to one of the two files is a change to both.
 
 ## The look
 
