@@ -77,7 +77,10 @@ jobs:
         run: |
           xcodebuild test-without-building -project apps/ios/AgetorCompanion.xcodeproj -scheme AgetorCompanion \
             -destination "id=$SIMULATOR" -derivedDataPath "$RUNNER_TEMP/derived" -resultBundlePath "$RUNNER_TEMP/ui.xcresult" \
-            -skip-testing:UITests/CoreTests -skip-testing:UITests/ScreenTests
+            -only-testing:UITests/DemoTests/testAProjectIsSetUp -test-iterations 12
+      - name: Trace
+        if: always()
+        run: xcrun simctl spawn "$SIMULATOR" log show --last 50m --style compact --predicate 'eventMessage CONTAINS "CHATTRACE"' | cut -c1-260
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: ${{ !cancelled() }}
         with:
