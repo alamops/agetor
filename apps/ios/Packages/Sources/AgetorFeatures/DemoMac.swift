@@ -584,6 +584,7 @@ final class DemoMac: MacClient {
                 ]),
                 events("lead-demo", minutes: 30, [
                     ("user", "Customers ask which sizes run small. And what is new with the checkout?"),
+                    tool("lead-read", "mcp__project_tools__read_task", ["task": "checkout"]), result("lead-read", "Waits for a review. Built and tested."),
                     ("assistant", "The new checkout is built and tested, and **waits for your review**. It has one page instead of three."),
                     ("status", ["text": "Prepared the task “Say which sizes run small”", "taskId": "sizes"]),
                     ("assistant", "For the sizes I prepared a task that adds a line to the product page. It starts when you say so."),

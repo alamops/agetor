@@ -20,6 +20,14 @@ public struct Transcript: Sendable, Equatable {
         public let id: ID
         public let at: Date
         public var content: Content
+        fileprivate var talk = Talk.same
+    }
+
+    /// What of a row stays when the chat of an orchestrator leaves out its tool calls. The desktop app does the same (`dropLeadToolCalls`).
+    fileprivate enum Talk: Sendable, Equatable {
+        case same, nothing
+        /// A reply without the tools that it asks for.
+        case reply(String)
     }
 
     public enum Content: Sendable, Equatable {
@@ -82,6 +90,19 @@ public struct Transcript: Sendable, Equatable {
     }
 
     public private(set) var rows: [Row] = []
+    /// The rows without tool calls and what came of them, but with those that are for the user: questions, plans and files.
+    public var talk: [Row] {
+        rows.compactMap { row in
+            switch row.talk {
+            case .same: return row
+            case .nothing: return nil
+            case .reply(let text):
+                var row = row
+                row.content = .agent(text)
+                return row
+            }
+        }
+    }
     /// The newest list of what the agent is working through.
     public private(set) var todo: Todo?
     public private(set) var firstId: Int64?
@@ -109,16 +130,22 @@ public struct Transcript: Sendable, Equatable {
         let kind = item.parsed?["kind"]?.stringValue
         guard kind != "hidden" else { return }
 
-        func show(_ content: Content, part: Int = 0) {
-            rows.append(Row(id: Row.ID(event: id, part: part), at: Date(timeIntervalSince1970: Double(event.ts) / 1000), content: content))
+        func show(_ content: Content, part: Int = 0, talk: Talk = .same) {
+            rows.append(Row(id: Row.ID(event: id, part: part), at: Date(timeIntervalSince1970: Double(event.ts) / 1000), content: content, talk: talk))
         }
 
         switch event.stream {
         case "user":
-            if kind == "news" { return show(.news(item.parsed?["headlines"]?.arrayValue?.compactMap(\.stringValue) ?? [])) }
+            if kind == "news" {
+                let isAnswer = item.parsed?["answers"]?.boolValue ?? false
+                return show(.news(item.parsed?["headlines"]?.arrayValue?.compactMap(\.stringValue) ?? []), talk: isAnswer ? .nothing : .same)
+            }
             if let same = item.parsed?["same"]?.stringValue, !said.insert("\(event.runId)|\(same)").inserted { return }
             show(.user(Self.lines(item) ?? [Line(label: "you›", text: event.data, tone: .user)]))
         case "assistant":
+            if kind == "tool-block", let text = item.parsed?["text"]?.stringValue {
+                return show(.agent(Self.words(event.data)), talk: text.isEmpty ? .nothing : .reply(text))
+            }
             guard kind == "handoff", let parts = item.parsed?["parts"]?.arrayValue else { return show(.agent(Self.words(event.data))) }
             for (index, part) in parts.enumerated() {
                 if let handoff = part["handoff"].flatMap({ try? Handoff(json: $0) }) {
@@ -134,18 +161,20 @@ public struct Transcript: Sendable, Equatable {
                 return
             }
             guard let call = try? JSONValue(content: event.data), let name = call["name"]?.stringValue else {
-                if isNew { show(.output(event.data)) }
+                if isNew { show(.output(event.data), talk: .nothing) }
                 return
             }
             var tool = Tool(name: name, summary: Self.summary(of: call["input"] ?? .null), input: call["input"] ?? .null)
             if kind == "sent-files-request" { tool.files = item.parsed?["request"]?["files"]?.arrayValue?.compactMap(\.stringValue) }
+            let talk = Self.toolsForTheUser.contains(name) ? Talk.same : .nothing
             let key = call["id"]?.stringValue.map { "\(event.runId)|\($0)" }
             if let key, let index = tools[key], case .tool(let old) = rows[index].content {
                 tool.result = old.result
                 rows[index].content = .tool(tool)
+                rows[index].talk = talk
             } else if isNew {
                 if let key { tools[key] = rows.count }
-                show(.tool(tool))
+                show(.tool(tool), talk: talk)
             }
         case "tool_result":
             guard let json = try? JSONValue(content: event.data) else { return }
@@ -155,7 +184,7 @@ public struct Transcript: Sendable, Equatable {
                 rows[index].content = .tool(tool)
             } else if !result.text.isEmpty {
                 // Its call is on an older page, or was one that is not shown.
-                show(result.isError ? .error(result.text) : .output(result.text))
+                show(result.isError ? .error(result.text) : .output(result.text), talk: .nothing)
             }
         case "status":
             show(.notice(item.parsed?["text"]?.stringValue ?? event.data, task: item.parsed?["taskId"]?.stringValue))
@@ -187,6 +216,11 @@ public struct Transcript: Sendable, Equatable {
         if let text = content?.stringValue { return text }
         return content?.arrayValue?.compactMap { $0["text"]?.stringValue }.joined(separator: "\n") ?? ""
     }
+
+    /// `TOOLS_FOR_THE_USER` in src/shared/crew-lead.ts, whose test compares the two. By name, for the phone also keeps rows from before.
+    private static let toolsForTheUser: Set = [
+        "AskUserQuestion", "askQuestionToolCall", "Run ask_question", "ExitPlanMode", "createPlanToolCall", "copilot_plan", "SendUserFile",
+    ]
 
     private static let mainInputs = ["command", "file_path", "path", "notebook_path", "pattern", "query", "url", "skill", "description", "prompt"]
 

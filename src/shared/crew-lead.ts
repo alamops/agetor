@@ -7,6 +7,7 @@ import { SERVICE_TOOLS } from "./connections.ts";
 import type { CrewAction, CrewActionHold, CrewFolder } from "./crew.ts";
 import { gitWants } from "./crew-git.ts";
 import { uniqueRepoSlugs } from "./multi-repo.ts";
+import { SENT_FILES_TOOL_NAME } from "./sent-files.ts";
 import type { AgentKind, CrewHold, Task } from "./types.ts";
 
 /** The MCP server the orchestrator's tools come from. */
@@ -309,6 +310,19 @@ export function isToolAnswers(body: string): boolean {
   const lines = newsHeadlines(body);
   return lines.length > 0 && lines.every((line) => line.startsWith(TOOL_ANSWERS_HEADLINE));
 }
+
+/** A reply without the blocks that ask for tools. One that asks for none, or can't be read, stays: it may be all there is to say
+ *  why no answer comes. */
+export function withoutToolBlocks(text: string): string {
+  for (let asked = parseToolBlock(text); asked?.calls?.length; asked = parseToolBlock(text)) text = asked.before;
+  return text;
+}
+
+/** The tools whose calls are for the user, by their names: a question, a plan, files that are sent. Its chat leaves out all others,
+ *  on the desktop (`dropLeadToolCalls`) and on a phone (`toolsForTheUser` in Transcript.swift). Antigravity names a call by its title. */
+export const TOOLS_FOR_THE_USER: readonly string[] = [
+  "AskUserQuestion", "askQuestionToolCall", "Run ask_question", "ExitPlanMode", "createPlanToolCall", "copilot_plan", SENT_FILES_TOOL_NAME,
+];
 
 /** The first words of the `status` line the core writes into the chat where the orchestrator wrote a note. */
 export const CREW_NOTE_STATUS = { added: "New project note: ", changed: "Changed a project note: " } as const;
