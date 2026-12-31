@@ -81,6 +81,24 @@ private let host = ProcessInfo.processInfo.environment["AGETOR_TEST_CORE"].flatM
         let lead = try await mac.openLead(of: id)
         try await eventually("the chat") { mac.lead(of: id)?.id == lead }
 
+        // What the orchestrator says comes by itself, from its first message on.
+        let chat = TaskModel(id: lead, on: mac)
+        await chat.open()
+        try await eventually("the empty chat") { chat.task != nil && chat.obstacle == nil }
+        for count in 1...2 {
+            chat.text = "Message \(count)"
+            await chat.send()
+            #expect(chat.problem == nil && chat.text.isEmpty)
+            try await eventually("answer \(count)") { chat.transcript.rows.contains { $0.content == .output("fake response to: Message \(count)") } }
+        }
+        // The user locks the phone while they wait, with the chat open.
+        chat.text = "Message 3"
+        await chat.send()
+        await mac.close(finishing: .zero)
+        await mac.open()
+        try await eventually("answer 3") { chat.transcript.rows.contains { $0.content == .output("fake response to: Message 3") } }
+        chat.close()
+
         let form = TaskForm(on: mac, project: id)
         await form.load()
         try await eventually("the folders") { form.setup != nil }

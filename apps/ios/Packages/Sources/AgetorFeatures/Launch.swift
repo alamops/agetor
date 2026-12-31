@@ -23,9 +23,11 @@ public struct Launch: Sendable, Equatable {
     public init(of task: BoardTask) { self.init(harness: task.agent, model: task.model, effort: task.effort, mode: task.mode, speed: task.speed) }
     public init(of agent: SavedAgent) { self.init(harness: agent.harness, model: agent.model, effort: agent.effort, mode: agent.mode, speed: agent.speed) }
 
-    /// Another account starts with what it does by itself, because its models are others.
-    public mutating func choose(_ harness: LaunchHarness) {
+    /// An account of another kind starts with what it does by itself, because its models are others. One of the same kind as `current` goes
+    /// on with what was chosen.
+    public mutating func choose(_ harness: LaunchHarness, insteadOf current: LaunchHarness? = nil) {
         self.harness = harness.id
+        guard harness.kind != current?.kind || !harness.models.contains(where: { $0.id == model }) else { return }
         mode = harness.defaultMode
         choose(model: harness.defaultModel, of: harness)
     }

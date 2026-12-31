@@ -148,12 +148,49 @@ private let projectRow: JSONValue = [
         form.title = "Fix the basket"
         form.launch?.effort = "low"
         // Other words from the Mac are not lost, and what the user didn't touch doesn't matter.
-        desk.stub.answer("GET /tasks/t1", row("t1", ["title": "Fix the bag", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
+        desk.stub.answer("GET /tasks/t1", row("t1", ["title": "Fix the bag", "column": "ready", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
         #expect(await form.save() == nil)
         #expect(form.problem == .changedMeanwhile && desk.stub.changes.isEmpty)
-        desk.stub.answer("GET /tasks/t1", row("t1", ["prompt": "Else", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
+        desk.stub.answer("GET /tasks/t1", row("t1", ["prompt": "Else", "column": "ready", "model": "opus", "effort": "high", "mode": "auto", "agent": "claude"]))
         #expect(await form.save() == "t1")
         #expect(desk.stub.calls(of: "PATCH /tasks/t1").first?.body == ["title": "Fix the basket", "effort": "low"])
+    }
+
+    @Test func choosesWhoDoesATask() async throws {
+        let facts: JSONObject = ["column": "review", "runId": "r1", "model": "opus", "effort": "low", "mode": "ask", "agent": "claude"]
+        var working = facts
+        working["column"] = "running"
+        let desk = try await desk(
+            routes: ["PATCH /tasks/:id", "POST /crews/:id/lead"],
+            tasks: row("t1", facts), row("t2", working), row("lead", ["crewLeadOf": "p1", "column": "running"]),
+            row("bound", ["column": "ready", "agentProfile": ["name": "Builder", "harnessKind": "codex", "harnessLabel": "Codex", "model": "gpt"]]))
+        #expect(["t1", "t2", "lead"].allSatisfy { TaskModel(id: $0, on: desk.mac).canChooseWorker })
+        #expect(!TaskModel(id: "bound", on: desk.mac).canChooseWorker)
+
+        let form = TaskForm(on: desk.mac, editing: desk.mac.tasks["t1"])
+        await form.load()
+        #expect(!form.isWorking && !form.isChanged && !form.losesConversation)
+        let account = try #require(desk.mac.library.options?.harness("claude"))
+        // A second account of the same kind goes on with what was chosen.
+        form.launch?.choose(account, insteadOf: account)
+        #expect(!form.isChanged)
+        form.launch?.choose(try #require(desk.mac.library.options?.harness("codex")), insteadOf: account)
+        #expect(form.losesConversation && form.canSave)
+        // It started a moment ago, and the board doesn't say so yet.
+        desk.stub.answer("GET /tasks/t1", row("t1", working))
+        #expect(await form.save() == nil)
+        #expect(form.problem == .changedMeanwhile && desk.stub.changes.isEmpty)
+        desk.stub.answer("GET /tasks/t1", row("t1", facts))
+        #expect(await form.save() == "t1")
+        let sent = desk.stub.calls(of: "PATCH /tasks/t1").first?.body
+        #expect(sent?["agent"] == "codex" && sent?["model"] == "gpt" && sent?["mode"] == "auto")
+        // Also what is the same as before: the Mac would set all of it back for another kind.
+        #expect(sent?["speed"] == "off")
+
+        let late = TaskForm(on: desk.mac, editing: desk.mac.tasks["t2"])
+        await late.load()
+        late.launch?.effort = "high"
+        #expect(late.isWorking && !late.canSave && late.obstacle != nil)
     }
 
     @Test func offersWhatTheMacTakesAndTheTaskAllows() async throws {

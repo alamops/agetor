@@ -60,7 +60,16 @@ private struct ChatScreen: View {
     let model: TaskModel
     let task: BoardTask
     @State private var position: Transcript.Row.ID?
-    @State private var isAtEnd = true
+    @State private var follow = ChatFollow()
+    @State private var layout = ChatLayout()
+
+    /// What makes the chat longer without the user.
+    private struct Growth: Equatable {
+        let event: Int64?
+        let cards: [String]
+        let task: Int64
+        let queued: Int
+    }
 
     /// What the reading of older history starts again for.
     private struct Older: Equatable {
@@ -69,8 +78,11 @@ private struct ChatScreen: View {
     }
 
     private static let end = Transcript.Row.ID(event: .max, part: 0)
+    nonisolated private static let space = "chat"
 
-    var body: some View {
+    var body: some View { ScrollViewReader { proxy in chat(proxy) } }
+
+    private func chat(_ proxy: ScrollViewProxy) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if model.hasOlder {
@@ -81,35 +93,72 @@ private struct ChatScreen: View {
                 ForEach(model.rows) { TranscriptRow(row: $0, model: model) }
                 VStack(alignment: .leading, spacing: 14) { waiting }
                     .id(Self.end)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        proxy.frame(in: .scrollView).minY < (proxy.bounds(of: .scrollView)?.height ?? 0) + 60
-                    } action: { isAtEnd = $0 }
             }
             .scrollTargetLayout()
             .frame(maxWidth: 760)
             .padding()
             .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { layout.history = $0; measure(proxy) }
         }
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .top, spacing: 0) { Header(task: task, model: model) }
-        .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
+        // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
-            if !isAtEnd {
-                Button("Jump to the latest", systemImage: "arrow.down") { withAnimation { position = Self.end } }
+            if follow.isAway {
+                Button("Jump to the latest", systemImage: "arrow.down") {
+                    follow.go()
+                    withAnimation { toEnd(proxy) }
+                }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.circle)
                     .padding()
             }
         }
-        .onAppear { position = place.positions[model.id] ?? Self.end }
-        .onChange(of: position) { place.positions[model.id] = position }
-        // Whoever reads further up stays there.
-        .onChange(of: model.transcript.lastId) { if isAtEnd { position = Self.end } }
-        .onChange(of: model.cards.map(\.id)) { if isAtEnd { position = Self.end } }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            Header(task: task, model: model, place: place).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { layout.top = $0; measure(proxy) }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Composer(model: model).onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).minY } action: { layout.floor = $0; measure(proxy) }
+        }
+        .coordinateSpace(.named(Self.space))
+        .environment(\.chatLayout, layout)
+        .onAppear {
+            let last = place.positions[model.id] ?? Self.end
+            position = last
+            follow = ChatFollow(isAtEnd: last == Self.end)
+        }
+        .onChange(of: Growth(event: model.transcript.lastId, cards: model.cards.map(\.id), task: task.updatedAt, queued: task.queuedInputs?.count ?? 0)) {
+            if follow.grew() { toEnd(proxy) }
+        }
+        // Whoever writes wants to see the answer.
+        .onChange(of: model.sendings) { follow.go() }
+        // Whoever reads further up finds the same row when the chat is opened again.
+        .onChange(of: follow.isAway ? position : Self.end) { _, new in place.positions[model.id] = new }
     }
+
+    /// The history, the header and the field tell of one change one after the other, so this waits for all.
+    private func measure(_ proxy: ScrollViewProxy) {
+        guard !layout.isDue else { return }
+        layout.isDue = true
+        Task {
+            layout.isDue = false
+            let history = layout.history
+            let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
+            var next = follow
+            if layout.hasOpened { next.opened() }
+            layout.hasOpened = false
+            let scrolls = next.changed(from: layout.last, to: new)
+            layout.last = new
+            if next != follow { follow = next }
+            if scrolls { toEnd(proxy) }
+        }
+    }
+
+    /// Its position is the end already while it follows, so setting that again would do nothing.
+    private func toEnd(_ proxy: ScrollViewProxy) { proxy.scrollTo(Self.end, anchor: .bottom) }
 
     @ViewBuilder private var waiting: some View {
         if let todo = model.transcript.todo, task.column == .running { TodoView(todo: todo) }
@@ -126,14 +175,45 @@ private struct ChatScreen: View {
     }
 }
 
+/// Where the history of a chat and the field are. Nothing is drawn for it, and it changes with every step of a scroll.
+/// `ChatScreen` measures it because the insets of the scroll view said, with the keyboard up, that a chat at its end was not there.
+@MainActor final class ChatLayout {
+    fileprivate var history = CGRect.zero
+    /// Where the header ends.
+    fileprivate var top: CGFloat = 0
+    /// Where the field begins, with the keyboard under it.
+    fileprivate var floor: CGFloat = 0
+    fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)
+    fileprivate var isDue = false
+    /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
+    var hasOpened = false
+}
+
+extension EnvironmentValues {
+    @Entry var chatLayout: ChatLayout?
+}
+
+extension ScrollPhase {
+    fileprivate var motion: ChatFollow.Motion {
+        switch self {
+        case .idle: .still
+        case .tracking: .touched
+        case .interacting, .decelerating: .scrolled
+        case .animating: .animated
+        @unknown default: .scrolled
+        }
+    }
+}
+
 /// The facts that decide how careful to be, always on screen.
 private struct Header: View {
     let task: BoardTask
     let model: TaskModel
+    let place: Place
 
     private var agent: String {
         let harness = task.phone?.harness ?? task.agent
-        return [harness, task.phone?.model ?? task.model, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
+        return [harness, task.phone?.model ?? task.model, task.phone?.effort ?? task.effort, task.phone?.mode ?? task.mode].compactMap(\.self).joined(separator: " · ")
     }
 
     /// The chat of an orchestrator is no work to start or to review.
@@ -151,7 +231,21 @@ private struct Header: View {
                 Spacer()
                 UnlockChip(mac: model.mac)
             }
-            Text(agent.visible).font(.caption).foregroundStyle(.secondary)
+            if model.canChooseWorker {
+                Button { place.chooseWorker(of: task) } label: {
+                    HStack(spacing: 4) {
+                        Text(agent.visible).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.tint)
+                    }
+                    .font(.caption)
+                    .contentShape(Rectangle().inset(by: -10))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Who does it")
+                .accessibilityValue(agent.visible)
+            } else {
+                Text(agent.visible).font(.caption).foregroundStyle(.secondary)
+            }
             if task.phone?.runsWithoutAsking == true {
                 Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
             }
@@ -167,6 +261,7 @@ private struct Header: View {
 private struct TodoView: View {
     let todo: Transcript.Todo
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
@@ -189,6 +284,7 @@ private struct TodoView: View {
         } label: {
             Label("\(todo.items.count { $0.status == .completed }) of \(todo.items.count) steps done", systemImage: "checklist").font(.callout)
         }
+        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
         .padding(12)
         .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
     }

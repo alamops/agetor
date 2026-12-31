@@ -20,6 +20,12 @@ extension TaskModel {
 
     public var canLeaveLine: Bool { may("POST /tasks/:id/unqueue") && task?.crewQueuedAt != nil && !isOver }
     public var canEdit: Bool { may("PATCH /tasks/:id") && !isOver && !isActive && task?.isPipeline == false }
+    /// This phone may say which account does it, on which model. An Agent that was chosen for it decides that by itself. While it works the
+    /// form says that it has to wait.
+    public var canChooseWorker: Bool {
+        guard let task, !isOver, task.agentProfile == nil else { return false }
+        return task.crewLeadOf == nil ? may("PATCH /tasks/:id") && !task.isPipeline : mac.offers("POST /crews/:id/lead") && mac.may(.operate)
+    }
     /// Ended, and nobody has said that it is done.
     public var canMarkDone: Bool {
         guard may("PATCH /tasks/:id"), let task, !isOver, task.column == .review else { return false }

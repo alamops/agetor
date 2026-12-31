@@ -34,6 +34,7 @@ final class DemoMac: MacClient {
         #if DEBUG
             if isFull { Self.fill(&start, now: Int64(now.timeIntervalSince1970 * 1000)) }
         #endif
+        for id in start.tasks.keys { start.setup.choose(in: &start.tasks[id]!) }
         state = Mutex(start)
     }
 
@@ -74,9 +75,9 @@ final class DemoMac: MacClient {
         case (_, "runs", _):
             change(task: parts[1]) { $0["column"] = "ready" }
             body = ["ok": true]
-        case (_, "crews", 3) where parts[2] == "lead": body = lead(of: parts[1])
+        case (_, "crews", 3) where parts[2] == "lead": body = lead(of: parts[1], request.body?.objectValue)
         case (_, "crews", 3) where parts[2] == "messages":
-            write(task: "lead-\(parts[1])", request.body?["text"]?.stringValue ?? "")
+            tell(lead: "lead-\(parts[1])", request.body?["text"]?.stringValue ?? "")
             body = ["ok": true]
         case (_, "tasks", 1): body = make(request.body?.objectValue ?? [:])
         case (.delete, "tasks", 2):
@@ -84,7 +85,7 @@ final class DemoMac: MacClient {
             output.yield(.changesMissed)
             body = ["ok": true]
         case (.patch, "tasks", 2):
-            change(task: parts[1]) { for field in request.body?.objectValue?.entries ?? [] { $0[field.key] = field.value } }
+            choose(request.body?.objectValue, for: parts[1])
             body = ["ok": true]
         case (_, "tasks", 3) where parts[2] != "seen" && parts[2] != "backlog": body = act(parts[1], parts[2], request.body)
         case (_, "tasks", 4) where parts[2] == "pipeline" && parts[3] != "review":
@@ -115,6 +116,7 @@ final class DemoMac: MacClient {
             switch parts.dropFirst(2).first {
             case nil: return .object(task)
             case "runs":
+                guard let run = task["runId"], !run.isNull else { return [] }
                 let isRunning = task["column"] == "running"
                 return [["id": .string(parts[1]), "status": isRunning ? "running" : "succeeded", "startedAt": task["updatedAt"] ?? 1, "endedAt": nil]]
             case "git-status": return ["hasChanges": true, "ahead": 2, "hasUpstream": false, "branch": task["branch"] ?? .null]
@@ -214,17 +216,33 @@ final class DemoMac: MacClient {
         say(task, "assistant", "This is a demo, so no agent reads it. On your own computer this message would reach the agent now.")
     }
 
+    /// The first message makes the orchestrator's session. What it says takes a moment, as it does on a real computer.
+    private func tell(lead: String, _ text: String) {
+        guard state.withLock({ $0.events[lead] }) == nil else { return write(task: lead, text) }
+        say(lead, "user", "\(Self.briefTag)\n\(Self.brief)\n</project_brief>\n\n\(text)")
+        change(task: lead) { ($0["column"], $0["runId"], $0["hasOpenableRun"]) = ("running", .string(lead), true) }
+        Task {
+            for (stream, text) in [("thinking", "The user writes for the first time."), ("assistant", Self.greeting), ("assistant", "What should come first?")] {
+                try? await Task.sleep(for: .milliseconds(700))
+                say(lead, stream, text)
+            }
+            change(task: lead) { $0["column"] = "review" }
+        }
+    }
+
+    private func choose(_ fields: JSONObject?, for task: String) {
+        change(task: task) { for field in fields?.entries ?? [] { $0[field.key] = field.value } }
+        state.withLock { if $0.tasks[task] != nil { $0.setup.choose(in: &$0.tasks[task]!) } }
+    }
+
     private func make(_ body: JSONObject) -> JSONValue {
         let new = state.withLock { state in
             state.drafts += 1
-            // Named as the Mac would name them.
-            let harness = state.setup.harnesses.first { $0["id"] == body["agent"] } ?? state.setup.harnesses[0]
-            func label(_ list: String, _ id: JSONValue?) -> String? { harness[list]?.arrayValue?.first { $0["id"] == id }?["label"]?.stringValue }
             var (id, row) = Self.task(
-                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: harness["label"]?.stringValue ?? "Claude Code",
-                kind: harness["kind"]?.stringValue ?? "claude-code", model: label("models", body["model"]) ?? "Opus 5.6", mode: label("modes", body["mode"]) ?? "Auto", now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0,
-                ["runId": nil, "hasOpenableRun": false])
-            for name in ["prompt", "crewId", "taskType"] { row[name] = body[name] ?? row[name] }
+                "new-\(state.drafts)", body["title"]?.stringValue ?? "", "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Auto",
+                now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false])
+            for name in ["prompt", "crewId", "taskType", "agent", "model", "effort", "mode", "speed"] { row[name] = body[name] ?? row[name] }
+            state.setup.choose(in: &row)
             state.tasks[id] = row
             return row
         }
@@ -233,15 +251,17 @@ final class DemoMac: MacClient {
     }
 
     /// The chat of a project's orchestrator, which is made when it is opened the first time.
-    private func lead(of project: String) -> JSONValue {
+    private func lead(of project: String, _ choice: JSONObject?) -> JSONValue {
+        let id = "lead-\(project)"
+        choose(choice, for: id)
         let row = state.withLock { state in
-            let id = "lead-\(project)"
             if let row = state.tasks[id] { return row }
             let name = state.setup.projects.first { $0["id"]?.stringValue == project }?["name"]?.stringValue ?? "Project"
-            let row = Self.task(
+            var row = Self.task(
                 id, name, "backlog", harness: "Claude Code", kind: "claude-code", model: "Opus 5.6", mode: "Ask",
                 now: Int64(Date.now.timeIntervalSince1970 * 1000), minutes: 0, ["runId": nil, "hasOpenableRun": false, "crewLeadOf": .string(project)]
             ).1
+            state.setup.choose(in: &row)
             state.tasks[id] = row
             return row
         }
@@ -316,12 +336,51 @@ final class DemoMac: MacClient {
     private static func update(_ event: RunEvent) -> TaskUpdate {
         let parsed: JSONValue? =
             switch event.stream {
+            case "user": briefed(event.data)
             case "assistant": handoff(event.data)
             case "tool_use": todo(event.data)
             case "status": try? JSONValue(content: event.data)
             default: nil
             }
         return .event(TaskEventMessage(sub: "demo", event: event, parsed: parsed))
+    }
+
+    private static let briefTag = "<project_brief>"
+    private static let brief = """
+        You coordinate this project for the user, who talks to you in this chat. The work itself is done by tasks: agents that each work in a checkout of their own.
+
+        How you work:
+        - You can read the project's folders. You can't change files: that is what tasks are for.
+        - When something has to be done, prepare a task for it. The user decides whether tasks start by themselves.
+        - When something is the user's to decide, ask. What you can find out yourself, don't ask.
+        - You are told when a task has finished, is blocked or waits.
+        - Answer briefly and in plain words. Name a task by its title.
+        """
+    private static let greeting = """
+        This is a demo, so no agent reads it. On your own computer the orchestrator would answer you here.
+
+        ## What it does
+
+        It reads the folders of the project and plans the work with you. Then it prepares a task for each part, and says why.
+
+        - Tasks start when you allow it, or by themselves if you chose that in the project's settings.
+        - It hears when a task has finished, and looks at what it did.
+        - It asks you only what it can't find out itself.
+
+        ## What stays yours
+
+        Merging, and everything else that you marked in the project's settings, waits for you. You see it on top of the inbox.
+
+        You can close the app at any time. The work goes on on your computer, and a notification tells you when you are needed.
+        """
+
+    /// The brief and the user's own words, as the Mac takes them apart.
+    private static func briefed(_ text: String) -> JSONValue? {
+        guard text.hasPrefix(briefTag), let end = text.range(of: "</project_brief>") else { return nil }
+        func line(_ label: String, _ text: Substring, _ tone: String) -> JSONValue {
+            ["label": .string(label), "text": .string(text.trimmingCharacters(in: .whitespacesAndNewlines)), "tone": .string(tone)]
+        }
+        return ["kind": "user", "lines": [line("brief›", text[..<end.lowerBound].dropFirst(briefTag.count), "tag"), line("you›", text[end.upperBound...], "user")]]
     }
 
     private static func todo(_ text: String) -> JSONValue? {

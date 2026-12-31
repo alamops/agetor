@@ -165,7 +165,6 @@ import {
   HARNESS_SWAP_STATUS_PREFIX,
   isInternalStatusSentinel,
   cursorModelSupportsMaxMode,
-  EFFORT_OPTIONS,
   orderEfforts,
   supportedModes,
   type AgentKind,
@@ -205,6 +204,7 @@ import { stepNameById } from "../../../shared/pipeline.ts";
 import type { DiscoveredModel } from "../../../shared/model-options.ts";
 import {
   buildModelOptions,
+  effortLabelFor,
   effortOptionsFor,
   resolveDefaultEffort,
   resolveDefaultModel,
@@ -11221,15 +11221,6 @@ function mergedModels(
     selected,
     loggedIn,
   });
-}
-
-const EFFORT_LABELS: ReadonlyMap<string, string> = new Map(EFFORT_OPTIONS.map((o) => [o.id, o.label] as const));
-
-/** Label for an effort id with no `EFFORT_OPTIONS` row: its id, title-cased. */
-function effortLabelFor(id: string): string {
-  const known = EFFORT_LABELS.get(id);
-  if (known) return known;
-  return id.split(/[-_]+/).filter(Boolean).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ") || id;
 }
 
 function CompactSelect({

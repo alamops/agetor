@@ -84,6 +84,7 @@ struct TaskMenu: View {
                     .disabled(!place.mac.isConnected)
             }
             Section {
+                if model.canChooseWorker, let task = model.task { Button("Account, model and effort…", systemImage: "cpu") { place.chooseWorker(of: task) } }
                 if model.canMarkDone { action("Mark as done", "checkmark.circle") { await model.markDone() } }
                 if model.canEdit, let task = model.task { Button("Edit…", systemImage: "pencil") { place.panel = .task(TaskForm(on: place.mac, editing: task)) } }
                 if model.canMove { move }

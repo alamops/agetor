@@ -98,6 +98,16 @@ import Observation
         branches[folder] = await mac.library.branches(of: folder)
     }
 
+    /// The Mac's own app changes nothing of a task then either.
+    public var isWorking: Bool { [.running, .blocked].contains(task.flatMap { mac.tasks[$0.id] ?? $0 }?.column) }
+
+    /// Another account takes over that has not seen the conversation: only those of one stack share it.
+    public var losesConversation: Bool {
+        guard let task, task.runId != nil, let launch, launch.harness != task.agent else { return false }
+        let stack = mac.library.options?.harness(launch.harness)?.stack
+        return stack == nil || stack != mac.library.options?.harness(task.agent)?.stack
+    }
+
     private var words: String { prompt.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// What the user called it, or the start of what it should do.
@@ -110,6 +120,7 @@ import Observation
 
     /// What is missing, or nil.
     public var obstacle: String? {
+        if isWorking { return "It works now, or waits for your answer. You can change this when its turn has ended." }
         if words.isEmpty { return "Say what it should do." }
         guard task == nil else { return title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Give it a title." : nil }
         if project == nil { return projects.isEmpty ? "Make a project with a folder first." : "Choose a project." }
@@ -153,7 +164,10 @@ import Observation
         if type != task.taskType { body["taskType"] = .string(type.rawValue) }
         if let launch, launch != Launch(of: task) {
             let before = Launch(of: task).fields
-            for field in launch.fields.entries where before[field.key] != field.value { body[field.key] = field.value }
+            // The Mac gives a task of another kind that kind's own model and mode, except for what is named here.
+            func kind(_ harness: String) -> String { mac.library.options?.harness(harness)?.kind ?? harness }
+            let isOther = kind(launch.harness) != kind(task.agent)
+            for field in launch.fields.entries where isOther || before[field.key] != field.value { body[field.key] = field.value }
         }
         return body
     }
@@ -195,7 +209,10 @@ import Observation
             return fields
         }
         do {
-            let (before, fresh) = (fields(task), fields(try BoardTask(json: try await mac.client.call(.get("/tasks/\(task.id)")).json())))
+            let now = try BoardTask(json: try await mac.client.call(.get("/tasks/\(task.id)")).json())
+            // Another account would end what has just started.
+            guard ![.running, .blocked].contains(now.column) else { throw Problem.changedMeanwhile }
+            let (before, fresh) = (fields(task), fields(now))
             // It may be there already, from a save whose answer was lost.
             guard changes.entries.allSatisfy({ $0.key == "promptTyped" || fresh[$0.key] == before[$0.key] || fresh[$0.key] == $0.value }) else { throw Problem.changedMeanwhile }
         } catch { throw Problem(error) }

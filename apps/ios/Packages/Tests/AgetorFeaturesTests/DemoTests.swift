@@ -45,6 +45,14 @@ import Testing
         try await eventually("the project") { mac.projects.contains { $0.id == new } }
         let lead = try await mac.openLead(of: new)
         try await eventually("its chat") { mac.lead(of: new)?.id == lead }
+        let chat = TaskModel(id: lead, on: mac)
+        await chat.open()
+        chat.text = "What can you do?"
+        await chat.send()
+        try await eventually("its answer") { chat.transcript.rows.last?.content == .agent("What should come first?") }
+        guard case .user(let lines) = chat.transcript.rows.first?.content else { throw TimedOut(what: "the message") }
+        #expect(lines.map(\.label) == ["brief›", "you›"] && lines.last?.text == "What can you do?")
+        chat.close()
 
         let settings = ProjectForm("demo", on: mac)
         await settings.load()

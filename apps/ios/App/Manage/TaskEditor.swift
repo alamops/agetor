@@ -98,6 +98,36 @@ struct TaskEditor: View {
     }
 }
 
+/// Who does a task that is there: its account, model and effort, without the rest of it.
+struct WorkerEditor: View {
+    @Bindable var form: TaskForm
+    let place: Place
+
+    var body: some View {
+        LibraryGate(mac: form.mac) {
+            Form {
+                if let launch = form.launch, let options = form.mac.library.options {
+                    Section {
+                        LaunchFields(launch: Binding { form.launch ?? launch } set: { form.launch = $0 }, options: options).disabled(form.isWorking)
+                    } footer: {
+                        if form.isWorking, let obstacle = form.obstacle {
+                            Text(obstacle)
+                        } else if form.losesConversation {
+                            Text("This account starts a new conversation, and doesn't know what was said here so far.")
+                        }
+                    }
+                }
+            }
+        }
+        .modifier(
+            EditorBar(
+                title: "Who does it", isChanged: form.isChanged, canSave: form.canSave && form.isChanged, obstacle: form.obstacle, problem: form.problem,
+                save: { if await form.save() != nil { place.panel = nil } }, close: { place.panel = nil })
+        )
+        .task { await form.load() }
+    }
+}
+
 extension String {
     var folderName: String { split(separator: "/").last.map(String.init) ?? self }
 }

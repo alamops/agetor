@@ -31,6 +31,8 @@ import Observation
         }
     }
     public private(set) var isSending = false
+    /// How often the user wrote to the agent: sending can be over before the screen sees `isSending`.
+    public private(set) var sendings = 0
     public internal(set) var problem: Problem?
     /// The task is not on the Mac any more.
     public private(set) var isGone = false
@@ -315,6 +317,7 @@ import Observation
 
     public func send() async {
         guard canSend else { return }
+        sendings += 1
         guard let run = runs.first?.id ?? task?.runId else { return await startChat() }
         await write { (words) throws(Problem) in
             let response = try await mac.send(

@@ -37,6 +37,8 @@ private struct UserMessage: View {
                 switch line.tone {
                 case .user: Text(line.text.visible)
                 case .error: Text(line.text.visible).foregroundStyle(.red)
+                case .machine where line.isFolded, .tag where line.isFolded:
+                    Folded(title: "\(line.title)", icon: "text.alignleft") { Text(line.text.visible).font(.footnote).foregroundStyle(.secondary) }
                 case .machine, .tag:
                     (Text(line.label.visible + " ").foregroundStyle(.secondary) + Text(line.text.visible)).font(.footnote.monospaced())
                 }
@@ -48,8 +50,20 @@ private struct UserMessage: View {
         .background(Color.accentColor.opacity(0.15), in: .rect(cornerRadius: 16))
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 40)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("You: \(lines.map(\.text).joined(separator: " "))")
+        .accessibilityElement(children: lines.contains(where: \.isFolded) ? .contain : .combine)
+        .accessibilityLabel("You: \(lines.filter { !$0.isFolded }.map(\.text).joined(separator: " "))")
+    }
+}
+
+extension Transcript.Line {
+    /// What Agetor puts in front of the user's words can be pages long.
+    fileprivate var isFolded: Bool { [.machine, .tag].contains(tone) && text.utf8.count > 400 }
+    fileprivate var title: String {
+        switch label {
+        case "brief›": "Project brief"
+        case "agent›": "Agent instructions"
+        default: label.replacing("›", with: "").visible
+        }
     }
 }
 
@@ -84,6 +98,7 @@ private struct Folded<Content: View>: View {
     let icon: String
     @ViewBuilder let content: Content
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         DisclosureGroup(isExpanded: $isOpen) {
@@ -92,6 +107,7 @@ private struct Folded<Content: View>: View {
             Label(title, systemImage: icon).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }
         .tint(.secondary)
+        .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
     }
 }
 
@@ -99,6 +115,7 @@ private struct ToolRow: View {
     let tool: Transcript.Tool
     let model: TaskModel
     @State private var isOpen = false
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -118,6 +135,7 @@ private struct ToolRow: View {
                 .foregroundStyle(tool.result?.isError == true ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             }
             .tint(.secondary)
+            .onChange(of: isOpen) { if isOpen { layout?.hasOpened = true } }
             ForEach(tool.files ?? [], id: \.self) { FileView(path: $0, model: model) }
         }
     }
@@ -131,13 +149,19 @@ private struct ToolResult: View {
     let model: TaskModel
     @State private var full: String?
     @State private var problem: Problem?
+    @Environment(\.chatLayout) private var layout
 
     var body: some View {
         if !result.text.isEmpty || result.truncated != nil {
             CodeText(full ?? result.text)
             if let truncated = result.truncated, full == nil {
                 AsyncButton {
-                    do throws(Problem) { full = try await model.fullOutput(of: truncated) } catch { problem = error }
+                    do throws(Problem) {
+                        full = try await model.fullOutput(of: truncated)
+                        layout?.hasOpened = true
+                    } catch {
+                        problem = error
+                    }
                 } label: {
                     Text("Show full output (\(truncated.fullBytes.formatted(.byteCount(style: .file))))").font(.footnote)
                 }

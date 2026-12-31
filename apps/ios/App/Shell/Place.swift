@@ -61,6 +61,11 @@ import SwiftUI
         if panel == nil { sheet = item } else { panelDecision = item }
     }
 
+    /// Opens the choice of who does a task: its account, model and effort.
+    func chooseWorker(of task: BoardTask) {
+        panel = if let project = task.crewLeadOf { .lead(ProjectForm(project, on: mac)) } else { .worker(TaskForm(on: mac, editing: task)) }
+    }
+
     /// The task is gone, and so is its screen.
     func leave(_ id: String) {
         if steps.last == id {

@@ -3,6 +3,7 @@
  * Both come from the tables the core itself uses, so the app holds no copy of them.
  */
 import { HELD_TEXT, waitsForYes } from "../../shared/crew-lead.ts";
+import { effortLabelFor } from "../../shared/model-catalog.ts";
 import { planApprovalFlipsToAuto } from "../../shared/plan-approval.ts";
 import { AGENT_OPTIONS, DEFAULT_MODEL, type AgentKind, type Harness, type PhoneTaskFacts, type Task } from "../../shared/types.ts";
 import { harnesses } from "../db-async.ts";
@@ -20,6 +21,7 @@ export function phoneTaskFacts(task: Task, harness: Harness | null): PhoneTaskFa
     harness: harness?.label ?? kind,
     mode: AGENT_OPTIONS[kind].modes.find((m) => m.id === mode)?.label ?? mode,
     model: AGENT_OPTIONS[kind].models.find((m) => m.id === model)?.label ?? model,
+    effort: task.effort ? effortLabelFor(task.effort) : null,
     runsWithoutAsking: task.crewLeadOf != null || runsWithoutAsking({ agent: kind, mode: task.mode }),
     runsCommandLines: DIRECT_COMMAND_KINDS.has(kind),
     planApproval: kind !== "cursor" && kind !== "copilot" ? null : planApprovalFlipsToAuto(task) ? "operate" : "respond",

@@ -335,15 +335,17 @@ public struct TaskFacts: Sendable, Equatable {
     public var harness: String
     public var mode: String?
     public var model: String
+    public var effort: String?
     public var runsWithoutAsking: Bool
     public var runsCommandLines: Bool
     public var planApproval: PlanApproval?
 
-    public init(kind: AgentKind, harness: String, mode: String? = nil, model: String, runsWithoutAsking: Bool, runsCommandLines: Bool, planApproval: PlanApproval? = nil) {
+    public init(kind: AgentKind, harness: String, mode: String? = nil, model: String, effort: String? = nil, runsWithoutAsking: Bool, runsCommandLines: Bool, planApproval: PlanApproval? = nil) {
         self.kind = kind
         self.harness = harness
         self.mode = mode
         self.model = model
+        self.effort = effort
         self.runsWithoutAsking = runsWithoutAsking
         self.runsCommandLines = runsCommandLines
         self.planApproval = planApproval
@@ -355,6 +357,7 @@ public struct TaskFacts: Sendable, Equatable {
         harness = try object.required("harness") { try Lenient.string($0) }
         mode = try object.optional("mode") { try Lenient.string($0) }
         model = try object.required("model") { try Lenient.string($0) }
+        effort = try object.optional("effort") { try Lenient.string($0) }
         runsWithoutAsking = try object.required("runsWithoutAsking") { try Lenient.bool($0) }
         runsCommandLines = try object.required("runsCommandLines") { try Lenient.bool($0) }
         planApproval = try object.optional("planApproval") { try Lenient.choice($0) }

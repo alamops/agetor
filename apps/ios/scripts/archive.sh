@@ -32,5 +32,7 @@ if grep -q "$seam" "$folder/strings.txt"; then fail "The build has the test seam
 value() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Info.plist"; }
 if value "$app" NSAppTransportSecurity 2>/dev/null; then fail "The build may use plain HTTP"; fi
 [ "$(value "$app" CFBundleShortVersionString)" = "$version" ] || fail "The build has another version"
+# Without it App Store Connect asks about encryption for every build.
+[ "$(value "$app" ITSAppUsesNonExemptEncryption)" = false ] || fail "The build doesn't say that it uses only encryption that is exempt"
 
 ./scripts/check-entitlements.sh "$app" "$team"
