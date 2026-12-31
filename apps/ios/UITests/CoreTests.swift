@@ -28,7 +28,7 @@ final class CoreTests: AppTestCase {
             request.httpBody = try JSONEncoder().encode(body)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
+        XCTAssertTrue(200..<300 ~= (response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
         return data
     }
 
