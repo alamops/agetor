@@ -103,7 +103,7 @@ private struct ChatScreen: View {
         .scrollPosition(id: $position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in NSLog("CHATTRACE phase %@", "\(phase)"); if follow.moved(phase.motion) { toEnd(proxy) } }
+        .onScrollPhaseChange { _, phase in if follow.moved(phase.motion) { toEnd(proxy) } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -149,9 +149,6 @@ private struct ChatScreen: View {
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
             let scrolls = next.changed(from: layout.last, to: new)
-            let old = layout.last
-            let fired = old.isAtEnd && !new.isAtEnd && new.room == old.room && new.offset < old.offset
-            NSLog("CHATTRACE %@ content %.2f>%.2f floor %.2f>%.2f offset %.3f>%.3f follows %d>%d end %d scrolls %d oldrule %d", "\(follow.motion)", old.content, new.content, old.room.height, new.room.height, old.offset, new.offset, follow.follows ? 1 : 0, next.follows ? 1 : 0, next.isAtEnd ? 1 : 0, scrolls ? 1 : 0, fired ? 1 : 0)
             layout.last = new
             if next != follow { follow = next }
             if scrolls { toEnd(proxy) }
