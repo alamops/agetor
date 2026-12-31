@@ -149,8 +149,8 @@ private struct ChatScreen: View {
             follow = ChatFollow(isAtEnd: last == nil)
             layout.opens = {
                 follow.opened()
-                // Whoever is at the end by the app's doing would be taken along to it.
-                if position.edge != nil { position = Self.free }
+                // A place that knows its rows holds on to the one at the bottom, and what is opened above it would push the rest up.
+                position = ScrollPosition()
             }
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
@@ -168,6 +168,12 @@ private struct ChatScreen: View {
         }
         // Whoever writes wants to see the answer.
         .onChange(of: model.sendings) { follow.go() }
+        .onChange(of: follow.reads) {
+            guard !follow.reads else { return }
+            let edge = position.edge
+            position = Self.free
+            if let edge { position.scrollTo(edge: edge) }
+        }
         // Whoever reads further up finds the same row when the chat is opened again.
         .onChange(of: follow.isAway ? position.viewID(type: Transcript.Row.ID.self) : nil) { _, new in place.positions[model.id] = new }
     }
