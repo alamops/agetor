@@ -286,8 +286,12 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(app.buttons["Approve…"].wait(for: \.isHittable, toEqual: true, timeout: 10))
     }
 
-    @MainActor func testWhoDoesATaskIsChosen() {
-        let app = launch()
+    @MainActor func testWhoA() { chooseWho("a") }
+    @MainActor func testWhoB() { chooseWho("b") }
+    @MainActor func testWhoDoesATaskIsChosen() { chooseWho("") }
+
+    @MainActor private func chooseWho(_ variant: String) {
+        let app = launch("-chatVariant", variant)
         app.segmentedControls.buttons["Board"].tap()
         let row = app.staticTexts["Fix the typo on the start page"]
         XCTAssertTrue(scroll(app, to: row))
@@ -306,6 +310,9 @@ final class DemoTests: AppTestCase {
         let new = NSPredicate(format: "value BEGINSWITH 'Claude Code · Opus 5.6 · High'")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: new, object: who)], timeout: 20), .completed, String(describing: who.value))
         keep("99 chosen")
+        // The chat is still there, though its header grew.
+        let last = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Fixed: it says'")).firstMatch
+        XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 5), "the chat is out of sight")
     }
 
     @MainActor func testTheOrchestratorsToolCallsShowWhenAskedFor() {
