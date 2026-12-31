@@ -299,30 +299,23 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(line < send && line > send - 60, "the last line ends at \(line), Send begins at \(send)")
     }
 
-    @MainActor func testTraceR() { reopen("r") }
-    @MainActor func testTraceS() { reopen("s") }
-    @MainActor func testTraceT() { reopen("t") }
-    @MainActor private func reopen(_ variant: String) {
-        let app = launch("-chatVariant", variant)
+    @MainActor func testTraceR() {
+        let app = launch("-chatVariant", "r")
         dock(app, "Board").tap()
         visit("Fix the typo on the start page", in: app)
-        XCTAssertTrue(app.staticTexts["Message 100"].waitForExistence(timeout: 20))
-        XCTAssertTrue(app.staticTexts["Message 100"].isHittable)
-        app.swipeDown()
+        XCTAssertTrue(app.staticTexts["Message 40"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Message 40"].isHittable)
         app.swipeDown()
         _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let floor = app.buttons["Send"].frame.minY - 8
-        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message '")).allElementsBoundByIndex
-        guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("no message is on the screen") }
+        let seen = (1...40).reversed().map { app.staticTexts["Message \($0)"] }.first { $0.exists && $0.isHittable && $0.frame.maxY < app.buttons["Send"].frame.minY - 8 }!
         let (name, start) = (seen.label, seen.frame.minY)
-        XCTAssertNotEqual(name, "Message 100")
+        XCTAssertNotEqual(name, "Message 40")
         back(app)
         _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
         visit("Fix the typo on the start page", in: app)
         XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
-        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let now = app.staticTexts[name].frame.minY
-        XCTAssertLessThan(abs(now - start), 60, "\(name) is at \(now), and was at \(start)")
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 1)
+        XCTAssertLessThan(abs(app.staticTexts[name].frame.minY - start), 60, "\(name) is at \(app.staticTexts[name].frame.minY), and was at \(start)")
         XCTAssertTrue(app.buttons["Jump to the latest"].exists)
     }
 

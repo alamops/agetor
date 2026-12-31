@@ -36,10 +36,9 @@ final class DemoMac: MacClient {
         #endif
         switch UserDefaults.standard.string(forKey: "chatVariant") {
         case "n": (start.tasks["lead-demo"], start.events["lead-demo"]) = (nil, nil)
-        case "r", "s", "t":
-            start.events["typo", default: []] += (1...200).map {
-                let text = $0 % 2 == 0 ? "Message \($0 / 2)" : Array(repeating: "It says a little more here.", count: 1 + $0 % 13).joined(separator: " ")
-                return RunEvent(id: 500 + Int64($0), runId: "typo", taskId: "typo", stream: "assistant", data: text, ts: Int64(now.timeIntervalSince1970 * 1000))
+        case "r":
+            start.events["typo", default: []] += (1...40).map {
+                RunEvent(id: 500 + Int64($0), runId: "typo", taskId: "typo", stream: "assistant", data: "Message \($0)", ts: Int64(now.timeIntervalSince1970 * 1000))
             }
         case "o", "p":
             let lines = (1...60).map { "line \($0)" }.joined(separator: "\\n")

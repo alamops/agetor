@@ -79,15 +79,13 @@ private struct ChatScreen: View {
 
     init(place: Place, model: TaskModel, task: BoardTask) {
         (self.place, self.model, self.task) = (place, model, task)
-        _position = State(initialValue: Self.start(Self.variant == "r" ? place.positions[model.id] : nil))
+        _position = State(initialValue: Self.start(place.positions[model.id]))
     }
 
     /// Where the user left the chat, or nowhere in particular, which is the end.
     private static func start(_ row: Transcript.Row.ID?) -> ScrollPosition {
         row.map { ScrollPosition(id: $0, anchor: .bottom) } ?? ScrollPosition(idType: Transcript.Row.ID.self)
     }
-
-    private static var variant: String { UserDefaults.standard.string(forKey: "chatVariant") ?? "-" }
 
     nonisolated private static let space = "chat"
 
@@ -122,12 +120,11 @@ private struct ChatScreen: View {
         .scrollPosition($position, anchor: .bottom)
         .onScrollTargetVisibilityChange(idType: Transcript.Row.ID.self) { rows in layout.lowest = rows.max { ($0.event, $0.part) < ($1.event, $1.part) } }
         .defaultScrollAnchor(.bottom)
-        .defaultScrollAnchor(Self.variant == "r" && place.positions[model.id] != nil ? .top : .bottom, for: .initialOffset)
         .defaultScrollAnchor(follow.reads ? .top : .bottom, for: .sizeChanges)
         // A short chat begins at the top.
         .defaultScrollAnchor(.top, for: .alignment)
         .scrollDismissesKeyboard(.interactively)
-        .onScrollPhaseChange { _, phase in trace("phase \(phase)"); if phase.motion == .touched || phase.motion == .scrolled { layout.wanted = nil }; if follow.moved(phase.motion) { toEnd() } }
+        .onScrollPhaseChange { _, phase in trace("phase \(phase)"); if follow.moved(phase.motion) { toEnd() } }
         // Before the bars, so that it stands above the field and not on its Send.
         .overlay(alignment: .bottomTrailing) {
             if follow.isAway {
@@ -157,7 +154,7 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            layout.wanted = last
+            position = Self.start(last)
             trace("starts at \(String(describing: last))")
             follow = ChatFollow(isAtEnd: last == nil)
             layout.opens = {
@@ -172,8 +169,6 @@ private struct ChatScreen: View {
         // It holds this screen, which holds it.
         .onDisappear {
             layout.opens = nil
-            layout.wanted = nil
-            place.offsets[model.id] = layout.last.offset
             // Whoever reads further up finds the same row when the chat is opened again.
             place.positions[model.id] = follow.isAway ? layout.lowest : nil
             trace("leaves at \(String(describing: layout.lowest)) away \(follow.isAway) id \(String(describing: position.viewID(type: Transcript.Row.ID.self)))")
@@ -200,12 +195,6 @@ private struct ChatScreen: View {
             layout.isDue = false
             let history = layout.history
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
-            if let row = layout.wanted {
-                layout.last = new
-                trace("wanted \(row.event) content \(new.content) offset \(new.offset)")
-                if new.content > 0, new.room.height > 0, !layout.isSettling { await settle(row) }
-                return
-            }
             var next = follow
             if layout.hasOpened { next.opened() }
             layout.hasOpened = false
@@ -215,24 +204,6 @@ private struct ChatScreen: View {
             if next != follow { follow = next }
             if scrolls { toEnd() }
         }
-    }
-
-    private func settle(_ row: Transcript.Row.ID) async {
-        layout.isSettling = true
-        var before = CGFloat.nan
-        for n in 1...8 where layout.wanted == row {
-            if Self.variant == "t", n == 1, let y = place.offsets[model.id] { position.scrollTo(y: y) } else if Self.variant != "r" { position.scrollTo(id: row, anchor: .bottom) }
-            try? await Task.sleep(for: .milliseconds(60))
-            let now = layout.top - layout.history.minY
-            trace("settle \(n) offset \(now) content \(layout.history.height) lowest \(layout.lowest?.event ?? -1) id \(position.viewID(type: Transcript.Row.ID.self)?.event ?? -1)")
-            if n > 2, abs(now - before) < 1 { break }
-            before = now
-        }
-        layout.isSettling = false
-        guard layout.wanted == row else { return }
-        layout.wanted = nil
-        position.scrollTo(y: layout.top - layout.history.minY)
-        measure()
     }
 
     /// To an edge, and not to the last row: that is a guess in a lazy stack, and with it iOS moved away from the end again by itself.
@@ -293,8 +264,6 @@ private struct Rows: View {
     /// The user opened something in the chat: they read it then, so the chat doesn't go to its end.
     var hasOpened = false { didSet { if hasOpened { opens?() } } }
     fileprivate var opens: (() -> Void)?
-    fileprivate var wanted: Transcript.Row.ID?
-    fileprivate var isSettling = false
     /// The last row on the screen.
     fileprivate var lowest: Transcript.Row.ID?
 }
