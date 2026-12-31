@@ -71,6 +71,10 @@ final class CoreTests: AppTestCase {
     @MainActor private func question(_ more: String...) async throws {
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
+        // Its row is the only one of the inbox.
+        for old in try JSONDecoder().decode([Created].self, from: try await Self.ask("GET", api.appending(path: "tasks"), token: info.token)) {
+            try await Self.ask("DELETE", api.appending(path: "tasks/\(old.id)"), token: info.token)
+        }
         let title = "Pick a color \(Int.random(in: 1000...9999))"
         let task = [
             "title": title, "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
