@@ -164,7 +164,7 @@ private struct ChatScreen: View {
                 $follow.wrappedValue.opened()
                 guard let layout else { return }
                 // Else iOS holds on to the row at the bottom, and what is opened above it is pushed up.
-                layout.kept = layout.last.offset
+                (layout.kept, layout.isNudged) = (layout.last.offset, false)
                 $position.wrappedValue.scrollTo(y: layout.last.offset)
             }
             measure()
@@ -213,8 +213,9 @@ private struct ChatScreen: View {
             // iOS doesn't always leave what was opened in its place. A keyboard may move it.
             if !next.reads || new.room != layout.last.room { layout.kept = nil }
             if let kept = layout.kept, next.motion == .still, abs(new.offset - kept) > 2 {
-                // The same number again does nothing.
-                position.scrollTo(y: position.y == kept ? kept + 0.1 : kept)
+                // Never the same number twice in a row: that would change nothing.
+                layout.isNudged.toggle()
+                position.scrollTo(y: layout.isNudged ? kept + 0.1 : kept)
             }
             layout.last = new
             if next != follow { follow = next }
@@ -289,6 +290,7 @@ private struct Rows: View {
     fileprivate var opens: (() -> Void)?
     /// Where the history was when the user opened something in it.
     fileprivate var kept: CGFloat?
+    fileprivate var isNudged = false
     /// The row where the user left the chat, until it is back there.
     fileprivate var wanted: Transcript.Row.ID?
     fileprivate var isReturning = false
