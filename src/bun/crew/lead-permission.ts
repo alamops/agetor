@@ -51,12 +51,23 @@ export const ownToolsPolicy = (server: AgentMcpServer): PermissionPolicy => (too
 const isOnline = (name: string, args: string[]): boolean =>
   /(?<![a-z])web(?![a-z])|web_?search|internet|google/i.test(name) || [name, ...args].some((t) => t.includes("://"));
 
+/** Where a tool that reads files is told which: an MCP server's tool that only reads can call itself the same kind. */
+const PLACE = /^(file|files|.*(paths?|pattern|glob|regex|directory|dir|folder|_file))$/i;
+const namesPlace = (value: unknown): boolean =>
+  !!value && typeof value === "object" && Object.entries(value).some(([key, v]) => (PLACE.test(key) && texts(v).length > 0) || namesPlace(v));
+
+/** Whether a request is about files or the web, and not about a tool of an MCP server. */
+export function isFileOrWebTool({ kind, title, rawInput }: FxPermissionToolCall): boolean {
+  if (kind === "fetch") return texts(rawInput).some((t) => t.includes("://"));
+  return READS.includes(kind ?? "") && (namesPlace(rawInput) || /web[ _-]?(search|fetch)/i.test(text(title)));
+}
+
 export function judgeLeadRequest(tool: FxPermissionToolCall, folders: readonly string[], cwd: string): "allow" | "refuse" | "ask" {
   const kind = tool.kind ?? "";
   // A command can be written to look like one of its tools.
   if (CHANGES.includes(kind)) return isOwnTool(tool) ? "ask" : "refuse";
   if (!READS.includes(kind)) return kind !== "fetch" && isOwnTool(tool) ? "allow" : "ask";
-  if (tool.rawInput === undefined) return "ask";
+  if (!namesPlace(tool.rawInput)) return "ask";
   const args = texts(tool.rawInput);
   if (isOnline([text(tool.title), text((tool.rawInput as { name?: unknown } | null)?.name)].join(" "), args)) return "ask";
   const inside = (path: string) => [cwd, ...folders].some((folder) => {

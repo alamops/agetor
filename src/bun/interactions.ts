@@ -255,7 +255,7 @@ export interface FxPermissionRequest {
   /** Which harness raised the card. Absent means fx (every card that
    *  predates OpenCode). */
   /** `browser`: Agetor itself, for an agent that wants one of the user's browser profiles. */
-  harness?: "fx" | "opencode" | "antigravity" | "rovo" | "browser";
+  harness?: "fx" | "opencode" | "antigravity" | "cursor" | "rovo" | "browser";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }
@@ -911,11 +911,13 @@ export function findTmuxPromptById(id: string): TmuxPromptRequest | null {
 
 /** Answers a permission request without a card; null leaves it to the user. */
 export type PermissionPolicy = (toolCall: FxPermissionToolCall, options: readonly FxPermissionOption[]) => FxPermissionAnswer | null;
-const permissionPolicies = new Map<string, PermissionPolicy>();
+/** Told of a call the policy left to the user and the user allowed, before the agent hears of it. */
+export type AllowedCall = (toolCall: FxPermissionToolCall) => Promise<void>;
+const permissionPolicies = new Map<string, { policy: PermissionPolicy; onAllowed?: AllowedCall }>();
 
 /** Who answers the permission requests of a task before a card is shown (the orchestrator of a project: `crew/lead-permission.ts`). */
-export function setPermissionPolicy(taskId: string, policy: PermissionPolicy | null): void {
-  if (policy) permissionPolicies.set(taskId, policy);
+export function setPermissionPolicy(taskId: string, policy: PermissionPolicy | null, onAllowed?: AllowedCall): void {
+  if (policy) permissionPolicies.set(taskId, { policy, ...(onAllowed && { onAllowed }) });
   else permissionPolicies.delete(taskId);
 }
 
@@ -932,7 +934,7 @@ export function registerFxPermission(args: {
   /** The agetor mode the task runs in (Antigravity passes its own ids, e.g. `askAll`). */
   mode: FxPermissionMode;
   /** Absent means fx. */
-  harness?: "antigravity" | "rovo" | "browser";
+  harness?: "antigravity" | "cursor" | "rovo" | "browser";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
   if (args.cardId !== undefined) {
     const open = fxPermissions.get(args.cardId);
@@ -951,11 +953,21 @@ export function registerFxPermission(args: {
     mode: args.mode,
     ...(args.harness ? { harness: args.harness } : {}),
   };
-  const decided = permissionPolicies.get(args.taskId)?.(args.toolCall, args.options);
+  const own = permissionPolicies.get(args.taskId);
+  const decided = own?.policy(args.toolCall, args.options);
   if (decided) return { id, req, answer: Promise.resolve(decided) };
-  const answer: Promise<FxPermissionAnswer> = new Promise<FxPermissionAnswer>((resolve) => {
+  const said = new Promise<FxPermissionAnswer>((resolve) => {
     fxPermissions.set(id, { req, resolve });
     noteCardRegistered(req.taskId);
+  });
+  // `browser`: Agetor's own question, and what it asks for says itself what it reads.
+  const { onAllowed } = own ?? {};
+  const answer = !onAllowed || args.harness === "browser" ? said : said.then(async (a) => {
+    const picked = "optionId" in a ? args.options.find((o) => o.optionId === a.optionId) : undefined;
+    if (picked && !picked.kind?.startsWith("reject")) {
+      await onAllowed(args.toolCall).catch((err: unknown) => console.warn("[agetor] could not note what was allowed:", err));
+    }
+    return a;
   });
   fxPermissions.get(id)!.answer = answer;
   // The orchestrator's `emit` fan-out has no per-listener try/catch, so a

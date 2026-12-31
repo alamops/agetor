@@ -148,13 +148,21 @@ export function codexMcpArgs(url: string, server = PIPELINE_MCP_SERVER): string[
   ];
 }
 
-/** copilot argv. The orchestrator of a project gets only its tools and the ones that read (`lead`). */
-export function copilotMcpArgs(configPath: string, server = PIPELINE_MCP_SERVER, lead = false): string[] {
-  const own = server.tools.map((name) => `${server.name}-${name}`);
+/** copilot argv. */
+export function copilotMcpArgs(configPath: string, server = PIPELINE_MCP_SERVER): string[] {
+  return ["--additional-mcp-config", `@${configPath}`, "--allow-tool", server.name];
+}
+
+/** The same for the orchestrator of a project, which gets only its own tools, the ones that read, and `servers`: the MCP
+ *  servers of the user's own settings that it may use. Copilot can't ask here, so what is not allowed is refused. */
+export function copilotLeadArgs(server: { configPath: string; server?: AgentMcpServer } | null, servers: readonly string[] = []): string[] {
+  const own = server?.server ?? PIPELINE_MCP_SERVER;
   return [
-    "--additional-mcp-config", `@${configPath}`,
-    "--allow-tool", server.name,
-    ...(lead ? ["--available-tools", ...own, "view", "grep", "glob"] : []),
+    ...(server ? copilotMcpArgs(server.configPath, own) : []),
+    ...(servers.length > 0 ? ["--allow-tool", ...servers] : []),
+    // Whatever a server is called, and whatever the list below holds.
+    "--deny-tool", "shell", "write",
+    "--available-tools", ...(server ? own.tools.map((name) => `${own.name}-${name}`) : []), "view", "grep", "glob", ...servers,
   ];
 }
 
@@ -201,12 +209,14 @@ export function pipelineMcpRegistration(
   kind: AgentKind,
   mcp: { url: string; token: string; stepTaskId: string },
   server = PIPELINE_MCP_SERVER,
+  /** Claude only: the tools are in the session from the start, where those of other servers have to be searched for. */
+  alwaysLoad = false,
 ): PipelineMcpLaunchPieces {
   registerLogSecret(mcp.token);
   if (kind === "claude-code" || kind === "copilot") {
     const file = registrationPaths(mcp.stepTaskId).config;
     const headers = { Authorization: `Bearer ${mcp.token}` };
-    writePrivateFile(file, JSON.stringify({ mcpServers: { [server.name]: { type: "http", url: mcp.url, headers } } }));
+    writePrivateFile(file, JSON.stringify({ mcpServers: { [server.name]: { type: "http", url: mcp.url, headers, ...(alwaysLoad && kind === "claude-code" && { alwaysLoad }) } } }));
     return { configPath: file };
   }
   if (kind === "codex") {

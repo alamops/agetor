@@ -115,6 +115,7 @@ export async function composeBrief(crew: Crew, lead: Task): Promise<string> {
       + "The setup says what of that is allowed. What waits for the user shows as a card, so don't ask for it in words as well. Write there only what the work needs, and never what this chat or a private repository says.\n"
       + `- \`${LEAD_TOOLS.findServiceTools.name}\` and \`${LEAD_TOOLS.useServiceTool.name}\` reach the services the user connected to this project, such as a chat, an issue tracker, a design tool or a database. Tasks have them too. What waits for the user shows as a card. `
       + "When a service is missing that the work needs, say so: the user connects it in the project's Setup, under MCP servers.\n"
+      + "- You may also have tools of MCP servers that the user set up in your harness for all their work. Use them too when they help. When a service is in both, use the project's, and never use another way to what the project's settings turned off.\n"
       + (browses
         ? `- \`${BROWSER_TOOLS.open.name}\` opens a web page in the browser beside this chat, and \`${BROWSER_TOOLS.look.name}\` shows you what is on it, or with \`tab: user\` on the page the user has open there. Tasks have the same browser and can also click, test and make videos there: trying something out is work for a task.\n`
         : "")

@@ -13,6 +13,7 @@ Every v2 project ([crews.md](crews.md)) has one agent the user talks to about al
 | `src/bun/crew/handover.ts` | the chat until now, for a new session |
 | `src/bun/crew/lead-brief.ts` | `composeBrief`, `describeSetup`, the MCP instructions |
 | `src/bun/crew/lead-tools.ts` | the tools behind `/mcp/project/:leadTaskId` |
+| `src/bun/crew/own-servers.ts` | the MCP servers of the user's own harness settings: their names, and noting what they say |
 | `src/bun/crew/lead-config.ts` | the settings file Gemini, OpenCode and Cursor read from its folder |
 | `src/bun/crew/lead-permission.ts` | what a harness that asks before it uses a tool is answered |
 | `src/bun/crew/tool-block.ts`, `tool-contact.ts` | the tools without MCP |
@@ -131,16 +132,16 @@ It reads, it makes tasks, and it does things on a Git host through a tool of Age
 
 | Harness | Limit | Its tools |
 |---|---|---|
-| Claude Code | `tools` is `Read, Grep, Glob` (`CREW_LEAD_CLAUDE_TOOLS`), and `--strict-mcp-config` leaves only Agetor's own server. `--tools` and `--allowedTools` in `AGETOR_CLAUDE_ARGS` are dropped for it. `AskUserQuestion` is left out because its question would hold the turn: `ask_question` holds nothing | `--mcp-config` |
-| Codex | `--sandbox read-only`, whatever the row's mode says. Codex reads files through its shell, so it keeps the shell, and the sandbox refuses writes and the network. MCP servers in the user's own Codex config still load, with whatever they can do | `-c mcp_servers…` |
-| GitHub Copilot | `--available-tools` names `view`, `grep`, `glob` and Agetor's tools. Nothing else exists for it | `--additional-mcp-config` |
-| Gemini CLI | `tools.core` in its settings file is the whole list of what it has | the same file |
-| OpenCode | its settings file defines the agent `project_lead`, which is denied everything but reading, searching, Agetor's tools and the project's folders. `.env` files are denied too | the same file |
+| Claude Code | `tools` is `Read, Grep, Glob, ToolSearch` (`CREW_LEAD_CLAUDE_TOOLS`), and what is no built-in tool comes from an MCP server. `--tools` and `--allowedTools` in `AGETOR_CLAUDE_ARGS` are dropped for it. `AskUserQuestion` is left out because its question would hold the turn: `ask_question` holds nothing | `--mcp-config` |
+| Codex | `--sandbox read-only`, whatever the row's mode says. Codex reads files through its shell, so it keeps the shell, and the sandbox refuses writes and the network. | `-c mcp_servers…` |
+| GitHub Copilot | `--available-tools` names `view`, `grep`, `glob`, Agetor's tools and the user's own MCP servers. Nothing else exists for it, and `--deny-tool` names the shell and writing once more | `--additional-mcp-config` |
+| Gemini CLI | `tools.core` in its settings file is the whole list of what it has, but for what a policy adds of the user's own MCP servers | the same file |
+| OpenCode | its settings file defines the agent `project_lead`, which is denied everything but reading, searching, Agetor's tools, the user's own MCP servers and the project's folders. `.env` files are denied too | the same file |
 | Antigravity, fx | they ask before they use a tool, and Agetor answers | ACP `mcpServers` |
 | Cursor | the same, and its settings file denies commands and writing | ACP `mcpServers` |
 | Rovo CLI | the same as Antigravity. What the user's own Rovo settings allow never asks, and the chat says so (`CREW_LEAD_LOOSE`) | ACP `mcpServers` |
 
-**Where Agetor answers** (`judgeLeadRequest`): its own tools and reading inside the project's folders are allowed, each time once. A request to run, edit, delete or move something is refused. On anything else, such as a file outside the folders, an address on the internet or a search of the web, the user gets the harness's own card. Whose tool it is, is read from the request's own fields: the server and the name have to be exactly Agetor's. Only where a harness sends nothing but a title is that read, and one that holds more than the tool's name is not taken for one of its tools, because the agent may have written the rest. Cursor has no such card, so there it is refused. The policy is registered per task (`setPermissionPolicy` in `interactions.ts`), again when a restarted core follows the run, and applies before a card is made. Cursor's host answers permission requests by itself for other tasks, and for a lead it leaves them to the core. It runs in the mode `crewLeadMode` names: `ask`, but `askAll` on Antigravity and `agent` on Cursor, where `ask` means something else.
+**Where Agetor answers** (`judgeLeadRequest`): its own tools and reading inside the project's folders are allowed, each time once. A request to run, edit, delete or move something is refused. On anything else, such as a file outside the folders, an address on the internet or a search of the web, the user gets the harness's own card. Whose tool it is, is read from the request's own fields: the server and the name have to be exactly Agetor's. Only where a harness sends nothing but a title is that read, and one that holds more than the tool's name is not taken for one of its tools, because the agent may have written the rest. Cursor has no card of its own, so the driver makes the same one (`pickedByPolicy` in `cursor-acp.ts`). The policy is registered per task (`setPermissionPolicy` in `interactions.ts`), again when a restarted core follows the run, and applies before a card is made. Cursor's host answers permission requests by itself for other tasks, and for a lead it leaves them to the core. It runs in the mode `crewLeadMode` names: `ask`, but `askAll` on Antigravity and `agent` on Cursor, where `ask` means something else.
 
 **The settings file** (`writeLeadConfig`) lies in the lead's own folder, so nothing of the user's is touched: `.gemini/settings.json`, `opencode.json` or `.cursor/cli.json`. It is 0600, because Gemini's and OpenCode's hold the token, is written before a launch when it changed, and goes with the folder. A file that can't be written fails the launch, because it is also what limits the harness.
 
@@ -150,6 +151,29 @@ It reads, it makes tasks, and it does things on a Git host through a tool of Age
 The project's folders are passed as extra directories to Claude and Copilot, are in the settings files of Gemini and OpenCode, and Codex's sandbox reads everywhere. When the folders change, an idle Claude session is ended, and the next message resumes the conversation with the new ones. A session at work keeps the old ones, and asks before it reads elsewhere. With Claude, "don't ask again" for `Read`, `Grep` or `Glob` ends that for the tool in this project's chat, for good and for every folder ([harness-claude-code.md](harness-claude-code.md)). The chat has no Permissions tab, so the way back is to remove the rule from `.claude/settings.local.json` in its folder.
 
 **Trust.** Claude is only started where the user trusts the folder ([agent-host.md](agent-host.md)). For a lead the question is about the project's folders. Its own folder is empty and made by Agetor, so it is stored as trusted when it is made.
+
+### The harness's own MCP servers
+
+A user may have set up MCP servers in a harness for all their work, such as Linear in Claude Code. An agent has those **and** what the user [connected to the project](connections.md). A task's launch only adds Agetor's server, so nothing is kept from it. For an orchestrator each harness has its own way (`crew/own-servers.ts`, `leadLaunchOpts`):
+
+| Harness | How they get through | A call |
+|---|---|---|
+| Claude Code | they load by themselves, their tools behind `ToolSearch`. Agetor's own stay loaded (`alwaysLoad`). In a launch that [the hold](claude-extensions.md#the-launch-hold) makes strict there are none | asks, but for what the user's own Claude settings allow |
+| Codex | they load by themselves | runs when the tool says it only reads, or the user's Codex config approves it. Codex refuses the rest, because `exec` can't ask |
+| GitHub Copilot | `--available-tools` and `--allow-tool` name each server of `mcp-config.json` (`copilotLeadArgs`). A server with the name of a built-in tool, or one Copilot can't parse, is left out: the first would open that tool, the second would end the launch. So is a name whose tools could read as Agetor's, here and in OpenCode | runs without asking |
+| Gemini CLI | a policy in its folder (`writeGeminiPolicy`), passed with `--policy` next to the user's own policies, which would otherwise not be read | runs when the tool says it only reads, or the user set `trust` for the server. The rest is not there |
+| OpenCode 1.x | `<server>_*` is allowed in the settings file | runs without asking |
+| OpenCode 2.x | the same with `ask`, and `execute`, the script tool through which it calls them and which can do nothing else | asks |
+| Antigravity, fx, Rovo CLI | they load by themselves | asks |
+| Cursor | the same, once the user approved the server in Cursor | asks |
+
+- **What they say is [text from outside](#text-from-outside)**, one entry for each server, or one for all where the harness doesn't say which it was. The user is asked about each once: a server they trusted stays trusted. It is noted from the saved call and its answer (`noteOwnServerCall`), so a restart in between changes nothing, and before any project tool of the lead runs (`ownServersNoted` in `handleLeadMcp`, after reading Claude's transcript to its end). A call the user refused, or the harness by itself, notes nothing.
+- **Cursor, Antigravity and Rovo CLI** give a call a title and nothing that tells of a server, so there it is noted when the user allows it on the card (`noteAllowedCall`). A call their own settings let through without asking is not known to Agetor and doesn't count. A request that calls itself reading or searching is allowed by itself only when its arguments name a place in the project's folders (`namesPlace`), because an MCP server's tool can call itself the same.
+- **Where a call can't be asked about** (Copilot, Gemini, OpenCode 1.x) the servers are left out of each launch while a text from outside waits for the user's trust: that text could be what wants the call. Codex and the user's own allow rules are not held that way.
+- **The same service in both:** the brief and `find_service_tools` say to use the project's, and not to get round what the project's settings turned off. This is a rule in words. The harness's own server has the rights the user gave it there.
+- The settings of a project (off, ask, allowed) are about its own services only. The Setup says so under MCP servers, and beside the harness it says which ones use their servers unasked (`CREW_LEAD_LOOSE`).
+- **Not covered:** a task on Gemini has only the harness's own servers, because Agetor can't give it one ([below](#acting-in-git)). Copilot's servers from a plugin, and OpenCode's from `OPENCODE_CONFIG` or a remote config, are not read, so an orchestrator goes without them.
+- Checked with the real Claude Code 2.1.358, Codex 0.180.0, Copilot 1.0.129, Gemini 0.74.1, OpenCode 1.19.6 and 2 beta, and stand-in servers. Antigravity, Cursor and Rovo CLI are by their documentation and Agetor's stand-ins.
 
 ## The tools
 

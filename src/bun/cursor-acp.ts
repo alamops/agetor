@@ -76,6 +76,8 @@ import { readHostState } from "./host/registry.ts";
 import {
   cancelPendingForTask,
   registerCursorAskQuestions,
+  answerFxPermission,
+  registerFxPermission,
   retargetLiveCursorAsksForRun,
   type CursorAskAnswer,
   type CursorAskQuestionInput,
@@ -132,7 +134,7 @@ export interface CursorAcpLaunch {
   transport?: AcpTransport;
   /** The tools of a project's orchestrator. */
   mcpServers?: AcpMcpServerHttp[];
-  /** Answers a permission request in place of the usual yes to all. What it leaves to the user is refused: Cursor has no card for it. */
+  /** Answers a permission request in place of the usual yes to all. What it leaves to the user is asked on a card. */
   decidePermission?: PermissionPolicy;
   /** Default: `registerCursorAskQuestions` (the card id is chosen there). */
   registerAsk?: CursorRegisterAsk;
@@ -198,12 +200,6 @@ export function cursorAskRpcResult(answer: CursorAskAnswer): Record<string, unkn
     return { outcome: { outcome: "skipped", ...(answer.reason !== undefined ? { reason: answer.reason } : {}) } };
   }
   return { outcome: { outcome: "cancelled" } };
-}
-
-function pickedByPolicy(policy: PermissionPolicy, params: Record<string, unknown>): string {
-  const options = (Array.isArray(params.options) ? params.options : []).filter((o): o is FxPermissionOption => isRecord(o) && typeof o.optionId === "string");
-  const answer = policy((isRecord(params.toolCall) ? params.toolCall : {}) as unknown as FxPermissionToolCall, options);
-  return answer && "optionId" in answer ? answer.optionId : (options.find((o) => o.kind === "reject_once")?.optionId ?? "reject-once");
 }
 
 function questionsFromRpc(params: unknown): CursorAskQuestionInput[] {
@@ -473,6 +469,9 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     pending.clear();
   }
 
+  /** Permission cards that wait for the user. */
+  const permissionCards = new Set<string>();
+
   function settle(code: number): void {
     if (settled || detached) return;
     settled = true;
@@ -486,6 +485,8 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     } catch {
       /* the card registry must not keep a dead turn alive */
     }
+    // Nobody is left to allow anything to.
+    for (const id of permissionCards) answerFxPermission(id, { cancelled: true });
     abandonHandshake();
     resolveDone(code);
     try {
@@ -736,17 +737,33 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     }
   }
 
+  /** The option the launch's policy or, where it leaves the choice to the user, their card picks. */
+  async function pickedByPolicy(policy: PermissionPolicy, id: number | string, params: Record<string, unknown>): Promise<string> {
+    const options = (Array.isArray(params.options) ? params.options : []).filter((o): o is FxPermissionOption => isRecord(o) && typeof o.optionId === "string");
+    const toolCall = (isRecord(params.toolCall) ? params.toolCall : {}) as unknown as FxPermissionToolCall;
+    const decided = policy(toolCall, options);
+    let answer = decided;
+    // A card needs a way to say yes.
+    if (!answer && options.some((o) => o.kind?.startsWith("allow"))) {
+      const cardId = cursorCardId(opts.runId, id);
+      permissionCards.add(cardId);
+      answer = await registerFxPermission({ taskId: opts.taskId, runId: opts.runId, cardId, harness: "cursor", mode: "ask", toolCall, options }).answer;
+      permissionCards.delete(cardId);
+    }
+    return answer && "optionId" in answer ? answer.optionId : (options.find((o) => o.kind === "reject_once")?.optionId ?? "reject-once");
+  }
+
   async function handleRequest(id: number | string, method: string, params: unknown, meta: AcpLineMeta): Promise<void> {
     if (method === "session/request_permission") {
       // Over a host, the host's launch policy answers (P7): a second answer would reach the agent twice.
       if (transport.answersPermissions || meta.answered !== undefined) return;
-      const stopping = killed || userCancelled || settled;
-      const picked = !stopping && opts.decidePermission && isRecord(params) ? pickedByPolicy(opts.decidePermission, params) : null;
+      const stopping = (): boolean => killed || userCancelled || settled;
+      const picked = !stopping() && opts.decidePermission ? await pickedByPolicy(opts.decidePermission, id, isRecord(params) ? params : {}) : null;
       try {
         writeMsg({
           jsonrpc: "2.0",
           id,
-          result: picked ? { outcome: { outcome: "selected", optionId: picked } } : cursorPermissionRpcResult(stopping),
+          result: picked && !stopping() ? { outcome: { outcome: "selected", optionId: picked } } : cursorPermissionRpcResult(stopping()),
         });
       } catch {
         /* the child is gone */

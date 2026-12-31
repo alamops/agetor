@@ -117,10 +117,10 @@ describe("buildClaudeLaunch, row by row of plan §3.6", () => {
     expect(buildClaudeLaunch({ ...base, claudeArgs: "--mcp-config /x" }).extraArgs).toEqual({ "mcp-config": "/x" });
   });
 
-  test("a project's orchestrator gets its own tools and servers only, whatever AGETOR_CLAUDE_ARGS adds", () => {
+  test("a project's orchestrator gets its own tools only, whatever AGETOR_CLAUDE_ARGS adds", () => {
     const l = buildClaudeLaunch({ ...base, claudeArgs: "--tools Bash --allowedTools Bash Write", tools: CREW_LEAD_CLAUDE_TOOLS });
-    expect(l.tools).toEqual(["Read", "Grep", "Glob"]);
-    expect(l.extraArgs).toEqual({ "strict-mcp-config": null });
+    expect(l.tools).toEqual(["Read", "Grep", "Glob", "ToolSearch"]);
+    expect(l.extraArgs).toEqual({});
     expect("tools" in buildClaudeLaunch(base)).toBe(false);
   });
 
