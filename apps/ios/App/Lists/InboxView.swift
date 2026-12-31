@@ -19,7 +19,7 @@ struct InboxView: View {
         let says = app.isDemo ? nil : app.notifications
         // Over the list there is no room for both.
         let hasNotice = says?.shouldExplain == true || says?.areOff == true || mac.historyChanged || inbox.unreadable > 0
-        List(selection: $place.task) {
+        List(selection: $place.chosen) {
             if !isEmpty { Overview(inbox: inbox).bareRow(above: 10, below: 8).selectionDisabled().enters(0, since: start) }
             if let notifications = app.notifications, notifications.shouldExplain, !app.isDemo { NotificationOffer(notifications: notifications).bareRow().selectionDisabled() }
             if mac.historyChanged {

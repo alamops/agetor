@@ -23,6 +23,14 @@ import SwiftUI
             if task != nil { column = .detail }
         }
     }
+    /// The task as the lists choose it. A list lets go of its choice when the row moves, as after an answer, and that must not close the task on the screen.
+    var chosen: String? {
+        get { task }
+        set {
+            guard newValue != task, newValue != nil || column != .detail else { return }
+            task = newValue
+        }
+    }
     /// What a window with room for one of them shows.
     var column = NavigationSplitViewColumn.sidebar
     var steps: [String] = []
