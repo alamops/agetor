@@ -20,6 +20,8 @@
         /// `-locked`: an app that starts locked, and a face that doesn't open it. `-ask-notifications`: a phone that was not asked for them yet.
         private static func has(_ name: String) -> Bool { ProcessInfo.processInfo.arguments.contains(name) }
         static var isDemoFull: Bool { has("-demo-full") }
+        /// `-still`: nothing moves without end, which would keep a test waiting for the app to rest.
+        static var isStill: Bool { has("-still") }
 
         /// `-device {…}`: a Mac that this phone is paired with already, with the keys that `companion-host.ts` made for it.
         @MainActor static func pair(_ app: AppModel) async throws {

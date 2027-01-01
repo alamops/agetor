@@ -33,6 +33,7 @@ struct RootView: View {
             if place == nil { showsSettings = false }
         }
         .environment(backdrop)
+        .livens()
         .environment(start.app?.dictation)
         // Nobody touches the screen while they speak.
         .onChange(of: start.app?.dictation?.phase != nil) { _, isOn in UIApplication.shared.isIdleTimerDisabled = isOn }
@@ -58,15 +59,16 @@ private struct LockView: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            Image(.logo).resizable().scaledToFit().frame(width: 72, height: 72).accessibilityHidden(true)
-            Text("Agetor is locked").font(.title2.bold())
+            Emblem().frame(width: 200)
+            Text("Agetor is locked").font(.place)
             AsyncButton { await app.unlock() } label: {
                 Label(Biometry.kind == .touchID ? "Unlock with Touch ID" : "Unlock with Face ID", systemImage: Biometry.kind == .touchID ? "touchid" : "faceid")
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.main)
         }
         .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background { Sky() }
         .task { await app.unlock() }
         .showsNotice(of: app)
     }

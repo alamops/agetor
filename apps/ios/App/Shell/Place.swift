@@ -14,6 +14,8 @@ import SwiftUI
     var tab = Tab.inbox
     /// The project that the board shows only the tasks of.
     var project: Project.ID?
+    /// The user writes in the filter of the board.
+    var isFiltering = false
     /// The task that was chosen in the list, and the steps opened from it.
     var task: String? {
         didSet {
@@ -39,8 +41,8 @@ import SwiftUI
     }
     var panelSteps: [Panel.Step] = []
     var panelDecision: DecisionSheet.Item?
-    /// The row that each open task is scrolled to.
-    @ObservationIgnored var positions: [String: Transcript.Row.ID] = [:]
+    /// Where in its chat the user left each task, when that wasn't the end.
+    @ObservationIgnored var positions: [String: Spot] = [:]
     /// What the user filled in on a card and did not send yet, by the card's id.
     var forms: [String: QuestionForm] = [:]
     var reasons: [String: String] = [:]
@@ -95,4 +97,15 @@ import SwiftUI
     /// Whoever has a terminal can do anything on that computer.
     var canUseTerminals: Bool { mac.may(.configure) }
     var canSetUp: Bool { mac.offers("PATCH /pipelines/:id") }
+}
+
+/// A place in a chat: the last row on the screen, and how far it goes on below the field, or ends above it.
+struct Spot: Equatable {
+    let row: Transcript.Row.ID
+    let below: CGFloat
+    /// Of the whole row.
+    let height: CGFloat
+
+    /// The same words of a row that has another height now: what was open in it is closed again, or the window has another width.
+    func below(at height: CGFloat) -> CGFloat { below > 0 && self.height > 0 ? below * height / self.height : below }
 }

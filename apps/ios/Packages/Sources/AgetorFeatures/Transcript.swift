@@ -103,6 +103,7 @@ public struct Transcript: Sendable, Equatable {
             }
         }
     }
+    var firstOfTalk: Row.ID? { rows.first { $0.talk != .nothing }?.id }
     /// The newest list of what the agent is working through.
     public private(set) var todo: Todo?
     public private(set) var firstId: Int64?

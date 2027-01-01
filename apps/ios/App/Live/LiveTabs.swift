@@ -10,7 +10,7 @@ struct LiveTabs: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            CardRows {
                 Section {
                     TextField("Address", text: $address)
                         .keyboardType(.URL)
@@ -164,7 +164,10 @@ struct LiveQuestions: ViewModifier {
                 }
                 .foregroundStyle(Color.primary)
                 .disabled(option.disabled)
+                .listRowBackground(Color.card)
+                .listRowSeparatorTint(.hairline)
             }
+            .formLook()
             .navigationTitle("Choose")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { model.answer(ask, accept: false) } } }

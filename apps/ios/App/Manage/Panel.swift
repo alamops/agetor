@@ -165,17 +165,17 @@ struct EditorBar: ViewModifier {
                     AsyncButton(sendsText: true) { await save() } label: { Text(verb) }.disabled(!canSave)
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .bar(.bottom) {
                 if problem?.text != nil || (isChanged && obstacle != nil) {
                     VStack(alignment: .leading, spacing: 6) {
                         ProblemText(problem: problem)
                         if isChanged, let obstacle { Text(obstacle).font(.footnote).foregroundStyle(.secondary) }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-                    .padding(.vertical, 10)
-                    .background(.bar)
-                    .overlay(alignment: .top) { Divider() }
+                    .padding(14)
+                    .glass(in: .rect(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
                 }
             }
     }
@@ -212,6 +212,30 @@ struct TitledText: View {
     }
 }
 
+/// With the sign of what it is, for a list to choose from.
+struct TiledText: View {
+    let title: String
+    let detail: String?
+    let icon: String
+    var tone = Tone.accent
+
+    init(_ title: String, _ detail: String? = nil, icon: String, tone: Tone = .accent) {
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+        self.tone = tone
+    }
+
+    var body: some View {
+        HStack(spacing: 13) {
+            Tile(icon: icon, tone: tone, base: 38)
+            TitledText(title, detail).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 3)
+        .contentShape(.rect)
+    }
+}
+
 /// Who works on it: the account, its model, the effort, the speed and the mode. It stands in a section of a form.
 struct LaunchFields: View {
     @Binding var launch: Launch
@@ -228,7 +252,7 @@ struct LaunchFields: View {
             ForEach(options.harnesses.filter { $0.enabled || $0.id == launch.harness }) { Text($0.label.oneLine).tag($0.id) }
             if account == nil { Text(launch.harness.oneLine).tag(launch.harness) }
         }
-        if let obstacle = account?.obstacle { Label(obstacle.visible, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange) }
+        if let obstacle = account?.obstacle { Label(obstacle.visible, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(Color.asks) }
         if let account {
             Picker("Model", selection: Binding { launch.model } set: { id in if let id { launch.choose(model: id, of: account) } }) {
                 ForEach(account.models) { Text($0.label.oneLine).tag(String?.some($0.id)) }
@@ -250,7 +274,7 @@ struct LaunchFields: View {
                 if mode == nil { Text(launch.mode?.oneLine ?? "The account's own").tag(launch.mode) }
             }
             if let hint = mode?.hint { Text(hint.visible).font(.footnote).foregroundStyle(.secondary) }
-            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(.orange) }
+            if mode?.runsWithoutAsking == true { Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.footnote).foregroundStyle(Color.asks) }
         }
     }
 }
@@ -313,10 +337,10 @@ struct LibraryGate<Content: View>: View {
             } description: {
                 Text(text)
             } actions: {
-                AsyncButton { await mac.library.read() } label: { Text("Try again") }.buttonStyle(.bordered)
+                AsyncButton { await mac.library.read() } label: { Text("Try again") }.buttonStyle(.other)
             }
         } else {
-            ProgressView("Reading from your computer")
+            Waiting(text: "Reading from your computer")
         }
     }
 }

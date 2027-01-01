@@ -30,13 +30,14 @@ private struct MarkdownBlock: View {
         case .paragraph(let runs): Text(runs.styled).fixedSize(horizontal: false, vertical: true)
         case .heading(let level, let runs):
             Text(runs.styled)
-                .font(level == 1 ? .title3.bold() : level == 2 ? .headline : .subheadline.bold())
+                .font(level == 1 ? .title2.bold() : level == 2 ? .title3.weight(.semibold) : .headline)
+                .padding(.top, level < 3 ? 4 : 0)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
         case .code(let code, let language): CodeText(code, language: language)
         case .quote(let blocks):
             HStack(alignment: .top, spacing: 10) {
-                Capsule().fill(Color(.separator)).frame(width: 3)
+                Capsule().fill(Color.accentColor.opacity(0.5)).frame(width: 3)
                 MarkdownBlocks(blocks: blocks).foregroundStyle(.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -56,8 +57,8 @@ private struct MarkdownItem: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             switch item.marker {
-            case .bullet: Text("•").accessibilityHidden(true)
-            case .number(let number): Text(verbatim: "\(number).").monospacedDigit()
+            case .bullet: Text("•").fontWeight(.heavy).foregroundStyle(.tint).accessibilityHidden(true)
+            case .number(let number): Text(verbatim: "\(number).").fontWeight(.semibold).monospacedDigit().foregroundStyle(.tint)
             case .box(let isChecked): Image(systemName: isChecked ? "checkmark.square" : "square").accessibilityLabel(isChecked ? "Done" : "Open")
             }
             MarkdownBlocks(blocks: item.blocks)
@@ -120,8 +121,9 @@ struct CodeText: View {
             Text(code).font(.footnote.monospaced()).fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: 8))
+        .padding(12)
+        .background(Color.accentColor.opacity(0.07), in: .rect(cornerRadius: 12, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline) }
     }
 }
 
@@ -148,7 +150,7 @@ struct HandoffView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if !handoff.purpose.isEmpty { Text(handoff.purpose).font(.headline) }
-            if handoff.status == .blocked { Label("The step says that it is blocked", systemImage: "exclamationmark.octagon").foregroundStyle(.red) }
+            if handoff.status == .blocked { Label("The step says that it is blocked", systemImage: "exclamationmark.octagon").foregroundStyle(Color.bad) }
             Text(handoff.summary)
             part("Why", handoff.reason)
             part("Next", handoff.next ?? "")

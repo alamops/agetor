@@ -13,21 +13,21 @@ struct StartCard: View {
                 Text("Its project is at its limit of tasks at once. It starts by itself.").font(.callout)
                 if model.canLeaveLine {
                     AsyncButton { await model.leaveLine() } label: { Text("Take it out of the line").frame(maxWidth: .infinity) }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(.other)
                         .disabled(!model.mac.isConnected)
                 }
             }
         } else if model.canRun {
-            CardFrame(title: model.held == nil ? "Didn't run yet" : "Waits for your OK", icon: "play.circle") {
+            CardFrame(title: model.held == nil ? "Didn't run yet" : "Waits for your OK", icon: "play.fill") {
                 if let why = model.task?.crewReason { AgentBox { Text(why.visible).font(.callout) } }
                 if let held = model.held {
                     Text("It waits because \(held.visible).").font(.callout).foregroundStyle(.secondary)
                     Button { place.decide(.approval(Approval(.start, of: model.id))) } label: { Text("Read and run…").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.main)
                         .disabled(!model.mac.isConnected)
                 } else {
                     AsyncButton { await model.run() } label: { Text("Run").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.main)
                         .disabled(!model.mac.isConnected)
                 }
             }
@@ -142,12 +142,12 @@ struct StopRow: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 if let step = stop.step { Text(step.oneLine).font(.body.weight(.medium)) }
-                Label(stop.message.visible, systemImage: "exclamationmark.octagon").labelStyle(.close).font(.callout).foregroundStyle(.red)
+                Label(stop.message.visible, systemImage: "exclamationmark.octagon").labelStyle(.close).font(.callout).foregroundStyle(Color.bad)
             }
             if stop.canRetry || stop.canSkip {
                 HStack {
-                    if stop.canRetry { AsyncButton { await model.retry(stop) } label: { Text("Try again") }.buttonStyle(.borderedProminent) }
-                    if stop.canSkip { Button("Skip…") { place.panel = .skip(Skip(stop, of: model)) }.buttonStyle(.bordered) }
+                    if stop.canRetry { AsyncButton { await model.retry(stop) } label: { Text("Try again") }.buttonStyle(.main) }
+                    if stop.canSkip { Button("Skip…") { place.panel = .skip(Skip(stop, of: model)) }.buttonStyle(.other) }
                 }
                 .disabled(!model.mac.isConnected)
             }

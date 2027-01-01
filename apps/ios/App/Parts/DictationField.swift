@@ -56,7 +56,7 @@ private struct DictationButton: View {
             Group {
                 switch phase {
                 case nil: Image(systemName: "mic")
-                case .listening: Image(systemName: "stop.circle.fill").foregroundStyle(.red)
+                case .listening: Image(systemName: "stop.fill").font(.footnote.weight(.bold)).foregroundStyle(Color.bad).frame(width: 26, height: 26).background(Tone.bad.light.opacity(0.18), in: .circle).overlay { Spinner(color: .bad) }
                 default: ProgressView()
                 }
             }

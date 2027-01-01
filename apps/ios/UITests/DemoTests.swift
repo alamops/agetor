@@ -5,10 +5,24 @@ final class DemoTests: AppTestCase {
     @MainActor private func launch(_ more: String...) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"] + more
+        app.launchArguments = ["-still", "-demo"] + more
         app.launch()
-        XCTAssertTrue(app.staticTexts["Sign in with passkeys"].waitForExistence(timeout: 60))
+        // The first of them: on a small phone, or with large text, the rest is not made yet.
+        XCTAssertTrue(app.staticTexts["Show when an order arrives"].waitForExistence(timeout: 60))
         return app
+    }
+
+    /// Opens a task of the inbox. A row can lie under the dock or under the line that says that this is a demo, which would get the tap.
+    @MainActor private func visit(_ title: String, in app: XCUIApplication) {
+        let row = app.staticTexts[title]
+        XCTAssertTrue(scroll(app, to: row))
+        for _ in 0..<3 where row.frame.maxY > dock(app, "Inbox").frame.minY { app.swipeUp() }
+        let leave = app.buttons["Leave"]
+        for _ in 0..<3 where leave.exists && row.frame.midY < leave.frame.maxY + 30 {
+            let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 90)), withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        row.tap()
     }
 
     /// The button isn't in a navigation bar on every phone.
@@ -21,7 +35,7 @@ final class DemoTests: AppTestCase {
     @MainActor func testAPlanIsApprovedAfterReadingIt() {
         let app = launch()
         keep("1 inbox")
-        app.staticTexts["Sign in with passkeys"].tap()
+        visit("Sign in with passkeys", in: app)
         let approve = app.buttons["Approve…"]
         XCTAssertTrue(approve.waitForExistence(timeout: 20))
         keep("2 task with a plan")
@@ -40,7 +54,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testAQuestionIsAnsweredAndAMessageSent() {
         let app = launch()
-        app.staticTexts["Show when an order arrives"].tap()
+        visit("Show when an order arrives", in: app)
         let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 20))
         option.tap()
@@ -58,7 +72,7 @@ final class DemoTests: AppTestCase {
     /// Sends while it still listens: the last words are written first, and sent.
     @MainActor func testAMessageIsDictated() {
         let app = launch()
-        app.staticTexts["Show when an order arrives"].tap()
+        visit("Show when an order arrives", in: app)
         let option = app.buttons.containing(.staticText, identifier: "Full date").firstMatch
         XCTAssertTrue(option.waitForExistence(timeout: 20))
         option.tap()
@@ -79,7 +93,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testTheOtherScreens() {
         let app = launch()
-        app.staticTexts["One page checkout"].tap()
+        visit("One page checkout", in: app)
         XCTAssertTrue(app.buttons["Review the work…"].waitForExistence(timeout: 20))
         keep("8 pipeline")
         app.buttons["Review the work…"].tap()
@@ -95,12 +109,12 @@ final class DemoTests: AppTestCase {
         keep("9 review, what comes next")
         XCTAssertTrue(scrollBack(app, to: app.buttons["Close"]))
         app.buttons["Close"].tap()
-        if !app.segmentedControls.firstMatch.isHittable { back(app) }
-        app.segmentedControls.buttons["Board"].tap()
+        if !dock(app, "Inbox").isHittable { back(app) }
+        dock(app, "Board").tap()
         XCTAssertTrue(app.staticTexts["Let people review products"].waitForExistence(timeout: 20))
         keep("10 board")
         XCTAssertTrue(scroll(app, to: app.staticTexts["Keep the cart for a week"]))
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(app.buttons["Stop everything in it"].waitForExistence(timeout: 20))
         keep("11 projects")
         app.buttons["Settings"].tap()
@@ -172,7 +186,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testTheTerminalOfAProject() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         let open = app.buttons["Terminal"].firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 20))
         open.tap()
@@ -210,7 +224,7 @@ final class DemoTests: AppTestCase {
         keep("37 text of a terminal")
         app.buttons["Done"].tap()
         app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(dock(app, "Inbox").waitForExistence(timeout: 20))
     }
 
     @MainActor func testAPreparedTaskIsReadBeforeItRuns() {
@@ -231,7 +245,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testAProjectIsSetUp() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(app.buttons["Settings of the project"].waitForExistence(timeout: 20))
         app.buttons["Settings of the project"].tap()
         XCTAssertTrue(app.staticTexts["Folders"].waitForExistence(timeout: 20))
@@ -261,7 +275,9 @@ final class DemoTests: AppTestCase {
         keep("25 first chat")
 
         // Its first answer arrives in parts, and is longer than the screen.
+        let hint = app.staticTexts.containing(NSPredicate(format: "label BEGINSWITH 'Tell the orchestrator'")).firstMatch
         type("What can you do?", into: field(app, "Write to the orchestrator"))
+        XCTAssertTrue(hint.isHittable, "the short chat left the screen when the keyboard came")
         app.buttons["Send"].tap()
         let last = app.staticTexts["What should come first?"]
         XCTAssertTrue(last.waitForExistence(timeout: 20))
@@ -271,10 +287,88 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.buttons["Jump to the latest"].exists)
     }
 
+    @MainActor func testAChatOpensWhereItWasLeft() {
+        let app = launch("-demo-chat", "messages")
+        reopen(app, last: "Message 100", scrolls: 2)
+        // It hears of what is new, too.
+        type("Is it done?", into: field(app, "Write to the agent"))
+        app.buttons["Send"].tap()
+        let answer = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'no agent reads it'")).firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 20))
+        XCTAssertTrue(answer.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    }
+
+    /// No row begins or ends on the screen.
+    @MainActor func testALongMessageOpensWhereItWasLeft() {
+        reopen(launch("-demo-chat", "long"), last: "All of it is written.", scrolls: 2)
+    }
+
+    @MainActor func testOlderMessagesComeAboveWhatIsRead() {
+        // The first 15 are there at once, and 20 more come with each page.
+        let app = launch("-demo-chat", "older")
+        reopen(app, last: "Message 100", scrolls: 4)
+        XCTAssertFalse(app.staticTexts["Message 1"].exists)
+    }
+
+    /// Scrolls up in the long chat of the demo, leaves it, and comes back again and again.
+    @MainActor private func reopen(_ app: XCUIApplication, last: String, scrolls: Int) {
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
+        XCTAssertTrue(app.staticTexts[last].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts[last].isHittable)
+        for _ in 0..<scrolls { app.swipeDown() }
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        for round in 1...3 {
+            // They read on in the chat that was opened again, too.
+            if round == 2 {
+                app.swipeDown()
+                _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            }
+            let floor = app.buttons["Send"].frame.minY - 8
+            let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message ' OR label BEGINSWITH 'Part '")).allElementsBoundByIndex
+            guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("nothing to find again is on the screen") }
+            let (name, start) = (seen.label, seen.frame.minY)
+            XCTAssertNotEqual(name, last)
+            back(app)
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            visit("Fix the typo on the start page", in: app)
+            XCTAssertTrue(app.staticTexts[name].waitForExistence(timeout: 20), name)
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            let now = app.staticTexts[name].frame.minY
+            XCTAssertLessThan(abs(now - start), 12, "\(name) is at \(now), and was at \(start)")
+        }
+        // And whoever left at the end comes back to the end.
+        let jump = app.buttons["Jump to the latest"]
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 10))
+        back(app)
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        visit("Fix the typo on the start page", in: app)
+        XCTAssertTrue(app.staticTexts[last].waitForExistence(timeout: 20))
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        XCTAssertTrue(app.staticTexts[last].isHittable)
+        XCTAssertFalse(jump.exists)
+    }
+
+    @MainActor func testWhatIsOpenedStaysInPlace() {
+        let app = launch("-demo-chat", "command")
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
+        let command = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Bash'")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 20))
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 1)
+        let start = command.frame.minY
+        for state in ["Open", "Closed"] {
+            command.tap()
+            _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            XCTAssertEqual(command.value as? String, state)
+            XCTAssertLessThan(abs(command.frame.minY - start), 12, "the \(state) row is at \(command.frame.minY), and was at \(start)")
+        }
+    }
+
     @MainActor func testTheWayToTheEndLeavesSendFree() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
-        let row = app.staticTexts["Sign in with passkeys"]
-        row.tap()
+        visit("Sign in with passkeys", in: app)
         XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
         let jump = app.buttons["Jump to the latest"]
         for _ in 0..<3 where !jump.exists { app.swipeDown() }
@@ -288,10 +382,8 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testWhoDoesATaskIsChosen() {
         let app = launch()
-        app.segmentedControls.buttons["Board"].tap()
-        let row = app.staticTexts["Fix the typo on the start page"]
-        XCTAssertTrue(scroll(app, to: row))
-        row.tap()
+        dock(app, "Board").tap()
+        visit("Fix the typo on the start page", in: app)
         let who = app.buttons["Who does it"]
         XCTAssertTrue(who.waitForExistence(timeout: 20))
         who.tap()
@@ -315,7 +407,7 @@ final class DemoTests: AppTestCase {
         let app = launch()
         let call = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'read_task'")).firstMatch
         func show(_ calls: Bool) {
-            if !app.segmentedControls.firstMatch.isHittable { back(app) }
+            if !dock(app, "Inbox").isHittable { back(app) }
             app.buttons["Settings"].tap()
             let setting = app.switches["Show the orchestrator's tool calls"]
             XCTAssertTrue(scroll(app, to: setting))
@@ -329,7 +421,7 @@ final class DemoTests: AppTestCase {
             app.buttons["Chat with the orchestrator"].firstMatch.tap()
             XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'For the sizes'")).firstMatch.waitForExistence(timeout: 20))
         }
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         app.buttons["Chat with the orchestrator"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'For the sizes'")).firstMatch.waitForExistence(timeout: 20))
         XCTAssertFalse(call.exists)
@@ -343,7 +435,7 @@ final class DemoTests: AppTestCase {
 
     @MainActor func testPipelinesAgentsAndAccounts() {
         let app = launch()
-        app.segmentedControls.buttons["Projects"].tap()
+        dock(app, "Projects").tap()
         XCTAssertTrue(scroll(app, to: app.buttons["Pipelines"]))
         app.buttons["Pipelines"].tap()
         let pipeline = app.staticTexts["Build, test, release"]
@@ -381,14 +473,14 @@ final class DemoTests: AppTestCase {
     @MainActor func testLargeText() {
         let app = launch("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL")
         keep("13 inbox, large text")
-        app.staticTexts["Sign in with passkeys"].tap()
+        visit("Sign in with passkeys", in: app)
         XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
         keep("14 task, large text")
     }
 
     @MainActor func testTurningThePhoneKeepsThePlace() {
         let app = launch()
-        app.staticTexts["Sign in with passkeys"].tap()
+        visit("Sign in with passkeys", in: app)
         XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(app.buttons["Approve…"].waitForExistence(timeout: 20))

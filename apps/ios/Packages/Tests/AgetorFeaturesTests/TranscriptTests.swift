@@ -64,6 +64,7 @@ private func said(_ text: String) -> JSONValue {
         ])
         #expect(transcript.rows.map(\.id.event) == [1, 2, 4, 6, 7, 8, 9, 10, 11])
         #expect(transcript.talk.map(\.id.event) == [4, 6, 7, 10, 11])
+        #expect(transcript.firstOfTalk == transcript.talk.first?.id)
         guard case .tool(let question) = transcript.talk[0].content else {
             Issue.record("no question")
             return

@@ -7,6 +7,32 @@
     /// What the demo leaves out because it would crowd it, and what the pictures of every screen need: a plan that can be edited, a
     /// pipeline that is stuck, a second project with texts from outside, and so on. Only a debug build has it (`-demo-full`).
     extension DemoMac {
+        /// Makes one chat what the tests of scrolling need: `-demo-chat messages`, with `older` ones that are asked for, `long`, or `command`.
+        static func lengthen(_ state: inout State, by kind: String, now: Int64) {
+            func add(_ stream: String, _ text: String) {
+                state.lastEvent += 1
+                state.events["typo", default: []].append(RunEvent(id: state.lastEvent, runId: "typo", taskId: "typo", stream: stream, data: text, ts: now))
+            }
+            switch kind {
+            case "command":
+                let lines = (1...60).map { "line \($0)" }.joined(separator: "\\n")
+                add("user", "What can you do?")
+                add("assistant", greeting)
+                add("tool_use", #"{"id":"long","name":"Bash","input":{"command":"bun test"}}"#)
+                add("tool_result", "{\"toolUseId\":\"long\",\"content\":\"\(lines)\",\"isError\":false}")
+                add("assistant", "All of it passes.")
+            case "long":
+                add("assistant", (1...80).map { "Part \($0)" }.joined(separator: "\n\n"))
+                add("assistant", "All of it is written.")
+            default:
+                for number in 1...100 {
+                    add("assistant", Array(repeating: "It says a little more here.", count: 1 + number % 13).joined(separator: " "))
+                    add("assistant", "Message \(number)")
+                }
+                if kind == "older", let all = state.events["typo"] { (state.older["typo"], state.events["typo"]) = (Array(all.dropLast(30)), Array(all.suffix(30))) }
+            }
+        }
+
         static func fill(_ state: inout State, now: Int64) {
             let minute: Int64 = 60_000
             func add(

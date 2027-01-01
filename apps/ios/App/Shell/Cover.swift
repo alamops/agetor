@@ -56,7 +56,7 @@ import UIKit
 struct CoverView: View {
     var body: some View {
         ZStack {
-            Color(.systemBackground).ignoresSafeArea()
+            Color.canvas.ignoresSafeArea()
             Image(.logo).resizable().scaledToFit().frame(width: 72, height: 72)
         }
         .accessibilityHidden(true)

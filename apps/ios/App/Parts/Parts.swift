@@ -16,9 +16,9 @@ struct AgentBox<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(Color(.secondarySystemBackground), in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator)) }
+        .padding(14)
+        .background(Color.inset, in: .rect(cornerRadius: 16, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.hairline) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Agent wrote")
     }
@@ -64,7 +64,7 @@ struct ProblemText: View {
         if let text = problem?.text {
             Label(text, systemImage: "exclamationmark.triangle")
                 .font(.footnote)
-                .foregroundStyle(.red)
+                .foregroundStyle(Color.bad)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -94,29 +94,49 @@ struct ConnectionBadge: View {
 /// The status in words and a sign. The color only repeats it.
 struct StatusLabel: View {
     let status: TaskStatus
-    @Environment(\.backgroundProminence) private var background
+    @ScaledMetric(relativeTo: .caption) private var size = 12.0
 
-    private var look: (icon: String, color: Color) {
-        switch status {
-        case .waiting: ("hand.raised.fill", .orange)
-        case .running: ("play.circle", .blue)
-        case .queued: ("hourglass", .secondary)
-        case .blocked: ("exclamationmark.octagon", .red)
-        case .review: ("eye", .purple)
-        case .done: ("checkmark.circle", .green)
-        case .failed: ("xmark.circle", .red)
-        case .stopped: ("stop.circle", .secondary)
-        case .archived: ("archivebox", .secondary)
-        case .notStarted, .backlog, .ready: ("circle.dashed", .secondary)
+    var body: some View {
+        Label {
+            Text(status.label).contentTransition(.opacity)
+        } icon: {
+            if case .running = status {
+                Spinner().frame(width: size, height: size)
+            } else {
+                Image(systemName: status.icon).contentTransition(.symbolEffect(.replace))
+            }
+        }
+        .labelStyle(.close)
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(status.tone.ink)
+    }
+}
+
+extension TaskStatus {
+    var icon: String {
+        switch self {
+        case .waiting: "hand.raised.fill"
+        case .running: "play.fill"
+        case .queued: "hourglass"
+        case .blocked: "exclamationmark.octagon.fill"
+        case .review: "eye.fill"
+        case .done: "checkmark.circle.fill"
+        case .failed: "xmark.circle.fill"
+        case .stopped: "stop.circle"
+        case .archived: "archivebox"
+        case .notStarted, .backlog, .ready: "circle.dashed"
         }
     }
 
-    var body: some View {
-        Label(status.label, systemImage: look.icon)
-            .labelStyle(.close)
-            .font(.caption.weight(.medium))
-            // No color of its own can be read on the row that is selected.
-            .foregroundStyle(background == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(look.color))
+    var tone: Tone {
+        switch self {
+        case .waiting: .asks
+        case .running: .works
+        case .review: .shows
+        case .done: .good
+        case .blocked, .failed: .bad
+        case .queued, .stopped, .archived, .notStarted, .backlog, .ready: .quiet
+        }
     }
 }
 
@@ -168,7 +188,7 @@ struct FactsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(mode.visible)
                             if task.phone?.runsWithoutAsking == true {
-                                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(.orange)
+                                Label("Acts without asking you", systemImage: "bolt.fill").labelStyle(.close).font(.caption).foregroundStyle(Color.asks)
                             }
                         }
                     }
@@ -216,7 +236,7 @@ struct UnlockChip: View {
                 .font(.footnote)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.orange.opacity(0.2), in: .capsule)
+                .background(Tone.asks.light.opacity(0.2), in: .capsule)
             }
         }
     }
@@ -231,15 +251,24 @@ struct PickLabel: View {
     let several: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: several ? (isPicked ? "checkmark.square.fill" : "square") : (isPicked ? "largecircle.fill.circle" : "circle"))
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        HStack(alignment: .firstTextBaseline, spacing: 11) {
+            Image(systemName: several ? (isPicked ? "checkmark.square.fill" : "square") : (isPicked ? "checkmark.circle.fill" : "circle"))
+                .font(.body.weight(.semibold))
+                .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             VStack(alignment: .leading, spacing: 2) {
-                Text(text)
+                Text(text).fontWeight(isPicked ? .semibold : .regular)
                 if let more, !more.isEmpty { Text(more).font(.footnote).foregroundStyle(.secondary) }
             }
             Spacer(minLength: 0)
         }
-        .contentShape(.rect)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 11)
+        .background { shape.fill(Color.card).overlay { shape.fill(Color.accentColor.opacity(isPicked ? 0.13 : 0)) } }
+        .overlay { shape.strokeBorder(isPicked ? Color.accentColor : Color.hairline, lineWidth: isPicked ? 1.5 : 1) }
+        .contentShape(shape)
+        .animation(.snappy(duration: 0.25), value: isPicked)
+        .sensoryFeedback(.selection, trigger: isPicked)
     }
 }

@@ -9,7 +9,7 @@ struct TaskDetails: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            CardRows {
                 if let task = model.task {
                     Section { FactsView(task: task, mac: model.mac, showsBranch: true) }
                     if let git = model.git { GitSection(git: git) }

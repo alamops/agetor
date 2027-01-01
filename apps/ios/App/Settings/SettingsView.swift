@@ -13,7 +13,7 @@ struct SettingsView: View {
     @State private var addressVersion: Int64?
 
     var body: some View {
-        List {
+        CardRows {
             if app.isDemo {
                 Section {
                     AsyncButton { await app.leaveDemo() } label: { Label("Leave the demo", systemImage: "theatermasks") }
@@ -118,8 +118,8 @@ private struct MacRow: View {
 
     var body: some View {
         AsyncButton { await app.select(record.id) } label: {
-            HStack {
-                Image(systemName: "desktopcomputer").foregroundStyle(.secondary).accessibilityHidden(true)
+            HStack(spacing: 12) {
+                Tile(icon: "desktopcomputer", tone: app.mac?.id == record.id ? .accent : .quiet, base: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(record.name.visible).foregroundStyle(Color.primary)
                     Text(state).font(.caption).foregroundStyle(.secondary)

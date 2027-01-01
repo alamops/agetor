@@ -38,14 +38,14 @@ struct TerminalScreenView: View {
 
     @ViewBuilder private var content: some View {
         switch model.phase {
-        case .opening: ProgressView("Opening a terminal on your computer…")
+        case .opening: Waiting(text: "Opening a terminal on your computer…")
         case .over(let why):
             ContentUnavailableView {
                 Label("Not open", systemImage: "terminal")
             } description: {
                 if let why { Text(why) }
             } actions: {
-                Button("Open again") { model.open() }.buttonStyle(.borderedProminent)
+                Button("Open again") { model.open() }.buttonStyle(.main)
             }
         case .open:
             // It is there from the start: the Mac waits for its size.
@@ -55,7 +55,7 @@ struct TerminalScreenView: View {
                         ContentUnavailableView {
                             Label("No terminal is open", systemImage: "terminal")
                         } actions: {
-                            Button("New terminal") { model.newTerminal() }.buttonStyle(.borderedProminent)
+                            Button("New terminal") { model.newTerminal() }.buttonStyle(.main)
                         }
                         .background(Color(.systemBackground))
                     } else if model.screen == nil {
@@ -67,13 +67,13 @@ struct TerminalScreenView: View {
 
     private var locked: some View {
         HStack {
-            Label("Locked. You can read, and not type.", systemImage: "lock").font(.footnote)
+            Label("Locked. You can read, and not type.", systemImage: "lock.fill").font(.footnote.weight(.medium)).foregroundStyle(Color.asks)
             Spacer()
             Button("Unlock") { model.unlock() }.font(.footnote.weight(.semibold))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(.bar, in: .rect(cornerRadius: 12))
+        .glass(in: .rect(cornerRadius: 16, style: .continuous))
         .padding(8)
     }
 
@@ -83,7 +83,7 @@ struct TerminalScreenView: View {
                 .font(.footnote)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.bar, in: .rect(cornerRadius: 12))
+                .glass(in: .rect(cornerRadius: 16, style: .continuous))
                 .padding(8)
                 .onTapGesture { model.note = nil }
                 .task(id: note) {
@@ -164,7 +164,8 @@ private struct TerminalKeys: View {
                     key("Page down", "pgdn") { model.press(.pageDown) }
                     key("Delete forward", "del") { model.press(.delete) }
                 }
-                .padding(.horizontal, 6)
+                .padding(.leading, 12)
+                .padding(.trailing, 6)
             }
             .scrollIndicators(.hidden)
             Divider().frame(height: 28)
@@ -173,9 +174,11 @@ private struct TerminalKeys: View {
                 .imageScale(.large)
                 .frame(width: 52, height: 44)
         }
-        .frame(height: 52)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .clipShape(.capsule)
+        .frame(height: 48)
+        .glass(in: Capsule())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
         .disabled(model.phase != .open || model.shown == nil)
     }
 
@@ -200,7 +203,8 @@ private struct TerminalKeys: View {
             .font(.system(size: 15, weight: .medium, design: .rounded))
             .foregroundStyle(isOn ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
             .frame(minWidth: 40, minHeight: 36)
-            .background(isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 8))
+            .background(isOn ? AnyShapeStyle(.steel) : AnyShapeStyle(.quaternary), in: .rect(cornerRadius: 10, style: .continuous))
+            .animation(.snappy(duration: 0.2), value: isOn)
             .frame(minHeight: 44)
             .contentShape(.rect)
     }
