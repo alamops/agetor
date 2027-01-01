@@ -88,6 +88,8 @@ private struct ChatScreen: View {
     @State private var position: ScrollPosition
     @State private var follow = ChatFollow()
     @State private var layout = ChatLayout()
+    /// It opens where the user left it, and not at its end.
+    @State private var isBack: Bool
 
     /// What makes the chat longer without the user.
     private struct Growth: Equatable {
@@ -106,6 +108,7 @@ private struct ChatScreen: View {
     init(place: Place, model: TaskModel, task: BoardTask) {
         (self.place, self.model, self.task) = (place, model, task)
         _position = State(initialValue: Self.start(place.positions[model.id]))
+        _isBack = State(initialValue: place.positions[model.id] != nil)
     }
 
     /// Where the user left the chat, or nowhere in particular, which is the end.
@@ -131,7 +134,9 @@ private struct ChatScreen: View {
                 if model.hasOlder {
                     ProgressView()
                         .frame(maxWidth: .infinity)
-                        .task(id: Older(first: model.rows.first?.id, isConnected: model.mac.isConnected)) { await model.readOlder() }
+                        // Not a `task(id:)` either (`Rest`).
+                        .onAppear { Task { await model.readOlder() } }
+                        .onChange(of: Older(first: model.firstRow, isConnected: model.mac.isConnected)) { Task { await model.readOlder() } }
                 }
                 Rows(model: model, known: known, layout: layout)
                 VStack(alignment: .leading, spacing: 14) { waiting }
@@ -145,7 +150,7 @@ private struct ChatScreen: View {
         }
         .scrollPosition($position, anchor: .bottom)
         .defaultScrollAnchor(.bottom)
-        .defaultScrollAnchor(place.positions[model.id] == nil ? .bottom : .top, for: .initialOffset)
+        .defaultScrollAnchor(isBack ? .top : .bottom, for: .initialOffset)
         .defaultScrollAnchor(follow.reads ? .top : .bottom, for: .sizeChanges)
         // A short chat begins at the top.
         .defaultScrollAnchor(.top, for: .alignment)
@@ -183,7 +188,7 @@ private struct ChatScreen: View {
         .background { Color.canvas.ignoresSafeArea() }
         .onAppear {
             let last = place.positions[model.id]
-            (layout.wanted, layout.spot) = (last, last)
+            (layout.wanted, layout.spot, layout.isReady) = (last, last, true)
             follow = ChatFollow(isAtEnd: last == nil)
             layout.changes = { [$follow, $position, weak layout] change in
                 guard let layout else { return }
@@ -204,12 +209,6 @@ private struct ChatScreen: View {
             measure()
             // What was written meanwhile is not new to the eye: it is there when the screen is.
             known = nil
-        }
-        .onDisappear {
-            // iOS says this once also right after the chat has opened again, when it isn't back at its place yet.
-            guard layout.wanted == nil else { return }
-            // Whoever reads further up finds the same words when the chat is opened again.
-            place.positions[model.id] = follow.isAway ? layout.spot : nil
         }
         // Not a `task(id:)`, which SwiftUI ends as soon as a chat is opened again (`OnScreen`).
         .onChange(of: Rest(event: model.transcript.lastId, isConnected: model.mac.isConnected), initial: true) {
@@ -241,7 +240,7 @@ private struct ChatScreen: View {
             let new = ChatFollow.Extent(content: history.height, room: CGSize(width: history.width, height: layout.floor - layout.top), offset: layout.top - history.minY)
             let spot = layout.lowest
             // Older rows came above, and iOS doesn't always keep what the user reads in its place then.
-            let first = model.rows.first?.id
+            let first = model.firstRow
             let isLonger = layout.first != first && new.content != layout.last.content
             if isLonger, layout.first != nil, layout.wanted == nil, !follow.follows, follow.motion == .still, let before = layout.spot, layout.isAway(from: before) { layout.wanted = before }
             if isLonger { layout.first = first }
@@ -254,9 +253,9 @@ private struct ChatScreen: View {
             if let held = layout.held, follow.motion == .still {
                 if ContinuousClock.now > held.until {
                     layout.held = nil
-                } else if let end = layout.rows[held.spot.row]?.maxY, abs(end - layout.floor - held.spot.below) > 2 {
+                } else if let row = layout.rows[held.spot.row], layout.isAway(from: held.spot) {
                     layout.last = new
-                    return scroll(to: new.offset + end - layout.floor - held.spot.below)
+                    return scroll(to: new.offset + row.maxY - layout.floor - held.spot.below(at: row.height))
                 }
             }
             layout.spot = spot ?? layout.spot
@@ -270,6 +269,8 @@ private struct ChatScreen: View {
             }
             layout.last = new
             if next != follow { follow = next }
+            // Whoever reads further up finds the same words when the chat is opened again. Not in `onDisappear`, which iOS says only once (`OnScreen`).
+            if layout.isReady, new.content > 0, new.room.height > 0 { place.positions[model.id] = next.isAway ? layout.spot : nil }
             if scrolls { toEnd() }
             guard new.isPastEnd else { return }
             // Mostly it comes back by itself.
@@ -300,8 +301,8 @@ private struct ChatScreen: View {
         layout.wanted = nil
         if isThere() {
             // Its end stands at the field now, more or less.
-            let end = layout.rows[spot.row]?.maxY ?? layout.floor
-            scroll(to: layout.top - layout.history.minY + end - layout.floor - spot.below)
+            let row = layout.rows[spot.row]
+            scroll(to: layout.top - layout.history.minY + (row?.maxY ?? layout.floor) - layout.floor - spot.below(at: row?.height ?? spot.height))
             // What iOS finds out about the rows above it still moves it.
             layout.held = (spot: spot, until: ContinuousClock.now + .seconds(1))
         } else {
@@ -357,6 +358,8 @@ private struct Rows: View {
     fileprivate var floor: CGFloat = 0
     fileprivate var last = ChatFollow.Extent(content: 0, room: .zero, offset: 0)
     fileprivate var isDue = false
+    /// It knows where the chat was left.
+    fileprivate var isReady = false
     /// What the user does to something in the chat.
     enum Change {
         /// They read it then, so the chat doesn't go to its end.
@@ -389,9 +392,9 @@ private struct Rows: View {
 
     /// The last row on the screen, however little of it shows.
     fileprivate var lowest: Spot? {
-        rows.filter { $0.value.minY < floor }.max { ($0.key.event, $0.key.part) < ($1.key.event, $1.key.part) }.map { Spot(row: $0.key, below: $0.value.maxY - floor) }
+        rows.filter { $0.value.minY < floor }.max { ($0.key.event, $0.key.part) < ($1.key.event, $1.key.part) }.map { Spot(row: $0.key, below: $0.value.maxY - floor, height: $0.value.height) }
     }
-    fileprivate func isAway(from spot: Spot) -> Bool { rows[spot.row].map { abs($0.maxY - floor - spot.below) > 2 } ?? true }
+    fileprivate func isAway(from spot: Spot) -> Bool { rows[spot.row].map { abs($0.maxY - floor - spot.below(at: $0.height)) > 2 } ?? true }
 }
 
 extension EnvironmentValues {

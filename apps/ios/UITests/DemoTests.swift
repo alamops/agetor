@@ -310,7 +310,7 @@ final class DemoTests: AppTestCase {
         XCTAssertFalse(app.staticTexts["Message 1"].exists)
     }
 
-    /// Scrolls up in the long chat of the demo, leaves it, and comes back twice.
+    /// Scrolls up in the long chat of the demo, leaves it, and comes back again and again.
     @MainActor private func reopen(_ app: XCUIApplication, last: String, scrolls: Int) {
         dock(app, "Board").tap()
         visit("Fix the typo on the start page", in: app)
@@ -318,12 +318,17 @@ final class DemoTests: AppTestCase {
         XCTAssertTrue(app.staticTexts[last].isHittable)
         for _ in 0..<scrolls { app.swipeDown() }
         _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
-        let floor = app.buttons["Send"].frame.minY - 8
-        let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message ' OR label BEGINSWITH 'Part '")).allElementsBoundByIndex
-        guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("nothing to find again is on the screen") }
-        let (name, start) = (seen.label, seen.frame.minY)
-        XCTAssertNotEqual(name, last)
-        for _ in 1...2 {
+        for round in 1...3 {
+            // They read on in the chat that was opened again, too.
+            if round == 2 {
+                app.swipeDown()
+                _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+            }
+            let floor = app.buttons["Send"].frame.minY - 8
+            let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Message ' OR label BEGINSWITH 'Part '")).allElementsBoundByIndex
+            guard let seen = rows.last(where: { $0.isHittable && $0.frame.maxY < floor }) else { return XCTFail("nothing to find again is on the screen") }
+            let (name, start) = (seen.label, seen.frame.minY)
+            XCTAssertNotEqual(name, last)
             back(app)
             _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
             visit("Fix the typo on the start page", in: app)
@@ -332,7 +337,17 @@ final class DemoTests: AppTestCase {
             let now = app.staticTexts[name].frame.minY
             XCTAssertLessThan(abs(now - start), 12, "\(name) is at \(now), and was at \(start)")
         }
-        XCTAssertTrue(app.buttons["Jump to the latest"].exists)
+        // And whoever left at the end comes back to the end.
+        let jump = app.buttons["Jump to the latest"]
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 10))
+        back(app)
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        visit("Fix the typo on the start page", in: app)
+        XCTAssertTrue(app.staticTexts[last].waitForExistence(timeout: 20))
+        _ = app.buttons["Nothing"].waitForExistence(timeout: 2)
+        XCTAssertTrue(app.staticTexts[last].isHittable)
+        XCTAssertFalse(jump.exists)
     }
 
     @MainActor func testWhatIsOpenedStaysInPlace() {

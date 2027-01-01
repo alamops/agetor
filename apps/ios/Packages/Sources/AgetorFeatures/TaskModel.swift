@@ -16,6 +16,8 @@ import Observation
     public private(set) var transcript = Transcript()
     /// The transcript as the screen shows it: an orchestrator makes one tool call after another, and what comes of them has a row of its own.
     public var rows: [Transcript.Row] { task?.crewLeadOf != nil && !mac.showsToolCalls ? transcript.talk : transcript.rows }
+    /// The first of them, without going through all.
+    public var firstRow: Transcript.Row.ID? { task?.crewLeadOf != nil && !mac.showsToolCalls ? transcript.firstOfTalk : transcript.rows.first?.id }
     public private(set) var hasOlder = false
     public private(set) var isReadingOlder = false
     public private(set) var git: GitStatus?
@@ -196,8 +198,9 @@ import Observation
         guard hasOlder, !isReadingOlder, mac.isConnected else { return }
         isReadingOlder = true
         defer { isReadingOlder = false }
-        let first = rows.first?.id
-        while hasOlder, rows.first?.id == first, await readPage() {}
+        let first = firstRow
+        // A page may have nothing to show. Whoever left doesn't wait for more.
+        while hasOlder, firstRow == first, await readPage(), isOpen {}
     }
 
     private func readPage() async -> Bool {

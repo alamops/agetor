@@ -103,4 +103,9 @@ import SwiftUI
 struct Spot: Equatable {
     let row: Transcript.Row.ID
     let below: CGFloat
+    /// Of the whole row.
+    let height: CGFloat
+
+    /// The same words of a row that has another height now: what was open in it is closed again, or the window has another width.
+    func below(at height: CGFloat) -> CGFloat { below > 0 && self.height > 0 ? below * height / self.height : below }
 }
