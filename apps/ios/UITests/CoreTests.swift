@@ -127,6 +127,9 @@ final class CoreTests: AppTestCase {
         app.launchArguments = ["-still", "-relay", info.relay, "-ask-notifications", "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
         XCTAssertTrue(app.buttons["Turn on notifications"].waitForExistence(timeout: 60))
+        // "New" comes into the bar with the connection, and a tap beside it at that moment is lost.
+        XCTAssertTrue(app.buttons["New"].waitForExistence(timeout: 60))
+        try await Task.sleep(for: .seconds(1))
         keep("70 offer of notifications")
         app.buttons["Settings"].tap()
         let forget = app.buttons["Forget this computer"]
