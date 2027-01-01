@@ -1,7 +1,6 @@
 import AgetorFeatures
 import AgetorModels
 import SwiftUI
-import UIKit
 
 /// Where the user is in one window: which list, which task, and which sheet. The screens draw it in one column or two, so nothing here
 /// changes when the window does.
@@ -20,22 +19,12 @@ import UIKit
     /// The task that was chosen in the list, and the steps opened from it.
     var task: String? {
         didSet {
-            trace("task \(oldValue ?? "-") > \(task ?? "-")")
             if task != oldValue { steps = [] }
             if task != nil { column = .detail }
         }
     }
-    /// The task as the lists choose it. A list lets go of its choice when the row moves, as after an answer, and that must not close the task on the screen.
-    var chosen: String? {
-        get { task }
-        set {
-            trace("chosen \(newValue ?? "-") column \(column)")
-            guard newValue != task, newValue != nil || column != .detail else { return }
-            task = newValue
-        }
-    }
     /// What a window with room for one of them shows.
-    var column = NavigationSplitViewColumn.sidebar { didSet { trace("column \(oldValue) > \(column)") } }
+    var column = NavigationSplitViewColumn.sidebar
     var steps: [String] = []
     var sheet: DecisionSheet.Item?
     /// The browser and the devices of a task, over everything else.
@@ -59,10 +48,7 @@ import UIKit
     var reasons: [String: String] = [:]
     @ObservationIgnored private var models: [String: TaskModel] = [:]
 
-    init(mac: MacModel) {
-        self.mac = mac
-        _ = UIWindow.traced
-    }
+    init(mac: MacModel) { self.mac = mac }
 
     /// The same one for as long as the window shows this Mac, with what was typed into it.
     func model(_ id: String) -> TaskModel {
@@ -117,28 +103,4 @@ import UIKit
 struct Spot: Equatable {
     let row: Transcript.Row.ID
     let below: CGFloat
-}
-
-extension UIWindow {
-    static let traced: Void = {
-        guard let old = class_getInstanceMethod(UIWindow.self, #selector(UIWindow.sendEvent(_:))), let new = class_getInstanceMethod(UIWindow.self, #selector(UIWindow.tracedSend(_:))) else { return }
-        method_exchangeImplementations(old, new)
-    }()
-
-    @objc func tracedSend(_ event: UIEvent) {
-        for touch in event.allTouches ?? [] where touch.phase == .began { trace("touch \(touch.location(in: nil))") }
-        tracedSend(event)
-    }
-}
-
-@MainActor func trace(_ line: String) {
-    let file = URL.documentsDirectory.appending(path: "chat.txt")
-    let text = "\(Date.now.timeIntervalSince1970) [nav \(ProcessInfo.processInfo.arguments.contains("-chosen-list"))] \(line)\n"
-    if let handle = try? FileHandle(forWritingTo: file) {
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: Data(text.utf8))
-        try? handle.close()
-    } else {
-        try? Data(text.utf8).write(to: file)
-    }
 }

@@ -28,7 +28,7 @@ final class CoreTests: AppTestCase {
             request.httpBody = try JSONEncoder().encode(body)
         }
         let (data, response) = try await URLSession.shared.data(for: request)
-        XCTAssertTrue(200..<300 ~= (response as? HTTPURLResponse)?.statusCode ?? 0, String(decoding: data, as: UTF8.self))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200, String(decoding: data, as: UTF8.self))
         return data
     }
 
@@ -66,18 +66,11 @@ final class CoreTests: AppTestCase {
     }
 
     /// A question that a task on the Mac asks is answered on the phone, and the Mac goes on with it.
-    @MainActor func testAQuestionFromARealTask() async throws { try await question() }
-    @MainActor func testAQuestionChosen() async throws { try await question("-chosen-list") }
-    @MainActor private func question(_ more: String...) async throws {
+    @MainActor func testAQuestionFromARealTask() async throws {
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
-        // Its row is the only one of the inbox.
-        for old in try JSONDecoder().decode([Created].self, from: try await Self.ask("GET", api.appending(path: "tasks"), token: info.token)) {
-            try await Self.ask("DELETE", api.appending(path: "tasks/\(old.id)"), token: info.token)
-        }
-        let title = "Pick a color \(Int.random(in: 1000...9999))"
         let task = [
-            "title": title, "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
+            "title": "Pick a color", "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
         ]
         let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
         try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
@@ -90,9 +83,8 @@ final class CoreTests: AppTestCase {
         ]
         let app = XCUIApplication()
         app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
-        app.launchArguments += more
         app.launch()
-        let row = app.staticTexts[title].firstMatch
+        let row = app.staticTexts["Pick a color"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
         keep("23 inbox of a real computer")
         row.tap()
@@ -104,10 +96,6 @@ final class CoreTests: AppTestCase {
         keep("24 answered")
 
         // A shell of the Mac, in the folder of the task.
-        if more.contains("-chosen-list") {
-            XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 20))
-            try await Task.sleep(for: .seconds(4))
-        }
         app.buttons["Task actions"].tap()
         XCTAssertTrue(app.buttons["Terminal"].waitForExistence(timeout: 20))
         app.buttons["Terminal"].tap()
