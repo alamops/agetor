@@ -69,8 +69,9 @@ final class CoreTests: AppTestCase {
     @MainActor func testAQuestionFromARealTask() async throws {
         let info = try JSONDecoder().decode(Info.self, from: try await Self.ask("GET", host))
         let api = try XCTUnwrap(URL(string: info.api))
+        let title = "Pick a color \(Int.random(in: 1000...9999))"
         let task = [
-            "title": "Pick a color", "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
+            "title": title, "prompt": "__agetor_fake_claude_ask__", "agent": "claude-code", "workdir": info.workdir, "isolation": "none",
         ]
         let id = try JSONDecoder().decode(Created.self, from: try await Self.ask("POST", api.appending(path: "tasks"), task, token: info.token)).id
         try await Self.ask("POST", api.appending(path: "tasks/\(id)/start"), token: info.token)
@@ -84,7 +85,7 @@ final class CoreTests: AppTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-still", "-relay", info.relay, "-device", String(decoding: try JSONEncoder().encode(paired), as: UTF8.self)]
         app.launch()
-        let row = app.staticTexts["Pick a color"].firstMatch
+        let row = app.staticTexts[title].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 60))
         keep("23 inbox of a real computer")
         row.tap()
@@ -95,8 +96,12 @@ final class CoreTests: AppTestCase {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'ask answer'")).firstMatch.waitForExistence(timeout: 30))
         keep("24 answered")
 
-        // A shell of the Mac, in the folder of the task.
-        app.buttons["Task actions"].tap()
+        // A shell of the Mac, in the folder of the task. "Stop" leaves the bar when the turn ends, and until the bar stands still, XCTest finds its
+        // other button where Back is.
+        XCTAssertTrue(app.buttons["Stop"].waitForNonExistence(timeout: 30))
+        let actions = app.buttons["Task actions"]
+        for _ in 0..<40 where !actions.exists || actions.frame.minX < app.frame.midX { try await Task.sleep(for: .milliseconds(250)) }
+        actions.tap()
         XCTAssertTrue(app.buttons["Terminal"].waitForExistence(timeout: 20))
         app.buttons["Terminal"].tap()
         let terminal = app.descendants(matching: .any)["terminal.pad"]
